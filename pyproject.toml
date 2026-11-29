@@ -32,15 +32,14 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
 
+# 共通の規則は、engineering-catalog の template が置く ruff-base.toml から読む (この file では直さない)。
+# この repo の事情は、extend- で始まる設定で足す (select や per-file-ignores をそのまま書くと、共通の規則が置き換わる)。
+# Python の版 (target-version) は、ruff が requires-python から推す。
 [tool.ruff]
-line-length = 100
-target-version = "py312"
+extend = "ruff-base.toml"
 extend-exclude = ["scripts"]  # scripts/ の Python は Day 0 の使い捨て(vibe 品質。plan.md #1)。kpi/ は SQL
 
-[tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM"]
-
-[tool.ruff.lint.per-file-ignores]
+[tool.ruff.lint.extend-per-file-ignores]
 "app/cli.py" = ["B008"]  # typer.Option を引数既定値に書くのは Typer の標準イディオム
 
 [tool.pytest.ini_options]

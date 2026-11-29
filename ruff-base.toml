@@ -1,0 +1,9 @@
+# engineering-catalog の template python-uv が置いた、ruff の共通の規則 (docs/requirements/quality.lint-format.md)。
+# この file は直さない (copier update で上書きされる)。repo の調整は pyproject.toml に、extend- で始まる設定で足す。
+# 例: [tool.ruff.lint] extend-select、[tool.ruff.lint.extend-per-file-ignores]。
+# select や per-file-ignores をそのまま書くと、この file の規則が置き換わる (共通の規則を外す判断になる)。
+# Python の版 (target-version) は書かない。ruff が pyproject.toml の requires-python から推す。
+line-length = 100
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
