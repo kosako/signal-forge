@@ -44,3 +44,4 @@ extend-exclude = ["scripts"]  # scripts/ の Python は Day 0 の使い捨て(vi
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--co"
