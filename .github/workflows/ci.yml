@@ -1,48 +1,38 @@
-# PR と main への push で、pytest と ruff を回す(GH#391)。
-# secret は使わない。テストは本物の codex・Telegram・X・Claude API を呼ばない(tests/conftest.py と各テストの偽物)。
-# 本番は macOS の launchd で動くが、テストは OS に依らないので ubuntu の runner で回す。
+# engineering-catalog の template python-uv が置いた file (docs/bundles/python-uv.md)。repo に固有の変更をしてよい。
+# copier update は、repo の変更を残して新しい版を当てる。
+#
+# この repo の事情 (GH#391、GH#421):
+# - secret は使わない。テストは本物の codex・Telegram・X・Claude API を呼ばない(tests/conftest.py と各テストの偽物)。
+# - 本番は macOS の launchd で動くが、テストは OS に依らないので ubuntu の runner で回す。
+# - Python は .python-version の版(patch まで。本番の .venv と同じ)を、部品の中の uv が入れて使う。
 name: CI
 
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
 
+# どの step も repo を読むだけなので、token の権限を contents の read に絞る (ci.hardened-workflow の 1)。
 permissions:
   contents: read
 
-# PR は同じ PR の古い run を止める。main への push は merge ごとの結果を残すので、run ごとに別の group にする
-# (同じ group だと、cancel-in-progress が false でも、待っている run が次の run に置き換えられて消える)。
+# 同じ PR に新しい push が来たら、古い run を取り消す。group は PR の番号なので、PR どうしは取り消し合わない。
+# main への push は PR の番号を持たず、run ごとに別の group になるので、取り消さない (ci.hardened-workflow の 5)。
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
-  # job の名前(check の名前)は .github/repo-baseline.json の required_checks が指す。変えたら一覧も合わせる。
+  # job の名前 (check の名前) は、.github/repo-baseline.json の required_checks が指す。変えたら一覧も合わせる。
   test:
     runs-on: ubuntu-24.04
-    # 手元のテストは約 30 秒(2026-11 実測)。止まらなくなった job が既定の 360 分を使い切らないための上限。
+    # 止まらなくなった job が、既定の 360 分を使い切らないための上限 (ci.hardened-workflow の 4)。
     timeout-minutes: 15
     steps:
-      # 外部の action は full commit SHA で pin する(tag の付け替え対策)。更新は Dependabot が出す。
+      # 後の step は git の認証を使わないので、token を .git/config に残さない (ci.hardened-workflow の 2)。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # 後続の step は git の認証を使わない。依存の install やテストから token を読めないようにする。
           persist-credentials: false
-
-      # Python は .python-version の版(patch まで。本番の .venv と同じ)を uv が入れて使う(GH#421)。
-      # minor の版だけだと、uv は runner の system の Python(ubuntu-24.04 は 3.12.3)を使い、本番とずれる。
-      # uv の版は固定し、新しい版を CI で先に使わない。
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: "0.12.21"
-
-      - name: Install dependencies
-        run: uv sync --locked
-
-      - name: Ruff
-        run: uv run ruff check .
-
-      - name: Pytest
-        run: uv run pytest -q
+      # engineering-catalog の部品。pin は、この file を置いた template の版と同じ commit を指す。更新は Dependabot が
+      # 出す。入力は docs/bundles/python-uv.md を見る (例: with: に format-check: "true")。
+      - uses: kosako/engineering-catalog/actions/python-uv-ci@1afbd4f4b1a10485080dba9693338ee6d0706863 # v0.1.0

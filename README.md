@@ -225,6 +225,7 @@ uv run ruff check .
 ```
 
 - CI は GitHub Actions で、PR と main への push ごとに pytest と ruff を走らせる(secret は使わない)。job の `test` は merge に必須の check。手元でも PR ごとに同じ 2 つを走らせる。
+- CI の手順と ruff の共通の規則は [engineering-catalog](https://github.com/kosako/engineering-catalog) の組み合わせ `python-uv` から取り込む(`.copier-answers.yml` に取り込んだ版がある)。部品 `python-uv-ci` の pin は Dependabot が上げ、template で置いた file(`ci.yml`・`dependabot.yml`・`ruff-base.toml`)は `copier update` で上げる。ruff のこの repo の事情は、`pyproject.toml` に `extend-` で始まる設定で足す。
 - 流れは GitHub Issue → 小さな PR → 相互レビュー → merge。コードを書いた AI とは別の AI がレビューし、must がゼロになったら merge する。migration を含む PR は「バックアップ → 適用 → doctor」をレビュー項目に入れる([設計 05 §9](docs/design/05-ops-runtime.md))。
 
 repo 固有の決まり:

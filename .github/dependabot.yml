@@ -1,13 +1,17 @@
-# 依存の version updates を週 1 回確かめる(GH#162)。
-# minor と patch は 1 本の PR にまとめ、major は個別の PR。security updates も 1 本にまとめる
-# (ここに groups を書くと、画面の Grouped security updates の設定よりこちらが優先される)。
-# CI の action の pin(commit の SHA)は月に 1 回確かめる(GH#391)。
+# engineering-catalog の template python-uv が置いた file (docs/requirements/deps.update-automation.md)。
+# 確かめる間隔は repo ごとに変えてよい。copier update は、repo の変更を残して新しい版を当てる。
+#
+# minor と patch は 1 本の PR にまとめ、major は別の PR にする。security updates も 1 本にまとめる。
+# cooldown: 公開から 7 日たった release だけを提案する。乗っ取られた release を、CI で動く前に見つける時間を
+# 取るため。security updates には cooldown がかからない。
 version: 2
 updates:
   - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     groups:
       minor-and-patch:
         update-types:
@@ -17,8 +21,6 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
-  # cooldown: 公開から 7 日たった release だけを提案する。乗っ取られた release を、CI で動く前に
-  # 見つける時間を取るため。security updates には cooldown がかからない。
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -30,3 +32,7 @@ updates:
         update-types:
           - "minor"
           - "patch"
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
