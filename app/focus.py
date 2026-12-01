@@ -177,25 +177,6 @@ def run_focus(
                 conn, signals, drafts, allowed, run_id=run_id
             )
     result.activated, result.deactivated = refresh_status(conn, config, now)
-    from app.focus_x import revert_stale
-
-    # 重点から外れた話題で入れ替えていた X の検索の枠を閉じる(差し替えは収集が毎回確かめる)
-    result.x_reverted = len(revert_stale(conn, now)[0])
-    logger.info(
-        "今の重点を更新",
-        extra={
-            **extra,
-            "extra": {
-                "signals": result.signals,
-                "assigned": result.assigned,
-                "new_topics": result.new_topics,
-                "activated": len(result.activated),
-                "deactivated": len(result.deactivated),
-                "x_reverted": result.x_reverted,
-                "llm_failed": result.llm_failed,
-            },
-        },
-    )
     return result
 
 
