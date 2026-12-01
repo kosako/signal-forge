@@ -44,6 +44,7 @@ def backup_daily(
     """当日世代の tar.gz を作成し、パスを返す。古い世代は14世代を超えた分を削除。"""
     backup_dir = config.backup_dir  # 置き場の正本は config(既定 ~/Backups/intel。設計 05 §5)
     backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    backup_root = backup_dir.resolve()
     # 世代名は JST 日付(朝バッチ・digest_date と同じ暦日。UTC だと朝バッチ時点で1日ずれる)
     stamp = today_jst().replace("-", "")
     archive_path = backup_dir / f"intel-{stamp}.tar.gz"
@@ -70,9 +71,20 @@ def backup_daily(
             try:
                 with os.fdopen(fd, "wb") as fh, tarfile.open(fileobj=fh, mode="w:gz") as tar:
                     tar.add(snapshot, arcname="intel.db")
-                    _add_dir_if_exists(tar, config.config_dir, "config", logger, run_id=run_id)
-                    _add_profile_if_outside(tar, config, logger, run_id=run_id)
-                    _add_dir_if_exists(tar, prompts_dir, "prompts", logger, run_id=run_id)
+                    excluded = _add_dir_if_exists(
+                        tar, config.config_dir, "config", logger, backup_root, run_id=run_id
+                    )
+                    excluded |= _add_profile_if_outside(
+                        tar, config, logger, backup_root, run_id=run_id
+                    )
+                    excluded |= _add_dir_if_exists(
+                        tar, prompts_dir, "prompts", logger, backup_root, run_id=run_id
+                    )
+                    if excluded:
+                        logger.info(
+                            "バックアップ置き場をアーカイブから除外",
+                            extra={"run_id": run_id, "stage": "backup"},
+                        )
                 os.replace(partial_path, archive_path)  # 当日再実行は置換(冪等)
             except BaseException:
                 partial_path.unlink(missing_ok=True)
@@ -112,9 +124,10 @@ def _add_dir_if_exists(
     directory: Path,
     arcname: str,
     logger: logging.Logger,
+    backup_root: Path,
     *,
     run_id: str | None,
-) -> None:
+) -> bool:
     # config_dir / prompts が無い環境(セットアップ前・テスト)は黙って skip せず
     # tar に含めない事実だけが残る(復旧時に気付ける)。存在すれば再帰追加
     if directory.is_symlink():
@@ -129,18 +142,36 @@ def _add_dir_if_exists(
                 f"symlink を解決できず {arcname}/ をバックアップに入れない: {type(e).__name__}",
                 extra={"run_id": run_id, "stage": "backup"},
             )
-            return
+            return False
     if directory.is_dir():
-        tar.add(directory, arcname=arcname)
+        excluded = False
+
+        def exclude_backup(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
+            nonlocal excluded
+            source = directory / Path(info.name).relative_to(arcname)
+            try:
+                resolved = source.resolve()
+            except (OSError, RuntimeError):
+                # 解決できない配下の symlink は、従来どおりリンクのまま残す。
+                return info
+            if resolved.is_relative_to(backup_root):
+                excluded = True
+                return None
+            return info
+
+        tar.add(directory, arcname=arcname, filter=exclude_backup)
+        return excluded
+    return False
 
 
 def _add_profile_if_outside(
     tar: tarfile.TarFile,
     config: Config,
     logger: logging.Logger,
+    backup_root: Path,
     *,
     run_id: str | None,
-) -> None:
+) -> bool:
     # 関心プロファイルは分析・深掘り・返事が読む正本で、欠落すると止まる(設計 03 §4)。
     # [analysis].profile_path で設定ディレクトリの外に置くと config/ に入らないので、
     # 実際に読むファイルを profile/<読む名前> に別に入れる(GH#199)。中にあれば config/ に
@@ -159,18 +190,21 @@ def _add_profile_if_outside(
                 f"symlink を解決できず関心プロファイルを profile/ に入れない: {type(e).__name__}",
                 extra={"run_id": run_id, "stage": "backup"},
             )
-            return
+            return False
     if not profile.is_file():
-        return
+        return False
     profile = profile.resolve()  # 親の dir の symlink も解決してから設定ディレクトリと比べる
+    if profile.is_relative_to(backup_root):
+        return True
     try:
         config_dir = config.config_dir.resolve(strict=True)
     except (OSError, RuntimeError):
         # 解決できない設定ディレクトリは config/ に入らない(GH#279)ので、外として扱う
         config_dir = None
     if config_dir is not None and profile.is_relative_to(config_dir):
-        return
+        return False
     tar.add(profile, arcname=f"profile/{config.profile_path.name}")
+    return False
 
 
 def _rotate(backup_dir: Path) -> list[str]:
