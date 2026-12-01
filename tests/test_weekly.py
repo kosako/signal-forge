@@ -42,6 +42,7 @@ from app.weekly import (
     collect_stats,
     evidence_line,
     previous_questions,
+    record_weekly_answer,
     render_preview,
     render_week,
     run_weekly,
@@ -872,6 +873,67 @@ def poll(conn, tmp_path, *updates, api: FakeApi | None = None) -> FakeApi:
 
 def topic_status(conn, topic: int) -> str:
     return conn.execute("SELECT status FROM focus_topics WHERE id = ?", (topic,)).fetchone()[0]
+
+
+def test_record_weekly_answer_changes_focus_without_poller(conn, tmp_path) -> None:
+    topic, focus_q, _, _ = answer_week(conn, tmp_path)
+
+    first = record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
+    assert first.matched and first.recorded
+    assert first.focus_outcome == "dismissed" and first.proposal is None
+    assert answers(conn) == [(focus_q, "no")]
+    assert topic_status(conn, topic) == "dismissed"
+
+    repeated = record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
+    assert repeated.matched and not repeated.recorded
+    assert repeated.focus_outcome is None
+    assert answers(conn) == [(focus_q, "no")]
+
+    corrected = record_weekly_answer(conn, focus_q, 901, "unsure", SUNDAY_NIGHT)
+    assert corrected.matched and corrected.recorded
+    assert corrected.focus_outcome == "restored"
+    assert answers(conn) == [(focus_q, "no"), (focus_q, "unsure")]
+    assert topic_status(conn, topic) == "candidate"
+
+
+def test_record_weekly_answer_creates_and_reads_proposal_without_poller(conn, tmp_path) -> None:
+    _, _, up_q, down_q = answer_week(conn, tmp_path)
+
+    refused = record_weekly_answer(conn, up_q, 903, "yes", SUNDAY_NIGHT)
+    assert not refused.matched and not refused.recorded
+    assert answers(conn) == [] and proposals(conn) == []
+
+    no_proposal = record_weekly_answer(conn, down_q, 903, "no", SUNDAY_NIGHT)
+    assert no_proposal.matched and no_proposal.recorded and no_proposal.proposal is None
+
+    first = record_weekly_answer(conn, up_q, 902, "yes", SUNDAY_NIGHT)
+    assert first.matched and first.recorded
+    assert first.proposal is not None
+    assert (first.proposal["section"], first.proposal["line"], first.proposal["position"]) == (
+        "up", "道具の <実運用> の事例", 2
+    )
+    assert first.proposal["message_id"] is None
+    assert proposals(conn) == [(up_q, "up", "道具の <実運用> の事例", "proposed", None)]
+
+    repeated = record_weekly_answer(conn, up_q, 902, "yes", SUNDAY_NIGHT)
+    assert repeated.matched and not repeated.recorded
+    assert repeated.proposal["id"] == first.proposal["id"]
+    assert answers(conn) == [(down_q, "no"), (up_q, "yes")]
+
+
+def test_record_weekly_answer_rolls_back_failed_proposal(conn, tmp_path) -> None:
+    _, _, up_q, _ = answer_week(conn, tmp_path)
+    conn.execute(
+        "CREATE TRIGGER reject_weekly_proposal BEFORE INSERT ON weekly_profile_proposals "
+        "BEGIN SELECT RAISE(FAIL, 'proposal rejected'); END"
+    )
+    conn.commit()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        record_weekly_answer(conn, up_q, 902, "yes", SUNDAY_NIGHT)
+
+    assert not conn.in_transaction
+    assert answers(conn) == [] and proposals(conn) == []
 
 
 def test_sunday_night_tells_what_the_answer_does(conn, tmp_path) -> None:

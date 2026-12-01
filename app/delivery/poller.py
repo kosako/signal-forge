@@ -105,7 +105,7 @@ from app.normalize import (
     normalize_text_for_hash,
     normalize_url,
 )
-from app.weekly import ANSWER_CODES, ANSWER_LABELS, PROFILE_KINDS, latest_answer
+from app.weekly import ANSWER_CODES, ANSWER_LABELS, record_weekly_answer
 
 OFFSET_KEY = "getupdates_offset"
 RECONNECT_BACKOFF_S = 30  # 連続失敗時の再接続間隔(設計 05 §8)
@@ -1991,8 +1991,6 @@ def _record_weekly_answer(
     足す 1 行のある問いは、最新の答えが ⭕ そう なら案の行を作り、まだ送れていなければ answer の
     後に送る(送れなかったら、もう一度 ⭕ そう を押したときに送り直す)。
     """
-    from app.focus import dismiss_topic, restore_topic
-
     message = callback.get("message")
     message_id = message.get("message_id") if isinstance(message, dict) else None
     chat = message.get("chat") if isinstance(message, dict) else None
@@ -2002,60 +2000,22 @@ def _record_weekly_answer(
         logger.warning("週の仮説の問いと結び付かないボタンを破棄", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ この問いには対応できません")
         return
-    focus_outcome: str | None = None
-    proposal = None
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            known = conn.execute(
-                "SELECT kind, focus_topic_id, profile_line FROM weekly_questions "
-                "WHERE id = ? AND message_id = ?",
-                (question_id, message_id),
-            ).fetchone()
-            recorded = False
-            if known is not None:
-                previous = latest_answer(conn, question_id)
-                if previous != value:
-                    conn.execute(
-                        "INSERT INTO weekly_answers (question_id, value) VALUES (?, ?)",
-                        (question_id, value),
-                    )
-                    recorded = True
-                topic_id = known["focus_topic_id"]
-                if recorded and topic_id is not None and value == "no":
-                    focus_outcome = dismiss_topic(conn, topic_id, now)
-                elif recorded and topic_id is not None and previous == "no":
-                    restored = restore_topic(conn, topic_id)
-                    focus_outcome = "restored" if restored == "restored" else None
-                section = PROFILE_KINDS.get(known["kind"])
-                if value == "yes" and known["profile_line"] and section is not None:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO weekly_profile_proposals "
-                        "(question_id, section, line) VALUES (?, ?, ?)",
-                        (question_id, section, known["profile_line"]),
-                    )
-                    proposal = conn.execute(
-                        "SELECT p.id, p.section, p.line, p.message_id, q.position "
-                        "FROM weekly_profile_proposals p "
-                        "JOIN weekly_questions q ON q.id = p.question_id WHERE p.question_id = ?",
-                        (question_id,),
-                    ).fetchone()
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
+        result = record_weekly_answer(conn, question_id, message_id, value, now)
     except sqlite3.Error as e:
         logger.error(
             f"週の仮説の答えを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra
         )
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
-    if known is None:
+    if not result.matched:
         logger.warning("週の仮説の問いと結び付かないボタンを破棄", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ この問いには対応できません")
         return
     label = ANSWER_LABELS[value]
+    recorded = result.recorded
+    focus_outcome = result.focus_outcome
+    proposal = result.proposal
     send_proposal = proposal is not None and proposal["message_id"] is None
     logger.info(
         "週の仮説の答えを記録" if recorded else "週の仮説の答えは記録済み",

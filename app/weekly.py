@@ -40,6 +40,7 @@ from pydantic import BaseModel
 
 from app.analysis.llm import LLMEngine, LLMError, complete_with_retry
 from app.config import Config
+from app.focus import dismiss_topic, restore_topic
 from app.jst import JST
 from app.prompting import fill_template, sanitize
 
@@ -131,6 +132,14 @@ class WeeklyRunResult:
     questions: int = 0
     dropped: int = 0  # 捨てた仮説(根拠が無い・長すぎる・重複・上限超え)
     llm_failed: bool = False
+
+
+@dataclass(frozen=True)
+class WeeklyAnswerResult:
+    matched: bool
+    recorded: bool
+    focus_outcome: str | None
+    proposal: sqlite3.Row | None
 
 
 def run_weekly(
@@ -766,6 +775,59 @@ def latest_answer(conn: sqlite3.Connection, question_id: int) -> str | None:
         (question_id,),
     ).fetchone()
     return row["value"] if row else None
+
+
+def record_weekly_answer(
+    conn: sqlite3.Connection,
+    question_id: int,
+    message_id: int,
+    value: str,
+    now: datetime,
+) -> WeeklyAnswerResult:
+    """問いの答えと、それに伴う重点・関心の案を一括で記録する。"""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        known = conn.execute(
+            "SELECT kind, focus_topic_id, profile_line FROM weekly_questions "
+            "WHERE id = ? AND message_id = ?",
+            (question_id, message_id),
+        ).fetchone()
+        recorded = False
+        focus_outcome = None
+        proposal = None
+        if known is not None:
+            previous = latest_answer(conn, question_id)
+            if previous != value:
+                conn.execute(
+                    "INSERT INTO weekly_answers (question_id, value) VALUES (?, ?)",
+                    (question_id, value),
+                )
+                recorded = True
+            topic_id = known["focus_topic_id"]
+            if recorded and topic_id is not None and value == "no":
+                focus_outcome = dismiss_topic(conn, topic_id, now)
+            elif recorded and topic_id is not None and previous == "no":
+                restored = restore_topic(conn, topic_id)
+                focus_outcome = "restored" if restored == "restored" else None
+            section = PROFILE_KINDS.get(known["kind"])
+            if value == "yes" and known["profile_line"] and section is not None:
+                conn.execute(
+                    "INSERT OR IGNORE INTO weekly_profile_proposals "
+                    "(question_id, section, line) VALUES (?, ?, ?)",
+                    (question_id, section, known["profile_line"]),
+                )
+                proposal = conn.execute(
+                    "SELECT p.id, p.section, p.line, p.message_id, q.position "
+                    "FROM weekly_profile_proposals p "
+                    "JOIN weekly_questions q ON q.id = p.question_id WHERE p.question_id = ?",
+                    (question_id,),
+                ).fetchone()
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return WeeklyAnswerResult(known is not None, recorded, focus_outcome, proposal)
 
 
 def render_week(conn: sqlite3.Connection, week_date: str | None = None) -> str:
