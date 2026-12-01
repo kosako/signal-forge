@@ -2547,6 +2547,73 @@ def test_read_confirm_record_failure_is_retried_without_resending(conn, tmp_path
     assert latest_followups(conn) == {item: "yes"}
 
 
+def test_backlog_record_failure_retries_after_midnight_with_buttons(conn, tmp_path) -> None:
+    # 一覧の送信後だけ DB をロックする。記録できなくても追い掛けを送り、
+    # 次の周期に送信済みの一覧と古い記事の枠を記録する。
+    class BacklogLockAfterSendApi(LockAfterSendApi):
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            message_id = FakeApi.send_message(self, chat_id, text, reply_markup=reply_markup)
+            if "まだ読んでいない記事" in text:
+                self.other.execute("BEGIN IMMEDIATE")
+            return message_id
+
+    now = datetime(2026, 11, 30, 21, 30, tzinfo=JST)
+    silence_watchdog(conn)
+    set_state(conn, STATE_WATCHDOG_NOTIFIED, "2026-11-30")
+    newest_first = old_backlog(conn, 45)
+    oldest_first = list(reversed(newest_first[15:]))[:5]
+    followup = add_item(conn, "https://a/followup", title="追い掛けの記事")
+    add_dig_reaction(conn, followup, "2026-11-29")
+    config = config_with_cap(tmp_path, 2)
+    conn.execute("PRAGMA busy_timeout=0")
+    api = BacklogLockAfterSendApi(tmp_path / "intel.db")
+    unrecorded: list = []
+
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            run_due_timers(
+                conn, config, api, logger, now, unrecorded_backlog_messages=unrecorded
+            )
+        assert get_state(conn, STATE_SURVEY_SENT) == "2026-11-30"
+        assert [sent.message_id for sent in unrecorded] == [901]
+        assert unrecorded[0].sent_date == "2026-11-30"
+        assert unrecorded[0].old_item_ids == tuple(oldest_first)
+        assert conn.execute("SELECT count(*) FROM dig_backlog_messages").fetchone()[0] == 0
+        assert len(api.sent) == 2
+        assert "深掘りした?" in api.sent[1][1]
+        markup = api.markups[0]
+    finally:
+        api.release()
+
+    run_due_timers(
+        conn, config, api, logger, now + timedelta(hours=3),
+        unrecorded_backlog_messages=unrecorded,
+    )
+
+    assert len(api.sent) == 2
+    assert unrecorded == []
+    row = conn.execute(
+        "SELECT sent_date, old_item_ids FROM dig_backlog_messages WHERE message_id = 901"
+    ).fetchone()
+    assert row["sent_date"] == "2026-11-30"
+    assert json.loads(row["old_item_ids"]) == oldest_first
+    assert get_state(conn, STATE_BACKLOG_OLD_CURSOR).endswith(f"\t{oldest_first[-1]}")
+
+    row_press = FakeApi([[backlog_press(f"b:{oldest_first[0]}:x", 901, markup)]])
+    poll_once(conn, config, row_press, logger)
+    assert row_press.answered == [
+        ("cb1", f"👎 {oldest_first[0]} を不要にしました(夜の一覧から外れます)")
+    ]
+    bulk_press = FakeApi([[backlog_press("b:0:z", 901, row_press.edited[0][2], update_id=2)]])
+    poll_once(conn, config, bulk_press, logger)
+    assert bulk_press.answered == [
+        ("cb2", "👎 古い記事 4 件を不要にしました(夜の一覧に載りません)")
+    ]
+    assert {row[0] for row in conn.execute("SELECT item_id FROM dig_dismissals")} == set(
+        oldest_first
+    )
+
+
 def test_read_confirm_not_resent_when_only_state_failed(conn, tmp_path, monkeypatch) -> None:
     # 台帳に記録した後、送信済みの state だけを立てられなかった。次の周期は、その日の台帳を見て
     # 送らない

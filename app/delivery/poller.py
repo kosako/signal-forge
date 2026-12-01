@@ -41,6 +41,7 @@ from app.delivery.surveys import (
     PROPOSAL_CODES,
     READ_MIN_CHOICES,
     BacklogButtons,
+    SentBacklogMessage,
     SentReadConfirm,
     backlog_keyboard,
     focus_x_keyboard,
@@ -175,6 +176,8 @@ def run_poller(
     timer_failed_at: float | None = None
     # 送れたのに台帳へ記録できなかった読んだのまとめ確認(周期をまたいで持つ。GH#399)
     unrecorded_read_confirms: list[SentReadConfirm] = []
+    # 送れたのに台帳へ記録できなかった夜の一覧(周期をまたいで持つ。GH#471)
+    unrecorded_backlog_messages: list[SentBacklogMessage] = []
     while not should_stop():
         try:
             # 質問への返事の取りこぼしを拾う(GH#126)。受信やタイマーが失敗する周期でも
@@ -185,7 +188,8 @@ def run_poller(
             dig_now_worker.sweep(conn, logger)
             if timer_failed_at is None or clock() - timer_failed_at >= TIMER_RETRY_S:
                 timer_ok = _run_timers(
-                    conn, config, api, logger, now_fn(), unrecorded_read_confirms
+                    conn, config, api, logger, now_fn(), unrecorded_read_confirms,
+                    unrecorded_backlog_messages,
                 )
                 timer_failed_at = None if timer_ok else clock()
             poll_once(
@@ -216,6 +220,7 @@ def _run_timers(
     logger: logging.Logger,
     now: datetime,
     unrecorded_read_confirms: list[SentReadConfirm] | None = None,
+    unrecorded_backlog_messages: list[SentBacklogMessage] | None = None,
 ) -> bool:
     """内蔵タイマーを実行し、成功したかを返す(GH#224)。
 
@@ -226,7 +231,8 @@ def _run_timers(
     """
     try:
         run_due_timers(
-            conn, config, api, logger, now, unrecorded_read_confirms=unrecorded_read_confirms
+            conn, config, api, logger, now, unrecorded_read_confirms=unrecorded_read_confirms,
+            unrecorded_backlog_messages=unrecorded_backlog_messages,
         )
     except DeliveryError:
         logger.error(
