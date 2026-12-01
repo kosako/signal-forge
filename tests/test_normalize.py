@@ -39,6 +39,7 @@ def test_invalid_port_rejected_as_url_error() -> None:
         "http://[::1",  # IPv6 の括弧が閉じていない
         "https://example.com]/a",  # 括弧の不整合
         "http://[abc]/x",  # 括弧の中が IP でない
+        "http://[fe80::1%]/a",  # zone id が不正
         "https://ex\uff03ample.com/a",  # NFKC で不正になる netloc
     ],
 )
@@ -56,6 +57,29 @@ def test_removes_default_port_keeps_custom() -> None:
     assert normalize_url("https://example.com:443/a") == "https://example.com/a"
     assert normalize_url("http://example.com:80/a") == "http://example.com/a"
     assert normalize_url("http://example.com:8080/a") == "http://example.com:8080/a"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://[2001:db8::1]/a", "http://[2001:db8::1]/a"),
+        ("http://[2001:db8::1]:8080/a", "http://[2001:db8::1]:8080/a"),
+        ("http://[2001:db8::1]:80/a", "http://[2001:db8::1]/a"),
+        ("https://[2001:db8::1]:443/a", "https://[2001:db8::1]/a"),
+        ("http://[2001:DB8::A]/a", "http://[2001:db8::a]/a"),
+    ],
+)
+def test_ipv6_host_keeps_brackets(url: str, expected: str) -> None:
+    assert normalize_url(url) == expected
+
+
+def test_ipv6_invalid_port_rejected_as_url_error() -> None:
+    with pytest.raises(InvalidUrlError, match="ポート"):
+        normalize_url("http://[2001:db8::1]:bad/a")
+
+
+def test_ipv4_host_output_unchanged() -> None:
+    assert normalize_url("http://192.0.2.1:8080/a") == "http://192.0.2.1:8080/a"
 
 
 def test_does_not_upgrade_http_to_https() -> None:
