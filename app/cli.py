@@ -568,7 +568,12 @@ def focus(
             raise typer.Exit(code=1) from None
         conn.row_factory = sqlite3.Row
     try:
-        typer.echo(render_focus(conn, config))
+        x_state = None
+        if config.x.enabled and config.x_search.slots:
+            from app.focus_x import render_state
+
+            x_state = render_state(conn, config)
+        typer.echo(render_focus(conn, config, x_state=x_state))
     except sqlite3.OperationalError as e:
         typer.echo(f"DB が読めない({e})。migration 未適用なら intel run で適用", err=True)
         raise typer.Exit(code=1) from None

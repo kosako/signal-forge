@@ -748,7 +748,13 @@ def _subject_text(conn: sqlite3.Connection, subject: str) -> str | None:
     return _one_line(row["text"]) if row is not None and row["text"] else None
 
 
-def render_focus(conn: sqlite3.Connection, config: Config, *, now: datetime | None = None) -> str:
+def render_focus(
+    conn: sqlite3.Connection,
+    config: Config,
+    *,
+    now: datetime | None = None,
+    x_state: list[str] | None = None,
+) -> str:
     """`intel focus` の表示(読み取りだけ)。"""
     now = now or datetime.now(UTC)
     focus = config.focus
@@ -774,12 +780,10 @@ def render_focus(conn: sqlite3.Connection, config: Config, *, now: datetime | No
         lines.append("")
         lines.append("■ 外した話題")
         lines.extend(_topic_lines(dismissed))
-    if config.x.enabled and config.x_search.slots:
-        from app.focus_x import render_state
-
+    if x_state is not None:
         lines.append("")
         lines.append("■ X の検索の枠(承認した 1 本を入れ替える)")
-        lines.extend(render_state(conn, config))
+        lines.extend(x_state)
     total, unassigned = conn.execute(
         "SELECT count(*), coalesce(sum(topic_id IS NULL), 0) FROM focus_evidence"
     ).fetchone()
