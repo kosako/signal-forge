@@ -3077,10 +3077,10 @@ def test_dig_now_closes_request_for_item_dug_today(conn, config) -> None:
     enqueue(conn, item)
     request_now(conn, config, item)
     conn.execute(
-        "INSERT INTO dig_results (item_id, note_name, card_text, published_at, message_id) "
-        "VALUES (?, 'n', 'カード', '2026-07-22T00:00:00Z', 700)",
-        (item,),
-    )  # created_at は今の時刻 = 今日
+        "INSERT INTO dig_results (item_id, note_name, card_text, published_at, message_id, "
+        "dig_date) VALUES (?, 'n', 'カード', '2026-07-22T00:00:00Z', 700, ?)",
+        (item, today_jst()),
+    )  # created_at と枠の日付は今日
     engines: dict[str, ScriptedEngine] = {}
     api = FakeApi()
 

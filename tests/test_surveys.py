@@ -1519,8 +1519,9 @@ def test_dig_backlog_plans_item_dug_today_and_requested_again(conn, tmp_path) ->
     add_queue(conn, item, requested_at="2026-07-22T11:00:00Z")  # 夜 20:00 JST に指定し直した
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, created_at,"
-        " published_at, message_id)"
-        " VALUES (?, 'n', 'カード', '2026-07-21T22:00:00Z', '2026-07-21T22:00:01Z', 800)",
+        " published_at, message_id, dig_date)"
+        " VALUES (?, 'n', 'カード', '2026-07-21T22:00:00Z', '2026-07-21T22:00:01Z',"
+        " 800, '2026-07-22')",
         (item,),
     )  # created_at は UTC。+9h で JST 2026-07-22 の朝 = 今日の実行
     api = FakeApi()
@@ -2164,8 +2165,9 @@ def test_now_button_refusals(conn, tmp_path, setup, answered) -> None:
         )
     elif setup == "dug_today":
         conn.execute(
-            "INSERT INTO dig_results (item_id, note_name, card_text) VALUES (?, 'n', 'カード')",
-            (item,),
+            "INSERT INTO dig_results (item_id, note_name, card_text, dig_date) "
+            "VALUES (?, 'n', 'カード', ?)",
+            (item, today_jst()),
         )
     else:
         # 本文が消え、リンク先からも取り直せない(X の投稿そのもの。GH#446)
@@ -2253,9 +2255,10 @@ def test_no_now_button_on_rows_dug_today(conn, tmp_path) -> None:
     waiting = add_queued_bookmark(conn, "https://a/2", enqueued_at="2026-07-02T00:00:00Z")
     for item in (planned, waiting):
         conn.execute(
-            "INSERT INTO dig_results (item_id, note_name, card_text, created_at) "
-            "VALUES (?, 'n', 'カード', ?)",
-            (item, jst_to_created_at(now.strftime("%Y-%m-%d"), "06:45:00")),
+            "INSERT INTO dig_results (item_id, note_name, card_text, created_at, dig_date) "
+            "VALUES (?, 'n', 'カード', ?, ?)",
+            (item, jst_to_created_at(now.strftime("%Y-%m-%d"), "06:45:00"),
+             now.strftime("%Y-%m-%d")),
         )
 
     [(_, text, markup)] = sent_backlog(conn, config_with_cap(tmp_path, 1), now)
@@ -2962,7 +2965,10 @@ def test_backlog_plan_rows_show_current_read_and_dismiss_marks(conn, tmp_path) -
     read = add_queued_bookmark(conn, "https://a/read", enqueued_at="2026-07-02T00:00:00Z")
     card = add_card(conn, read)
     # 前の日に掘った(今日もう掘った行には ⚡ 今すぐを付けないため)
-    conn.execute("UPDATE dig_results SET created_at = '2026-07-01T00:00:00Z' WHERE id = ?", (card,))
+    conn.execute(
+        "UPDATE dig_results SET created_at = ?, dig_date = ? WHERE id = ?",
+        (jst_to_created_at(day, "09:00:00"), day, card),
+    )
     conn.execute("INSERT INTO dig_dismissals (item_id) VALUES (?)", (dismissed,))
     conn.execute(
         "INSERT INTO signals (kind, item_id, value, signal_date) "
