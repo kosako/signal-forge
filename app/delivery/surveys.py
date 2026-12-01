@@ -21,7 +21,8 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, time, timedelta
 from typing import NamedTuple
 
@@ -340,6 +341,20 @@ def backlog_keyboard(
     return {"inline_keyboard": keyboard}
 
 
+@contextmanager
+def _isolate_timer(
+    name: str, failures: list[Exception], logger: logging.Logger
+) -> Iterator[None]:
+    try:
+        yield
+    except Exception as error:
+        # 例外の本文には Telegram の応答や送信内容が含まれ得る。
+        logger.error(
+            "内蔵タイマー %s 失敗: %s", name, type(error).__name__, extra={"stage": "poll"}
+        )
+        failures.append(error)
+
+
 def run_due_timers(
     conn: sqlite3.Connection,
     config: Config,
@@ -362,69 +377,82 @@ def run_due_timers(
     today = now.strftime("%Y-%m-%d")
     if unrecorded_read_confirms is None:
         unrecorded_read_confirms = []
-    if _is_due(now, config.telegram.survey_time) and get_state(conn, STATE_SURVEY_SENT) != today:
-        set_state(conn, STATE_SURVEY_SENT, today)
-        send_evening_survey(conn, config, api, logger, now)
-    if (
-        _is_due(now, config.telegram.watchdog_time)
-        and get_state(conn, STATE_WATCHDOG_NOTIFIED) != today
-    ):
-        problems = _watchdog_problems(conn, config, today)
-        if problems:
-            # 通知系は送信成功後に state を立てる(失敗した日に沈黙しない。夜アンケートの
-            # 送信前記録とは目的が逆: 通知は届くまで再試行してよい)。
-            # 同一種別1日1通なので、見つけた問題は1通にまとめる
-            api.send_message(
-                _require_chat_id(config),
-                escape_and_truncate(
-                    "\n".join(f"⚠️ watchdog: {p}" for p in problems), WATCHDOG_TEXT_MAX_CHARS
-                ),
-            )
-            set_state(conn, STATE_WATCHDOG_NOTIFIED, today)
-            logger.warning(f"watchdog 通知: {' / '.join(problems)}", extra={"stage": "poll"})
+    failures: list[Exception] = []
+    with _isolate_timer("夜アンケート", failures, logger):
+        if (
+            _is_due(now, config.telegram.survey_time)
+            and get_state(conn, STATE_SURVEY_SENT) != today
+        ):
+            set_state(conn, STATE_SURVEY_SENT, today)
+            send_evening_survey(conn, config, api, logger, now)
+    with _isolate_timer("watchdog", failures, logger):
+        if (
+            _is_due(now, config.telegram.watchdog_time)
+            and get_state(conn, STATE_WATCHDOG_NOTIFIED) != today
+        ):
+            problems = _watchdog_problems(conn, config, today)
+            if problems:
+                # 通知系は送信成功後に state を立てる(失敗した日に沈黙しない。夜アンケートの
+                # 送信前記録とは目的が逆: 通知は届くまで再試行してよい)。
+                # 同一種別1日1通なので、見つけた問題は1通にまとめる
+                api.send_message(
+                    _require_chat_id(config),
+                    escape_and_truncate(
+                        "\n".join(f"⚠️ watchdog: {p}" for p in problems), WATCHDOG_TEXT_MAX_CHARS
+                    ),
+                )
+                set_state(conn, STATE_WATCHDOG_NOTIFIED, today)
+                logger.warning(f"watchdog 通知: {' / '.join(problems)}", extra={"stage": "poll"})
     # 週 1 回のソースの健康診断(GH#150)。夜アンケートと同じ時刻。日曜を逃したらその週は送らない
     # (夜アンケートと同じく、日付を跨いだ分は送らない)。通知系なので送れた後に state を立てる
-    if (
-        now.weekday() == source_health.REPORT_WEEKDAY
-        and _is_due(now, config.telegram.survey_time)
-        and get_state(conn, STATE_SOURCE_REPORT_SENT) != today
-    ):
-        report = source_health.source_health_report(conn, config, today)
-        api.send_message(
-            _require_chat_id(config), escape_and_truncate(report, SOURCE_REPORT_MAX_CHARS)
-        )
-        set_state(conn, STATE_SOURCE_REPORT_SENT, today)
-        logger.info("ソースの健康診断を送った", extra={"stage": "poll"})
+    with _isolate_timer("ソースの健康診断", failures, logger):
+        if (
+            now.weekday() == source_health.REPORT_WEEKDAY
+            and _is_due(now, config.telegram.survey_time)
+            and get_state(conn, STATE_SOURCE_REPORT_SENT) != today
+        ):
+            report = source_health.source_health_report(conn, config, today)
+            api.send_message(
+                _require_chat_id(config), escape_and_truncate(report, SOURCE_REPORT_MAX_CHARS)
+            )
+            set_state(conn, STATE_SOURCE_REPORT_SENT, today)
+            logger.info("ソースの健康診断を送った", extra={"stage": "poll"})
     # 週 1 回の読んだのまとめ確認(GH#399)。日曜の夜アンケート(未消化一覧)の後。日曜を逃したら
     # その週は送らない。送れた後に state を立てる(健康診断と同じ。対象が無い週も立てる)。
     # 送れたのに記録できなかった分は、曜日を問わず先に記録する(日付を跨いでも 1 通のボタンを生かす)
-    record_unrecorded_read_confirms(conn, unrecorded_read_confirms)
-    if (
-        now.weekday() == READ_CONFIRM_WEEKDAY
-        and _is_due(now, config.telegram.survey_time)
-        and get_state(conn, STATE_READ_CONFIRM_SENT) != today
-    ):
-        send_read_confirm(conn, config, api, logger, today, unrecorded_read_confirms)
-        set_state(conn, STATE_READ_CONFIRM_SENT, today)
+    with _isolate_timer("まとめ確認の記録", failures, logger):
+        record_unrecorded_read_confirms(conn, unrecorded_read_confirms)
+    with _isolate_timer("読んだのまとめ確認", failures, logger):
+        if (
+            now.weekday() == READ_CONFIRM_WEEKDAY
+            and _is_due(now, config.telegram.survey_time)
+            and get_state(conn, STATE_READ_CONFIRM_SENT) != today
+        ):
+            send_read_confirm(conn, config, api, logger, today, unrecorded_read_confirms)
+            set_state(conn, STATE_READ_CONFIRM_SENT, today)
     # 週の仮説の問い(GH#440)。日曜の夜、まとめ確認の後。問いがあって全部送れたときだけ state を
     # 立てる(朝バッチが作れなかった日は、同じ日の再走で作られたら送れるよう、夜のうちは見続ける)
-    if (
-        config.weekly.enabled
-        and now.weekday() == WEEKLY_WEEKDAY
-        and _is_due(now, config.telegram.survey_time)
-        and get_state(conn, STATE_WEEKLY_SENT) != today
-        and send_weekly_questions(conn, config, api, logger, today)
-    ):
-        set_state(conn, STATE_WEEKLY_SENT, today)
+    with _isolate_timer("週の仮説の問い", failures, logger):
+        if (
+            config.weekly.enabled
+            and now.weekday() == WEEKLY_WEEKDAY
+            and _is_due(now, config.telegram.survey_time)
+            and get_state(conn, STATE_WEEKLY_SENT) != today
+            and send_weekly_questions(conn, config, api, logger, today)
+        ):
+            set_state(conn, STATE_WEEKLY_SENT, today)
     # 今の重点で X の検索の枠を入れ替える案(GH#433 の 6 本目)。その日の朝のダイジェストを送った後に
     # 1 通。案があるかは毎周期確かめる(台帳の行が送った印。送れなければ次の周期に送り直す)
-    if (
-        config.focus.enabled
-        and config.x.enabled
-        and config.x_search.slots
-        and _digest_sent(conn, today)
-    ):
-        send_focus_x_proposal(conn, config, api, logger, now)
+    with _isolate_timer("X の検索枠の案", failures, logger):
+        if (
+            config.focus.enabled
+            and config.x.enabled
+            and config.x_search.slots
+            and _digest_sent(conn, today)
+        ):
+            send_focus_x_proposal(conn, config, api, logger, now)
+    if failures:
+        raise failures[0]
 
 
 def _digest_sent(conn: sqlite3.Connection, day: str) -> bool:

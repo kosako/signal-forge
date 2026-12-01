@@ -228,16 +228,16 @@ def _run_timers(
         run_due_timers(
             conn, config, api, logger, now, unrecorded_read_confirms=unrecorded_read_confirms
         )
-    except DeliveryError as e:
+    except DeliveryError:
         logger.error(
-            f"内蔵タイマーの送信失敗({TIMER_RETRY_S}s 後に再試行): {e}", extra={"stage": "poll"}
+            f"内蔵タイマーの送信失敗({TIMER_RETRY_S}s 後に再試行)", extra={"stage": "poll"}
         )
         return False
     except sqlite3.OperationalError as e:
         if not _is_transient_db_error(e):
             raise
         logger.error(
-            f"内蔵タイマーの DB ロック競合({TIMER_RETRY_S}s 後に再試行): {e}",
+            f"内蔵タイマーの DB ロック競合({TIMER_RETRY_S}s 後に再試行)",
             extra={"stage": "poll"},
         )
         return False
