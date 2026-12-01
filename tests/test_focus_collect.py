@@ -333,6 +333,28 @@ def test_daily_limit_is_recounted_after_waiting_for_the_write_lock(conn, tmp_pat
     assert collected_today(conn, ensure_source(conn).id) == 3
 
 
+def test_the_limit_is_counted_again_inside_the_write_transaction(conn, now) -> None:
+    # 取得の後に数えた残りより、保存のときの残りが少なければ、保存のときの残りまでにする
+    from app.collect import collect_ranked
+    from app.connectors.base import FetchResult, FetchStats, RawItem
+
+    source = ensure_source(conn)
+
+    class Static:
+        source_type = "rss"
+
+        def fetch(self, source_row, cursor):
+            items = [
+                RawItem(f"g{n}", f"https://example.com/{n}", f"t{n}", None, now, None)
+                for n in range(3)
+            ]
+            return FetchResult(items, {}, FetchStats(3, 0, 0.0, 200, 0))
+
+    answers = iter([3, 1])
+    collect_ranked(conn, source, Static(), logger, remaining=lambda db: next(answers))
+    assert [row[0] for row in stored(conn)] == ["g0"]
+
+
 def test_refuses_a_different_source_row_with_the_same_name(conn, tmp_path, now) -> None:
     # 手で足した RSS など、collect の段が読む行に検索の記事を混ぜない
     conn.execute(
