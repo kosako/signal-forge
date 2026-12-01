@@ -714,9 +714,9 @@ def month_cost_summary(conn: sqlite3.Connection, config: Config) -> dict[str, fl
         "WHERE started_at LIKE ? || '%'",
         (month_prefix,),
     ).fetchone()[0]
-    if _column_exists(conn, "dig_results", "review_cost_usd"):  # migration 017(GH#153)
+    if _table_exists(conn, "dig_review_calls"):  # migration 050(GH#474)
         llm_cost += conn.execute(
-            "SELECT coalesce(sum(review_cost_usd), 0) FROM dig_results "
+            "SELECT coalesce(sum(cost_usd), 0) FROM dig_review_calls "
             "WHERE created_at LIKE ? || '%'",
             (month_prefix,),
         ).fetchone()[0]

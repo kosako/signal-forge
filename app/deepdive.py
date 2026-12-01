@@ -431,6 +431,8 @@ def _run_dig_stage_locked(
                     exc_info=True,
                 )
                 failures.append(f"item {candidate.item_id}: {type(e).__name__}")
+                if isinstance(e, _ReviewLedgerError):
+                    break  # 未記帳の費用があるため、この実行では次のレビューを判定しない
     else:
         logger.info(
             "dig: 本日の上限に到達済み(生成なし)",
@@ -1907,8 +1909,12 @@ def _quote_text(quote: DigQuote) -> str:
 # --- 別系統の AI のレビュー(GH#153 / 設計 06 §4) ---
 
 
+class _ReviewLedgerError(Exception):
+    """レビュー費用を記帳できず、月の上限を安全に判定できない。"""
+
+
 class _CostMeter:
-    """呼び出しごとの usage(LLMUsage)を合算する。やり直しの分も課金されるため。
+    """呼び出しごとに費用を記帳し、生成物に添える額も合算する。
 
     送った後に応答の usage を受け取れず費用が分からない呼び出し(時間切れ・応答の切断など)は、
     エンジンが残す課金されうる最大の額(`last_cost_bound_usd`)を積む。0 円で数えると、月の
@@ -1916,8 +1922,13 @@ class _CostMeter:
     どちらも無い呼び出し(送っていない・エラーの応答・その属性を持たないエンジン)は 0。
     """
 
-    def __init__(self, engine: LLMEngine) -> None:
+    def __init__(
+        self, engine: LLMEngine, conn: sqlite3.Connection, run_id: str | None, item_id: int
+    ) -> None:
         self._engine = engine
+        self._conn = conn
+        self._run_id = run_id
+        self._item_id = item_id
         self.name = engine.name
         self.model = str(getattr(engine, "model", engine.name))
         self.cost_usd = 0.0
@@ -1925,16 +1936,35 @@ class _CostMeter:
     def complete_structured[M: BaseModel](
         self, prompt: str, schema: type[M], timeout_s: int = DEFAULT_TIMEOUT_S
     ) -> M:
+        ok = False
         try:
-            return self._engine.complete_structured(prompt, schema, timeout_s)
+            result = self._engine.complete_structured(prompt, schema, timeout_s)
+            ok = True
+            return result
         finally:
             usage = getattr(self._engine, "last_usage", None)
             if usage is not None:
-                self.cost_usd += usage.cost_usd
+                call_cost = usage.cost_usd
             else:
-                bound = getattr(self._engine, "last_cost_bound_usd", None)
-                if bound is not None:
-                    self.cost_usd += bound
+                call_cost = getattr(self._engine, "last_cost_bound_usd", None) or 0.0
+            begun = False
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                begun = True
+                self._conn.execute(
+                    "INSERT INTO dig_review_calls (run_id, item_id, model, ok, cost_usd) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (self._run_id, self._item_id, self.model, int(ok), call_cost),
+                )
+                self._conn.execute("COMMIT")
+            except BaseException as e:
+                if begun:
+                    with contextlib.suppress(sqlite3.Error):
+                        self._conn.execute("ROLLBACK")
+                if isinstance(e, sqlite3.Error):
+                    raise _ReviewLedgerError("レビュー費用の台帳に記帳できなかった") from e
+                raise
+            self.cost_usd += call_cost
 
 
 def _review_and_revise(
@@ -1979,7 +2009,7 @@ def _review_and_revise(
 
     meter: _CostMeter | None = None
     try:
-        meter = _CostMeter(review_engine_factory())
+        meter = _CostMeter(review_engine_factory(), conn, run_id, candidate.item_id)
         prompt = build_review_prompt(config, candidate, draft)
         review = complete_with_retry(meter, prompt, DigReview, timeout_s=config.dig.timeout_s)
     except LLMError as e:
@@ -2026,7 +2056,7 @@ def _review_cost_this_month(conn: sqlite3.Connection) -> float:
     """
     month_prefix = datetime.now(UTC).strftime("%Y-%m")
     return conn.execute(
-        "SELECT coalesce(sum(review_cost_usd), 0) AS cost FROM dig_results "
+        "SELECT coalesce(sum(cost_usd), 0) AS cost FROM dig_review_calls "
         "WHERE created_at LIKE ? || '%'",
         (month_prefix,),
     ).fetchone()["cost"]

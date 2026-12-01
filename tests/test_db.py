@@ -81,6 +81,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (47, "047_dig_backlog_old_items.sql"),
         (48, "048_weekly_focus_dismissal.sql"),
         (49, "049_dig_results_dig_date.sql"),
+        (50, "050_dig_review_calls.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -120,6 +121,50 @@ def test_dig_date_migration_backfills_existing_jst_date(tmp_path: Path) -> None:
         "2026-07-22",
         "2026-07-23",
     ]
+    conn.close()
+
+
+def test_dig_review_calls_migration_preserves_monthly_cost(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from app.deepdive import _review_cost_this_month
+
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in MIGRATIONS_DIR.glob("*.sql"):
+        if int(path.name[:3]) <= 49:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path, before)
+    month = datetime.now(UTC).strftime("%Y-%m")
+    conn.execute(
+        "INSERT INTO items (source_id, url, canonical_url, content_hash) "
+        "VALUES (1, 'https://example.test/1', 'https://example.test/1', 'hash1')"
+    )
+    conn.execute(
+        "INSERT INTO dig_results (item_id, run_id, note_name, card_text, review_status, "
+        "review_cost_usd, created_at) VALUES "
+        "(1, 'run-1', 'n1', 'card', 'clean', 0.25, ?), "
+        "(1, 'run-2', 'n2', 'card', 'failed', 0.5, '2000-01-15T00:00:00Z'), "
+        "(1, 'run-3', 'n3', 'card', 'skipped', 0, ?)",
+        (f"{month}-01T00:00:00Z", f"{month}-02T00:00:00Z"),
+    )
+    old_monthly_cost = conn.execute(
+        "SELECT sum(review_cost_usd) FROM dig_results WHERE created_at LIKE ? || '%'",
+        (month,),
+    ).fetchone()[0]
+
+    apply_migrations(conn, db_path)
+
+    assert [tuple(row) for row in conn.execute(
+        "SELECT run_id, item_id, model, ok, cost_usd, created_at "
+        "FROM dig_review_calls ORDER BY id"
+    )] == [
+        ("run-1", 1, "legacy", 1, 0.25, f"{month}-01T00:00:00Z"),
+        ("run-2", 1, "legacy", 0, 0.5, "2000-01-15T00:00:00Z"),
+    ]
+    assert _review_cost_this_month(conn) == old_monthly_cost
     conn.close()
 
 

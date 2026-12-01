@@ -1076,6 +1076,11 @@ def test_month_cost_summary_includes_review_cost(config_dir, tmp_path) -> None:
             " coalesce(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')))",
             (item, cost, created_at),
         )
+        conn.execute(
+            "INSERT INTO dig_review_calls (item_id, model, ok, cost_usd, created_at) "
+            "VALUES (?, 'm', 1, ?, coalesce(?, strftime('%Y-%m-%dT%H:%M:%SZ','now')))",
+            (item, cost, created_at),
+        )
     from app.config import load_config
 
     summary = month_cost_summary(conn, load_config(config_dir))
@@ -1099,6 +1104,11 @@ def test_month_cost_summary_review_cost_month_boundary(config_dir, tmp_path) -> 
         conn.execute(
             "INSERT INTO dig_results (item_id, note_name, card_text, review_cost_usd,"
             " created_at) VALUES (?, 'n', 'c', ?, ?)",
+            (item, cost, moment.strftime("%Y-%m-%dT%H:%M:%SZ")),
+        )
+        conn.execute(
+            "INSERT INTO dig_review_calls (item_id, model, ok, cost_usd, created_at) "
+            "VALUES (?, 'm', 1, ?, ?)",
             (item, cost, moment.strftime("%Y-%m-%dT%H:%M:%SZ")),
         )
     from app.config import load_config
@@ -1161,10 +1171,10 @@ def test_month_cost_summary_without_fallback_table(config_dir, tmp_path) -> None
     assert summary["llm_usd"] == 0
 
 
-def test_month_cost_summary_without_review_column(config_dir, tmp_path) -> None:
-    # doctor は migration を当てない。017 より前の DB でも当月コストを出せる
+def test_month_cost_summary_without_review_table(config_dir, tmp_path) -> None:
+    # doctor は migration を当てない。050 より前の DB でも当月コストを出せる
     conn = connect(tmp_path / "intel.db")
-    conn.execute("ALTER TABLE dig_results DROP COLUMN review_cost_usd")
+    conn.execute("DROP TABLE dig_review_calls")
     from app.config import load_config
 
     summary = month_cost_summary(conn, load_config(config_dir))

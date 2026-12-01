@@ -1941,6 +1941,8 @@ def test_review_failure_still_delivers_unreviewed(conn, config, error) -> None:
     assert row["review_findings"] is None
     # 失敗した応答の分も費用に入れる(やり直しの分を含む)
     assert row["review_cost_usd"] == pytest.approx(0.05 * len(review.prompts))
+    calls = conn.execute("SELECT ok, cost_usd FROM dig_review_calls ORDER BY id").fetchall()
+    assert [tuple(call) for call in calls] == [(0, 0.05)] * len(review.prompts)
     assert "> [!warning] 別 AI のレビュー(claude-opus-5-5)は失敗(未レビューのまま)" in note
     assert "⚠️ 別 AI のレビューに失敗(未レビュー)" in card
     assert "日本語見出し" in card
@@ -2057,6 +2059,59 @@ def test_review_programming_error_fails_the_item(conn, config) -> None:
     assert conn.execute("SELECT count(*) FROM dig_results").fetchone()[0] == 0
 
 
+def test_review_cost_survives_revise_programming_error(conn, config, monkeypatch) -> None:
+    review = ReviewEngine([finding()], cost=0.12)
+    item = add_item(conn, "https://blog.example/post", language="ja")
+    enqueue(conn, item)
+
+    def fail_revise(*args):
+        raise RuntimeError("revise failed")
+
+    monkeypatch.setattr(deepdive, "_revise_draft", fail_revise)
+    with pytest.raises(DigError):
+        run_dig_stage(
+            conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22",
+            review_engine_factory=lambda: review,
+        )
+    assert conn.execute("SELECT count(*) FROM dig_results").fetchone()[0] == 0
+    assert deepdive._review_cost_this_month(conn) == pytest.approx(0.12)
+
+
+def test_review_cost_survives_result_insert_failure(conn, config) -> None:
+    review = ReviewEngine([], cost=0.12)
+    item = add_item(conn, "https://blog.example/post", language="ja")
+    enqueue(conn, item)
+    conn.execute(
+        "CREATE TRIGGER fail_dig_result BEFORE INSERT ON dig_results "
+        "BEGIN SELECT RAISE(ABORT, 'result insert failed'); END"
+    )
+    with pytest.raises(DigError):
+        run_dig_stage(
+            conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22",
+            review_engine_factory=lambda: review,
+        )
+    assert conn.execute("SELECT count(*) FROM dig_results").fetchone()[0] == 0
+    assert deepdive._review_cost_this_month(conn) == pytest.approx(0.12)
+
+
+def test_review_ledger_failure_stops_more_reviews(conn, config) -> None:
+    reviews = [ReviewEngine([], cost=0.12), ReviewEngine([], cost=0.12)]
+    for number in (1, 2):
+        item = add_item(conn, f"https://blog.example/{number}", language="ja")
+        enqueue(conn, item)
+    conn.execute(
+        "CREATE TRIGGER fail_review_call BEFORE INSERT ON dig_review_calls "
+        "BEGIN SELECT RAISE(ABORT, 'ledger insert failed'); END"
+    )
+    with pytest.raises(DigError):
+        run_dig_stage(
+            conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22",
+            review_engine_factory=lambda: reviews.pop(0),
+        )
+    assert len(reviews) == 1
+    assert conn.execute("SELECT count(*) FROM dig_results").fetchone()[0] == 0
+
+
 def month_start_utc() -> datetime:
     return datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
@@ -2075,9 +2130,8 @@ def test_review_skipped_after_monthly_cap(conn, config) -> None:
         (utc_stamp(start - timedelta(seconds=1)), 50.0),
     ):
         conn.execute(
-            "INSERT INTO dig_results (item_id, note_name, card_text, published_at, message_id,"
-            " review_status, review_cost_usd, created_at) VALUES (?, 'n', 'c', 'x', 1,"
-            " 'clean', ?, ?)",
+            "INSERT INTO dig_review_calls (item_id, model, ok, cost_usd, created_at) "
+            "VALUES (?, 'm', 1, ?, ?)",
             (other, cost, created_at),
         )
     config = replace(config, dig=replace(config.dig, review_monthly_cap_usd=9.5))
@@ -2098,8 +2152,8 @@ def test_review_under_cap_runs(conn, config) -> None:
         (utc_stamp(start - timedelta(seconds=1)), 50.0),
     ):
         conn.execute(
-            "INSERT INTO dig_results (item_id, note_name, card_text, published_at, message_id,"
-            " review_cost_usd, created_at) VALUES (?, 'n', 'c', 'x', 1, ?, ?)",
+            "INSERT INTO dig_review_calls (item_id, model, ok, cost_usd, created_at) "
+            "VALUES (?, 'm', 1, ?, ?)",
             (other, cost, created_at),
         )
     config = replace(config, dig=replace(config.dig, review_monthly_cap_usd=9.5))
@@ -2189,9 +2243,8 @@ def test_draft_by_fallback_claude_skips_review(conn, config, monkeypatch, over_c
     if over_cap:
         other = add_item(conn, "https://blog.example/old", language="ja")
         conn.execute(
-            "INSERT INTO dig_results (item_id, note_name, card_text, published_at, message_id,"
-            " review_status, review_cost_usd, created_at) VALUES (?, 'n', 'c', 'x', 1,"
-            " 'clean', 9.5, ?)",
+            "INSERT INTO dig_review_calls (item_id, model, ok, cost_usd, created_at) "
+            "VALUES (?, 'm', 1, 9.5, ?)",
             (other, utc_stamp(month_start_utc())),
         )
         config = replace(config, dig=replace(config.dig, review_monthly_cap_usd=9.5))
