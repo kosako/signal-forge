@@ -82,6 +82,9 @@ def normalize_url(url: str, *, resolve_short: Callable[[str], str] | None = None
     # 手順2: scheme・host 小文字化、デフォルトポート除去(scheme の書き換えはしない)
     scheme = split.scheme.lower()
     host = (split.hostname or "").lower()
+    # urlsplit.hostname は IPv6 の角括弧を外すため、netloc に戻す前に補う
+    if ":" in host:
+        host = f"[{host}]"
     try:
         port = split.port
     except ValueError as e:
