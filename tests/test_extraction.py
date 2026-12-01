@@ -1,6 +1,8 @@
 import json
 import logging
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -16,6 +18,33 @@ logger = logging.getLogger("test-extract")
 LONG_BODY = "本文の段落。" * 100  # 600字 — ok 判定に十分
 ARTICLE_HTML = f"""<!doctype html><html><head><title>t</title></head>
 <body><nav>menu menu</nav><article><h1>見出し</h1><p>{LONG_BODY}</p></article></body></html>"""
+
+
+def test_extractor_import_suppresses_only_socks_warning() -> None:
+    socks_warning = "SOCKS support in urllib3 requires the installation of optional dependencies"
+    script = """
+import sys
+import warnings
+from urllib3.exceptions import DependencyWarning
+import app.extraction.extractor
+print("after extractor import", file=sys.stderr)
+warnings.warn("other dependency warning", DependencyWarning)
+warnings.warn(
+    "SOCKS support in urllib3 requires the installation of optional dependencies",
+    DependencyWarning,
+)
+"""
+    result = subprocess.run(
+        [sys.executable, "-W", "default", "-c", script],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    import_stderr, later_stderr = result.stderr.split("after extractor import\n", 1)
+    assert socks_warning not in import_stderr
+    assert "other dependency warning" in later_stderr
+    assert socks_warning in later_stderr
 
 
 @pytest.fixture
