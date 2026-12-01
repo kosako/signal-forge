@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from app.analysis.llm import LLMError
 from app.config import FocusConfig, WeeklyConfig
 from app.db import apply_migrations, connect
-from app.delivery.poller import poll_once
+from app.delivery.poller import _run_timers, poll_once
 from app.delivery.state import get_state, set_state
 from app.delivery.surveys import (
     STATE_READ_CONFIRM_SENT,
@@ -629,6 +629,61 @@ def test_sunday_night_sends_each_question_with_buttons(conn, tmp_path) -> None:
     assert [r["message_id"] for r in rows] == [901, 902]
     assert all(r["sent_at"] for r in rows)
     assert get_state(conn, STATE_WEEKLY_SENT) == WEEK
+
+
+def test_sunday_night_sends_weekly_after_backlog_failure(conn, tmp_path, caplog) -> None:
+    for key in (STATE_WATCHDOG_NOTIFIED, STATE_SOURCE_REPORT_SENT, STATE_READ_CONFIRM_SENT):
+        set_state(conn, key, WEEK)
+    item_id = add_item(conn, 99)
+    react(conn, item_id, "dig", SUNDAY_NIGHT - timedelta(days=2))
+    saved_week(conn, ("habit", "今週の問い?"))
+
+    class FailingBacklog(FakeApi):
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            if "まだ読んでいない記事" in text:
+                raise DeliveryError("private-token")
+            return super().send_message(chat_id, text, reply_markup=reply_markup)
+
+    api = FailingBacklog()
+    with caplog.at_level(logging.ERROR):
+        assert not _run_timers(conn, weekly_config(tmp_path), api, logger, SUNDAY_NIGHT)
+
+    assert any("今週の問い?" in text for _, text in api.sent)
+    assert get_state(conn, STATE_SURVEY_SENT) == WEEK
+    assert get_state(conn, STATE_WEEKLY_SENT) == WEEK
+    assert "private-token" not in caplog.text
+
+
+def test_sunday_night_retries_failed_source_report_after_weekly_send(
+    conn, tmp_path, monkeypatch
+) -> None:
+    only_weekly_due(conn)
+    set_state(conn, STATE_SOURCE_REPORT_SENT, "2026-10-24")
+    monkeypatch.setattr("app.source_health.REPORT_WEEKDAY", SUNDAY_NIGHT.weekday())
+    saved_week(conn, ("habit", "今週の問い?"))
+
+    class FailingFirst(FakeApi):
+        def __init__(self):
+            super().__init__()
+            self.attempts = 0
+
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise DeliveryError("送信失敗")
+            return super().send_message(chat_id, text, reply_markup=reply_markup)
+
+    api = FailingFirst()
+    config = weekly_config(tmp_path)
+    with pytest.raises(DeliveryError):
+        run_due_timers(conn, config, api, logger, SUNDAY_NIGHT)
+    assert get_state(conn, STATE_SOURCE_REPORT_SENT) == "2026-10-24"
+    assert get_state(conn, STATE_WEEKLY_SENT) == WEEK
+
+    run_due_timers(conn, config, api, logger, SUNDAY_NIGHT + timedelta(minutes=1))
+    assert get_state(conn, STATE_SOURCE_REPORT_SENT) == WEEK
+    assert api.attempts == 3
+    assert sum("今週の問い?" in text for _, text in api.sent) == 1
 
 
 def test_sunday_night_resends_only_unsent_questions_after_failure(conn, tmp_path) -> None:
