@@ -129,15 +129,20 @@ def run_pipeline(
         lambda: analyze_stage(conn, config, env, logger, run_id=run_id, primary=primary),
     )
 
+    digest_date: str | None = None
+
     def digest() -> None:
+        nonlocal digest_date
+        target_date = today_jst()
         try:
             digest_stage(
                 conn, config, env, logger, run_id=run_id, primary=primary,
-                force=force_digest,
+                force=force_digest, digest_date=target_date,
                 # extract 段が落ちた日も障害の空になりうる。事前選別は抽出を待つ記事を本文なしで
                 # 選ばないため(GH#340)
                 hold_if_empty="analyze" in failures or "extract" in failures,
             )
+            digest_date = target_date
         except DigestHeldError as e:
             # 障害の空。段の失敗にはしない(原因の analyze・extract 段の失敗として通知する。GH#191)
             failures.digest_held = True
@@ -150,12 +155,16 @@ def run_pipeline(
     # 障害で当日の digest を確定しなかった日は、export・deliver が当日分を扱わない(GH#191)
     stage(
         "export",
-        lambda: _export_today(conn, config, logger, run_id, held=failures.digest_held),
+        lambda: _export_today(
+            conn, config, logger, run_id, held=failures.digest_held, digest_date=digest_date,
+        ),
     )
     if is_telegram_configured(config, env):
         stage(
             "deliver",
-            lambda: _deliver_today(conn, config, env, logger, run_id, failures),
+            lambda: _deliver_today(
+                conn, config, env, logger, run_id, failures, digest_date=digest_date,
+            ),
         )
     else:
         # 完全未設定 = M2a 前の未セットアップ。欠落検知は doctor #4 の責務(設計 05 §2)
@@ -198,6 +207,7 @@ def digest_stage(
     primary: Callable[[str], LLMEngine] | None = None,
     force: bool = False,
     hold_if_empty: bool = False,
+    digest_date: str | None = None,
 ) -> int | None:
     """digest 段: 先に「今日の IT ニュース」を synthesis(付加機能・失敗は節省略)し digest に渡す。
 
@@ -211,7 +221,8 @@ def digest_stage(
     from app.analysis.fallback import fallback_engine_factory
     from app.analysis.trend import synthesize_trend
 
-    digest_date = today_jst()
+    if digest_date is None:
+        digest_date = today_jst()
     trend = None
     # digest が skip される場合(当日生成済み & not force)は synthesis しない(無駄な LLM 呼び)
     if force or not _digest_exists_today(conn, digest_date):
@@ -616,13 +627,16 @@ def _export_today(
     run_id: str,
     *,
     held: bool = False,
+    digest_date: str | None = None,
 ) -> None:
     # digest 段が skip(生成済み)でも当日分を export する(再実行の冪等性)。
     # 障害で当日の digest を確定しなかった日(GH#191)は当日分が無いので書かない。
     # vault が応答しなければ上限の時間で見切って段の失敗にし、後続の段へ進む(GH#341)
     vault = VaultGuard()
     if not held:
-        export_digest(conn, config, _today_digest_id(conn), logger, run_id=run_id, vault=vault)
+        export_digest(
+            conn, config, _today_digest_id(conn, digest_date), logger, run_id=run_id, vault=vault
+        )
     # 既配信 item に付いた感想(Telegram リプライ)を該当ノートへ投影(GH#92)
     export_pending_notes(conn, config, logger, run_id=run_id, vault=vault)
 
@@ -634,12 +648,14 @@ def _deliver_today(
     logger: logging.Logger,
     run_id: str,
     failures: RunFailures,
+    *,
+    digest_date: str | None = None,
 ) -> None:
     # 配信済みは deliver_digest 側で skip(再実行の冪等性)。障害で当日の digest を
     # 確定しなかった日(GH#191)は送るものが無い(同じ日の再走で作って送る)
     if failures.digest_held:
         return
-    digest_id = _today_digest_id(conn)
+    digest_id = _today_digest_id(conn, digest_date)
     # 送ろうとした digest の日付を、送る前に残す(失敗通知の送り直し方に使う。GH#247)
     failures.deliver_date = conn.execute(
         "SELECT digest_date FROM digests WHERE id = ?", (digest_id,)
@@ -647,9 +663,9 @@ def _deliver_today(
     deliver_digest(conn, config, create_api(env), digest_id, logger, run_id=run_id)
 
 
-def _today_digest_id(conn: sqlite3.Connection) -> int:
+def _today_digest_id(conn: sqlite3.Connection, digest_date: str | None = None) -> int:
     row = conn.execute(
-        "SELECT id FROM digests WHERE digest_date = ?", (today_jst(),)
+        "SELECT id FROM digests WHERE digest_date = ?", (digest_date or today_jst(),)
     ).fetchone()
     if row is None:
         raise RuntimeError("当日の digest が存在しない(digest 段の失敗を参照)")

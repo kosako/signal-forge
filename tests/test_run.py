@@ -300,9 +300,11 @@ def test_empty_digest_after_analyze_failure_is_delivered_on_same_day_rerun(
     assert sent  # 回復した分析の結果が同じ日に届く
 
 
-def test_date_change_after_digest_is_not_taken_as_held(conn, tmp_path, monkeypatch) -> None:
-    # analyze 段が失敗しても載せる記事があれば digest を作る。その後に JST の日付が変わっても
-    # 保留と取り違えない(deliver を黙って省かず、通知も「作れなかった」と言わない。GH#191)
+def test_date_change_during_digest_exports_and_delivers_saved_digest(
+    conn, tmp_path, monkeypatch
+) -> None:
+    # analyze 段が失敗しても載せる記事があれば digest を作る。保存直後に JST の日付が
+    # 変わっても、同じ実行の export・deliver は保存した digest を使う。
     from dataclasses import replace
 
     from app import run as run_module
@@ -337,12 +339,52 @@ def test_date_change_after_digest_is_not_taken_as_held(conn, tmp_path, monkeypat
         {"rss": StaticConnector()}, make_http(), lambda: UnavailableEngine(), logger, "01RUN",
     )
     digest = conn.execute("SELECT digest_date, item_ids, delivery_status FROM digests").fetchone()
-    assert tuple(digest) == ("2026-07-06", f"[{carried}]", "pending")  # 作った digest は残る
+    assert tuple(digest) == ("2026-07-06", f"[{carried}]", "sent")
     assert not failures.digest_held
-    # 日付をまたいだ扱いは従来どおり段の失敗として知らせる(保留として黙って省かない)
-    assert "deliver" in failures
-    assert sent == []
-    assert failures.deliver_date is None  # 送る digest を引けていない(送り直し方を添えない)
+    assert failures == ["analyze"]
+    assert failures.deliver_date == "2026-07-06"
+    assert (tmp_path / "vault" / "SignalForge" / "Daily" / "2026-07-06.md").exists()
+    assert sent
+
+
+def test_date_change_during_digest_skip_uses_existing_digest(
+    conn, tmp_path, monkeypatch
+) -> None:
+    from dataclasses import replace
+
+    from app import run as run_module
+    from app.config import DigConfig
+
+    day = {"today": "2026-07-06"}
+    monkeypatch.setattr(run_module, "today_jst", lambda: day["today"])
+    config = replace(make_config(tmp_path), dig=DigConfig(daily_cap=0))
+    args = (conn, config, {}, {"rss": StaticConnector()}, make_http())
+    assert run_pipeline(*args, lambda: ScriptedEngine(conn), logger, "01RUN1") == []
+    digest_id = conn.execute("SELECT id FROM digests").fetchone()["id"]
+    daily = tmp_path / "vault" / "SignalForge" / "Daily" / "2026-07-06.md"
+    daily.unlink()
+
+    generate_digest = run_module.generate_digest
+
+    def skip_then_cross_midnight(*args, **kwargs):
+        result = generate_digest(*args, **kwargs)
+        assert result is None
+        day["today"] = "2026-07-07"
+        return result
+
+    monkeypatch.setattr(run_module, "generate_digest", skip_then_cross_midnight)
+    sent = use_fake_telegram(monkeypatch)
+    failures = run_pipeline(
+        conn, with_telegram(config), {"TELEGRAM_BOT_TOKEN": "tok"},
+        {"rss": StaticConnector()}, make_http(), lambda: ScriptedEngine(conn), logger, "01RUN2",
+    )
+    assert failures == []
+    assert failures.deliver_date == "2026-07-06"
+    assert daily.exists()
+    assert conn.execute(
+        "SELECT delivery_status FROM digests WHERE id = ?", (digest_id,)
+    ).fetchone()["delivery_status"] == "sent"
+    assert sent
 
 
 def test_no_candidate_notice_is_sent_once_and_is_not_a_stage_failure(
