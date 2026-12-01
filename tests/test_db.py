@@ -80,6 +80,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (46, "046_focus_x_slots.sql"),
         (47, "047_dig_backlog_old_items.sql"),
         (48, "048_weekly_focus_dismissal.sql"),
+        (49, "049_dig_results_dig_date.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -88,6 +89,38 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
 def test_apply_migrations_is_idempotent(conn: sqlite3.Connection, tmp_path: Path) -> None:
     assert apply_migrations(conn, tmp_path / "intel.db") == []
     assert conn.execute("SELECT count(*) FROM sources").fetchone()[0] == 1
+
+
+def test_dig_date_migration_backfills_existing_jst_date(tmp_path: Path) -> None:
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in MIGRATIONS_DIR.glob("*.sql"):
+        if int(path.name[:3]) <= 48:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path, before)
+    conn.execute(
+        "INSERT INTO items (source_id, url, canonical_url, content_hash) "
+        "VALUES (1, 'https://example.test/1', 'https://example.test/1', 'hash1')"
+    )
+    conn.execute(
+        "INSERT INTO items (source_id, url, canonical_url, content_hash) "
+        "VALUES (1, 'https://example.test/2', 'https://example.test/2', 'hash2')"
+    )
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text, created_at) "
+        "VALUES (1, 'n1', 'card', '2026-07-22T14:59:59Z'), "
+        "(2, 'n2', 'card', '2026-07-22T15:00:00Z')"
+    )
+
+    apply_migrations(conn, db_path)
+
+    assert [row[0] for row in conn.execute("SELECT dig_date FROM dig_results ORDER BY id")] == [
+        "2026-07-22",
+        "2026-07-23",
+    ]
+    conn.close()
 
 
 def test_weekly_focus_dismissal_migration_keeps_existing_answers(tmp_path: Path) -> None:

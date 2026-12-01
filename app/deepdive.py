@@ -332,8 +332,7 @@ def run_dig_stage(
     logger: logging.Logger,
     *,
     run_id: str | None = None,
-    # JST の YYYY-MM-DD(テスト注入用)。差し替わるのは暦日だけで dig_results.created_at は
-    # 実時刻で入るため、上限・同日判定を試す test は created_at を注入した日に揃える(GH#119)
+    # JST の YYYY-MM-DD(テスト注入用)。上限・同日判定・記帳の dig_date に使う
     today: str | None = None,
     # 別系統の AI のレビュー役(GH#153)。None = レビューしない(config `[dig].review` が off)
     review_engine_factory: Callable[[], LLMEngine] | None = None,
@@ -838,13 +837,13 @@ def _notify_now(
 
 
 def _digs_on(conn: sqlite3.Connection, day: str) -> int:
-    """その JST 暦日に実行済みの件数(created_at は UTC 保存)。
+    """選定した JST 暦日に実行済みの件数。
 
     今すぐの依頼で作った分(on_demand)は数えない。朝の 1 日の上限の外にある(GH#388)。
     """
     return conn.execute(
         "SELECT count(*) AS n FROM dig_results "
-        "WHERE date(created_at, '+9 hours') = ? AND on_demand = 0",
+        "WHERE dig_date = ? AND on_demand = 0",
         (day,),
     ).fetchone()["n"]
 
@@ -1133,8 +1132,8 @@ def _dig_one(
             INSERT INTO dig_results
               (item_id, run_id, note_name, source_note_name, angle, card_text,
                note_markdown, source_note_markdown,
-               review_status, review_findings, review_cost_usd, on_demand)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               review_status, review_findings, review_cost_usd, on_demand, dig_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 candidate.item_id,
@@ -1149,6 +1148,7 @@ def _dig_one(
                 review_findings,
                 review.cost_usd if review is not None else 0.0,
                 int(candidate.on_demand),
+                day,
             ),
         )
         if candidate.from_digest:

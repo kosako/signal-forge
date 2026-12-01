@@ -272,7 +272,7 @@ _QUEUE_CANDIDATE_SELECT = """
 _DUG_ON_DAY = """
     EXISTS (
       SELECT 1 FROM dig_results r
-      WHERE r.item_id = q.item_id AND date(r.created_at, '+9 hours') = ?
+      WHERE r.item_id = q.item_id AND r.dig_date = ?
     )
 """
 
