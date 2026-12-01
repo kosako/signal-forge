@@ -249,6 +249,26 @@ def test_missing_result_and_unknown_ids_leave_codex_values(conn, tmp_path) -> No
     assert conn.execute("SELECT count(*) FROM analyses").fetchone()[0] == 2
 
 
+@pytest.mark.parametrize("duplicate", ["fixed_then_ok", "ok_twice"])
+def test_duplicate_results_leave_item_for_next_run(conn, tmp_path, caplog, duplicate) -> None:
+    a, b = add_item(conn, 1), add_item(conn, 2)
+    codex_a, codex_b = add_analysis(conn, a), add_analysis(conn, b)
+    repeated = [fixed(a, relevance=90), ok(a)] if duplicate == "fixed_then_ok" else [ok(a), ok(a)]
+    engine = FakeClaude([{"results": [*repeated, ok(b)]}])
+
+    with caplog.at_level(logging.WARNING, logger="test-review"):
+        counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
+
+    assert (counts.reviewed, counts.fixed, counts.missing) == (1, 0, 1)
+    assert [tuple(row) for row in conn.execute(
+        "SELECT analysis_id, verdict FROM analysis_reviews"
+    )] == [(codex_b, "ok")]
+    assert [row["id"] for row in pending_reviews(conn, today_jst())] == [codex_a]
+    assert conn.execute("SELECT count(*) FROM analyses").fetchone()[0] == 2
+    assert "item_id が 1 件重複した" in caplog.text
+    assert "要約" not in caplog.text
+
+
 def test_fixed_without_analysis_is_left_for_next_run(conn, tmp_path) -> None:
     # 直すと答えたのに直した分析が無い結果は、ok として記録しない(直すべきという判断を失わない)
     a, b = add_item(conn, 1), add_item(conn, 2)
