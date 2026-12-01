@@ -28,6 +28,7 @@ from urllib.parse import urlencode, urlsplit
 from app.connectors.base import FatalError, FetchResult, FetchStats, RawItem, RetryableError
 from app.http import HttpClient
 from app.models import Source
+from app.normalize import UrlError, normalize_url
 
 SEARCH_URL = "https://hn.algolia.com/api/v1/search"
 ITEM_URL = "https://news.ycombinator.com/item?id={id}"
@@ -60,6 +61,7 @@ class HnFocusConnector:
         self._min_points = min_points
         self._window = timedelta(hours=window_hours)
         self._now = now
+        self.discarded_hits = 0
 
     def fetch(self, source_row: Source, cursor: dict) -> FetchResult:
         started = time.monotonic()
@@ -67,6 +69,7 @@ class HnFocusConnector:
         since = int((now - self._window).timestamp())
         until = int(now.timestamp()) + FUTURE_SLACK_S
         found: dict[str, tuple[int, int, RawItem]] = {}  # 投稿の id → (点数, 作られた時刻, 記事)
+        self.discarded_hits = 0
         errors: list[Exception] = []
         status: int | None = None
         for query in self._queries:
@@ -82,6 +85,7 @@ class HnFocusConnector:
                     hit, query, min_points=self._min_points, since=since, until=until
                 )
                 if parsed is None:
+                    self.discarded_hits += 1
                     continue
                 story_id, points, created, item = parsed
                 if story_id not in found or points > found[story_id][0]:
@@ -189,6 +193,9 @@ def _parse_hit(
 def _is_web_url(value: str) -> bool:
     try:
         parts = urlsplit(value.strip())
-        return parts.scheme in ("http", "https") and bool(parts.hostname)
-    except ValueError:  # 分解できない URL(閉じていない [ など)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return False
+        normalize_url(value)  # 保存時と同じ妥当性を、短縮 URL の通信なしで確かめる
+        return True
+    except (ValueError, UrlError):  # 分解できない URL・userinfo・不正ポートなど
         return False

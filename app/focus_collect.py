@@ -92,6 +92,7 @@ def collect_focus_items(
             "extra": {
                 "queries": len(queries),
                 "limit": limit,
+                "discarded": connector.discarded_hits,
                 "inserted": conn.execute(
                     "SELECT count(*) FROM items WHERE source_id = ? AND id > ?",
                     (source.id, last_id),
