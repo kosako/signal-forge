@@ -226,7 +226,9 @@ def review_analyses(
             )
             break
         try:
-            duplicates = _review_batch(conn, config, engine, profile_body, recent, batch, counts, run_id)
+            duplicates = _review_batch(
+                conn, config, engine, profile_body, recent, batch, counts, run_id
+            )
             if duplicates:
                 logger.warning(
                     f"分析の確かめの応答で item_id が {duplicates} 件重複した。"
