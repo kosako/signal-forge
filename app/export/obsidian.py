@@ -90,15 +90,14 @@ def export_digest(
     daily_dir = folder_dir(config, "Daily")
     items_dir = folder_dir(config, "Items")
 
-    digest = conn.execute("SELECT * FROM digests WHERE id = ?", (digest_id,)).fetchone()
-    if digest is None:
-        raise ExportError(f"digests.id={digest_id} がない")
-    # 🔖 保存節の item(GH#99)も配信 item と同様に Items ノート化する(=「保存」の実体)
-    item_ids = _digest_item_ids(digest)
-    rows = _load_items(conn, item_ids) if item_ids else []
-
     # ノートの読み書きは vault-io のスレッドで、ノートの内容の組み立て(DB)はこのスレッドで行う
     with _export_vault(conn, vault or VaultGuard()) as io:
+        digest = conn.execute("SELECT * FROM digests WHERE id = ?", (digest_id,)).fetchone()
+        if digest is None:
+            raise ExportError(f"digests.id={digest_id} がない")
+        # 🔖 保存節の item(GH#99)も配信 item と同様に Items ノート化する(=「保存」の実体)
+        item_ids = _digest_item_ids(digest)
+        rows = _load_items(conn, item_ids) if item_ids else []
         # 既にある Items ノートを item ごとに使う(後日の保存節への再掲で別日付を作らない。GH#242)
         existing_notes = io.call(partial(_prepare_dirs, items_dir, daily_dir))
         wikilinks = []
@@ -187,37 +186,25 @@ def export_pending_notes(
     """
     if config.obsidian.vault_path is None:
         raise ExportError("[obsidian].vault_path が未設定(宿題 H4)。export できない")
-    pending = []
-    for entry in conn.execute(
-        "SELECT item_id, MAX(id) AS max_note_id FROM item_notes "
-        "WHERE exported_at IS NULL GROUP BY item_id"
-    ).fetchall():
-        digest_date = note_projection_date(conn, entry["item_id"])
-        if digest_date is None:  # 投影の対象外の感想は item_notes に残るだけ(設計 04 §5)
-            continue
-        pending.append(
-            {
-                "item_id": entry["item_id"],
-                "digest_date": digest_date,
-                "max_note_id": entry["max_note_id"],
-            }
-        )
-    pending_digests = conn.execute(
-        """
-        SELECT digests.*, MAX(digest_notes.id) AS max_note_id
-        FROM digest_notes
-        JOIN digests ON digests.id = digest_notes.digest_id
-        WHERE digest_notes.exported_at IS NULL
-        GROUP BY digests.id
-        """
-    ).fetchall()
-    if not pending and not pending_digests:
+    if not conn.execute(
+        "SELECT 1 FROM item_notes "
+        "JOIN digest_messages ON digest_messages.item_id = item_notes.item_id "
+        "JOIN digests ON digests.id = digest_messages.digest_id "
+        "WHERE item_notes.exported_at IS NULL LIMIT 1"
+    ).fetchone() and not conn.execute(
+        "SELECT 1 FROM digest_notes "
+        "JOIN digests ON digests.id = digest_notes.digest_id "
+        "WHERE digest_notes.exported_at IS NULL LIMIT 1"
+    ).fetchone():
         return
     items_dir = folder_dir(config, "Items")
     daily_dir = folder_dir(config, "Daily")
     conflicts = 0
     # ノートの読み書きは vault-io のスレッドで、反映済みの記帳(DB)はこのスレッドで行う
     with _export_vault(conn, vault or VaultGuard()) as io:
+        pending, pending_digests = _pending_note_targets(conn)
+        if not pending and not pending_digests:
+            return
         existing_notes = io.call(partial(_prepare_dirs, items_dir))
         for entry in pending:
             rows = _load_items(conn, [entry["item_id"]])
@@ -295,6 +282,36 @@ def export_pending_notes(
     )
 
 
+def _pending_note_targets(
+    conn: sqlite3.Connection,
+) -> tuple[list[dict[str, int | str]], list[sqlite3.Row]]:
+    pending = []
+    for entry in conn.execute(
+        "SELECT item_id, MAX(id) AS max_note_id FROM item_notes "
+        "WHERE exported_at IS NULL GROUP BY item_id"
+    ).fetchall():
+        digest_date = note_projection_date(conn, entry["item_id"])
+        if digest_date is None:  # 投影の対象外の感想は item_notes に残るだけ(設計 04 §5)
+            continue
+        pending.append(
+            {
+                "item_id": entry["item_id"],
+                "digest_date": digest_date,
+                "max_note_id": entry["max_note_id"],
+            }
+        )
+    pending_digests = conn.execute(
+        """
+        SELECT digests.*, MAX(digest_notes.id) AS max_note_id
+        FROM digest_notes
+        JOIN digests ON digests.id = digest_notes.digest_id
+        WHERE digest_notes.exported_at IS NULL
+        GROUP BY digests.id
+        """
+    ).fetchall()
+    return pending, pending_digests
+
+
 # --- vault へのアクセス(時間の上限とロック。GH#341) ---
 
 
@@ -319,7 +336,7 @@ def _export_vault(conn: sqlite3.Connection, vault: VaultGuard) -> Iterator[_Expo
     置き換えないよう、見切ったときはそのスレッドが終わるまでロックを握る(プロセスが終われば
     外れる)。ロックを取れない・見切ったときは ExportError にする(朝バッチの段の失敗)。
     ロックは接続が開いている DB の隣に置く。呼ぶ前の DB の操作は読み取りだけで、待つ間に
-    SQLite の書き込みのトランザクションを持たない。
+    SQLite の書き込みのトランザクションを持たない。ノートに使う DB の行はロック取得後に読む。
     """
     if vault.stalled:  # この実行の前のアクセスが止まったまま(自分が残したロックを待たない)
         raise ExportError(_stalled_message("この実行の前の vault へのアクセスが止まったまま"))
