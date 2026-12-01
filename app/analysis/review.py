@@ -226,7 +226,13 @@ def review_analyses(
             )
             break
         try:
-            _review_batch(conn, config, engine, profile_body, recent, batch, counts, run_id)
+            duplicates = _review_batch(conn, config, engine, profile_body, recent, batch, counts, run_id)
+            if duplicates:
+                logger.warning(
+                    f"分析の確かめの応答で item_id が {duplicates} 件重複した。"
+                    "該当する結果は使わない",
+                    extra=extra,
+                )
         except LLMUnavailableError as e:
             # 環境障害(キーの不正・認証の失敗など)は続けても同じなので、残りを確かめない
             counts.failed += len(rows) - start
@@ -256,8 +262,8 @@ def _review_batch(
     batch: list[sqlite3.Row],
     counts: ReviewCounts,
     run_id: str | None,
-) -> None:
-    """1 束を確かめて結果を残す。呼び出しの失敗は台帳に残してから LLMError を送出する。"""
+) -> int:
+    """1 束を確かめて結果を残し、重複した ID の件数を返す。失敗は台帳に残して送出する。"""
     item_rows = {row["id"]: row for row in _load_rows(conn, [a["item_id"] for a in batch])}
     prompt = build_review_prompt(config, profile_body, recent_titles, batch, item_rows)
     try:
@@ -269,7 +275,15 @@ def _review_batch(
         raise
     call_id = _record_call(conn, engine, run_id, item_count=len(batch), error=None)
 
-    by_item = {r.item_id: r for r in result.results}
+    by_item: dict[int, ReviewResult] = {}
+    duplicate_ids: set[int] = set()
+    for reviewed in result.results:
+        if reviewed.item_id in by_item:
+            duplicate_ids.add(reviewed.item_id)
+        else:
+            by_item[reviewed.item_id] = reviewed
+    for item_id in duplicate_ids:
+        del by_item[item_id]
     prompt_hash = "sha256:" + hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -303,6 +317,7 @@ def _review_batch(
     except BaseException:
         conn.execute("ROLLBACK")
         raise
+    return len(duplicate_ids)
 
 
 def build_review_prompt(
