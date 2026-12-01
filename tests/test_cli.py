@@ -20,6 +20,44 @@ def test_help_lists_all_subcommands() -> None:
         assert command in result.output
 
 
+def test_focus_composes_x_state_before_signal_count(tmp_path, monkeypatch) -> None:
+    from app import config as config_module
+    from app.config import Config, StorageConfig, XConfig, XSearchConfig
+    from app.db import apply_migrations, connect
+
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path)
+    topic_id = conn.execute(
+        "INSERT INTO focus_topics (name, terms, status, activated_at) "
+        "VALUES ('話題A', '[]', 'active', '2026-11-21T21:30:00Z')"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO focus_x_slots (topic_id, activated_at, query, status, message_id, "
+        "shown_slots) VALUES (?, '2026-11-21T21:30:00Z', '\"話題A\"', 'proposed', 901, '[]')",
+        (topic_id,),
+    )
+    conn.commit()
+    conn.close()
+    config = Config(
+        config_dir=tmp_path,
+        storage=StorageConfig(db_path=str(db_path)),
+        x=XConfig(enabled=True),
+        x_search=XSearchConfig(slots=('"既定"',)),
+    )
+    monkeypatch.setattr(config_module, "load_config", lambda _dir: config)
+
+    result = runner.invoke(app, ["focus", "--config-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "■ X の検索の枠(承認した 1 本を入れ替える)\n"
+        "  案: 話題A(送って答えを待っている)"
+    ) in result.output
+    assert result.output.index("■ 候補") < result.output.index("■ X の検索の枠")
+    assert result.output.index("■ X の検索の枠") < result.output.index("振り分けたシグナル")
+
+
 def test_doctor_accepts_documented_options(tmp_path, monkeypatch) -> None:
     # --purge/--cost が受理され、隔離した config_dir + 空 DB で完走する
     from app import logs

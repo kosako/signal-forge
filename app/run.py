@@ -26,7 +26,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from app.analysis.fallback import run_fallback_notice
@@ -347,13 +347,35 @@ def focus_stage(
     """
     from app.analysis.llm import create_engine
     from app.focus import run_focus
+    from app.focus_x import revert_stale
 
     if primary is None:
 
         def primary(effort: str) -> LLMEngine:
             return create_engine(config.llm.engine, model_reasoning_effort=effort)
 
-    return run_focus(conn, config, primary("low"), logger, run_id=run_id)
+    engine = primary("low")
+    now = datetime.now(UTC)
+    result = run_focus(conn, config, engine, logger, run_id=run_id, now=now)
+    # 重点から外れた話題で入れ替えていた X の検索の枠を閉じる(差し替えは収集が毎回確かめる)
+    result.x_reverted = len(revert_stale(conn, now)[0])
+    logger.info(
+        "今の重点を更新",
+        extra={
+            "run_id": run_id,
+            "stage": "focus",
+            "extra": {
+                "signals": result.signals,
+                "assigned": result.assigned,
+                "new_topics": result.new_topics,
+                "activated": len(result.activated),
+                "deactivated": len(result.deactivated),
+                "x_reverted": result.x_reverted,
+                "llm_failed": result.llm_failed,
+            },
+        },
+    )
+    return result
 
 
 def weekly_stage(

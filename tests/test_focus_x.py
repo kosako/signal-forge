@@ -155,14 +155,13 @@ def test_revert_stale_closes_rows_of_topics_out_of_focus(conn) -> None:
     assert revert_stale(conn, datetime(2026, 11, 27, tzinfo=UTC)) == ([], [])
 
 
-def test_run_focus_reverts_the_slot_when_the_topic_leaves(conn, tmp_path) -> None:
-    from app.focus import run_focus
+def test_focus_stage_reverts_the_slot_when_the_topic_leaves(conn, tmp_path) -> None:
+    from app.run import focus_stage
 
     topic_id = topic(conn)  # 証拠が無いので、重みの更新で重点から外れる
     approved(conn, topic_id)
 
-    result = run_focus(conn, x_config(tmp_path), None, logger, now=datetime(2026, 11, 23,
-                                                                             tzinfo=UTC))
+    result = focus_stage(conn, x_config(tmp_path), logger, primary=lambda _effort: None)
 
     assert result.x_reverted == 1
     assert statuses(conn) == [(topic_id, "reverted", 2)]
