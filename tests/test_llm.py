@@ -712,6 +712,12 @@ def test_create_anthropic_engine_reads_alias_key_only() -> None:
             create_anthropic_engine(settings, env)
 
 
+def test_anthropic_without_mock_transport_cannot_send_http() -> None:
+    engine = create_anthropic_engine(AnthropicApiConfig(), {ANTHROPIC_API_KEY_ENV: FAKE_KEY})
+    with pytest.raises(AssertionError, match="Anthropic API へ実 HTTP を送信しない"):
+        engine.complete_structured("p", Verdict)
+
+
 def test_create_engine_keeps_anthropic_off_main_path() -> None:
     with pytest.raises(LLMError, match="主経路に未実装"):
         create_engine("anthropic-api")
