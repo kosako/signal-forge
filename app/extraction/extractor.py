@@ -20,15 +20,24 @@ import logging
 import re
 import sqlite3
 import time
+import warnings
 from collections.abc import Callable
 
 import httpx
-import trafilatura
+from urllib3.exceptions import DependencyWarning
 
 from app.config import Config
 from app.connectors.base import FatalError, RetryableError
 from app.db import record_budget_cut
 from app.http import HttpClient, is_slow_host
+
+with warnings.catch_warnings():
+    warnings.filterwarnings(
+        "ignore",
+        message=r"^SOCKS support in urllib3 requires the installation of optional dependencies",
+        category=DependencyWarning,
+    )
+    import trafilatura
 
 # これ未満の抽出結果は partial(本文の体をなしていない可能性が高く、分析品質に注意が要る)
 MIN_OK_CHARS = 200
