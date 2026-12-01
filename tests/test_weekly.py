@@ -27,6 +27,7 @@ from app.delivery.surveys import (
     weekly_keyboard,
 )
 from app.delivery.telegram import DeliveryError
+from app.focus import dismiss_topic, restore_topic
 from app.jst import JST
 from app.models import FocusEntry
 from app.weekly import (
@@ -883,6 +884,11 @@ def test_record_weekly_answer_changes_focus_without_poller(conn, tmp_path) -> No
     assert first.focus_outcome == "dismissed" and first.proposal is None
     assert answers(conn) == [(focus_q, "no")]
     assert topic_status(conn, topic) == "dismissed"
+    assert conn.execute(
+        "SELECT focus_dismissed_at FROM weekly_answers WHERE question_id = ?", (focus_q,)
+    ).fetchone()[0] == conn.execute(
+        "SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)
+    ).fetchone()[0]
 
     repeated = record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
     assert repeated.matched and not repeated.recorded
@@ -893,6 +899,58 @@ def test_record_weekly_answer_changes_focus_without_poller(conn, tmp_path) -> No
     assert corrected.matched and corrected.recorded
     assert corrected.focus_outcome == "restored"
     assert answers(conn) == [(focus_q, "no"), (focus_q, "unsure")]
+    assert topic_status(conn, topic) == "candidate"
+
+
+def test_record_weekly_answer_keeps_a_topic_dismissed_before_the_answer(conn, tmp_path) -> None:
+    topic, focus_q, _, _ = answer_week(conn, tmp_path)
+    assert dismiss_topic(conn, topic, SUNDAY_NIGHT - timedelta(minutes=1)) == "dismissed"
+    dismissed_at = conn.execute(
+        "SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)
+    ).fetchone()[0]
+    conn.commit()
+
+    first = record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
+    assert first.focus_outcome == "already"
+    assert conn.execute(
+        "SELECT focus_dismissed_at FROM weekly_answers WHERE question_id = ?", (focus_q,)
+    ).fetchone()[0] is None
+
+    corrected = record_weekly_answer(conn, focus_q, 901, "yes", SUNDAY_NIGHT)
+    assert corrected.focus_outcome == "kept"
+    assert topic_status(conn, topic) == "dismissed"
+    assert conn.execute(
+        "SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)
+    ).fetchone()[0] == dismissed_at
+
+
+def test_record_weekly_answer_keeps_a_topic_dismissed_again_by_hand(conn, tmp_path) -> None:
+    topic, focus_q, _, _ = answer_week(conn, tmp_path)
+    first = record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
+    assert first.focus_outcome == "dismissed"
+    assert restore_topic(conn, topic) == "restored"
+    later = SUNDAY_NIGHT + timedelta(minutes=1)
+    assert dismiss_topic(conn, topic, later) == "dismissed"
+    conn.commit()
+
+    corrected = record_weekly_answer(conn, focus_q, 901, "unsure", later)
+    assert corrected.focus_outcome == "kept"
+    assert topic_status(conn, topic) == "dismissed"
+    assert conn.execute(
+        "SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)
+    ).fetchone()[0] == at(later)
+
+
+def test_record_weekly_answer_does_not_restore_a_topic_already_restored_by_hand(
+    conn, tmp_path
+) -> None:
+    topic, focus_q, _, _ = answer_week(conn, tmp_path)
+    record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
+    assert restore_topic(conn, topic) == "restored"
+    conn.commit()
+
+    corrected = record_weekly_answer(conn, focus_q, 901, "yes", SUNDAY_NIGHT)
+    assert corrected.focus_outcome is None
     assert topic_status(conn, topic) == "candidate"
 
 
@@ -1001,13 +1059,19 @@ def test_no_on_a_focus_question_without_a_topic_only_records(conn, tmp_path) -> 
 
 def test_no_on_a_topic_already_dismissed_keeps_it_dismissed(conn, tmp_path) -> None:
     topic, focus_q, _, _ = answer_week(conn, tmp_path)
-    conn.execute("UPDATE focus_topics SET status = 'dismissed', dismissed_at = ? WHERE id = ?",
-                 (at(SUNDAY_NIGHT), topic))
+    assert dismiss_topic(conn, topic, SUNDAY_NIGHT - timedelta(minutes=1)) == "dismissed"
     conn.commit()
 
     api = poll(conn, tmp_path, answer_button(f"w:{focus_q}:n", message_id=901))
 
     assert api.answered == [("cb1", "❌ ちがう と記録しました(🎯 外し済みです)")]
+    assert topic_status(conn, topic) == "dismissed"
+
+    api = poll(
+        conn, tmp_path,
+        answer_button(f"w:{focus_q}:y", message_id=901, update_id=2),
+    )
+    assert api.answered == [("cb2", "⭕ そう と記録しました(🎯 外したままにしてあります)")]
     assert topic_status(conn, topic) == "dismissed"
 
 
