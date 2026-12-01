@@ -10,15 +10,22 @@ import pytest
 
 from app.config import Config, DigConfig, ObsidianConfig, TelegramConfig
 from app.db import apply_migrations, connect
-from app.delivery import DeliveryError, TelegramApi, poll_once, run_poller
 from app.delivery.poller import (
     NO_URL_GUIDE,
     OFFSET_KEY,
     RECONNECT_BACKOFF_S,
     TRANSIENT_RETRIES,
+    poll_once,
+    run_poller,
 )
 from app.delivery.surveys import pending_dig_items
-from app.delivery.telegram import LONG_POLL_S, dig_card_keyboard, reaction_keyboard
+from app.delivery.telegram import (
+    LONG_POLL_S,
+    DeliveryError,
+    TelegramApi,
+    dig_card_keyboard,
+    reaction_keyboard,
+)
 from app.dig import next_morning_plan
 from app.export import export_pending_notes
 from app.jst import JST
@@ -1349,7 +1356,7 @@ def test_reply_to_message_replaced_by_force_records_note(conn, tmp_path) -> None
     # GH#190: --force の置換と送り直しの後も、Telegram に残る前のメッセージへのリプライを
     # 感想として記録する。再選抜で外れた記事(dropped)も、その記事の感想になる
     from app.config import DigestConfig
-    from app.delivery import deliver_digest
+    from app.delivery.telegram import deliver_digest
     from app.digest import generate_digest
     from tests.test_delivery import ApiRecorder
     from tests.test_ranking import add_analyzed

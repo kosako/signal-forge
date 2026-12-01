@@ -121,7 +121,7 @@ def test_force_replace_then_deliver_resends_all(conn, tmp_path) -> None:
     # Codex should(PR #97): --force + deliver の契約(今の世代の台帳を空にして全通再送)を直接保護。
     # 前の世代の行は消さず、置換の印を付けて残す(リプライの帰属と感想の投影に使う。GH#190)
     from app.config import TelegramConfig
-    from app.delivery import deliver_digest
+    from app.delivery.telegram import deliver_digest
     from tests.test_delivery import ApiRecorder
 
     item = add_analyzed(conn, "https://a/1", relevance=90)
@@ -159,7 +159,7 @@ def test_force_replace_waits_for_running_delivery(conn, tmp_path, caplog, fixed_
     import httpx
 
     from app.config import TelegramConfig
-    from app.delivery import TelegramApi, deliver_digest
+    from app.delivery.telegram import TelegramApi, deliver_digest
     from tests.test_delivery import ApiRecorder
 
     hang_guard = 10

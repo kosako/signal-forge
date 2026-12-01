@@ -49,8 +49,8 @@ from app.deepdive import (
     run_dig_now,
     run_dig_stage,
 )
-from app.delivery import DeliveryError
 from app.delivery.state import get_state
+from app.delivery.telegram import DeliveryError
 from app.dig import DigInstruction, apply_instructions, enqueue_bookmark, request_dig_now
 from app.extraction import extract_pending
 from app.http import HttpClient

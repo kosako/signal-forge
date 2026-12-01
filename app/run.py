@@ -35,7 +35,7 @@ from app.backup import backup_daily
 from app.collect import collect_all
 from app.config import AnthropicApiConfig, Config
 from app.connectors.base import Connector
-from app.delivery import create_api, deliver_digest, is_telegram_configured
+from app.delivery.telegram import create_api, deliver_digest, is_telegram_configured
 from app.digest.builder import DigestHeldError, generate_digest
 from app.export import export_digest, export_pending_notes
 from app.extraction import extract_pending

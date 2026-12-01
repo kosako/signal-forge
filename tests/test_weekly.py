@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from app.analysis.llm import LLMError
 from app.config import FocusConfig, WeeklyConfig
 from app.db import apply_migrations, connect
-from app.delivery import poll_once, run_due_timers
+from app.delivery.poller import poll_once
 from app.delivery.state import get_state, set_state
 from app.delivery.surveys import (
     STATE_READ_CONFIRM_SENT,
@@ -23,6 +23,7 @@ from app.delivery.surveys import (
     STATE_WEEKLY_SENT,
     WEEKLY_INTRO,
     proposal_keyboard,
+    run_due_timers,
     weekly_keyboard,
 )
 from app.delivery.telegram import DeliveryError
