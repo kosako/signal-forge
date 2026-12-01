@@ -957,6 +957,134 @@ def test_new_note_created_before_write_is_not_overwritten(conn, tmp_path, monkey
 # --- vault が応答しないときの上限と、遅れた書き込みのロック(GH#341) ---
 
 
+def export_after_locked_update(conn, tmp_path, monkeypatch, export, update) -> None:
+    """別スレッドの export がロックを待つ間に、DB を更新してから解放する。"""
+    lock_path = obsidian_module._export_lock_path(conn)
+    lock = obsidian_module.VaultWriteLock.acquire(lock_path, 0)
+    assert lock is not None
+    original_acquire = obsidian_module.VaultWriteLock.acquire
+    waiting = threading.Event()
+    errors = []
+    transactions = []
+    worker_conn = None
+
+    def acquire(cls, path, wait_s):
+        transactions.append(worker_conn.in_transaction)
+        waiting.set()
+        return original_acquire(path, wait_s)
+
+    monkeypatch.setattr(obsidian_module.VaultWriteLock, "acquire", classmethod(acquire))
+    monkeypatch.setattr(obsidian_module, "_EXPORT_LOCK_WAIT_S", 2)
+
+    def run() -> None:
+        nonlocal worker_conn
+        worker_conn = connect(tmp_path / "intel.db")
+        try:
+            export(worker_conn)
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            worker_conn.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    try:
+        thread.start()
+        assert waiting.wait(2)
+        assert thread.is_alive()
+        update()
+    finally:
+        lock.leave()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert transactions == [False]  # ロック待ち中に SQLite の書き込み transaction はない
+    assert errors == []
+
+
+def test_export_digest_reads_rows_after_waiting_for_lock(conn, tmp_path, monkeypatch) -> None:
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    conn.commit()
+    config = make_config(tmp_path)
+
+    def update() -> None:
+        conn.execute("UPDATE digests SET markdown = '# 新しい本文' WHERE id = ?", (digest_id,))
+        conn.execute("UPDATE analyses SET summary = '新しい要約' WHERE item_id = ?", (item,))
+        conn.commit()
+
+    export_after_locked_update(
+        conn, tmp_path, monkeypatch,
+        lambda worker_conn: export_digest(worker_conn, config, digest_id, logger), update,
+    )
+    base = tmp_path / "vault" / "SignalForge"
+    assert "# 新しい本文" in (base / "Daily" / "2026-07-06.md").read_text()
+    assert "新しい要約" in next((base / "Items").glob("*.md")).read_text()
+
+
+def test_pending_notes_reads_targets_after_waiting_for_lock(conn, tmp_path, monkeypatch) -> None:
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    conn.execute(
+        "INSERT INTO digest_messages (digest_id, item_id, message_id) VALUES (?, ?, 500)",
+        (digest_id, item),
+    )
+    add_note(conn, item, "最初の記事感想")
+    add_digest_note(conn, digest_id, "最初の日次感想")
+    conn.commit()
+
+    def update() -> None:
+        conn.execute("UPDATE digests SET markdown = '# 置換後の本文' WHERE id = ?", (digest_id,))
+        add_note(conn, item, "待機中の記事感想", created_at="2026-07-16T14:00:00Z")
+        add_digest_note(conn, digest_id, "待機中の日次感想", created_at="2026-07-17T14:00:00Z")
+        conn.commit()
+
+    export_after_locked_update(
+        conn, tmp_path, monkeypatch,
+        lambda worker_conn: export_pending_notes(worker_conn, config, logger), update,
+    )
+    base = tmp_path / "vault" / "SignalForge"
+    item_text = next((base / "Items").glob("*.md")).read_text()
+    daily_text = (base / "Daily" / "2026-07-06.md").read_text()
+    assert "待機中の記事感想" in item_text
+    assert "# 置換後の本文" in daily_text
+    assert "待機中の日次感想" in daily_text
+    assert pending_item_notes(conn) == 0
+    assert conn.execute(
+        "SELECT count(*) FROM digest_notes WHERE exported_at IS NULL"
+    ).fetchone()[0] == 0
+
+
+def test_pending_notes_skips_work_when_targets_disappear_while_waiting(
+    conn, tmp_path, monkeypatch
+) -> None:
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    conn.execute(
+        "INSERT INTO digest_messages (digest_id, item_id, message_id) VALUES (?, ?, 500)",
+        (digest_id, item),
+    )
+    add_note(conn, item, "記事感想")
+    add_digest_note(conn, digest_id, "日次感想")
+    conn.commit()
+
+    def update() -> None:
+        conn.execute("UPDATE item_notes SET exported_at = '2026-07-18T00:00:00Z'")
+        conn.execute("UPDATE digest_notes SET exported_at = '2026-07-18T00:00:00Z'")
+        conn.commit()
+
+    def unexpected_write(*args, **kwargs):
+        pytest.fail("反映対象が消えた後にノートを書いた")
+
+    monkeypatch.setattr(obsidian_module, "_write_note", unexpected_write)
+    export_after_locked_update(
+        conn, tmp_path, monkeypatch,
+        lambda worker_conn: export_pending_notes(worker_conn, config, logger), update,
+    )
+
+
 def block_first_write(monkeypatch) -> SimpleNamespace:
     """最初のノートの書き出しを、解除まで止める(vault の応答待ちの代わり)。
 
