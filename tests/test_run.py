@@ -240,7 +240,7 @@ def test_analyze_unavailable_fails_stage_without_degraded(conn, tmp_path, ttl_do
 def use_fake_telegram(monkeypatch) -> list[httpx.Request]:
     """朝バッチの Telegram を MockTransport に差し替え、送った request の一覧を返す。"""
     from app import run as run_module
-    from app.delivery import TelegramApi
+    from app.delivery.telegram import TelegramApi
 
     sent: list[httpx.Request] = []
 
@@ -380,7 +380,7 @@ def test_failed_delivery_keeps_digest_date_across_midnight(conn, tmp_path, monke
     # deliver 段の失敗の後、失敗通知まで(dig・purge・backup)に JST の 0 時を越えても、
     # 送り直し方の日付は送ろうとした digest の日付のまま(GH#247)
     from app import run as run_module
-    from app.delivery import DeliveryError
+    from app.delivery.telegram import DeliveryError
 
     day = {"today": "2026-07-06"}
     monkeypatch.setattr("app.digest.builder.today_jst", lambda: "2026-07-06")
@@ -553,7 +553,7 @@ def test_deliver_runs_when_telegram_configured(conn, tmp_path, monkeypatch) -> N
 
     from app import run as run_module
     from app.config import DigConfig, TelegramConfig
-    from app.delivery import TelegramApi
+    from app.delivery.telegram import TelegramApi
 
     def fake_create_api(env):
         assert env["TELEGRAM_BOT_TOKEN"] == "tok"

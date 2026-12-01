@@ -105,7 +105,7 @@ def _undelivered_digests(
     送った本文の記録先と、日付ごとの digest の id を返す。"""
     import json
 
-    import app.delivery as delivery
+    import app.delivery.telegram as telegram
     from app import jst, logs
     from app.db import apply_migrations, connect
 
@@ -140,7 +140,7 @@ def _undelivered_digests(
         ).lastrowid
     conn.close()
     api = _RecordingApi()
-    monkeypatch.setattr(delivery, "create_api", lambda env: api)
+    monkeypatch.setattr(telegram, "create_api", lambda env: api)
     return api, digest_ids
 
 
@@ -294,7 +294,7 @@ def _unsent_take(tmp_path, monkeypatch) -> Path:
 
 def test_answer_records_takes_after_replies(tmp_path, monkeypatch) -> None:
     # 返事を送った後に take を記録する(GH#106)。送る時点では未記録で、同じ実行の終わりに記録済み
-    import app.delivery as delivery
+    import app.delivery.telegram as telegram
     from app.db import connect
 
     vault = _unsent_take(tmp_path, monkeypatch)
@@ -309,7 +309,7 @@ def test_answer_records_takes_after_replies(tmp_path, monkeypatch) -> None:
             check.close()
             return 82
 
-    monkeypatch.setattr(delivery, "create_api", lambda env: Api())
+    monkeypatch.setattr(telegram, "create_api", lambda env: Api())
 
     result = runner.invoke(app, ["answer", "--config-dir", str(tmp_path)])
 
@@ -326,7 +326,7 @@ def test_answer_keeps_lock_while_stalled_vault_thread_may_write(tmp_path, monkey
     import fcntl
     import threading
 
-    import app.delivery as delivery
+    import app.delivery.telegram as telegram
     from app import dig_take, vault_guard
 
     _unsent_take(tmp_path, monkeypatch)
@@ -339,7 +339,7 @@ def test_answer_keeps_lock_while_stalled_vault_thread_may_write(tmp_path, monkey
         def send_message(self, chat_id, text, *, reply_to_message_id=None):
             return 82
 
-    monkeypatch.setattr(delivery, "create_api", lambda env: Api())
+    monkeypatch.setattr(telegram, "create_api", lambda env: Api())
     try:
         result = runner.invoke(app, ["answer", "--config-dir", str(tmp_path)])
         assert result.exit_code == 0, result.output
@@ -356,7 +356,7 @@ def test_answer_keeps_lock_when_interrupted_while_vault_thread_lives(tmp_path, m
     import fcntl
     import threading
 
-    import app.delivery as delivery
+    import app.delivery.telegram as telegram
     from app import dig_take, vault_guard
 
     _unsent_take(tmp_path, monkeypatch)
@@ -374,7 +374,7 @@ def test_answer_keeps_lock_when_interrupted_while_vault_thread_lives(tmp_path, m
         def send_message(self, chat_id, text, *, reply_to_message_id=None):
             return 82
 
-    monkeypatch.setattr(delivery, "create_api", lambda env: Api())
+    monkeypatch.setattr(telegram, "create_api", lambda env: Api())
     try:
         result = runner.invoke(app, ["answer", "--config-dir", str(tmp_path)])
         assert result.exit_code == 130  # 中断で終わる(typer は SIGINT と同じ 130 で抜ける)
@@ -603,7 +603,8 @@ def test_run_passes_engine_factory_by_effort(tmp_path, monkeypatch) -> None:
 def test_run_failure_notice_gets_date_of_failed_delivery(tmp_path, monkeypatch) -> None:
     # deliver 段が送ろうとした digest の日付(run_pipeline の戻り値)を失敗通知へ渡す。
     # 通知の時点の日付ではなく、この日付で送り直し方を添える(GH#247)
-    from app import delivery, logs, run
+    from app import logs, run
+    from app.delivery import surveys
 
     monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     _answer_config(tmp_path, telegram=True)
@@ -613,7 +614,7 @@ def test_run_failure_notice_gets_date_of_failed_delivery(tmp_path, monkeypatch) 
     monkeypatch.setattr(run, "run_pipeline", lambda *args, **kwargs: failures)
     monkeypatch.setattr(run, "notify_llm_fallback", lambda *args: None)
     monkeypatch.setattr(
-        delivery,
+        surveys,
         "notify_run_failure",
         lambda *args, digest_held, deliver_date: passed.append(deliver_date),
     )
@@ -627,7 +628,8 @@ def test_run_failure_notice_tells_whether_digest_was_held(
     tmp_path, monkeypatch, digest_held
 ) -> None:
     # digest 段が保留した事実(run_pipeline の戻り値)を失敗通知へ渡す(GH#191)
-    from app import delivery, logs, run
+    from app import logs, run
+    from app.delivery import surveys
 
     monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     _answer_config(tmp_path, telegram=True)
@@ -637,7 +639,7 @@ def test_run_failure_notice_tells_whether_digest_was_held(
     monkeypatch.setattr(run, "run_pipeline", lambda *args, **kwargs: failures)
     monkeypatch.setattr(run, "notify_llm_fallback", lambda *args: None)
     monkeypatch.setattr(
-        delivery,
+        surveys,
         "notify_run_failure",
         lambda *args, digest_held, **kwargs: passed.append(digest_held),
     )
@@ -687,7 +689,8 @@ def test_run_releases_material_request_only_after_failure_notice_is_sent(
 ) -> None:
     # 材料不足のリプライ指定は、失敗の通知をこの実行で送れた後にだけ外す(GH#337)。送れなかった
     # ときは指定のまま残し、次の朝の実行がもう一度知らせてから外す(知らせ漏れを作らない)
-    from app import delivery, logs, run
+    from app import logs, run
+    from app.delivery import telegram
     from app.delivery.state import set_state
     from app.delivery.surveys import STATE_RUN_FAILURE_NOTIFIED
     from app.delivery.telegram import DeliveryError
@@ -714,7 +717,7 @@ def test_run_releases_material_request_only_after_failure_notice_is_sent(
     api = FailingApi() if case == "send_failed" else FakeApi()
     monkeypatch.setattr(run, "run_pipeline", lambda *args, **kwargs: failures)
     monkeypatch.setattr(run, "notify_llm_fallback", lambda *args: None)
-    monkeypatch.setattr(delivery, "create_api", lambda env: api)
+    monkeypatch.setattr(telegram, "create_api", lambda env: api)
 
     result = runner.invoke(app, ["run", "--config-dir", str(tmp_path)])
     assert result.exit_code == 1  # 段の失敗のまま(外せたかで終了コードを変えない)

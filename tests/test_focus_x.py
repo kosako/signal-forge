@@ -11,8 +11,8 @@ import pytest
 
 from app.config import FocusConfig, XConfig, XSearchConfig
 from app.db import apply_migrations, connect
-from app.delivery import poll_once, run_due_timers
-from app.delivery.surveys import focus_x_keyboard
+from app.delivery.poller import poll_once
+from app.delivery.surveys import focus_x_keyboard, run_due_timers
 from app.delivery.telegram import DeliveryError
 from app.focus_x import (
     build_query,

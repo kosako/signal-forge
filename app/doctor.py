@@ -224,7 +224,7 @@ def _check_telegram(
         return CheckResult(4, "Telegram", "FAIL", "allowlist(owner_user_id/owner_chat_id)未設定")
     try:
         if api_factory is None:
-            from app.delivery import create_api
+            from app.delivery.telegram import create_api
 
             api_factory = create_api
         bot = api_factory(env).get_me()

@@ -11,8 +11,15 @@ import pytest
 
 from app.config import Config, DigConfig, TelegramConfig
 from app.db import apply_migrations, connect
-from app.delivery import DeliveryError, TelegramApi, create_api, deliver_digest
-from app.delivery.telegram import ITEM_TEXT_MAX_CHARS, escape_attr, escape_text
+from app.delivery.telegram import (
+    ITEM_TEXT_MAX_CHARS,
+    DeliveryError,
+    TelegramApi,
+    create_api,
+    deliver_digest,
+    escape_attr,
+    escape_text,
+)
 from app.jst import today_jst
 
 logger = logging.getLogger("test-delivery")

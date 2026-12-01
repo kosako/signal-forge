@@ -10,8 +10,7 @@ import pytest
 
 from app.config import Config, DigConfig, TelegramConfig, XConfig
 from app.db import apply_migrations, connect
-from app.delivery import notify_run_failure, poll_once, run_due_timers, run_poller
-from app.delivery.poller import TIMER_RETRY_S
+from app.delivery.poller import TIMER_RETRY_S, poll_once, run_poller
 from app.delivery.state import get_state, set_state
 from app.delivery.surveys import (
     DIG_BACKLOG_BUTTON_ROWS,
@@ -24,6 +23,7 @@ from app.delivery.surveys import (
     STATE_WATCHDOG_NOTIFIED,
     BacklogButtons,
     backlog_keyboard,
+    notify_run_failure,
     old_bulk_button,
     old_rows_count,
     pending_dig_items,
@@ -31,6 +31,7 @@ from app.delivery.surveys import (
     q1_keyboard,
     q2_keyboard,
     read_confirm_keyboard,
+    run_due_timers,
 )
 from app.delivery.telegram import DeliveryError
 from app.jst import JST, today_jst
@@ -1487,7 +1488,7 @@ def test_dig_backlog_splits_many_plan_rows_into_messages(conn, tmp_path) -> None
 
 def test_dig_backlog_send_failure_does_not_skip_followups(conn, tmp_path) -> None:
     # 一覧の送信に失敗しても追い掛けは送り、失敗は最後に投げ直す(内蔵タイマーの失敗として残る)
-    from app.delivery import send_evening_survey
+    from app.delivery.surveys import send_evening_survey
 
     class BacklogFailingApi(FakeApi):
         def send_message(self, chat_id, text, *, reply_markup=None):
@@ -1510,7 +1511,7 @@ def test_dig_backlog_send_failure_does_not_skip_followups(conn, tmp_path) -> Non
 def test_dig_backlog_plans_item_dug_today_and_requested_again(conn, tmp_path) -> None:
     # 夜の予定は翌朝の暦日で選ぶ。今日掘って指定し直した item は、今日の日付で選ぶと同日の
     # 実行済みとして外れるが、翌朝には掘るので予定に出す(GH#349)
-    from app.delivery import send_evening_survey
+    from app.delivery.surveys import send_evening_survey
 
     now = datetime(2026, 7, 22, 21, 30, tzinfo=JST)
     item = add_item(conn, "https://a/redig", title="今日掘った記事")

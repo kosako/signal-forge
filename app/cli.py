@@ -155,7 +155,7 @@ def deliver(
 
     from app.config import load_config, load_env
     from app.db import apply_migrations, connect
-    from app.delivery import create_api, deliver_digest
+    from app.delivery.telegram import create_api, deliver_digest
     from app.jst import today_jst
     from app.logs import DEFAULT_LOG_DIR, setup_logging
 
@@ -321,8 +321,12 @@ def answer(
     from app.analysis.fallback import fallback_engine_factory
     from app.config import load_config, load_env
     from app.db import apply_migrations, connect
-    from app.delivery import create_api, is_telegram_configured
-    from app.delivery.telegram import ANSWER_TEXT_MAX_CHARS, escape_and_truncate
+    from app.delivery.telegram import (
+        ANSWER_TEXT_MAX_CHARS,
+        create_api,
+        escape_and_truncate,
+        is_telegram_configured,
+    )
     from app.dig_answer import answer_pending
     from app.dig_take import record_takes
     from app.logs import DEFAULT_LOG_DIR, setup_logging
@@ -633,7 +637,8 @@ def poll(
     """受信デーモン(long polling 常駐+内蔵タイマー)。"""
     from app.config import load_config, load_env
     from app.db import apply_migrations, connect
-    from app.delivery import create_api, run_poller
+    from app.delivery.poller import run_poller
+    from app.delivery.telegram import create_api
     from app.logs import DEFAULT_LOG_DIR, setup_logging
 
     config = load_config(config_dir)
@@ -691,7 +696,8 @@ def run(
     notify_analysis_review(conn, config, env, run_id, logger)
     if failures:
         # 朝バッチ失敗通知(設計 05 §4)。通知の失敗は notify 側でログのみに握る
-        from app.delivery import create_api, is_telegram_configured, notify_run_failure
+        from app.delivery.surveys import notify_run_failure
+        from app.delivery.telegram import create_api, is_telegram_configured
 
         notified = False
         if is_telegram_configured(config, env):
