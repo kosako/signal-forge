@@ -3,6 +3,8 @@
 import json
 import logging
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -248,6 +250,87 @@ def test_overlapping_runs_do_not_exceed_the_daily_limit(conn, tmp_path, now) -> 
     collect_focus_items(conn, config, make_http(handler), logger, now=now)
     other.close()
     assert len(stored(conn)) == 2
+
+
+def test_daily_limit_is_recounted_after_waiting_for_the_write_lock(conn, tmp_path, now) -> None:
+    add_topic(conn, "話題", ["software factory"])
+    config = make_config(tmp_path, hn_items=3)
+    db_path = Path(conn.execute("PRAGMA database_list").fetchone()["file"])
+    first_hits = [hit(str(n), 50 - n, now) for n in (1, 2)]
+    second_hits = [hit(str(n), 50 - n, now) for n in (3, 4)]
+    first_fetched = threading.Event()
+    second_fetched = threading.Event()
+    release_first_fetch = threading.Event()
+    release_second_fetch = threading.Event()
+    first_locked = threading.Event()
+    release_first = threading.Event()
+    second_attempted_write = threading.Event()
+    second_finished = threading.Event()
+    second_recounted = threading.Event()
+    timed_out = threading.Event()
+
+    def run(hits: list[dict], *, first: bool):
+        thread_conn = connect(db_path)
+        fetched = first_fetched if first else second_fetched
+        release_fetch = release_first_fetch if first else release_second_fetch
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            fetched.set()
+            if not release_fetch.wait(15):
+                timed_out.set()
+            return httpx.Response(200, json={"hits": hits})
+
+        def trace(statement: str) -> None:
+            if (
+                first
+                and statement.lstrip().startswith("SELECT count(*) FROM items")
+                and thread_conn.in_transaction
+            ):
+                first_locked.set()
+                if not release_first.wait(15):
+                    timed_out.set()
+            elif not first and statement.strip().upper() == "BEGIN IMMEDIATE":
+                second_attempted_write.set()
+            elif (
+                not first
+                and statement.lstrip().startswith("SELECT count(*) FROM items")
+                and thread_conn.in_transaction
+            ):
+                second_recounted.set()
+
+        thread_conn.set_trace_callback(trace)
+        try:
+            http = make_http(handler)
+            return collect_focus_items(thread_conn, config, http, logger, now=now)
+        finally:
+            thread_conn.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(run, first_hits, first=True)
+        try:
+            assert first_fetched.wait(5)
+            second = pool.submit(run, second_hits, first=False)
+            second.add_done_callback(lambda _: second_finished.set())
+            assert second_fetched.wait(5)
+            release_first_fetch.set()
+            assert first_locked.wait(5)
+            release_second_fetch.set()
+            assert second_attempted_write.wait(5)
+            # 先の書き込みが続く間、後の保存は BEGIN IMMEDIATE で止まる
+            assert not first.done() and not second_finished.wait(0.2)
+        finally:
+            release_first_fetch.set()
+            release_second_fetch.set()
+            release_first.set()
+        assert first.result(timeout=10).limit == 3
+        assert second.result(timeout=10).limit == 3
+
+    assert not timed_out.is_set()
+    assert second_recounted.is_set()
+    assert [row[0] for row in stored(conn)] == [
+        ITEM_URL.format(id=str(n)) for n in (1, 2, 3)
+    ]
+    assert collected_today(conn, ensure_source(conn).id) == 3
 
 
 def test_the_limit_is_counted_again_inside_the_write_transaction(conn, now) -> None:
