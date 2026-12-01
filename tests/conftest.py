@@ -1,3 +1,4 @@
+import httpx
 import pytest
 
 from app.analysis import llm
@@ -19,3 +20,18 @@ def _no_real_codex(monkeypatch: pytest.MonkeyPatch) -> None:
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(llm.CodexCliEngine, "complete_structured", guarded)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_anthropic_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    # AnthropicApiEngine に模型の transport が無い場合、既定の HTTPTransport が送信する。
+    original = httpx.HTTPTransport.handle_request
+
+    def guarded(self: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.anthropic.com":
+            raise AssertionError(
+                "テストから Anthropic API へ実 HTTP を送信しない(MockTransport を渡す)"
+            )
+        return original(self, request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", guarded)
