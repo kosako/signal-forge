@@ -68,12 +68,15 @@ def synthesize_trend(
     logger: logging.Logger,
     *,
     run_id: str | None = None,
+    digest_date: str | None = None,
 ) -> NewsSection | None:
-    """当日の分析から今日の IT ニュースの節を作る。対象少数・失敗・接地なしは None。
+    """対象日の分析から今日の IT ニュースの節を作る。日付省略時は当日。
+
+    対象少数・失敗・接地なしは None。
 
     出来事の文字列は markup を含まない(consumer 側で escape/整形する)。
     """
-    rows = _fetch_today_items(conn)
+    rows = _fetch_today_items(conn, digest_date)
     if len(rows) < MIN_ITEMS:
         logger.info(
             "トレンド対象が少数のため節を省略",
@@ -95,13 +98,17 @@ def synthesize_trend(
     return _section(result, {row["item_id"]: row for row in rows})
 
 
-def _fetch_today_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """本日 JST に分析された非 degraded アイテム(最新分析)。relevance 上位から。
+def _fetch_today_items(
+    conn: sqlite3.Connection, digest_date: str | None = None
+) -> list[sqlite3.Row]:
+    """対象日 JST に分析された非 degraded アイテム(最新分析)。relevance 上位から。
 
     上限も持つ(未来時刻・時計ずれの分析を翌日ぶんとして拾わない)。'digested' 済みの
     item も含む(--force 再生成時に当日分を落とさない。status で絞らず analyzed_at で絞る)。
     """
-    start, end = jst_day_bounds_utc(today_jst())
+    if digest_date is None:
+        digest_date = today_jst()
+    start, end = jst_day_bounds_utc(digest_date)
     return conn.execute(
         """
         SELECT items.id AS item_id, items.canonical_url,

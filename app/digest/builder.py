@@ -57,6 +57,7 @@ def generate_digest(
     focus: list[FocusEntry] | None = None,
     focus_items: Mapping[int, int] | None = None,
     hold_if_empty: bool = False,
+    digest_date: str | None = None,
 ) -> int | None:
     """当日ダイジェストを生成し digests.id を返す(skip 時は None)。
 
@@ -65,6 +66,7 @@ def generate_digest(
     focus_items: 今の重点に当たる記事(item_id → 話題の id。GH#433 の 4 本目)。focus の話題の
     ものだけを使い、ランキングがその記事の点を足す。
     hold_if_empty: 分析の段が失敗した日。載せる記事が無ければ DigestHeldError(GH#191)。
+    digest_date: 保存する対象日(JST)。省略時は当日。
 
     --force は配信と同じロック(deliver.lock)を置換のトランザクションの前に取り、先の配信が
     終わるまで待つ(GH#333)。配信は最初に読んだ記事を送り続けて最後に id だけで送信済みにする
@@ -76,6 +78,7 @@ def generate_digest(
         return _generate_digest(
             conn, config, logger, run_id=run_id, force=False,
             news=news, focus=focus, focus_items=focus_items, hold_if_empty=hold_if_empty,
+            digest_date=digest_date,
         )
     # 当日の行があるかはロックの中で読む(取る前に読むと、待つ間に変わった状態で置換しうる)
     with delivery_lock(
@@ -85,6 +88,7 @@ def generate_digest(
         return _generate_digest(
             conn, config, logger, run_id=run_id, force=True,
             news=news, focus=focus, focus_items=focus_items, hold_if_empty=hold_if_empty,
+            digest_date=digest_date,
         )
 
 
@@ -99,9 +103,11 @@ def _generate_digest(
     focus: list[FocusEntry] | None,
     focus_items: Mapping[int, int] | None,
     hold_if_empty: bool,
+    digest_date: str | None,
 ) -> int | None:
     """generate_digest の本体(--force のときは delivery_lock の中で呼ぶ)。"""
-    digest_date = today_jst()
+    if digest_date is None:
+        digest_date = today_jst()
     # 置換の準備(旧採用 item の復帰)から新 digest 確定までを同一トランザクションで行う。
     # existing の読みもロック取得後に行う(取得前の読みだと、並行実行時に stale な
     # item_ids を基準に置換してしまう。id 維持の UPDATE 化で UNIQUE 衝突による

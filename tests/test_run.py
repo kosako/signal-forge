@@ -960,7 +960,7 @@ def test_trend_engine_falls_back_when_enabled(conn, tmp_path, monkeypatch) -> No
 
     engines: list = []
 
-    def capture(conn, engine, logger, run_id=None):
+    def capture(conn, engine, logger, run_id=None, digest_date=None):
         engines.append(engine)
         return None
 
@@ -980,6 +980,84 @@ def test_trend_engine_falls_back_when_enabled(conn, tmp_path, monkeypatch) -> No
         )
     assert engines[0] is primary  # 予備が無効なら主のまま
     assert isinstance(engines[1], FallbackEngine) and engines[1]._primary is primary
+
+
+def test_digest_stage_keeps_one_date_when_jst_day_changes(
+    conn, tmp_path, monkeypatch
+) -> None:
+    from dataclasses import replace
+
+    from app import run as run_module
+    from app.analysis.trend import TrendSummary, TrendTheme
+    from app.config import FocusConfig
+    from app.focus_match import FocusMatch, FocusMatches
+    from app.models import FocusEntry
+    from tests.test_ranking import add_analyzed
+
+    first_day, next_day = "2026-07-06", "2026-07-07"
+    old_items = [
+        add_analyzed(conn, f"https://old.example/{i}", source_id=1, relevance=95)
+        for i in range(5)
+    ]
+    next_item = add_analyzed(conn, "https://next.example/1", source_id=1, relevance=95)
+    conn.executemany(
+        "UPDATE analyses SET analyzed_at = ? WHERE item_id = ?",
+        [("2026-07-06T00:00:00Z", item_id) for item_id in old_items],
+    )
+    conn.execute(
+        "UPDATE analyses SET analyzed_at = ? WHERE item_id = ?",
+        ("2026-07-07T00:00:00Z", next_item),
+    )
+    topic_id = conn.execute(
+        "INSERT INTO focus_topics (name) VALUES ('重点')"
+    ).lastrowid
+    monkeypatch.setattr(
+        "app.focus.active_focus", lambda db, config: [FocusEntry(topic_id, "重点", 1)]
+    )
+
+    clock = {"day": first_day}
+    reads: list[str] = []
+
+    def today() -> str:
+        reads.append(clock["day"])
+        return clock["day"]
+
+    monkeypatch.setattr(run_module, "today_jst", today)
+    monkeypatch.setattr("app.analysis.trend.today_jst", today)
+    monkeypatch.setattr("app.digest.builder.today_jst", today)
+
+    class AdvancingEngine:
+        name = "codex-cli"
+        model = "fake"
+
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            if schema is TrendSummary:
+                assert f"[id={old_items[0]}]" in prompt
+                assert f"[id={next_item}]" not in prompt
+                clock["day"] = next_day
+                return TrendSummary(themes=[
+                    TrendTheme(label="出来事", summary="要約", item_ids=[old_items[0]])
+                ])
+            assert schema is FocusMatches
+            return FocusMatches(matches=[
+                FocusMatch(item_id=old_items[0], topic_id=topic_id, reason="重点")
+            ])
+
+    config = replace(make_config(tmp_path), focus=FocusConfig(enabled=True))
+    digest_id = run_module.digest_stage(
+        conn, config, {}, logger, primary=lambda _effort: AdvancingEngine()
+    )
+
+    digest = conn.execute(
+        "SELECT digest_date, trend_json FROM digests WHERE id = ?", (digest_id,)
+    ).fetchone()
+    assert digest["digest_date"] == first_day
+    assert json.loads(digest["trend_json"])["events"][0]["item_ids"] == [old_items[0]]
+    assert [tuple(row) for row in conn.execute(
+        "SELECT digest_date, item_id, topic_id FROM focus_matches"
+    )] == [(first_day, old_items[0], topic_id)]
+    assert clock["day"] == next_day
+    assert reads == [first_day]
 
 
 _HANG_GUARD_SECONDS = 30  # 並行のテストが止まったときだけ効く上限(正否の判定には使わない)

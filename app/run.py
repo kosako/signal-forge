@@ -211,15 +211,18 @@ def digest_stage(
     from app.analysis.fallback import fallback_engine_factory
     from app.analysis.trend import synthesize_trend
 
+    digest_date = today_jst()
     trend = None
     # digest が skip される場合(当日生成済み & not force)は synthesis しない(無駄な LLM 呼び)
-    if force or not _digest_exists_today(conn):
+    if force or not _digest_exists_today(conn, digest_date):
         try:
             # 主が失敗したら予備でやり直す(GH#156。予備が無効なら主のまま)
             engine = fallback_engine_factory(
                 conn, config, env, logger, stage="trend", run_id=run_id, primary=primary
             )("low")
-            trend = synthesize_trend(conn, engine, logger, run_id=run_id)
+            trend = synthesize_trend(
+                conn, engine, logger, run_id=run_id, digest_date=digest_date
+            )
         except Exception as e:  # トレンドは付加機能。失敗しても digest 本体を止めない
             logger.warning(
                 f"トレンド synthesis が例外(節を省略): {type(e).__name__}",
@@ -227,7 +230,7 @@ def digest_stage(
             )
     focus = None
     focus_items = None
-    if config.focus.enabled and (force or not _digest_exists_today(conn)):
+    if config.focus.enabled and (force or not _digest_exists_today(conn, digest_date)):
         from app.focus import active_focus
 
         try:
@@ -238,10 +241,13 @@ def digest_stage(
                 extra={"run_id": run_id, "stage": "digest"},
             )
         if focus:
-            focus_items = _focus_items(conn, config, logger, focus, run_id=run_id, primary=primary)
+            focus_items = _focus_items(
+                conn, config, logger, focus, run_id=run_id, primary=primary,
+                digest_date=digest_date,
+            )
     return generate_digest(
         conn, config, logger, run_id=run_id, force=force, news=trend, focus=focus,
-        focus_items=focus_items, hold_if_empty=hold_if_empty,
+        focus_items=focus_items, hold_if_empty=hold_if_empty, digest_date=digest_date,
     )
 
 
@@ -253,6 +259,7 @@ def _focus_items(
     *,
     run_id: str | None,
     primary: Callable[[str], LLMEngine] | None,
+    digest_date: str,
 ) -> dict[int, int]:
     """今の重点に当たる記事(item_id → 話題の id。GH#433 の 4 本目)を選ぶ。
 
@@ -270,7 +277,6 @@ def _focus_items(
         def primary(effort: str) -> LLMEngine:
             return create_engine(config.llm.engine, model_reasoning_effort=effort)
 
-    digest_date = today_jst()
     try:
         replaced = conn.execute(
             "SELECT item_ids FROM digests WHERE digest_date = ?", (digest_date,)
@@ -290,10 +296,10 @@ def _focus_items(
         return {}
 
 
-def _digest_exists_today(conn: sqlite3.Connection) -> bool:
+def _digest_exists_today(conn: sqlite3.Connection, digest_date: str) -> bool:
     return (
         conn.execute(
-            "SELECT 1 FROM digests WHERE digest_date = ?", (today_jst(),)
+            "SELECT 1 FROM digests WHERE digest_date = ?", (digest_date,)
         ).fetchone()
         is not None
     )
