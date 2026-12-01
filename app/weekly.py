@@ -796,19 +796,43 @@ def record_weekly_answer(
         focus_outcome = None
         proposal = None
         if known is not None:
-            previous = latest_answer(conn, question_id)
+            previous_row = conn.execute(
+                "SELECT value, focus_dismissed_at FROM weekly_answers WHERE question_id = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (question_id,),
+            ).fetchone()
+            previous = previous_row["value"] if previous_row else None
             if previous != value:
-                conn.execute(
+                answer_id = conn.execute(
                     "INSERT INTO weekly_answers (question_id, value) VALUES (?, ?)",
                     (question_id, value),
-                )
+                ).lastrowid
                 recorded = True
             topic_id = known["focus_topic_id"]
             if recorded and topic_id is not None and value == "no":
                 focus_outcome = dismiss_topic(conn, topic_id, now)
+                if focus_outcome == "dismissed":
+                    dismissed_at = conn.execute(
+                        "SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic_id,)
+                    ).fetchone()["dismissed_at"]
+                    conn.execute(
+                        "UPDATE weekly_answers SET focus_dismissed_at = ? WHERE id = ?",
+                        (dismissed_at, answer_id),
+                    )
             elif recorded and topic_id is not None and previous == "no":
-                restored = restore_topic(conn, topic_id)
-                focus_outcome = "restored" if restored == "restored" else None
+                topic = conn.execute(
+                    "SELECT status, dismissed_at FROM focus_topics WHERE id = ?", (topic_id,)
+                ).fetchone()
+                if topic is not None and topic["status"] == "dismissed":
+                    previous_dismissed_at = previous_row["focus_dismissed_at"]
+                    if (
+                        previous_dismissed_at is not None
+                        and previous_dismissed_at == topic["dismissed_at"]
+                    ):
+                        restored = restore_topic(conn, topic_id)
+                        focus_outcome = "restored" if restored == "restored" else None
+                    else:
+                        focus_outcome = "kept"
             section = PROFILE_KINDS.get(known["kind"])
             if value == "yes" and known["profile_line"] and section is not None:
                 conn.execute(

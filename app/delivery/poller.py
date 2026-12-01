@@ -1987,9 +1987,10 @@ def _record_weekly_answer(
     トランザクション。押した後は、選んだボタンに ✓ を付けた盤面に差し替える。
 
     答えを使う(2 本目): 今の重点の問い(focus_topic_id)は、❌ ちがう を記録したら 🎯 外すと
-    同じく話題を外し、❌ ちがう から答えを直したら戻す(同じトランザクション)。関心プロファイルに
-    足す 1 行のある問いは、最新の答えが ⭕ そう なら案の行を作り、まだ送れていなければ answer の
-    後に送る(送れなかったら、もう一度 ⭕ そう を押したときに送り直す)。
+    同じく話題を外し、❌ ちがう から答えを直したら、その答えが外した話題だけ戻す。
+    関心プロファイルに足す 1 行のある問いは、最新の答えが ⭕ そう なら案の行を作る。
+    まだ送れていなければ answer の後に送る。
+    送れなかったら、もう一度 ⭕ そう を押したときに送り直す。
     """
     message = callback.get("message")
     message_id = message.get("message_id") if isinstance(message, dict) else None
@@ -2031,6 +2032,8 @@ def _record_weekly_answer(
         text = f"{label} と記録しました(🎯 外し済みです)"
     elif focus_outcome == "restored":
         text = f"{label} と記録し、↩️ 今の重点の候補に戻しました(次の朝から重みで決めます)"
+    elif focus_outcome == "kept":
+        text = f"{label} と記録しました(🎯 外したままにしてあります)"
     if send_proposal:
         text += "。関心のメモに足す案を送ります"
     api.answer_callback_query(callback_id, text=text)

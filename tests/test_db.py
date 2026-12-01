@@ -79,6 +79,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (45, "045_weekly_answers_use.sql"),
         (46, "046_focus_x_slots.sql"),
         (47, "047_dig_backlog_old_items.sql"),
+        (48, "048_weekly_focus_dismissal.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -87,6 +88,34 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
 def test_apply_migrations_is_idempotent(conn: sqlite3.Connection, tmp_path: Path) -> None:
     assert apply_migrations(conn, tmp_path / "intel.db") == []
     assert conn.execute("SELECT count(*) FROM sources").fetchone()[0] == 1
+
+
+def test_weekly_focus_dismissal_migration_keeps_existing_answers(tmp_path: Path) -> None:
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        if int(path.name[:3]) <= 47:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path, before)
+    question_id = conn.execute(
+        "INSERT INTO weekly_questions (week_date, position, kind, question, prompt_version) "
+        "VALUES ('2026-10-25', 1, 'focus', '重点のまま?', 'weekly-v002')"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO weekly_answers (question_id, value) VALUES (?, 'no')", (question_id,)
+    )
+    conn.commit()
+
+    apply_migrations(conn, db_path)
+
+    answer = conn.execute(
+        "SELECT value, focus_dismissed_at FROM weekly_answers WHERE question_id = ?",
+        (question_id,),
+    ).fetchone()
+    assert (answer["value"], answer["focus_dismissed_at"]) == ("no", None)
+    conn.close()
 
 
 def test_backup_created_before_apply(tmp_path: Path) -> None:
