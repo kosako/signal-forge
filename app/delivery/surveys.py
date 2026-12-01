@@ -363,6 +363,7 @@ def run_due_timers(
     now: datetime,
     *,
     unrecorded_read_confirms: list[SentReadConfirm] | None = None,
+    unrecorded_backlog_messages: list[SentBacklogMessage] | None = None,
 ) -> None:
     """期限が来たタイマー(夜アンケート・watchdog・週 1 回のソースの健康診断と読んだのまとめ
     確認)を実行する。
@@ -373,18 +374,25 @@ def run_due_timers(
     日付を跨いだ分は送らない(昨日の夜アンケートを今日送っても回答が汚れるだけ)。
     unrecorded_read_confirms は、送れたのに台帳へ記録できなかったまとめ確認(GH#399)。run_poller が
     周期をまたいで持ち、ここで記録だけを試し直す(送り直さない)。
+    unrecorded_backlog_messages も同様に、夜の一覧の記録だけを試し直す(GH#471)。
     """
     today = now.strftime("%Y-%m-%d")
     if unrecorded_read_confirms is None:
         unrecorded_read_confirms = []
+    if unrecorded_backlog_messages is None:
+        unrecorded_backlog_messages = []
     failures: list[Exception] = []
     with _isolate_timer("夜アンケート", failures, logger):
+        # 前の夜の記録と古い記事の枠の位置を戻してから、次の一覧を作る。
+        record_unrecorded_backlog_messages(conn, unrecorded_backlog_messages)
         if (
             _is_due(now, config.telegram.survey_time)
             and get_state(conn, STATE_SURVEY_SENT) != today
         ):
             set_state(conn, STATE_SURVEY_SENT, today)
-            send_evening_survey(conn, config, api, logger, now)
+            send_evening_survey(
+                conn, config, api, logger, now, unrecorded_backlog_messages
+            )
     with _isolate_timer("watchdog", failures, logger):
         if (
             _is_due(now, config.telegram.watchdog_time)
@@ -500,16 +508,19 @@ def send_evening_survey(
     api: TelegramApi,
     logger: logging.Logger,
     now: datetime,
+    unrecorded: list[SentBacklogMessage] | None = None,
 ) -> None:
     """夜の未消化一覧、続けて 🔖追い掛けを送る(設計 04 §4)。
 
     夜アンケートの 2 問は 2026-11-22 で送るのをやめた(GH#440 の 3 本目。モジュールの docstring)。
     """
+    if unrecorded is None:
+        unrecorded = []
     chat_id = _require_chat_id(config)
     backlog = pending_dig_items(conn)
     # 明朝の予定(GH#349)。夜の時点のキューを朝の選定と同じ規則で並べる(読むだけ)
     plan = next_morning_plan(conn, config, (now + timedelta(days=1)).strftime("%Y-%m-%d"))
-    backlog_failure: DeliveryError | None = None
+    backlog_failure: Exception | None = None
     # 0件で予定も無い日は送らない(GH#88・GH#349)。長ければ行の単位で複数通に分ける(GH#349)。
     # 行のボタン(明朝の予定の skip = GH#349、今すぐ = GH#388)は、その行を載せた 1 通に付ける
     today = now.strftime("%Y-%m-%d")
@@ -523,19 +534,19 @@ def send_evening_survey(
             # 一覧は送り直さない。モジュールの docstring)
             backlog_failure = e
             break
-        # リプライ先の認識用台帳(GH#104)。過去の一覧へのリプライも有効にするため
-        # 蓄積する(REPLACE は getUpdates 再配達等での同一 id 再送に対する冪等)。複数通に
-        # 分けたときは、どの 1 通へのリプライも指定として受け付ける
-        # 古い記事の枠を載せた 1 通は、載せた item を残す(まとめて不要の対象。GH#449)
-        conn.execute(
-            "INSERT OR REPLACE INTO dig_backlog_messages (message_id, sent_date, old_item_ids) "
-            "VALUES (?, ?, ?)",
-            (message_id, today, json.dumps(list(old_item_ids)) if old_item_ids else None),
-        )
-        conn.commit()
+        unrecorded.append(SentBacklogMessage(message_id, today, old_item_ids))
     if backlog_failure is None and old_cursor is not None:
         # 古い記事の枠を送れたら、次の夜は続きから出す(送れなかった夜は同じ分をもう一度)
-        set_state(conn, STATE_BACKLOG_OLD_CURSOR, old_cursor)
+        unrecorded[-1] = unrecorded[-1]._replace(old_cursor=old_cursor)
+        try:
+            set_state(conn, STATE_BACKLOG_OLD_CURSOR, old_cursor)
+        except sqlite3.Error as e:
+            backlog_failure = e
+    try:
+        record_unrecorded_backlog_messages(conn, unrecorded)
+    except sqlite3.Error as e:
+        if backlog_failure is None:
+            backlog_failure = e
     followups = _followup_targets(conn, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
     for row in followups:
         api.send_message(
@@ -556,6 +567,37 @@ def send_evening_survey(
     )
     if backlog_failure is not None:
         raise backlog_failure
+
+
+class SentBacklogMessage(NamedTuple):
+    """送れた夜の一覧。old_cursor は全通送れた夜の古い記事の枠の続き。"""
+
+    message_id: int
+    sent_date: str
+    old_item_ids: tuple[int, ...]
+    old_cursor: str | None = None
+
+
+def record_unrecorded_backlog_messages(
+    conn: sqlite3.Connection, unrecorded: list[SentBacklogMessage]
+) -> None:
+    """送れた一覧の台帳と古い記事の枠の続きだけを再試行する。"""
+    while unrecorded:
+        sent = unrecorded[0]
+        # 過去の一覧も受け付ける。REPLACE は同じ message_id の再試行で重ねない。
+        conn.execute(
+            "INSERT OR REPLACE INTO dig_backlog_messages (message_id, sent_date, old_item_ids) "
+            "VALUES (?, ?, ?)",
+            (
+                sent.message_id,
+                sent.sent_date,
+                json.dumps(list(sent.old_item_ids)) if sent.old_item_ids else None,
+            ),
+        )
+        conn.commit()
+        if sent.old_cursor is not None:
+            set_state(conn, STATE_BACKLOG_OLD_CURSOR, sent.old_cursor)
+        unrecorded.pop(0)
 
 
 def read_confirm_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
