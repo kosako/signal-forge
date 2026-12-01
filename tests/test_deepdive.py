@@ -256,10 +256,11 @@ def test_select_excludes_item_already_dug_today(conn, config) -> None:
     enqueue(conn, item, requested_at="2026-07-22T07:00:00Z")
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, created_at,"
-        " published_at, message_id)"
-        " VALUES (?, 'n', 'カード', '2026-07-21T22:00:00Z', '2026-07-21T22:00:01Z', 900)",
+        " published_at, message_id, dig_date)"
+        " VALUES (?, 'n', 'カード', '2026-07-22T15:01:00Z', '2026-07-22T15:01:01Z',"
+        " 900, '2026-07-22')",
         (item,),
-    )  # created_at は UTC。+9h で JST 2026-07-22 = 同日実行済み
+    )  # 記帳が 0 時を越えても、選定日は 2026-07-22
     selected, _ = _select_candidates(conn, config, 2, "2026-07-22")
     assert selected == []
     selected_next, _ = _select_candidates(conn, config, 2, "2026-07-23")
@@ -1313,10 +1314,7 @@ def test_daily_cap_and_rerun_idempotency(conn, config) -> None:
 
     run_dig_stage(conn, config, make_factory({}), api, logger, today="2026-07-22")
     assert conn.execute("SELECT count(*) AS n FROM dig_results").fetchone()["n"] == 2
-    # created_at は SQLite の実時刻で入るので、注入した日 (JST 2026-07-22) の時刻へ揃える
-    # (揃えないと実行日によって同日の実行が数えられず、残枠が戻る。GH#119)
-    conn.execute("UPDATE dig_results SET created_at = '2026-07-21T22:00:00Z'")
-    conn.commit()
+    assert {row[0] for row in conn.execute("SELECT dig_date FROM dig_results")} == {"2026-07-22"}
 
     # 同日の再実行は残枠 0 = 生成なし(送信済みカードの再送もなし)
     run_dig_stage(conn, config, make_factory({}), api, logger, today="2026-07-22")
@@ -1383,9 +1381,7 @@ def test_material_request_waits_for_next_morning_when_rerun_has_no_slot(conn, co
     with pytest.raises(DigError, match=_KEPT):
         run_dig_stage(conn, config, make_factory({}), api, logger, today="2026-07-22")
     assert conn.execute("SELECT count(*) AS n FROM dig_results").fetchone()["n"] == 2
-    # 注入した日 (JST 2026-07-22) の実行として数える(test_daily_cap_and_rerun_idempotency と同じ)
-    conn.execute("UPDATE dig_results SET created_at = '2026-07-21T22:00:00Z'")
-    conn.commit()
+    assert {row[0] for row in conn.execute("SELECT dig_date FROM dig_results")} == {"2026-07-22"}
 
     run_dig_stage(conn, config, make_factory({}), api, logger, today="2026-07-22")
     assert _queue_row(conn, item) == ("queued", "観点", "2026-07-21T00:00:00Z")
@@ -2405,8 +2401,9 @@ def test_digest_fill_counts_runs_already_done_today(conn, config) -> None:
     second = add_item(conn, "https://a.example/d2")
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, created_at,"
-        " published_at, message_id)"
-        " VALUES (?, 'n', 'カード', '2026-07-21T22:00:00Z', '2026-07-21T22:00:01Z', 900)",
+        " published_at, message_id, dig_date)"
+        " VALUES (?, 'n', 'カード', '2026-07-21T22:00:00Z', '2026-07-21T22:00:01Z',"
+        " 900, '2026-07-22')",
         (dug,),
     )  # JST 2026-07-22 に 1 件実行済み
     add_digest(conn, "2026-07-22", [top, second])
@@ -2417,6 +2414,43 @@ def test_digest_fill_counts_runs_already_done_today(conn, config) -> None:
     rows = conn.execute("SELECT item_id FROM dig_results ORDER BY id").fetchall()
     assert [row["item_id"] for row in rows] == [dug, top]
     assert len(api.sent) == 1
+
+
+def test_midnight_dig_uses_stage_day_and_preserves_next_day_cap(
+    conn, config, monkeypatch
+) -> None:
+    first = add_item(conn, "https://ja.example/first", language="ja")
+    next_day = add_item(conn, "https://ja.example/next", language="ja")
+    enqueue(conn, first)
+    one_a_day = replace(config, dig=DigConfig(daily_cap=1))
+    clock = {"day": "2026-07-22"}
+    monkeypatch.setattr(deepdive, "today_jst", lambda: clock["day"])
+    factory = make_factory({})
+
+    def cross_midnight(effort):
+        clock["day"] = "2026-07-23"
+        return factory(effort)
+
+    run_dig_stage(conn, one_a_day, cross_midnight, FakeApi(), logger)
+    conn.execute(
+        "UPDATE dig_results SET created_at = '2026-07-22T15:01:00Z' WHERE item_id = ?",
+        (first,),
+    )  # 記帳時刻は翌日の JST 00:01
+    first_date = conn.execute(
+        "SELECT dig_date FROM dig_results WHERE item_id = ?", (first,)
+    ).fetchone()[0]
+    assert first_date == "2026-07-22"
+    assert deepdive._digs_on(conn, "2026-07-22") == 1
+    assert deepdive._digs_on(conn, "2026-07-23") == 0
+
+    enqueue(conn, next_day)
+    run_dig_stage(conn, one_a_day, factory, FakeApi(), logger)
+
+    next_date = conn.execute(
+        "SELECT dig_date FROM dig_results WHERE item_id = ?", (next_day,)
+    ).fetchone()[0]
+    assert next_date == "2026-07-23"
+    assert deepdive._digs_on(conn, "2026-07-23") == 1
 
 
 def test_digest_pick_excludes_queue_dug_and_no_material(conn, config) -> None:
@@ -2598,8 +2632,12 @@ def add_result(
     """公開済みの台帳の行を足す(sent_at が None なら未送信のカード)。"""
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, created_at, published_at,"
-        " message_id, sent_at) VALUES (?, 'n', 'カード', ?, ?, ?, ?)",
-        (item_id, created_at, created_at, 900 if sent_at is not None else None, sent_at),
+        " message_id, sent_at, dig_date) "
+        "VALUES (?, 'n', 'カード', ?, ?, ?, ?, date(?, '+9 hours'))",
+        (
+            item_id, created_at, created_at,
+            900 if sent_at is not None else None, sent_at, created_at,
+        ),
     )
     conn.commit()
 
@@ -2957,13 +2995,14 @@ def test_dig_now_digs_request_and_sends_card(conn, config) -> None:
 
     assert run_dig_now(conn, config, make_factory({}), api, logger) is True
 
-    result = conn.execute("SELECT on_demand, message_id FROM dig_results").fetchone()
+    result = conn.execute("SELECT on_demand, message_id, dig_date FROM dig_results").fetchone()
     assert (result["on_demand"], result["message_id"]) == (1, 901)
     row = queue_state(conn, item)
     assert (row["status"], row["now_requested_at"], row["now_started_at"]) == ("done", None, None)
     [(_, card)] = api.sent
     assert "⚡ 今すぐの依頼・観点なし" in card
     [note] = deepdive_dir(config).glob("*-深掘り.md")
+    assert note.name.startswith(result["dig_date"].replace("-", "") + f"-{item}-")
     assert note.name.startswith(today_jst().replace("-", "") + f"-{item}-")
     assert "requested: (観点指定なし:今すぐの依頼からの深掘り)" in note.read_text()
 
@@ -3038,10 +3077,10 @@ def test_dig_now_closes_request_for_item_dug_today(conn, config) -> None:
     enqueue(conn, item)
     request_now(conn, config, item)
     conn.execute(
-        "INSERT INTO dig_results (item_id, note_name, card_text, published_at, message_id) "
-        "VALUES (?, 'n', 'カード', '2026-07-22T00:00:00Z', 700)",
-        (item,),
-    )  # created_at は今の時刻 = 今日
+        "INSERT INTO dig_results (item_id, note_name, card_text, published_at, message_id, "
+        "dig_date) VALUES (?, 'n', 'カード', '2026-07-22T00:00:00Z', 700, ?)",
+        (item, today_jst()),
+    )  # created_at と枠の日付は今日
     engines: dict[str, ScriptedEngine] = {}
     api = FakeApi()
 

@@ -366,7 +366,7 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 - `dig_dismissals`(migration 031。GH#403)は、深掘りカードの 👎 不要(設計 06 §5.3)と、夜の一覧の行の 👎 不要(設計 06 §2。GH#409)の台帳。`item_id`(主キー。1 item に 1 行)・`dig_result_id`(押したカード。NULL = 一覧の行から押した。カードの無い記事も不要にできるよう、migration 033 で NOT NULL を外した)・`dismissed_at`(UTC)。行のある item は、未消化一覧(設計 04 §4)と日曜の読んだのまとめ確認に載せない。取り消すと行を消す(今の状態だけを持ち、履歴は持たない)。反応(signals)には書かないので、🔖 の数・ソースの健康診断・KPI 06 の数え方は変わらない(ユーザーの判断。2026-11-11)
 - `dig_backlog_replies`(migration 026。GH#335)は、指定を反映したリプライの `chat_id`・`message_id` の台帳(主キーは組。message_id は chat 単位)。poller は指定を反映した後に offset を保存するので、その間に止まると同じ update が再配達される。指定をやり直すと `requested_at` が動き、生成中の深掘りの compare-and-set が外れ、掘り終えた `done` の行も `queued` に戻る。poller は記帳(`INSERT ... ON CONFLICT DO NOTHING`)と指定の反映を同じトランザクションで行い、記帳済みなら反映も確認の返信もしない(感想の migration 019 と同じ形。設計 04 §1)。本人が別のメッセージで指定し直したときは受け付ける。番号が無く案内だけを返したリプライは記帳しない
 
-### 深掘り実行結果(dig_results・migration 010・017・029。GH#105 / GH#153 / GH#388 / 設計 06 §4〜5)
+### 深掘り実行結果(dig_results・migration 010・017・029・049。GH#105 / GH#153 / GH#388 / GH#481 / 設計 06 §4〜5)
 
 朝の調査段の実行台帳(1 実行 = 1 行)。LLM 生成物(ノート本文・カード文)を先に
 ここへ **write-ahead** し、ファイル公開(`published_at`)→ カード送信(`message_id`)を
@@ -376,7 +376,8 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 - `note_name` / `source_note_name` = 解説 / 原文・対訳ノートのファイル名(拡張子なし。`source_note_name` NULL = ツイート本文のみ等でソースノート無し)
 - `note_markdown` / `source_note_markdown` = 公開までの本文一時保持。公開時に NULL 化して台帳を軽く保つ(恒久保存はノート側 = ADR 0004)。既存ファイルは公開時に上書きしない(公開済みノートの take 保護)
 - `card_text` = 概要カードの確定送信文(再送時に LLM を呼ばず同一文を送る)。`message_id` NULL = 未送信(公開済みの行だけ次回 run / `intel dig` が送る)。送信後は `message_id` → item のリプライ帰属(GH#106 の take 記録)に使う(owner DM 限定のため message_id 単独で引ける)
-- `item_id` は UNIQUE にしない(done → リプライ再指定で別の日に再実行できる。ノート名は実行日プレフィクスで衝突しない)。日次上限の判定は `created_at` の JST 暦日集計で、`on_demand` = 1 の行は数えない
+- `item_id` は UNIQUE にしない(done → リプライ再指定で別の日に再実行できる。ノート名は実行日プレフィクスで衝突しない)
+- `dig_date`(migration 049。GH#481) = 候補を選び、ノート名にも使った JST 暦日。朝の日次上限と同じ item の同日重複判定はこの列で数える。`on_demand` = 1 の行は日次上限に数えない。既存行は `date(created_at, '+9 hours')` で埋める。`created_at` は実際の記帳時刻として残す
 - `on_demand`(migration 029。GH#388)= 1 なら今すぐの依頼で作った(`intel dig-now`)。朝の 1 日の上限(`[dig].daily_cap`)の外にある。同じ item を同じ JST の暦日に 2 回は掘らない(ノート名の衝突)規則は、朝と今すぐで共通
 - キューの done 化は選定時 `updated_at` の compare-and-set(生成中の poller 再指定・パスを done で上書きしない。後発の依頼が次回実行で生きる。digest の上位から選んだ item(キューの行が無い)は、行が無いときだけ足し、生成中にできた行は上の `dig_queue` の規則で扱う。GH#349)
 - `review_status` / `review_findings` / `review_cost_usd`(migration 017。GH#153)= 別系統の AI のレビューの結果。`review_status` NULL = レビューしていない(無効・017 より前の行)/ `clean` = 指摘なし / `revised` = 指摘あり → 書き手が 1 回直した / `revise_failed` = 直すのに失敗(本文は直す前のまま)/ `failed` = レビュー自体が失敗(未レビュー)/ `skipped` = 月の上限額に達して省いた、またはドラフトを予備の Claude が書いたので省いた(レビュー役と同じ系統。GH#180。どちらかはカード・ノートの記録の文言で分かる)。`review_findings` は指摘の JSON 配列(`clean` は空配列、`failed`・`skipped` は NULL)で、本文列と違い公開後も残す(続けるかを決める材料)。`review_cost_usd` はやり直しの分を含む API 費用の見積もりで、月の上限の判定と doctor #9 に使う(どちらも UTC の暦月)。応答の usage を受け取れず費用が分からなかった呼び出しは、課金されうる最大の額の見積もりを実額と同じ列に合算する(GH#323。設計 06 §4)

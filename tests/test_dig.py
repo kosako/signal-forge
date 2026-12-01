@@ -383,9 +383,9 @@ def test_now_request_refusals_write_nothing(conn, config, setup, outcome) -> Non
             ("2026-07-22T00:00:01Z" if setup == "running" else None,),
         )
     elif setup == "dug_today":
-        conn.execute(  # JST 2026-07-22 の朝に掘った(created_at は UTC)
-            "INSERT INTO dig_results (item_id, note_name, card_text, created_at) "
-            "VALUES (?, 'n', 'カード', '2026-07-21T21:40:00Z')",
+        conn.execute(  # JST 2026-07-22 の朝に掘った
+            "INSERT INTO dig_results (item_id, note_name, card_text, created_at, dig_date) "
+            "VALUES (?, 'n', 'カード', '2026-07-21T21:40:00Z', '2026-07-22')",
             (item,),
         )
     columns = "item_id, status, source, angle, requested_at, updated_at, now_requested_at, " \
@@ -440,11 +440,11 @@ def test_now_request_for_missing_item(conn, config) -> None:
     assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
 
 
-def test_dug_on_uses_jst_day(conn) -> None:
+def test_dug_on_uses_selected_jst_day(conn) -> None:
     item = add_plain_item(conn, "https://a/1")
     conn.execute(
-        "INSERT INTO dig_results (item_id, note_name, card_text, created_at) "
-        "VALUES (?, 'n', 'カード', '2026-07-21T15:00:00Z')",  # JST 2026-07-22 00:00
+        "INSERT INTO dig_results (item_id, note_name, card_text, created_at, dig_date) "
+        "VALUES (?, 'n', 'カード', '2026-07-22T15:00:00Z', '2026-07-22')",
         (item,),
     )
     assert dug_on(conn, item, "2026-07-22")
