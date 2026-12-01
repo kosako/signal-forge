@@ -586,11 +586,26 @@ digest の配信で、Telegram には送れたのに台帳(`digest_messages`)に
               | {item_id, digest_id: .extra.digest_id, message_id: .extra.message_id, error: .extra.error}'
    ```
 2. `error` の原因(`database or disk is full` ならディスクの空きなど)を直す。
-3. 台帳に入れる(値は 1 の出力。ヘッダは `item_id` を `NULL` にする):
+3. 台帳に入れる(値は 1 の出力。記事の行は今までどおり):
    ```sh
    db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
    sqlite3 "$db" "INSERT INTO digest_messages (digest_id, item_id, message_id) VALUES (<digest_id>, <item_id>, <message_id>);"
    ```
+   ヘッダ(`item_id` が `NULL`)は、送った後に `intel digest --force` で作り直していないと
+   確認できる場合、次の SQL で記帳する。届いたヘッダに「🔎 N」があれば `<news_button>` を `1`、
+   なければ `0` にする。「🎯 外す」か「↩️ 戻す」があれば `<focus_button>` を `1`、なければ
+   `0` にする。ボタンを付けた列だけ、送信時と同じく digest の JSON 全文を写す。
+   ```sh
+   sqlite3 "$db" "INSERT INTO digest_messages (digest_id, item_id, message_id, news_json, focus_json)
+     SELECT id, NULL, <message_id>,
+            CASE WHEN <news_button> = 1 THEN trend_json END,
+            CASE WHEN <focus_button> = 1 THEN focus_json END
+       FROM digests WHERE id = <digest_id>;"
+   ```
+   送った後に `intel digest --force` で作り直した場合や、作り直していないと確認できない場合は、
+   現在の `trend_json`・`focus_json` を写さない。ヘッダも上の 3 列の SQL で `item_id` を
+   `NULL` にして記帳し、写しの 2 列は `NULL` のままにする。そのヘッダの「🔎 N」と
+   「🎯 外す」「↩️ 戻す」は受け付けられない。
 4. `uv run intel deliver` で残りを送る(台帳にある分は送らない)。`intel deliver` は既定では当日の digest
    だけを送るので、日をまたいだら `uv run intel deliver --date <その digest の日付>` で送る(§16。日付は
    `sqlite3 -readonly "$db" "SELECT digest_date FROM digests WHERE id = <digest_id>;"` で引く)。
