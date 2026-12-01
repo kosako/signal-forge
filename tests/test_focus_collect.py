@@ -160,6 +160,29 @@ def test_daily_limit_counts_what_the_same_day_already_collected(conn, tmp_path, 
     assert collected_today(conn, source.id) == 0
 
 
+def test_invalid_top_urls_do_not_use_daily_slots(conn, tmp_path, now, caplog) -> None:
+    add_topic(conn, "話題", ["software factory"])
+    hits = [
+        hit("1", 100, now, url="https://example.com:99999/story"),
+        hit("2", 90, now, url="https://user:pass@example.com/story"),
+        hit("3", 20, now),
+        hit("4", 10, now),
+    ]
+    http = make_http(responder({"software factory": hits}, []))
+
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        collect_focus_items(conn, make_config(tmp_path, hn_items=2), http, logger, now=now)
+
+    assert stored(conn) == [
+        (ITEM_URL.format(id="3"), "https://example.com/3", "story 3", "new"),
+        (ITEM_URL.format(id="4"), "https://example.com/4", "story 4", "new"),
+    ]
+    assert collected_today(conn, ensure_source(conn).id) == 2
+    search_log = next(r for r in caplog.records if r.message == "今の重点の語で HN を検索した")
+    assert search_log.extra["discarded"] == 2
+    assert search_log.extra["inserted"] == 2
+
+
 def test_the_day_is_the_db_clock_not_the_start_of_the_stage(conn, tmp_path, now) -> None:
     # 日付をまたいで重なった実行: 前の日に始めた実行(now が前の日)も、保存の時刻と同じ DB の
     # 時計で今日の使用量を数える。今日の枠を別の実行が使い切っていれば、取り込まない

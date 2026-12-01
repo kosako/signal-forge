@@ -146,6 +146,8 @@ def test_a_malformed_post_is_dropped_without_losing_the_others() -> None:
                     hit("1", 9, url="https://[broken"),
                     hit("2", 9, url="javascript:alert(1)"),  # http/https でない
                     hit("3", 9, url="https://"),  # host が無い
+                    hit("7", 20, url="https://example.com:99999/story"),
+                    hit("8", 20, url="https://user:pass@example.com/story"),
                     {**hit("4", 9), "created_at_i": 10**20},
                     {**hit("5", 9), "created_at_i": created(-2)},  # 2 時間先(時計のずれの外)
                     hit("6", 9),
