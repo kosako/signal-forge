@@ -17,6 +17,7 @@ from app.config import AnalysisConfig, Config, StorageConfig, load_config
 from app.db import apply_migrations, connect
 
 logger = logging.getLogger("test-backup")
+EXCLUDED_LOG = "バックアップ置き場をアーカイブから除外"
 
 
 @pytest.fixture
@@ -60,6 +61,108 @@ def test_backup_creates_600_archive_with_expected_members(conn, tmp_path) -> Non
     assert "config/config.toml" in names
     assert "config/.env" in names
     assert "prompts/analyze-v001.md" in names
+
+
+@pytest.mark.parametrize("symlink_config", [False, True])
+def test_backup_dir_inside_config_is_excluded(
+    conn, tmp_path, monkeypatch, caplog, symlink_config
+) -> None:
+    config = make_config(tmp_path)
+    real_config_dir = config.config_dir
+    config_dir = real_config_dir
+    if symlink_config:
+        link = tmp_path / "conf-link"
+        link.symlink_to(real_config_dir, target_is_directory=True)
+        config_dir = link
+    config = Config(
+        config_dir=config_dir,
+        storage=StorageConfig(backup_dir=str(real_config_dir / "backups")),
+    )
+    config.backup_dir.mkdir()
+    (config.backup_dir / "intel-20260601.tar.gz").write_bytes(b"old generation")
+    partials: list[Path] = []
+    original_replace = os.replace
+
+    def record_replace(src, dst):
+        partials.append(Path(src))
+        original_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", record_replace)
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        archive = backup_daily(conn, config, logger, prompts_dir=make_prompts(tmp_path))
+
+    assert len(partials) == 1
+    with tarfile.open(archive) as tar:
+        names = tar.getnames()
+    assert "config/config.toml" in names
+    assert "config/.env" in names
+    assert not [
+        name for name in names if name == "config/backups" or name.startswith("config/backups/")
+    ]
+    assert f"config/backups/{partials[0].name}" not in names
+    assert "config/backups/intel-20260601.tar.gz" not in names
+    assert sum(EXCLUDED_LOG in r.getMessage() for r in caplog.records) == 1
+
+
+def test_backup_dir_outside_config_keeps_expected_contents(conn, tmp_path, caplog) -> None:
+    config = make_config(tmp_path)
+    prompts = make_prompts(tmp_path)
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        archive = backup_daily(conn, config, logger, prompts_dir=prompts)
+
+    with tarfile.open(archive) as tar:
+        assert tar.getnames() == [
+            "intel.db",
+            "config",
+            "config/.env",
+            "config/config.toml",
+            "prompts",
+            "prompts/analyze-v001.md",
+        ]
+        assert tar.extractfile("config/config.toml").read() == b"# config\n"
+        assert tar.extractfile("config/.env").read() == b"TELEGRAM_BOT_TOKEN=tok\n"
+        assert tar.extractfile("prompts/analyze-v001.md").read() == b"prompt"
+    assert not any(EXCLUDED_LOG in r.getMessage() for r in caplog.records)
+
+
+def test_symlink_to_backup_dir_in_config_is_excluded(conn, tmp_path, caplog) -> None:
+    config = make_config(tmp_path)
+    config.backup_dir.mkdir()
+    (config.config_dir / "backup-link").symlink_to(config.backup_dir, target_is_directory=True)
+
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        archive = backup_daily(conn, config, logger, prompts_dir=make_prompts(tmp_path))
+
+    with tarfile.open(archive) as tar:
+        names = tar.getnames()
+    assert "config/config.toml" in names
+    assert "config/backup-link" not in names
+    assert sum(EXCLUDED_LOG in r.getMessage() for r in caplog.records) == 1
+
+
+def test_profile_and_prompts_in_backup_dir_are_excluded(conn, tmp_path, caplog) -> None:
+    original = make_config(tmp_path)
+    original.backup_dir.mkdir()
+    profile = original.backup_dir / "interest-profile.md"
+    profile.write_text(PROFILE_TEXT, encoding="utf-8")
+    prompts = original.backup_dir / "prompts"
+    prompts.mkdir()
+    (prompts / "analyze-v001.md").write_text("prompt", encoding="utf-8")
+    config = Config(
+        config_dir=original.config_dir,
+        analysis=AnalysisConfig(profile_path=str(profile)),
+        storage=original.storage,
+    )
+
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        archive = backup_daily(conn, config, logger, prompts_dir=prompts)
+
+    with tarfile.open(archive) as tar:
+        names = tar.getnames()
+    assert "config/config.toml" in names
+    assert not [name for name in names if name == "prompts" or name.startswith("prompts/")]
+    assert not [name for name in names if name == "profile" or name.startswith("profile/")]
+    assert sum(EXCLUDED_LOG in r.getMessage() for r in caplog.records) == 1
 
 
 def test_backup_snapshot_is_consistent_db(conn, tmp_path) -> None:
