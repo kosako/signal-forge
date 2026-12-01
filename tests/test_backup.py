@@ -1,15 +1,18 @@
 import errno
+import fcntl
 import logging
 import os
 import shutil
 import sqlite3
 import tarfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from app.analysis.profile import load_interest_profile
-from app.backup import GENERATIONS, backup_daily
+from app.backup import GENERATIONS, _rotate, backup_daily
 from app.config import AnalysisConfig, Config, StorageConfig, load_config
 from app.db import apply_migrations, connect
 
@@ -119,6 +122,23 @@ def test_rotation_ignores_non_daily_archives(conn, tmp_path, monkeypatch) -> Non
     assert archives == sorted(
         kept + [f"intel-202606{day:02d}.tar.gz" for day in range(4, 18)]
     )
+
+
+def test_rotation_tolerates_archive_removed_after_listing(tmp_path, monkeypatch) -> None:
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    oldest = backup_dir / "intel-20260601.tar.gz"
+    for day in range(1, GENERATIONS + 2):
+        (backup_dir / f"intel-202606{day:02d}.tar.gz").touch()
+    original_unlink = Path.unlink
+
+    def remove_before_unlink(path, missing_ok=False):
+        if path == oldest:
+            original_unlink(path)
+        return original_unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", remove_before_unlink)
+    assert _rotate(backup_dir) == [oldest.name]
 
 
 def test_backup_follows_symlinked_config_dir(conn, tmp_path) -> None:
@@ -397,3 +417,139 @@ def test_same_day_rerun_failure_keeps_previous_archive(conn, tmp_path, monkeypat
     names, config_text = _restore(archive, tmp_path / "restore")
     assert names == {"before"}
     assert config_text == "# config\n"
+
+
+def test_each_backup_uses_a_distinct_private_partial(conn, tmp_path, monkeypatch) -> None:
+    config = make_config(tmp_path)
+    prompts = make_prompts(tmp_path)
+    partials: list[Path] = []
+    replace = os.replace
+
+    def record_replace(src, dst):
+        partials.append(Path(src))
+        assert Path(src).stat().st_mode & 0o777 == 0o600
+        assert Path(src).parent == Path(dst).parent == config.backup_dir
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", record_replace)
+    backup_daily(conn, config, logger, prompts_dir=prompts)
+    backup_daily(conn, config, logger, prompts_dir=prompts)
+
+    assert len(partials) == 2
+    assert partials[0] != partials[1]
+
+
+def test_overlapping_backups_wait_before_archive_replacement(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("app.backup.today_jst", lambda: TODAY)
+    first_config = make_config(tmp_path)
+    second_config_dir = tmp_path / "second-conf"
+    second_config_dir.mkdir()
+    (second_config_dir / "config.toml").write_text("# second\n", encoding="utf-8")
+    second_config = Config(
+        config_dir=second_config_dir,
+        storage=StorageConfig(backup_dir=str(first_config.backup_dir)),
+    )
+    prompts = make_prompts(tmp_path)
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path)
+    conn.close()
+
+    first_writing = threading.Event()
+    release_first = threading.Event()
+    second_finished = threading.Event()
+    second_waiting = threading.Event()
+    original_add = tarfile.TarFile.add
+    original_flock = fcntl.flock
+
+    def pause_first(tar, name, arcname=None, *args, **kwargs):
+        if threading.current_thread().name == "first-backup" and arcname == "intel.db":
+            first_writing.set()
+            assert release_first.wait(5)
+        return original_add(tar, name, arcname, *args, **kwargs)
+
+    def record_lock(fd, operation):
+        if threading.current_thread().name == "second-backup":
+            second_waiting.set()
+        return original_flock(fd, operation)
+
+    def run_backup(config):
+        threading.current_thread().name = (
+            "first-backup" if config is first_config else "second-backup"
+        )
+        thread_conn = connect(db_path)
+        try:
+            return backup_daily(thread_conn, config, logger, prompts_dir=prompts)
+        finally:
+            thread_conn.close()
+
+    monkeypatch.setattr(tarfile.TarFile, "add", pause_first)
+    monkeypatch.setattr(fcntl, "flock", record_lock)
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="backup") as pool:
+        try:
+            first = pool.submit(run_backup, first_config)
+            assert first_writing.wait(5)
+            partials = list(first_config.backup_dir.glob(".*partial*"))
+            assert len(partials) == 1
+            second = pool.submit(run_backup, second_config)
+            second.add_done_callback(lambda _: second_finished.set())
+            assert second_waiting.wait(5)
+            assert not second_finished.wait(0.3)
+            assert not (first_config.backup_dir / "intel-20260617.tar.gz").exists()
+        finally:
+            release_first.set()
+        assert first.result(timeout=5) == second.result(timeout=5)
+
+    with tarfile.open(first_config.backup_dir / "intel-20260617.tar.gz") as tar:
+        assert tar.extractfile("config/config.toml").read() == b"# second\n"
+
+
+def test_failed_backup_only_removes_its_own_partial(conn, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("app.backup.today_jst", lambda: TODAY)
+    config = make_config(tmp_path)
+    prompts = make_prompts(tmp_path)
+    archive = backup_daily(conn, config, logger, prompts_dir=prompts)
+    previous = archive.read_bytes()
+    other_partial = config.backup_dir / ".intel-20260617.tar.gz.partial.other"
+    original_add = tarfile.TarFile.add
+
+    def fail_after_other_partial(tar, name, arcname=None, *args, **kwargs):
+        if arcname == "intel.db":
+            other_partial.write_bytes(b"another execution")
+            raise OSError(errno.ENOSPC, "injected")
+        return original_add(tar, name, arcname, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(tarfile.TarFile, "add", fail_after_other_partial)
+        with pytest.raises(OSError):
+            backup_daily(conn, config, logger, prompts_dir=prompts)
+
+    assert other_partial.read_bytes() == b"another execution"
+    assert archive.read_bytes() == previous
+    assert list(config.backup_dir.glob(".*partial*")) == [other_partial]
+
+
+def test_backup_removes_stale_partials_while_locked(conn, tmp_path, monkeypatch) -> None:
+    config = make_config(tmp_path)
+    config.backup_dir.mkdir()
+    stale = config.backup_dir / ".intel-20260616.tar.gz.partial.crashed"
+    stale.write_bytes(b"unfinished")
+    legacy_stale = config.backup_dir / ".intel-20260615.tar.gz.partial"
+    legacy_stale.write_bytes(b"old unfinished")
+    unrelated = config.backup_dir / ".intel-manual.tar.gz.partial.crashed"
+    unrelated.write_bytes(b"keep")
+    original_add = tarfile.TarFile.add
+
+    def check_stale_removed(tar, name, arcname=None, *args, **kwargs):
+        if arcname == "intel.db":
+            assert not stale.exists()
+            assert not legacy_stale.exists()
+            assert unrelated.exists()
+        return original_add(tar, name, arcname, *args, **kwargs)
+
+    monkeypatch.setattr(tarfile.TarFile, "add", check_stale_removed)
+    backup_daily(conn, config, logger, prompts_dir=make_prompts(tmp_path))
+
+    assert not stale.exists()
+    assert not legacy_stale.exists()
+    assert unrelated.read_bytes() == b"keep"

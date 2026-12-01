@@ -11,12 +11,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import logging
 import os
 import re
 import sqlite3
 import tarfile
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 from app.config import Config
@@ -26,6 +29,7 @@ GENERATIONS = 14
 # 日次の世代名 intel-YYYYMMDD.tar.gz(backup_daily が作る名前)。世代の削除と doctor #10 が
 # 同じ判定を使い、置き場に手で置いた別名の intel-*.tar.gz を世代に数えず、消さない(GH#253・GH#339)
 BACKUP_ARCHIVE_NAME = re.compile(r"intel-\d{8}\.tar\.gz")
+BACKUP_PARTIAL_NAME = re.compile(r"\.intel-\d{8}\.tar\.gz\.partial(?:\.[a-z0-9_]+)?")
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
 
@@ -44,32 +48,37 @@ def backup_daily(
     stamp = today_jst().replace("-", "")
     archive_path = backup_dir / f"intel-{stamp}.tar.gz"
 
-    # アトミック置換のため、一時ファイルはアーカイブと同一ディレクトリに作る
-    # (別ボリュームの tmp からの os.replace は EXDEV で失敗しうる)
-    partial_path = backup_dir / f".{archive_path.name}.partial"
-    with tempfile.TemporaryDirectory(prefix="intel-backup-") as tmp:
-        snapshot = Path(tmp) / "intel.db"
-        target = sqlite3.connect(snapshot)
-        try:
-            conn.backup(target)  # オンラインバックアップ API(一貫スナップショット)
-        finally:
-            target.close()
+    with _backup_lock(conn):
+        # 前回クラッシュの残骸は、ほかの実行が作業中でない状態で片付ける。
+        for path in backup_dir.glob(".intel-*.tar.gz.partial*"):
+            if BACKUP_PARTIAL_NAME.fullmatch(path.name):
+                path.unlink(missing_ok=True)
 
-        # 0600 で作ってから書く(secrets 同梱のため、生成の瞬間から開かない)
-        partial_path.unlink(missing_ok=True)  # 前回クラッシュの残骸は作り直す
-        fd = os.open(partial_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as fh, tarfile.open(fileobj=fh, mode="w:gz") as tar:
-                tar.add(snapshot, arcname="intel.db")
-                _add_dir_if_exists(tar, config.config_dir, "config", logger, run_id=run_id)
-                _add_profile_if_outside(tar, config, logger, run_id=run_id)
-                _add_dir_if_exists(tar, prompts_dir, "prompts", logger, run_id=run_id)
-            os.replace(partial_path, archive_path)  # 当日再実行は置換(冪等)
-        except BaseException:
-            partial_path.unlink(missing_ok=True)
-            raise
+        with tempfile.TemporaryDirectory(prefix="intel-backup-") as tmp:
+            snapshot = Path(tmp) / "intel.db"
+            target = sqlite3.connect(snapshot)
+            try:
+                conn.backup(target)  # オンラインバックアップ API(一貫スナップショット)
+            finally:
+                target.close()
 
-    removed = _rotate(backup_dir)
+            # 同じディレクトリに 0600 で作る。別ボリュームからの置換は EXDEV になりうる。
+            fd, partial_name = tempfile.mkstemp(
+                prefix=f".{archive_path.name}.partial.", dir=backup_dir
+            )
+            partial_path = Path(partial_name)
+            try:
+                with os.fdopen(fd, "wb") as fh, tarfile.open(fileobj=fh, mode="w:gz") as tar:
+                    tar.add(snapshot, arcname="intel.db")
+                    _add_dir_if_exists(tar, config.config_dir, "config", logger, run_id=run_id)
+                    _add_profile_if_outside(tar, config, logger, run_id=run_id)
+                    _add_dir_if_exists(tar, prompts_dir, "prompts", logger, run_id=run_id)
+                os.replace(partial_path, archive_path)  # 当日再実行は置換(冪等)
+            except BaseException:
+                partial_path.unlink(missing_ok=True)
+                raise
+
+        removed = _rotate(backup_dir)
     logger.info(
         "バックアップ作成",
         extra={
@@ -79,6 +88,23 @@ def backup_daily(
         },
     )
     return archive_path
+
+
+@contextlib.contextmanager
+def _backup_lock(conn: sqlite3.Connection) -> Iterator[None]:
+    """同じ DB のバックアップを、世代整理の完了まで直列化する。"""
+    db_file = next((row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), "")
+    if not db_file:  # メモリ DB は別プロセスと共有されない
+        yield
+        return
+    db_path = Path(db_file)
+    lock_path = db_path.with_name(db_path.name + ".backup.lock")
+    fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # close で flock は解放される
 
 
 def _add_dir_if_exists(
@@ -154,5 +180,5 @@ def _rotate(backup_dir: Path) -> list[str]:
     )
     excess = archives[:-GENERATIONS] if len(archives) > GENERATIONS else []
     for path in excess:
-        path.unlink()
+        path.unlink(missing_ok=True)
     return [p.name for p in excess]
