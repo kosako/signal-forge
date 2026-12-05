@@ -501,6 +501,11 @@ def _type_ok(annotation: str, value: object) -> bool:
 
 
 def _validate(path: Path, config: Config) -> None:
+    if any(not keyword.strip() for keyword in config.analysis.block_keywords):
+        raise ConfigError(
+            f"{path}: [analysis].block_keywords に空文字・空白だけの除外語は指定できない"
+            "(空文字はすべてのタイトルに一致する)"
+        )
     if config.llm.engine not in _LLM_ENGINES:
         raise ConfigError(
             f"{path}: [llm].engine は {'/'.join(_LLM_ENGINES)} のいずれか: {config.llm.engine!r}"
