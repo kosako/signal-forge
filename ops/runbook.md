@@ -714,6 +714,9 @@ digest の配信で、Telegram には送れたのに台帳(`digest_messages`)に
 翌日以降の `intel run` と日付を指定しない `intel deliver` はその日の digest を送らない(どちらも当日分だけを送る)。
 載せた記事も翌日以降のダイジェストの候補には戻らない(記事は Obsidian の Daily ノートには書き出し済み)。
 過去の分は自動では繰り越さない(日次の配信と通知の量を変えないため)ので、送りたい日を指定して送る。
+watchdog の知らせが届かなかった日は、翌朝の知らせに前の日の未生成・未配信が載る。
+前に確認できた日から直近 7 日を古い順に見て、それより前の未確認日は日数だけが載る。
+poller が止まって watchdog が動かなかった日も同じ扱いになる。
 
 1. 送れていない digest の日付を確かめる。朝バッチ失敗通知(配信の段が失敗した日)と watchdog の「未配信」の通知に
    `intel deliver --date <日付>` として出る。通知が届かなかったときは DB で引く:
@@ -721,6 +724,8 @@ digest の配信で、Telegram には送れたのに台帳(`digest_messages`)に
    db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
    sqlite3 -readonly "$db" "SELECT digest_date, delivery_status FROM digests WHERE delivery_status <> 'sent' ORDER BY digest_date;"
    ```
+   watchdog の「作られていません」は digest の行が無いので、この SQL の結果には出ない。
+   通知に載った日付を朝バッチのログと照らし、原因を確かめる。`intel deliver --date` は digest がある日に使う。
 2. 配信が失敗した原因(Telegram の障害、token・`owner_chat_id` の設定など)が直っていることを確かめる。
 3. `uv run intel deliver --date <日付>`(例: `--date 2026-10-23`)で送る。台帳(`digest_messages`)にある分は
    送らないので、途中まで届いた日は残りだけが届く。送り終えた日をもう一度指定しても何も送らない

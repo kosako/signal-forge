@@ -23,7 +23,7 @@ import re
 import sqlite3
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import NamedTuple
 
 from app import source_health
@@ -61,6 +61,7 @@ from app.weekly import (
 
 STATE_SURVEY_SENT = "survey_sent_date"
 STATE_WATCHDOG_NOTIFIED = "watchdog_notified_date"
+STATE_WATCHDOG_CHECKED = "watchdog_checked_date"
 STATE_RUN_FAILURE_NOTIFIED = "run_failure_notified_date"
 STATE_FAILED_UPDATE_NOTIFIED = "failed_update_notified_date"
 STATE_SOURCE_REPORT_SENT = "source_report_sent_date"
@@ -400,7 +401,9 @@ def run_due_timers(
             _is_due(now, config.telegram.watchdog_time)
             and get_state(conn, STATE_WATCHDOG_NOTIFIED) != today
         ):
-            problems = _watchdog_problems(conn, config, today)
+            problems = _watchdog_problems(
+                conn, config, today, get_state(conn, STATE_WATCHDOG_CHECKED)
+            )
             if problems:
                 # 通知系は送信成功後に state を立てる(失敗した日に沈黙しない。夜アンケートの
                 # 送信前記録とは目的が逆: 通知は届くまで再試行してよい)。
@@ -413,6 +416,7 @@ def run_due_timers(
                 )
                 set_state(conn, STATE_WATCHDOG_NOTIFIED, today)
                 logger.warning(f"watchdog 通知: {' / '.join(problems)}", extra={"stage": "poll"})
+            set_state(conn, STATE_WATCHDOG_CHECKED, today)
     with _isolate_timer("処理できなかった操作の通知", failures, logger):
         if get_state(conn, STATE_FAILED_UPDATE_NOTIFIED) != today:
             _notify_failed_updates(conn, config, api, now, today)
@@ -1308,9 +1312,31 @@ def on_backlog(conn: sqlite3.Connection, item_id: int) -> bool:
     return any(row["item_id"] == item_id for row in pending_dig_items(conn))
 
 
-def _watchdog_problems(conn: sqlite3.Connection, config: Config, today: str) -> list[str]:
+def _watchdog_problems(
+    conn: sqlite3.Connection, config: Config, today: str, checked_date: str | None
+) -> list[str]:
     """watchdog が知らせる問題(平文)。空 = 問題なし。"""
     problems = []
+    if checked_date is not None:
+        today_date = date.fromisoformat(today)
+        days_since_checked = (today_date - date.fromisoformat(checked_date)).days
+        older_count = max(0, days_since_checked - 8)
+        if older_count:
+            problems.append(
+                f"7 日より前の未確認の日が {older_count} 日あります。runbook §16 で確かめてください"
+            )
+        for days_ago in range(min(7, days_since_checked - 1), 0, -1):
+            missed_date = (today_date - timedelta(days=days_ago)).isoformat()
+            missed = conn.execute(
+                "SELECT delivery_status FROM digests WHERE digest_date = ?", (missed_date,)
+            ).fetchone()
+            if missed is None:
+                problems.append(f"{missed_date} のダイジェストは作られていません")
+            elif missed["delivery_status"] != "sent":
+                problems.append(
+                    f"{missed_date} のダイジェストが未配信です "
+                    f"(`intel deliver --date {missed_date}`)"
+                )
     row = conn.execute(
         "SELECT delivery_status FROM digests WHERE digest_date = ?", (today,)
     ).fetchone()

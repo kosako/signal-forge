@@ -21,6 +21,7 @@ from app.delivery.surveys import (
     STATE_RUN_FAILURE_NOTIFIED,
     STATE_SOURCE_REPORT_SENT,
     STATE_SURVEY_SENT,
+    STATE_WATCHDOG_CHECKED,
     STATE_WATCHDOG_NOTIFIED,
     BacklogButtons,
     backlog_keyboard,
@@ -515,6 +516,7 @@ def test_watchdog_notifies_when_digest_missing(conn, tmp_path) -> None:
     assert len(warnings) == 1
     assert "未生成" in warnings[0]
     assert get_state(conn, STATE_WATCHDOG_NOTIFIED) == now.strftime("%Y-%m-%d")
+    assert get_state(conn, STATE_WATCHDOG_CHECKED) == now.strftime("%Y-%m-%d")
 
 
 def test_watchdog_notifies_when_digest_unsent(conn, tmp_path) -> None:
@@ -539,9 +541,11 @@ def test_watchdog_silent_when_digest_sent(conn, tmp_path) -> None:
     digest_id = add_digest(conn, [])
     conn.execute("UPDATE digests SET delivery_status = 'sent' WHERE id = ?", (digest_id,))
     api = FakeApi()
-    run_due_timers(conn, make_config(tmp_path), api, logger, jst_now("07:15"))
+    now = jst_now("07:15")
+    run_due_timers(conn, make_config(tmp_path), api, logger, now)
     assert api.sent == []
     assert get_state(conn, STATE_WATCHDOG_NOTIFIED) is None  # 問題なし = 通知枠を消費しない
+    assert get_state(conn, STATE_WATCHDOG_CHECKED) == now.strftime("%Y-%m-%d")
 
 
 def test_watchdog_not_due_before_time(conn, tmp_path) -> None:
@@ -647,10 +651,108 @@ def test_watchdog_retries_after_send_failure(conn, tmp_path) -> None:
     with pytest.raises(DeliveryError):
         run_due_timers(conn, config, api, logger, jst_now("07:15"))
     assert get_state(conn, STATE_WATCHDOG_NOTIFIED) is None  # 枠を消費しない
+    assert get_state(conn, STATE_WATCHDOG_CHECKED) is None
 
     run_due_timers(conn, config, api, logger, jst_now("07:16"))  # 次周期で成功
     assert len(api.sent) == 1
     assert get_state(conn, STATE_WATCHDOG_NOTIFIED) is not None
+
+
+def test_watchdog_reports_unsent_day_after_failed_notice_only_once(conn, tmp_path) -> None:
+    yesterday = WATCHDOG_DUE
+    today = yesterday + timedelta(days=1)
+    tomorrow = today + timedelta(days=1)
+    add_undelivered_digest(conn, [], yesterday)
+    set_state(conn, STATE_WATCHDOG_CHECKED, "2026-10-19")
+
+    class FailOnceApi(FakeApi):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            self.calls += 1
+            if self.calls == 1:
+                raise DeliveryError("送信失敗")
+            return super().send_message(chat_id, text, reply_markup=reply_markup)
+
+    api = FailOnceApi()
+    config = make_config(tmp_path)
+    with pytest.raises(DeliveryError):
+        run_due_timers(conn, config, api, logger, yesterday)
+    assert get_state(conn, STATE_WATCHDOG_CHECKED) == "2026-10-19"
+
+    add_sent_watchdog_digest(conn, today)
+    run_due_timers(conn, config, api, logger, today)
+    ((_, text),) = api.sent
+    assert "2026-10-20 のダイジェストが未配信" in text
+    assert "intel deliver --date 2026-10-20" in text
+    assert get_state(conn, STATE_WATCHDOG_CHECKED) == "2026-10-21"
+    assert get_state(conn, STATE_WATCHDOG_NOTIFIED) == "2026-10-21"
+    run_due_timers(conn, config, api, logger, today)
+    add_sent_watchdog_digest(conn, tomorrow)
+    run_due_timers(conn, config, api, logger, tomorrow)
+    assert len(api.sent) == 1
+
+
+def test_watchdog_does_not_repeat_day_after_successful_notice(conn, tmp_path) -> None:
+    today = WATCHDOG_DUE + timedelta(days=1)
+    add_undelivered_digest(conn, [], WATCHDOG_DUE)
+    api = FakeApi()
+    config = make_config(tmp_path)
+    run_due_timers(conn, config, api, logger, WATCHDOG_DUE)
+    add_sent_watchdog_digest(conn, today)
+    run_due_timers(conn, config, api, logger, today)
+    assert len(api.sent) == 1
+    assert get_state(conn, STATE_WATCHDOG_CHECKED) == "2026-10-21"
+
+
+def test_watchdog_reports_missing_intermediate_day(conn, tmp_path) -> None:
+    today = WATCHDOG_DUE + timedelta(days=1)
+    set_state(conn, STATE_WATCHDOG_CHECKED, "2026-10-18")
+    add_sent_watchdog_digest(conn, today)
+    api = FakeApi()
+    run_due_timers(conn, make_config(tmp_path), api, logger, today)
+    ((_, text),) = api.sent
+    assert "2026-10-19 のダイジェストは作られていません" in text
+    assert "2026-10-20 のダイジェストは作られていません" in text
+    assert text.index("2026-10-19") < text.index("2026-10-20")
+    assert "今朝のダイジェスト" not in text
+
+
+def test_watchdog_limits_intermediate_days_to_seven(conn, tmp_path) -> None:
+    today = WATCHDOG_DUE
+    set_state(conn, STATE_WATCHDOG_CHECKED, "2026-10-10")
+    for days_ago in range(1, 7):
+        add_sent_watchdog_digest(conn, today - timedelta(days=days_ago))
+    add_sent_watchdog_digest(conn, today)
+    api = FakeApi()
+    run_due_timers(conn, make_config(tmp_path), api, logger, today)
+    ((_, text),) = api.sent
+    assert "2026-10-13 のダイジェストは作られていません" in text
+    assert "2026-10-12 のダイジェスト" not in text
+    assert "7 日より前の未確認の日が 2 日" in text
+    assert "runbook §16" in text
+
+
+def test_watchdog_without_checked_state_starts_with_today(conn, tmp_path) -> None:
+    add_undelivered_digest(conn, [], WATCHDOG_DUE - timedelta(days=1))
+    add_sent_watchdog_digest(conn, WATCHDOG_DUE)
+    api = FakeApi()
+    run_due_timers(conn, make_config(tmp_path), api, logger, WATCHDOG_DUE)
+    assert api.sent == []
+    assert get_state(conn, STATE_WATCHDOG_CHECKED) == "2026-10-20"
+
+
+def test_watchdog_advances_checked_day_when_all_digests_sent(conn, tmp_path) -> None:
+    set_state(conn, STATE_WATCHDOG_CHECKED, "2026-10-18")
+    for days_ago in (2, 1, 0):
+        add_sent_watchdog_digest(conn, WATCHDOG_DUE - timedelta(days=days_ago))
+    api = FakeApi()
+    run_due_timers(conn, make_config(tmp_path), api, logger, WATCHDOG_DUE)
+    assert api.sent == []
+    assert get_state(conn, STATE_WATCHDOG_CHECKED) == "2026-10-20"
+    assert get_state(conn, STATE_WATCHDOG_NOTIFIED) is None
 
 
 # --- watchdog: X ソースの連続失敗(GH#124 / 設計 02 §2) ---
@@ -1079,6 +1181,14 @@ def add_undelivered_digest(conn, item_ids: list[int], day: datetime) -> None:
     digest_id = add_digest(conn, item_ids)
     conn.execute(
         "UPDATE digests SET digest_date = ? WHERE id = ?", (day.strftime("%Y-%m-%d"), digest_id)
+    )
+
+
+def add_sent_watchdog_digest(conn, day: datetime) -> None:
+    add_undelivered_digest(conn, [], day)
+    conn.execute(
+        "UPDATE digests SET delivery_status = 'sent' WHERE digest_date = ?",
+        (day.strftime("%Y-%m-%d"),),
     )
 
 
