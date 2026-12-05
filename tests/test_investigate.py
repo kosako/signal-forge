@@ -338,11 +338,12 @@ def test_fact_sentences_require_non_searched_citations(caplog) -> None:
     assert cleaned.coverage == ""
     assert cleaned.reactions[0].sources == [2, 5]
     assert [r.message for r in caplog.records] == [
-        "what_happened: 2",
-        "background: 1",
-        "impact: 1",
-        "coverage: 1",
+        "事実の根拠の番号が残らない文を消した (欄: what_happened、2 文)",
+        "事実の根拠の番号が残らない文を消した (欄: background、1 文)",
+        "事実の根拠の番号が残らない文を消した (欄: impact、1 文)",
+        "事実の根拠の番号が残らない文を消した (欄: coverage、1 文)",
     ]
+    assert [r.stage for r in caplog.records] == ["investigate"] * 4
 
 
 def test_removed_fact_sentences_leave_no_card_or_note_heading(conn) -> None:

@@ -891,7 +891,12 @@ def clean_draft(draft: InvestigationDraft, materials: list[Material]) -> Investi
     for name in ("what_happened", "background", "impact", "coverage"):
         fields[name], removed = _clean_fact_field(getattr(draft, name), facts)
         if removed:
-            logging.getLogger(__name__).info("%s: %d", name, removed)
+            logging.getLogger(__name__).info(
+                "事実の根拠の番号が残らない文を消した (欄: %s、%d 文)",
+                name,
+                removed,
+                extra={"stage": "investigate"},
+            )
     reactions = []
     for reaction in draft.reactions:
         # カードとノートに出すのは先頭の REACTION_SOURCES_MAX 件だけなので、そこで切る
