@@ -153,7 +153,10 @@ class _SlicedStream(httpx.SyncByteStream):
     """
 
     def __init__(
-        self, inner: httpx.SyncByteStream, url: str | None, check_deadline: Callable[[], None]
+        self,
+        inner: httpx.SyncByteStream,
+        url: str | None,
+        check_deadline: Callable[[], None] | None,
     ) -> None:
         self._inner = inner
         self._url = url
@@ -162,7 +165,8 @@ class _SlicedStream(httpx.SyncByteStream):
     def __iter__(self) -> Iterator[bytes]:
         received = 0
         for data in self._inner:
-            self._check_deadline()
+            if self._check_deadline is not None:
+                self._check_deadline()
             received += len(data)
             if received > MAX_RESPONSE_BYTES:
                 location = f": {self._url}" if self._url is not None else ""
@@ -214,11 +218,18 @@ class _DeadlineGuard:
         stream = response.extensions.get("network_stream")
         if stream is None:
             return
-        sock = stream.get_extra_info("socket")
+        try:
+            sock = stream.get_extra_info("socket")
+        except OSError:
+            return
         if sock is None:
             return
         with self._lock:
-            duplicate = sock.dup()
+            try:
+                # SSLSocket.dup() は未実装。fd を複製して同じ接続を切れるようにする。
+                duplicate = socket.fromfd(sock.fileno(), sock.family, sock.type)
+            except OSError:
+                return  # 応答取得後に socket が閉じた場合も送信自体は失敗させない
             self._sockets.append(duplicate)
             if self.expired:
                 _shutdown(duplicate)
@@ -238,7 +249,11 @@ class _DeadlineGuard:
 
 
 def read_bounded_body(
-    response: httpx.Response, check_deadline: Callable[[], None], *, url: str | None = None
+    response: httpx.Response,
+    check_deadline: Callable[[], None],
+    *,
+    url: str | None = None,
+    strict_deadline: bool = False,
 ) -> None:
     """受信量と展開後の本文を上限で止め、本文を response に残す。"""
     codings = [
@@ -251,10 +266,13 @@ def read_bounded_body(
         raise FatalError(
             f"展開後の大きさを抑えられない Content-Encoding({', '.join(expanding)}){location}"
         )
-    response.stream = _SlicedStream(response.stream, url, check_deadline)
+    response.stream = _SlicedStream(
+        response.stream, url, check_deadline if strict_deadline else None
+    )
     chunks: list[bytes] = []
     size = 0
-    check_deadline()
+    if strict_deadline:
+        check_deadline()
     for chunk in response.iter_bytes():
         size += len(chunk)
         if size > MAX_RESPONSE_BYTES:
@@ -263,7 +281,8 @@ def read_bounded_body(
             )
         chunks.append(chunk)
         check_deadline()
-    check_deadline()
+    if strict_deadline:
+        check_deadline()
     # httpx に上限付きで読む公開の口がないため、read() と同様に内容を保持する。
     response._content = b"".join(chunks)
 
@@ -293,7 +312,7 @@ def request_bounded(
             method, url, headers=request_headers, extensions={"trace": guard.trace}, **kwargs
         ) as response:
             guard.attach_response(response)
-            read_bounded_body(response, check_deadline)
+            read_bounded_body(response, check_deadline, strict_deadline=True)
         check_deadline()
         return response
     except httpx.TransportError:
@@ -572,7 +591,7 @@ class HttpClient:
         巨大な本文も止める)。展開の前の受信量も同じ上限で止める(_SlicedStream)。展開器には
         受信データを小さく分けて渡し、上限の検査の前に巨大に展開しない。展開比を抑えられない
         符号化(重ねた符号化・br・zstd)は受けない。
-        受信のたびに期限も見る(止まっている受信は _DeadlineGuard が終わらせる)。
+        展開後の chunk ごとに期限を見る(止まっている受信は _DeadlineGuard が終わらせる)。
         """
         read_bounded_body(response, lambda: self._remaining(deadline, url), url=url)
 

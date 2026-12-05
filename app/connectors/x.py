@@ -52,7 +52,6 @@ from app.connectors.base import (
 from app.http import (
     BACKOFF_S,
     MAX_RETRIES,
-    FatalError,
     FetchDeadlineError,
     request_bounded,
 )
@@ -109,7 +108,7 @@ class XApiSession:
         """retries = 通信の失敗と 5xx の試し直しの回数(0〜MAX_RETRIES)。
 
         出来事の調査の X の反応(GH#415)は 0 で 1 回だけ送る(試し直しの読み取りを月の上限と台帳の
-        外にしない)。通信の失敗は RetryableError にする。
+        外にしない)。通信の失敗は RetryableError で、元の httpx の例外を __cause__ に持つ。
         """
         if not 0 <= retries <= MAX_RETRIES:
             raise ValueError(f"retries は 0〜{MAX_RETRIES}: {retries}")
@@ -127,6 +126,7 @@ class XApiSession:
                 raise RetryableError(f"X 応答失敗: {type(e).__name__}") from None
             except httpx.HTTPError as e:
                 last_error = RetryableError(f"X 接続失敗: {type(e).__name__}")
+                last_error.__cause__ = e
                 self._backoff(attempt, retries)
                 continue
             if response.status_code >= 500 and attempt < retries:

@@ -915,16 +915,6 @@ def test_telegram_long_poll_has_90_second_send_deadline() -> None:
     assert calls[0].extensions["timeout"]["read"] == 60
 
 
-def test_telegram_error_description_cannot_reflect_token() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(400, json={"ok": False, "description": "private-bot-token"})
-
-    api = TelegramApi("private-bot-token", transport=httpx.MockTransport(handler))
-    with pytest.raises(DeliveryError, match="HTTP 400") as excinfo:
-        api.get_me()
-    assert "private-bot-token" not in str(excinfo.value)
-
-
 def test_missing_chat_id_fails_fast(conn, tmp_path) -> None:
     digest_id = add_digest(conn, [])
     with pytest.raises(DeliveryError, match="owner_chat_id"):

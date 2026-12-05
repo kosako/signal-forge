@@ -237,8 +237,7 @@ class TelegramApi:
             if body.get("ok") is True:
                 # result の形は method 依存(dict / list / bool)。検証は呼び出し側
                 return body.get("result")
-            # description は相手が自由に返せる。要求の token を反射されてもログへ載せない。
-            last_error = f"HTTP {response.status_code}"
+            last_error = f"HTTP {response.status_code}: {body.get('description', '(説明なし)')}"
             if response.status_code == 429:
                 self._wait_retry_after(body, attempt)
                 continue

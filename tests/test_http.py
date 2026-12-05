@@ -1,10 +1,12 @@
 import contextlib
 import gzip
 import socket
+import ssl
 import threading
 import time
 import tracemalloc
 import zlib
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -436,6 +438,37 @@ def test_direct_api_helper_limits_gzip_while_decoding() -> None:
     finally:
         tracemalloc.stop()
     assert peak < MAX_RESPONSE_BYTES * 3
+
+
+def test_deadline_guard_attaches_tls_socket_and_shuts_it_down() -> None:
+    raw, peer = socket.socketpair()
+    tls = ssl.create_default_context().wrap_socket(
+        raw, server_hostname="x", do_handshake_on_connect=False
+    )
+    guard = app.http._DeadlineGuard(60)
+    try:
+        peer.settimeout(1)
+        stream = SimpleNamespace(get_extra_info=lambda key: tls if key == "socket" else None)
+        response = httpx.Response(200, extensions={"network_stream": stream})
+        guard.attach_response(response)
+        guard._expire()
+        assert peer.recv(1) == b""
+    finally:
+        guard.close()
+        tls.close()
+        peer.close()
+
+
+def test_deadline_guard_ignores_closed_response_socket() -> None:
+    raw, peer = socket.socketpair()
+    raw.close()
+    guard = app.http._DeadlineGuard(60)
+    try:
+        stream = SimpleNamespace(get_extra_info=lambda key: raw)
+        guard.attach_response(httpx.Response(200, extensions={"network_stream": stream}))
+    finally:
+        guard.close()
+        peer.close()
 
 
 def test_data_after_compressed_end_is_limited() -> None:
