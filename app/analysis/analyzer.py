@@ -161,7 +161,7 @@ def analyze_selected(
         chunk_ids = selected_ids[start : start + batch_size]
         chunk_counts = _analyze_chunk(
             conn, config, engine, profile_body, recent, chunk_ids, logger, run_id,
-            single_budget, clock,
+            single_budget, clock, pre_delivery_deadline, batch_wait_s,
         )
         counts["analyzed"] += chunk_counts["analyzed"]
         counts["degraded"] += chunk_counts["degraded"]
@@ -185,6 +185,8 @@ def _analyze_chunk(
     run_id: str | None,
     single_budget: _SingleReanalysisBudget,
     clock: Callable[[], float],
+    pre_delivery_deadline: float | None,
+    batch_wait_s: float,
 ) -> dict[str, int]:
     rows = _load_rows(conn, chunk_ids)
     prompt = build_prompt(config, profile_body, recent_titles, rows)
@@ -221,6 +223,8 @@ def _analyze_chunk(
     # 先に取得した正常な結果を保存してから送出する(GH#243)
     unavailable: LLMUnavailableError | None = None
     skipped_single_ids: list[int] = []
+    deadline_skipped_single_ids: list[int] = []
+    deadline_exhausted = False
     if not chunk_failed:
         # スキーマ上は成功したが欠落した item のみ単発再分析(1回)
         for row in rows:
@@ -231,6 +235,12 @@ def _analyze_chunk(
                 or single_budget.elapsed_s >= SINGLE_REANALYSIS_BUDGET_S
             ):
                 skipped_single_ids.append(row["id"])
+                continue
+            if pre_delivery_deadline is not None and (
+                deadline_exhausted or pre_delivery_deadline - clock() < batch_wait_s
+            ):
+                deadline_exhausted = True
+                deadline_skipped_single_ids.append(row["id"])
                 continue
             started_at = clock()
             single_budget.started += 1
@@ -256,6 +266,12 @@ def _analyze_chunk(
                 "stage": "analyze",
                 "extra": {"item_ids": skipped_single_ids},
             },
+        )
+    if deadline_skipped_single_ids:
+        logger.warning(
+            f"単発再分析を通算期限({config.run.pre_delivery_budget_s} 秒)で"
+            f" {len(deadline_skipped_single_ids)} 件省略し degraded 記録する",
+            extra={"run_id": run_id, "stage": "analyze"},
         )
 
     # 分析結果の挿入と items の状態遷移を同一トランザクションで確定する

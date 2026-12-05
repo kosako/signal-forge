@@ -176,6 +176,49 @@ def test_run_deadline_reserves_fallback_wait_when_enabled(conn, tmp_path) -> Non
     assert conn.execute("SELECT status FROM items WHERE id = ?", (item_id,)).fetchone()[0] == "new"
 
 
+@pytest.mark.parametrize(
+    ("deadline", "single_time", "expected_counts", "expected_calls", "degraded_ids"),
+    [
+        (300.0, 100.0, {"analyzed": 1, "degraded": 2}, 1, (1, 2)),
+        (400.0, 200.0, {"analyzed": 2, "degraded": 1}, 2, (2,)),
+        (400.0, 100.0, {"analyzed": 3, "degraded": 0}, 3, ()),
+    ],
+)
+def test_run_deadline_checks_each_missing_item_before_single_reanalysis(
+    conn, tmp_path, caplog, deadline, single_time, expected_counts, expected_calls,
+    degraded_ids,
+) -> None:
+    ids = [add_item(conn, f"https://a.example/{i}") for i in range(3)]
+    now = {"t": 0.0}
+
+    class AdvancingEngine(FakeEngine):
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            result = super().complete_structured(prompt, schema, timeout_s)
+            now["t"] = 100.0 if len(self.prompts) == 1 else single_time
+            return result
+
+    engine = AdvancingEngine([
+        AnalysisBatch(results=[analysis_for(ids[0])]),
+        AnalysisBatch(results=[analysis_for(ids[1])]),
+        AnalysisBatch(results=[analysis_for(ids[2])]),
+    ])
+    with caplog.at_level(logging.WARNING):
+        counts = analyze_selected(
+            conn, make_config(tmp_path), engine, "p", ids, logger,
+            clock=lambda: now["t"], pre_delivery_deadline=deadline,
+        )
+
+    assert counts == expected_counts
+    assert len(engine.prompts) == expected_calls
+    assert [tuple(row) for row in conn.execute(
+        "SELECT item_id, degraded FROM analyses ORDER BY item_id"
+    )] == [(item_id, int(index in degraded_ids)) for index, item_id in enumerate(ids)]
+    if degraded_ids:
+        assert f"単発再分析を通算期限(1500 秒)で {len(degraded_ids)} 件省略" in caplog.text
+    else:
+        assert "単発再分析を通算期限" not in caplog.text
+
+
 def test_out_of_allowlist_item_id_dropped_and_missing_reanalyzed(conn, tmp_path) -> None:
     a = add_item(conn, "https://a.example/1")
     engine = FakeEngine(
