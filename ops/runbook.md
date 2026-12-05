@@ -788,3 +788,36 @@ SQL
 
 **止める**: `[analysis_review].enabled = false`(キーは残してよい)。それまでに直した行は残り、その日の digest は
 直した値のまま。
+
+## 18. 誤った除外語で記事が blocklist になったとき
+
+`[analysis].block_keywords` を直した後、誤設定の期間に取り込んだ記事を戻す。
+`<開始UTC>` と `<終了UTC>` は、誤設定の期間を囲む UTC の `%Y-%m-%dT%H:%M:%SZ` 形式の時刻に置き換える。
+`<開始UTC>` は誤設定した時刻ではなく、その前の最後の分析(朝バッチか `intel analyze`)の時刻まで戻す。
+その分析後に取り込んだ記事は、手で入れた URL も含めて誤設定の下で選別される。
+その分析時点で抽出を待つ記事が `new` のまま残っていたなら、さらに前に戻す。
+範囲を広げても、正しい除外語に当たる記事は次の分析で再び `blocklist` になる。
+終了時刻は含まない。まず読み取りだけで対象の件数を確かめる。
+
+```sh
+db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
+sqlite3 -readonly "$db" <<'SQL'
+SELECT count(*) FROM items
+WHERE status = 'skipped' AND skip_reason = 'blocklist'
+  AND fetched_at >= '<開始UTC>' AND fetched_at < '<終了UTC>';
+SQL
+```
+
+件数と期間が正しければ、同じ条件の行を `new` に戻す。
+
+```sh
+sqlite3 "$db" <<'SQL'
+UPDATE items SET status = 'new', skip_reason = NULL
+WHERE status = 'skipped' AND skip_reason = 'blocklist'
+  AND fetched_at >= '<開始UTC>' AND fetched_at < '<終了UTC>';
+SQL
+```
+
+戻した記事は次の `intel analyze`(朝バッチ)で事前選別からやり直す。
+正しい除外語に当たる記事は再び `blocklist` になる。鮮度規則の対象で 72 時間を過ぎた記事は `stale` になり、
+残りは日次上限の中で分析される。

@@ -48,6 +48,26 @@ def test_analysis_section_lists_become_tuples(tmp_path: Path) -> None:
     assert config.analysis.daily_llm_limit == 100
 
 
+@pytest.mark.parametrize("keyword", ['""', '" "', '"\\t"'])
+def test_analysis_rejects_empty_block_keyword(tmp_path: Path, keyword: str) -> None:
+    write_config(tmp_path, f'[analysis]\nblock_keywords = ["宣伝", {keyword}]\n')
+    with pytest.raises(ConfigError) as exc:
+        load_config(tmp_path)
+    assert "[analysis].block_keywords" in str(exc.value)
+    assert "すべてのタイトル" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("keywords", "expected"),
+    [('" 宣伝"', (" 宣伝",)), ("", ())],
+)
+def test_analysis_accepts_nonempty_or_empty_block_keywords(
+    tmp_path: Path, keywords: str, expected: tuple[str, ...]
+) -> None:
+    write_config(tmp_path, f"[analysis]\nblock_keywords = [{keywords}]\n")
+    assert load_config(tmp_path).analysis.block_keywords == expected
+
+
 def test_analysis_rejects_nonpositive_and_bad_list(tmp_path: Path) -> None:
     write_config(tmp_path, "[analysis]\ndaily_llm_limit = 0\n")
     with pytest.raises(ConfigError, match="正の整数"):
