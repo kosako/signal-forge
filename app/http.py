@@ -214,7 +214,7 @@ class _DeadlineGuard:
                 _shutdown(duplicate)
 
     def attach_response(self, response: httpx.Response) -> None:
-        # keep-alive 接続では connect_tcp の trace が出ない。ヘッダ後の受信も切れるようにする。
+        # TLS で包まれた socket も、ヘッダ後の本文受信を期限で切れるようにする。
         stream = response.extensions.get("network_stream")
         if stream is None:
             return
@@ -299,7 +299,10 @@ def request_bounded(
 ) -> httpx.Response:
     """固定 API への 1 回の送信を接続から本文の終わりまで制限する。"""
     # 展開率を抑えられる符号化だけを受ける。既定の br/zstd は展開後に大きくなりうる。
-    request_headers = {"Accept-Encoding": _ACCEPT_ENCODING, **(headers or {})}
+    request_headers = httpx.Headers({"Accept-Encoding": _ACCEPT_ENCODING, **(headers or {})})
+    # ヘッダ受信中も connect_tcp の trace で得た socket を期限で切るため、
+    # 前の送信で使った接続を pool から再利用させない。
+    request_headers["Connection"] = "close"
     deadline_at = clock() + deadline_s
     guard = _DeadlineGuard(deadline_s)
 

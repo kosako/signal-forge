@@ -1,5 +1,6 @@
 import contextlib
 import gzip
+import select
 import socket
 import ssl
 import threading
@@ -438,6 +439,85 @@ def test_direct_api_helper_limits_gzip_while_decoding() -> None:
     finally:
         tracemalloc.stop()
     assert peak < MAX_RESPONSE_BYTES * 3
+
+
+@pytest.mark.parametrize(
+    "headers", [None, {"Connection": "keep-alive"}, {"connection": "keep-alive"}]
+)
+def test_direct_api_helper_closes_connection(headers: dict[str, str] | None) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["connection"] == "close"
+        return httpx.Response(200, text="ok")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        response = request_bounded(
+            client, "GET", "https://api.example/test", deadline_s=60,
+            clock=time.monotonic, headers=headers,
+        )
+    assert response.text == "ok"
+
+
+def test_direct_api_helper_cuts_slow_headers_on_next_request() -> None:
+    server = socket.create_server(("127.0.0.1", 0))
+    stop = threading.Event()
+    accepted: list[socket.socket] = []
+
+    def run() -> None:
+        connections: list[socket.socket] = []
+        buffers: dict[socket.socket, bytes] = {}
+        requests = 0
+        try:
+            with server:
+                while not stop.is_set() and requests < 2:
+                    readable, _, _ = select.select([server, *connections], [], [], 0.1)
+                    for sock in readable:
+                        if sock is server:
+                            conn, _ = server.accept()
+                            accepted.append(conn)
+                            connections.append(conn)
+                            buffers[conn] = b""
+                            continue
+                        data = sock.recv(65536)
+                        if not data:
+                            connections.remove(sock)
+                            buffers.pop(sock)
+                            sock.close()
+                            continue
+                        buffers[sock] += data
+                        if b"\r\n\r\n" not in buffers[sock]:
+                            continue
+                        requests += 1
+                        if requests == 1:
+                            sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        else:
+                            sock.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+                            for _ in range(100):
+                                if stop.wait(0.05):
+                                    break
+                                with contextlib.suppress(OSError):
+                                    sock.sendall(b"a")
+        finally:
+            for conn in accepted:
+                conn.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        with httpx.Client(timeout=8, trust_env=False) as client:
+            url = f"http://127.0.0.1:{server.getsockname()[1]}/test"
+            first = request_bounded(
+                client, "GET", url, deadline_s=1.0, clock=time.monotonic
+            )
+            assert first.text == "ok"
+            started = time.monotonic()
+            with pytest.raises(FetchDeadlineError):
+                request_bounded(client, "GET", url, deadline_s=1.0, clock=time.monotonic)
+            assert time.monotonic() - started < 3.0
+        assert len(accepted) == 2
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+    assert not thread.is_alive()
 
 
 def test_deadline_guard_attaches_tls_socket_and_shuts_it_down() -> None:

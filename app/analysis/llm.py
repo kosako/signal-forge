@@ -14,8 +14,9 @@
   - プロンプトは argv でなく stdin 渡し(ps でのプロンプト露出と shell 解釈事故の防止)
   - subprocess の環境変数は PATH/HOME のみ(ANTHROPIC_API_KEY を構造的に載せない)
 - 出力は Pydantic でスキーマ検証。検証失敗・タイムアウトは LLMError に正規化し、
-  リトライ(同一エンジンで1回)は complete_with_retry が担う。なお失敗したチャンクの
-  degraded 直行は analyzer 側(設計 00 §6)
+  リトライ(同一エンジンで1回)は complete_with_retry が担う。Anthropic API の応答の
+  上限・全体の期限の超過は同じエンジンで試し直さない。なお失敗したチャンクの degraded
+  直行は analyzer 側(設計 00 §6)
 - 失敗の例外(呼び出し側がログ・DB に書く)には失敗の種類・合わない場所・終了コードだけを載せ、
   応答の本文・stderr の中身・本文を持つ原因の例外は載せない(GH#156・GH#202。設計 05 §3)
 - `anthropic-api`(AnthropicApiEngine)は深掘りノートのレビュー役(GH#153)。推論専用は
@@ -62,6 +63,10 @@ class LLMUnavailableError(LLMError):
     """
 
 
+class LLMResponseLimitError(LLMError):
+    """Anthropic API の応答の上限・全体の期限の超過。同じエンジンで試し直さない。"""
+
+
 class LLMEngine(Protocol):
     name: str
 
@@ -73,11 +78,11 @@ class LLMEngine(Protocol):
 def complete_with_retry[M: BaseModel](
     engine: LLMEngine, prompt: str, schema: type[M], timeout_s: int = DEFAULT_TIMEOUT_S
 ) -> M:
-    """同一エンジンで1リトライ(設計 00 §5 の呼び出し規約)。なお失敗は呼び出し側で degraded へ。"""
+    """同一エンジンで1リトライ。実行不能と応答の上限・期限の超過は試し直さない。"""
     try:
         return engine.complete_structured(prompt, schema, timeout_s)
-    except LLMUnavailableError:
-        raise  # 環境障害はリトライで回復しない(GH#74)
+    except (LLMUnavailableError, LLMResponseLimitError):
+        raise  # 環境障害と応答の上限・期限の超過は同じエンジンで試し直さない
     except LLMError:
         return engine.complete_structured(prompt, schema, timeout_s)
 
@@ -585,7 +590,9 @@ class AnthropicApiEngine:
         # 元の例外はつながない(from None)。通信の例外のメッセージはヘッダの値(= キー)を
         # 含みうり、つなぐと traceback 経由でログに出る(logs は原因の例外も書き出す)
         except (FetchDeadlineError, FatalError) as e:
-            raise LLMError(f"Anthropic API の応答失敗: {type(e).__name__}") from None
+            raise LLMResponseLimitError(
+                f"Anthropic API の応答失敗: {type(e).__name__}"
+            ) from None
         except httpx.HTTPError as e:
             if isinstance(e, _ANTHROPIC_NOT_SENT_ERRORS):
                 self.last_cost_bound_usd = None
