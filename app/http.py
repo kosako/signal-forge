@@ -152,17 +152,26 @@ class _SlicedStream(httpx.SyncByteStream):
     展開器へ渡す前の受信量も数える。
     """
 
-    def __init__(self, inner: httpx.SyncByteStream, url: str) -> None:
+    def __init__(
+        self,
+        inner: httpx.SyncByteStream,
+        url: str | None,
+        check_deadline: Callable[[], None] | None,
+    ) -> None:
         self._inner = inner
         self._url = url
+        self._check_deadline = check_deadline
 
     def __iter__(self) -> Iterator[bytes]:
         received = 0
         for data in self._inner:
+            if self._check_deadline is not None:
+                self._check_deadline()
             received += len(data)
             if received > MAX_RESPONSE_BYTES:
+                location = f": {self._url}" if self._url is not None else ""
                 raise ResponseTooLargeError(
-                    f"応答の受信量(展開前)が上限({MAX_RESPONSE_BYTES} バイト)を超える: {self._url}"
+                    f"応答の受信量(展開前)が上限({MAX_RESPONSE_BYTES} バイト)を超える{location}"
                 )
             for start in range(0, len(data), _RAW_SLICE_BYTES):
                 yield data[start : start + _RAW_SLICE_BYTES]
@@ -204,6 +213,27 @@ class _DeadlineGuard:
             if self.expired:
                 _shutdown(duplicate)
 
+    def attach_response(self, response: httpx.Response) -> None:
+        # TLS で包まれた socket も、ヘッダ後の本文受信を期限で切れるようにする。
+        stream = response.extensions.get("network_stream")
+        if stream is None:
+            return
+        try:
+            sock = stream.get_extra_info("socket")
+        except OSError:
+            return
+        if sock is None:
+            return
+        with self._lock:
+            try:
+                # SSLSocket.dup() は未実装。fd を複製して同じ接続を切れるようにする。
+                duplicate = socket.fromfd(sock.fileno(), sock.family, sock.type)
+            except OSError:
+                return  # 応答取得後に socket が閉じた場合も送信自体は失敗させない
+            self._sockets.append(duplicate)
+            if self.expired:
+                _shutdown(duplicate)
+
     def _expire(self) -> None:
         with self._lock:
             self.expired = True
@@ -216,6 +246,84 @@ class _DeadlineGuard:
             for sock in self._sockets:
                 sock.close()
             self._sockets.clear()
+
+
+def read_bounded_body(
+    response: httpx.Response,
+    check_deadline: Callable[[], None],
+    *,
+    url: str | None = None,
+    strict_deadline: bool = False,
+) -> None:
+    """受信量と展開後の本文を上限で止め、本文を response に残す。"""
+    codings = [
+        coding.strip().lower()
+        for coding in response.headers.get_list("content-encoding", split_commas=True)
+    ]
+    expanding = [coding for coding in codings if coding in _EXPANDING_CODINGS]
+    location = f": {url}" if url is not None else ""
+    if len(expanding) > 1 or not set(expanding) <= {"gzip", "deflate"}:
+        raise FatalError(
+            f"展開後の大きさを抑えられない Content-Encoding({', '.join(expanding)}){location}"
+        )
+    response.stream = _SlicedStream(
+        response.stream, url, check_deadline if strict_deadline else None
+    )
+    chunks: list[bytes] = []
+    size = 0
+    if strict_deadline:
+        check_deadline()
+    for chunk in response.iter_bytes():
+        size += len(chunk)
+        if size > MAX_RESPONSE_BYTES:
+            raise ResponseTooLargeError(
+                f"応答の本文が上限({MAX_RESPONSE_BYTES} バイト)を超える{location}"
+            )
+        chunks.append(chunk)
+        check_deadline()
+    if strict_deadline:
+        check_deadline()
+    # httpx に上限付きで読む公開の口がないため、read() と同様に内容を保持する。
+    response._content = b"".join(chunks)
+
+
+def request_bounded(
+    client: httpx.Client,
+    method: str,
+    url: str,
+    *,
+    deadline_s: float,
+    clock: Callable[[], float],
+    headers: dict[str, str] | None = None,
+    **kwargs: object,
+) -> httpx.Response:
+    """固定 API への 1 回の送信を接続から本文の終わりまで制限する。"""
+    # 展開率を抑えられる符号化だけを受ける。既定の br/zstd は展開後に大きくなりうる。
+    request_headers = httpx.Headers({"Accept-Encoding": _ACCEPT_ENCODING, **(headers or {})})
+    # ヘッダ受信中も connect_tcp の trace で得た socket を期限で切るため、
+    # 前の送信で使った接続を pool から再利用させない。
+    request_headers["Connection"] = "close"
+    deadline_at = clock() + deadline_s
+    guard = _DeadlineGuard(deadline_s)
+
+    def check_deadline() -> None:
+        if guard.expired or clock() >= deadline_at:
+            raise FetchDeadlineError(f"応答の期限({deadline_s:g}s)を超過")
+
+    try:
+        with client.stream(
+            method, url, headers=request_headers, extensions={"trace": guard.trace}, **kwargs
+        ) as response:
+            guard.attach_response(response)
+            read_bounded_body(response, check_deadline, strict_deadline=True)
+        check_deadline()
+        return response
+    except httpx.TransportError:
+        if guard.expired or clock() >= deadline_at:
+            raise FetchDeadlineError(f"応答の期限({deadline_s:g}s)を超過") from None
+        raise
+    finally:
+        guard.close()
 
 
 class HttpClient:
@@ -486,31 +594,9 @@ class HttpClient:
         巨大な本文も止める)。展開の前の受信量も同じ上限で止める(_SlicedStream)。展開器には
         受信データを小さく分けて渡し、上限の検査の前に巨大に展開しない。展開比を抑えられない
         符号化(重ねた符号化・br・zstd)は受けない。
-        受信のたびに期限も見る(止まっている受信は _DeadlineGuard が終わらせる)。
+        展開後の chunk ごとに期限を見る(止まっている受信は _DeadlineGuard が終わらせる)。
         """
-        codings = [
-            coding.strip().lower()
-            for coding in response.headers.get_list("content-encoding", split_commas=True)
-        ]
-        expanding = [coding for coding in codings if coding in _EXPANDING_CODINGS]
-        if len(expanding) > 1 or not set(expanding) <= {"gzip", "deflate"}:
-            raise FatalError(
-                f"展開後の大きさを抑えられない Content-Encoding({', '.join(expanding)}): {url}"
-            )
-        response.stream = _SlicedStream(response.stream, url)
-        chunks: list[bytes] = []
-        size = 0
-        for chunk in response.iter_bytes():
-            size += len(chunk)
-            if size > MAX_RESPONSE_BYTES:
-                raise ResponseTooLargeError(
-                    f"応答の本文が上限({MAX_RESPONSE_BYTES} バイト)を超える: {url}"
-                )
-            chunks.append(chunk)
-            self._remaining(deadline, url)
-        # httpx に上限付きで読む公開の口が無いため、read() と同じく _content に入れて
-        # 通常の取得と同じに content / text で読めるようにする(httpx の版は uv.lock で固定)
-        response._content = b"".join(chunks)
+        read_bounded_body(response, lambda: self._remaining(deadline, url), url=url)
 
     def _check_target(self, url: str, deadline: _Deadline) -> str:
         """接続先を検証し、接続に使う検証済み IP を返す。"""

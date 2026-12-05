@@ -20,6 +20,7 @@ from app.delivery.telegram import (
     escape_attr,
     escape_text,
 )
+from app.http import MAX_RESPONSE_BYTES
 from app.jst import today_jst
 
 logger = logging.getLogger("test-delivery")
@@ -851,6 +852,67 @@ def test_permanent_4xx_does_not_retry(conn, tmp_path) -> None:
     with pytest.raises(DeliveryError, match="403"):
         deliver_digest(conn, make_config(tmp_path), recorder.api(), digest_id, logger)
     assert len(recorder.requests) == 1
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_telegram_response_bounds_stop_one_send_without_token(slow: bool) -> None:
+    now = [0.0]
+    calls = []
+
+    class UnendingStream(httpx.SyncByteStream):
+        sent = 0
+
+        def __iter__(self):
+            while True:
+                self.sent += 1
+                if slow:
+                    now[0] += 25
+                yield b"x" if slow else bytes(1024 * 1024)
+
+    stream = UnendingStream()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, stream=stream)
+
+    api = TelegramApi(
+        "private-bot-token", transport=httpx.MockTransport(handler), clock=lambda: now[0]
+    )
+    with pytest.raises(DeliveryError) as excinfo:
+        api.get_me()
+    expected = "FetchDeadlineError" if slow else "ResponseTooLargeError"
+    assert expected in str(excinfo.value)
+    assert stream.sent == (3 if slow else MAX_RESPONSE_BYTES // (1024 * 1024) + 1)
+    assert len(calls) == 1
+    assert "private-bot-token" not in str(excinfo.value)
+    assert "api.telegram.org" not in str(excinfo.value)
+
+
+def test_telegram_long_poll_has_90_second_send_deadline() -> None:
+    now = [0.0]
+    calls = []
+
+    class SlowStream(httpx.SyncByteStream):
+        sent = 0
+
+        def __iter__(self):
+            while True:
+                self.sent += 1
+                now[0] += 31
+                yield b" "
+
+    stream = SlowStream()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, stream=stream)
+
+    api = TelegramApi("token", transport=httpx.MockTransport(handler), clock=lambda: now[0])
+    with pytest.raises(DeliveryError, match="FetchDeadlineError"):
+        api.get_updates(None)
+    assert stream.sent == 3
+    assert len(calls) == 1
+    assert calls[0].extensions["timeout"]["read"] == 60
 
 
 def test_missing_chat_id_fails_fast(conn, tmp_path) -> None:

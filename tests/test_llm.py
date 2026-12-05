@@ -19,6 +19,7 @@ from app.analysis.llm import (
     AnthropicApiEngine,
     CodexCliEngine,
     LLMError,
+    LLMResponseLimitError,
     LLMUnavailableError,
     LLMUsage,
     anthropic_output_schema,
@@ -28,6 +29,7 @@ from app.analysis.llm import (
     parse_structured,
 )
 from app.config import AnthropicApiConfig
+from app.http import MAX_RESPONSE_BYTES
 
 
 class Verdict(BaseModel):
@@ -650,6 +652,71 @@ def test_anthropic_timeout_and_transport_errors() -> None:
         anthropic_engine(timeout).complete_structured("p", Verdict, timeout_s=5)
     with pytest.raises(LLMError, match="ConnectError"):
         anthropic_engine(refused).complete_structured("p", Verdict)
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_anthropic_response_bounds_keep_cost_estimate(slow: bool) -> None:
+    now = [0.0]
+    calls = []
+
+    class UnendingStream(httpx.SyncByteStream):
+        sent = 0
+
+        def __iter__(self):
+            while True:
+                self.sent += 1
+                if slow:
+                    now[0] += 12
+                yield b"x" if slow else bytes(1024 * 1024)
+
+    stream = UnendingStream()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, stream=stream)
+
+    engine = anthropic_engine(handler, clock=lambda: now[0])
+    with pytest.raises(LLMError) as excinfo:
+        engine.complete_structured("p", Verdict, timeout_s=5)
+    expected = "FetchDeadlineError" if slow else "ResponseTooLargeError"
+    assert expected in str(excinfo.value)
+    assert stream.sent == (3 if slow else MAX_RESPONSE_BYTES // (1024 * 1024) + 1)
+    assert len(calls) == 1
+    assert engine.last_cost_bound_usd is not None
+    assert FAKE_KEY not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_anthropic_response_bounds_are_not_retried(slow: bool) -> None:
+    now = [0.0]
+    calls = []
+
+    class UnendingStream(httpx.SyncByteStream):
+        sent = 0
+
+        def __iter__(self):
+            while True:
+                self.sent += 1
+                if slow:
+                    now[0] += 12
+                yield b"x" if slow else bytes(1024 * 1024)
+
+    stream = UnendingStream()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, stream=stream)
+
+    engine = anthropic_engine(handler, clock=lambda: now[0])
+    with pytest.raises(LLMResponseLimitError) as excinfo:
+        complete_with_retry(engine, "p", Verdict, timeout_s=5)
+    expected = "FetchDeadlineError" if slow else "ResponseTooLargeError"
+    assert expected in str(excinfo.value)
+    assert stream.sent == (3 if slow else MAX_RESPONSE_BYTES // (1024 * 1024) + 1)
+    assert len(calls) == 1
+    assert engine.last_cost_bound_usd is not None
+    assert excinfo.value.__cause__ is None
+    assert FAKE_KEY not in "".join(traceback.format_exception(excinfo.value))
 
 
 def test_anthropic_malformed_reply_is_error() -> None:

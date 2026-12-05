@@ -37,7 +37,13 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
 
-from app.http import BACKOFF_S, MAX_RETRIES  # 共通リトライ規約(設計 05 §8)
+from app.http import (
+    BACKOFF_S,
+    MAX_RETRIES,
+    FatalError,
+    FetchDeadlineError,
+    request_bounded,
+)
 
 AUTHORIZE_URL = "https://x.com/i/oauth2/authorize"
 TOKEN_URL = "https://api.x.com/2/oauth2/token"
@@ -197,6 +203,7 @@ def exchange_code(
     redirect_uri: str,
     code_verifier: str,
     now: Callable[[], datetime] = _utcnow,
+    clock: Callable[[], float] = time.monotonic,
 ) -> XOAuth2Token:
     return _post_token(
         client,
@@ -211,6 +218,7 @@ def exchange_code(
         # 初回交換で scope が省略された応答は「要求どおり付与」とみなす
         fallback_scope=" ".join(OAUTH2_SCOPES),
         now=now,
+        clock=clock,
     )
 
 
@@ -222,6 +230,7 @@ def refresh_token_grant(
     refresh_token: str,
     fallback_scope: str,
     now: Callable[[], datetime] = _utcnow,
+    clock: Callable[[], float] = time.monotonic,
 ) -> XOAuth2Token:
     return _post_token(
         client,
@@ -230,6 +239,7 @@ def refresh_token_grant(
         client_secret,
         fallback_scope=fallback_scope,  # refresh 応答の scope 省略時は検証済みの値を維持
         now=now,
+        clock=clock,
     )
 
 
@@ -241,6 +251,7 @@ def _post_token(
     *,
     fallback_scope: str,
     now: Callable[[], datetime],
+    clock: Callable[[], float],
 ) -> XOAuth2Token:
     headers = {}
     if client_secret:
@@ -251,7 +262,12 @@ def _post_token(
         # public client(Native App 型)は body の client_id
         data = {**data, "client_id": client_id}
     try:
-        response = client.post(TOKEN_URL, data=data, headers=headers, timeout=HTTP_TIMEOUT)
+        response = request_bounded(
+            client, "POST", TOKEN_URL, data=data, headers=headers, timeout=HTTP_TIMEOUT,
+            deadline_s=HTTP_TIMEOUT.read + 30, clock=clock,
+        )
+    except (FetchDeadlineError, FatalError) as e:
+        raise XOAuth2Error(f"token 応答失敗: {type(e).__name__}") from None
     except httpx.HTTPError as e:
         # 通信の失敗も分類済みの例外にする(GET 側の _request_with_retry と同じ。素の httpx の
         # 例外は取込の kind 単位の隔離を抜け、台帳の記録を飛ばす。GH#330)。要求は refresh token
@@ -453,6 +469,7 @@ class XOAuth2Session:
         token: XOAuth2Token,
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], datetime] = _utcnow,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._client = client
         self._config_dir = config_dir
@@ -461,6 +478,7 @@ class XOAuth2Session:
         self._token = token
         self._sleep = sleep
         self._now = now
+        self._clock = clock
 
     @classmethod
     def load(
@@ -472,6 +490,7 @@ class XOAuth2Session:
         client_secret: str | None,
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], datetime] = _utcnow,
+        clock: Callable[[], float] = time.monotonic,
     ) -> XOAuth2Session:
         token = load_token(config_dir)
         if token is None:
@@ -484,6 +503,7 @@ class XOAuth2Session:
             token=token,
             sleep=sleep,
             now=now,
+            clock=clock,
         )
 
     def get(self, url: str, params: dict[str, str | int] | None = None) -> httpx.Response:
@@ -504,7 +524,12 @@ class XOAuth2Session:
         for attempt in range(MAX_RETRIES + 1):
             headers = {"Authorization": f"Bearer {self._token.access_token}"}
             try:
-                response = self._client.get(full_url, headers=headers, timeout=HTTP_TIMEOUT)
+                response = request_bounded(
+                    self._client, "GET", full_url, headers=headers, timeout=HTTP_TIMEOUT,
+                    deadline_s=HTTP_TIMEOUT.read + 30, clock=self._clock,
+                )
+            except (FetchDeadlineError, FatalError) as e:
+                raise XOAuth2Error(f"X 応答失敗: {type(e).__name__}") from None
             except httpx.HTTPError as e:
                 last_error = XOAuth2Error(f"X 接続失敗: {type(e).__name__}")
                 self._backoff(attempt)
@@ -538,6 +563,7 @@ class XOAuth2Session:
                     refresh_token=self._token.refresh_token,
                     fallback_scope=self._token.scope,
                     now=self._now,
+                    clock=self._clock,
                 )
             except XOAuth2Error as e:
                 raise XOAuth2Error(f"refresh 失敗(intel x-auth で再認可が必要): {e}") from e

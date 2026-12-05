@@ -49,7 +49,12 @@ from app.connectors.base import (
     RawItem,
     RetryableError,
 )
-from app.http import BACKOFF_S, MAX_RETRIES  # 共通リトライ規約(設計 05 §8)
+from app.http import (
+    BACKOFF_S,
+    MAX_RETRIES,
+    FetchDeadlineError,
+    request_bounded,
+)
 from app.jst import jst_day_bounds_utc, today_jst
 from app.models import Source
 
@@ -85,6 +90,7 @@ class XApiSession:
         client: httpx.Client,
         credentials: XCredentials,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._client = client
         self._oauth = OAuth1Client(
@@ -94,6 +100,7 @@ class XApiSession:
             resource_owner_secret=credentials.access_token_secret,
         )
         self._sleep = sleep
+        self._clock = clock
 
     def get(
         self, url: str, params: dict[str, str | int], *, retries: int = MAX_RETRIES
@@ -110,7 +117,13 @@ class XApiSession:
         for attempt in range(retries + 1):
             signed_url, headers, _ = self._oauth.sign(full_url, http_method="GET")
             try:
-                response = self._client.get(signed_url, headers=headers)
+                response = request_bounded(
+                    self._client, "GET", signed_url,
+                    headers=headers, timeout=TIMEOUT_S,
+                    deadline_s=TIMEOUT_S + 30, clock=self._clock,
+                )
+            except (FetchDeadlineError, FatalError) as e:
+                raise RetryableError(f"X 応答失敗: {type(e).__name__}") from None
             except httpx.HTTPError as e:
                 last_error = RetryableError(f"X 接続失敗: {type(e).__name__}")
                 last_error.__cause__ = e

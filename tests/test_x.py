@@ -11,6 +11,7 @@ from app.collect import collect_all
 from app.config import Config, XConfig, XSearchConfig
 from app.connectors.base import FatalError, FetchResult, FetchStats, RetryableError
 from app.connectors.x import (
+    XApiSession,
     XConnector,
     XCredentials,
     XRouter,
@@ -20,7 +21,7 @@ from app.connectors.x import (
 )
 from app.connectors.x_search import XSearchConnector
 from app.db import apply_migrations, connect
-from app.http import HttpClient
+from app.http import MAX_RESPONSE_BYTES, HttpClient
 from app.models import Source
 from app.source_health import X_FAILURE_ALERT, source_failure_alerts
 
@@ -30,6 +31,39 @@ FULL_ENV = {k: "v" for k in
 CREDS = XCredentials(
     api_key="ck", api_secret="cs", access_token="at", access_token_secret="ats"
 )
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_x_oauth1_response_bounds_stop_one_send(slow: bool) -> None:
+    now = [0.0]
+    calls = []
+
+    class UnendingStream(httpx.SyncByteStream):
+        sent = 0
+
+        def __iter__(self):
+            while True:
+                self.sent += 1
+                if slow:
+                    now[0] += 25
+                yield b"x" if slow else bytes(1024 * 1024)
+
+    stream = UnendingStream()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, stream=stream)
+
+    session = XApiSession(
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        credentials=CREDS, sleep=lambda _s: None, clock=lambda: now[0],
+    )
+    with pytest.raises(RetryableError) as excinfo:
+        session.get("https://api.twitter.com/2/users/me", {})
+    expected = "FetchDeadlineError" if slow else "ResponseTooLargeError"
+    assert expected in str(excinfo.value)
+    assert stream.sent == (3 if slow else MAX_RESPONSE_BYTES // (1024 * 1024) + 1)
+    assert len(calls) == 1
 
 
 def make_source(**overrides) -> Source:
