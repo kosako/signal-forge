@@ -102,7 +102,7 @@ def test_batch_analyzed_and_mapped(conn, tmp_path) -> None:
     rows = conn.execute("SELECT * FROM analyses ORDER BY item_id").fetchall()
     assert rows[0]["relevance_score"] == 80
     assert rows[0]["title_ja"] == "日本語見出し"  # v002 で追加(表示側が優先使用)
-    assert rows[0]["prompt_version"] == "analyze-v002"
+    assert rows[0]["prompt_version"] == "analyze-v003"
     assert rows[0]["engine"] == "codex-cli"
     assert rows[0]["total_score"] is None  # ranking が書く(analyze では書かない)
     assert json.loads(rows[1]["negative_labels"]) == ["hype"]
@@ -649,6 +649,36 @@ def test_batching_respects_batch_size(conn, tmp_path) -> None:
 
 
 # --- プロンプト構築・サニタイズ ---
+
+
+def test_build_prompt_marks_truncated_body_outside_fence(conn, tmp_path) -> None:
+    item_id = add_item(conn, "https://a.example/long", body="あ" * 2000 + "abcd1234い")
+    rows = analyzer._load_rows(conn, [item_id])
+
+    prompt = build_prompt(make_config(tmp_path), "p", [], rows, nonce="abcd1234")
+    block = prompt.split(f'<item id="{item_id}">', 1)[1].split("</item>", 1)[0]
+
+    assert block.count("truncated:") == 1
+    assert "extraction: ok\ntruncated: 先頭 2000 字のみ (全 2001 字)\nbody:\n" in block
+    fenced = block.split("<<<DATA-abcd1234\n", 1)[1].split("\nDATA-abcd1234>>>", 1)[0]
+    assert fenced == "あ" * 2000
+
+
+@pytest.mark.parametrize(
+    ("body", "extraction"),
+    [("あ" * 2000, "ok"), ("あ" * 2000 + "abcd1234", "ok"),
+     ("", "ok"), (None, "failed"), ("あ" * 2001, "failed")],
+)
+def test_build_prompt_does_not_mark_short_or_failed_body(
+    conn, tmp_path, body, extraction
+) -> None:
+    item_id = add_item(conn, "https://a.example/short", body=body, extraction=extraction)
+    rows = analyzer._load_rows(conn, [item_id])
+
+    prompt = build_prompt(make_config(tmp_path), "p", [], rows, nonce="abcd1234")
+    block = prompt.split(f'<item id="{item_id}">', 1)[1].split("</item>", 1)[0]
+
+    assert "truncated:" not in block
 
 
 def test_build_prompt_contains_fences_and_sanitized_fields(conn, tmp_path) -> None:
