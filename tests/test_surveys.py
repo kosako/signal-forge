@@ -16,6 +16,7 @@ from app.delivery.surveys import (
     DIG_BACKLOG_BUTTON_ROWS,
     DIG_BACKLOG_READ_NOTE,
     STATE_BACKLOG_OLD_CURSOR,
+    STATE_FAILED_UPDATE_NOTIFIED,
     STATE_READ_CONFIRM_SENT,
     STATE_RUN_FAILURE_NOTIFIED,
     STATE_SOURCE_REPORT_SENT,
@@ -51,6 +52,92 @@ from tests.test_poller import (
 )
 
 logger = logging.getLogger("test-surveys")
+
+
+def _add_failed_update(conn, update_id: int, kind: str, at: str) -> None:
+    conn.execute(
+        "INSERT INTO failed_updates (update_id, update_kind, error_class, failure_path, failed_at) "
+        "VALUES (?, ?, 'ValueError', 'permanent', ?)",
+        (update_id, kind, at),
+    )
+
+
+def test_failed_update_notice_groups_once_and_sends_next_day(conn, tmp_path) -> None:
+    now = datetime(2026, 10, 20, 6, 0, tzinfo=JST)
+    config = make_config(tmp_path)
+    api = FakeApi()
+    _add_failed_update(conn, 1, "callback_query", "2026-10-19T15:00:00Z")
+    _add_failed_update(conn, 2, "message", "2026-10-19T16:30:00Z")
+    run_due_timers(conn, config, api, logger, now)
+    assert len(api.sent) == 1
+    text = api.sent[0][1]
+    assert "2 件" in text and "ボタン: 1 件" in text and "メッセージ: 1 件" in text
+    assert "その他" not in text and "2026-10-20 00:00 JST" in text
+    assert "2026-10-20 01:30 JST" in text and "runbook §19" in text
+    assert "もう一度押し" in text and "もう一度送って" in text
+    assert "秘密の本文" not in text
+    notified = conn.execute(
+        "SELECT count(*) FROM failed_updates WHERE notified_at IS NOT NULL"
+    ).fetchone()[0]
+    assert notified == 2
+    assert get_state(conn, STATE_FAILED_UPDATE_NOTIFIED) == "2026-10-20"
+
+    _add_failed_update(conn, 3, "message", "2026-10-20T00:00:00Z")
+    run_due_timers(conn, config, api, logger, now)
+    assert len(api.sent) == 1
+    pending = conn.execute(
+        "SELECT notified_at FROM failed_updates WHERE update_id = 3"
+    ).fetchone()[0]
+    assert pending is None
+
+    run_due_timers(conn, config, api, logger, now + timedelta(days=1))
+    assert len(api.sent) == 2
+    assert "1 件" in api.sent[1][1] and "メッセージ" in api.sent[1][1]
+    assert conn.execute("SELECT notified_at FROM failed_updates WHERE update_id = 3").fetchone()[0]
+
+
+def test_failed_update_notice_retries_after_send_failure(conn, tmp_path) -> None:
+    now = datetime(2026, 10, 20, 6, 0, tzinfo=JST)
+    _add_failed_update(conn, 1, "other", "2026-10-19T15:00:00Z")
+
+    class FailOnce(FakeApi):
+        def __init__(self):
+            super().__init__()
+            self.attempts = 0
+
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise DeliveryError("send failed")
+            return super().send_message(chat_id, text, reply_markup=reply_markup)
+
+    api = FailOnce()
+    with pytest.raises(DeliveryError):
+        run_due_timers(conn, make_config(tmp_path), api, logger, now)
+    assert get_state(conn, STATE_FAILED_UPDATE_NOTIFIED) is None
+    assert conn.execute("SELECT notified_at FROM failed_updates").fetchone()[0] is None
+    run_due_timers(conn, make_config(tmp_path), api, logger, now)
+    assert api.attempts == 2 and len(api.sent) == 1
+    assert get_state(conn, STATE_FAILED_UPDATE_NOTIFIED) == "2026-10-20"
+
+
+def test_failed_update_notice_marks_only_rows_in_message(conn, tmp_path) -> None:
+    now = datetime(2026, 10, 20, 6, 0, tzinfo=JST)
+    _add_failed_update(conn, 1, "message", "2026-10-19T15:00:00Z")
+
+    class ArrivesDuringSend(FakeApi):
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            _add_failed_update(conn, 2, "message", "2026-10-19T16:00:00Z")
+            return super().send_message(chat_id, text, reply_markup=reply_markup)
+
+    api = ArrivesDuringSend()
+    run_due_timers(conn, make_config(tmp_path), api, logger, now)
+    assert "1 件" in api.sent[0][1]
+    rows = conn.execute(
+        "SELECT update_id, notified_at FROM failed_updates ORDER BY update_id"
+    ).fetchall()
+    assert rows[0]["notified_at"] is not None
+    assert rows[1]["notified_at"] is None
 
 
 @pytest.fixture(autouse=True)

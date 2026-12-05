@@ -62,6 +62,7 @@ from app.weekly import (
 STATE_SURVEY_SENT = "survey_sent_date"
 STATE_WATCHDOG_NOTIFIED = "watchdog_notified_date"
 STATE_RUN_FAILURE_NOTIFIED = "run_failure_notified_date"
+STATE_FAILED_UPDATE_NOTIFIED = "failed_update_notified_date"
 STATE_SOURCE_REPORT_SENT = "source_report_sent_date"
 STATE_READ_CONFIRM_SENT = "read_confirm_sent_date"
 STATE_WEEKLY_SENT = "weekly_sent_date"
@@ -411,6 +412,9 @@ def run_due_timers(
                 )
                 set_state(conn, STATE_WATCHDOG_NOTIFIED, today)
                 logger.warning(f"watchdog 通知: {' / '.join(problems)}", extra={"stage": "poll"})
+    with _isolate_timer("処理できなかった操作の通知", failures, logger):
+        if get_state(conn, STATE_FAILED_UPDATE_NOTIFIED) != today:
+            _notify_failed_updates(conn, config, api, now, today)
     # 週 1 回のソースの健康診断(GH#150)。夜アンケートと同じ時刻。日曜を逃したらその週は送らない
     # (夜アンケートと同じく、日付を跨いだ分は送らない)。通知系なので送れた後に state を立てる
     with _isolate_timer("ソースの健康診断", failures, logger):
@@ -461,6 +465,45 @@ def run_due_timers(
             send_focus_x_proposal(conn, config, api, logger, now)
     if failures:
         raise failures[0]
+
+
+def _notify_failed_updates(
+    conn: sqlite3.Connection, config: Config, api: TelegramApi, now: datetime, today: str
+) -> None:
+    rows = conn.execute(
+        "SELECT update_id, update_kind, failed_at FROM failed_updates "
+        "WHERE notified_at IS NULL ORDER BY failed_at, update_id"
+    ).fetchall()
+    if not rows:
+        return
+    counts = {kind: 0 for kind in ("callback_query", "message", "other")}
+    for row in rows:
+        counts[row["update_kind"]] += 1
+    labels = {
+        "callback_query": "ボタン", "message": "メッセージ",
+        "other": "その他",
+    }
+    first = datetime.strptime(rows[0]["failed_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    last = datetime.strptime(rows[-1]["failed_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    lines = [f"⚠️ 処理できなかった操作が {len(rows)} 件あります。"]
+    lines.extend(f"{labels[kind]}: {count} 件" for kind, count in counts.items() if count)
+    lines.extend((
+        f"最初: {first.astimezone(JST):%Y-%m-%d %H:%M} JST",
+        f"最後: {last.astimezone(JST):%Y-%m-%d %H:%M} JST",
+        "ボタンはもう一度押し、URL やリプライは"
+        "もう一度送ってください。",
+        "詳しくは runbook §19 を参照してください。",
+    ))
+    api.send_message(_require_chat_id(config), escape_and_truncate("\n".join(lines), 4000))
+    conn.execute(
+        "UPDATE failed_updates SET notified_at = ? "
+        "WHERE notified_at IS NULL AND update_id IN (SELECT value FROM json_each(?))",
+        (
+            now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            json.dumps([row["update_id"] for row in rows]),
+        ),
+    )
+    set_state(conn, STATE_FAILED_UPDATE_NOTIFIED, today)
 
 
 def _digest_sent(conn: sqlite3.Connection, day: str) -> bool:

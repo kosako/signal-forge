@@ -289,10 +289,11 @@ def poll_once(
         except Exception as e:
             if not _is_transient_db_error(e):
                 logger.error(
-                    f"update 処理失敗: {type(e).__name__}: {e}",
+                    f"update 処理失敗: update_id={update_id} {type(e).__name__}: {e}",
                     extra={"stage": "poll"},
                     exc_info=True,
                 )
+                _record_failed_update(conn, update, update_id, e, "permanent", logger)
             else:
                 failures = transient_failures.get(update_id, 0) + 1
                 if failures <= TRANSIENT_RETRIES:
@@ -312,9 +313,38 @@ def poll_once(
                         },
                     },
                 )
+                _record_failed_update(conn, update, update_id, e, "quarantined", logger)
         _save_offset(conn, update_id + 1)
         transient_failures.pop(update_id, None)
     return len(updates)
+
+
+def _record_failed_update(
+    conn: sqlite3.Connection,
+    update: dict,
+    update_id: int,
+    error: Exception,
+    failure_path: str,
+    logger: logging.Logger,
+) -> None:
+    if "callback_query" in update:
+        kind = "callback_query"
+    elif "message" in update or "edited_message" in update:
+        kind = "message"
+    else:
+        kind = "other"
+    try:
+        conn.execute(
+            "INSERT INTO failed_updates (update_id, update_kind, error_class, failure_path) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(update_id) DO NOTHING",
+            (update_id, kind, type(error).__name__, failure_path),
+        )
+    except Exception as record_error:
+        # 記録の障害で poison update を再処理しない。例外の本文も残さない。
+        logger.warning(
+            "処理失敗 update の記録に失敗: update_id=%s error=%s",
+            update_id, type(record_error).__name__, extra={"stage": "poll"},
+        )
 
 
 def _is_transient_db_error(e: BaseException) -> bool:

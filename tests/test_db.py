@@ -82,6 +82,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (48, "048_weekly_focus_dismissal.sql"),
         (49, "049_dig_results_dig_date.sql"),
         (50, "050_dig_review_calls.sql"),
+        (51, "051_failed_updates.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)

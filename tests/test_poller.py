@@ -180,6 +180,7 @@ def test_reaction_recorded_answered_and_checkmarked(conn, tmp_path) -> None:
     digest_date = conn.execute("SELECT digest_date FROM digests").fetchone()[0]
     assert row["signal_date"] == digest_date  # 配信 digest_date に帰属(設計 01 §7)
     assert api.answered == [("cb1", "👍 記録しました")]
+    assert conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0] == 0
     chat_id, message_id, markup = api.edited[0]
     assert (chat_id, message_id) == (CHAT_ID, 55)
     labels = [b["text"] for b in markup["inline_keyboard"][0]]
@@ -597,6 +598,13 @@ def test_update_failure_does_not_kill_batch(conn, tmp_path) -> None:
     assert conn.execute(
         "SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)
     ).fetchone()["value"] == "3"
+    rows = conn.execute(
+        "SELECT update_id, update_kind, error_class, failure_path, notified_at "
+        "FROM failed_updates"
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [
+        (1, "callback_query", "DeliveryError", "permanent", None)
+    ]
 
 
 def test_repress_not_modified_is_tolerated_without_error(conn, tmp_path, caplog) -> None:
@@ -835,12 +843,59 @@ def test_update_failing_transiently_too_often_is_quarantined(
     assert api.offsets == [None] * (TRANSIENT_RETRIES + 1)
     assert sleeps == [RECONNECT_BACKOFF_S] * TRANSIENT_RETRIES
     assert saved_offset(conn) == "3"
+    row = conn.execute(
+        "SELECT update_id, update_kind, error_class, failure_path FROM failed_updates"
+    ).fetchone()
+    assert tuple(row) == (1, "message", "OperationalError", "quarantined")
+    assert "隔離される本文" not in repr(tuple(row))
     assert len(manual_items(conn)) == 1  # 後ろの update は隔離の後に処理した
     quarantined = [r for r in caplog.records if "隔離" in r.getMessage()]
     assert len(quarantined) == 1
     assert quarantined[0].levelno == logging.WARNING
     assert quarantined[0].extra == {"update_id": 1, "keys": ["message"]}
     assert "隔離される本文" not in caplog.text
+
+
+def test_failed_update_recording_boundaries(conn, tmp_path, monkeypatch, caplog) -> None:
+    from app.delivery import poller
+
+    def fail(conn, config, api, update, logger, **kwargs):
+        if update["update_id"] == 1:
+            raise ValueError("秘密の本文")
+        if update["update_id"] == 2:
+            raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(poller, "handle_update", fail)
+    api = FakeApi([[
+        {"update_id": 1, "edited_message": {"text": "秘密の本文"}},
+        {"update_id": 2, "message": {"text": "秘密の本文"}},
+    ]])
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        poll_once(conn, make_config(tmp_path), api, logger)
+    assert saved_offset(conn) == "2"
+    rows = conn.execute("SELECT * FROM failed_updates").fetchall()
+    assert len(rows) == 1
+    assert (rows[0]["update_id"], rows[0]["update_kind"], rows[0]["error_class"]) == (
+        1, "message", "ValueError"
+    )
+    assert "秘密の本文" not in repr(dict(rows[0]))
+
+
+def test_failed_update_insert_error_still_advances_offset(
+    conn, tmp_path, monkeypatch, caplog
+) -> None:
+    from app.delivery import poller
+
+    def fail(*args, **kwargs):
+        raise ValueError("失敗")
+
+    monkeypatch.setattr(poller, "handle_update", fail)
+    conn.execute("DROP TABLE failed_updates")
+    api = FakeApi([[{"update_id": 7, "message": {"text": "秘密の本文"}}]])
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        assert poll_once(conn, make_config(tmp_path), api, logger) == 1
+    assert saved_offset(conn) == "8"
+    assert any("記録に失敗" in record.getMessage() for record in caplog.records)
 
 
 def test_run_poller_fails_fast_on_permanent_db_error(conn, tmp_path) -> None:
