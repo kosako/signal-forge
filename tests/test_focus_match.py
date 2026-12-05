@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.analysis.llm import LLMError, LLMUnavailableError, parse_structured
+from app.analysis.llm import LLMError, LLMUnavailableError, OptionalLLMBudget, parse_structured
 from app.db import apply_migrations, connect
 from app.focus import FocusTopicRef
 from app.focus_match import FocusMatches, build_prompt, select_focus_items, stored_focus_items
@@ -59,9 +59,11 @@ class RawEngine:
     def __init__(self, raw: str | Exception) -> None:
         self.raw = raw
         self.prompts: list[str] = []
+        self.timeouts: list[int] = []
 
     def complete_structured(self, prompt, schema, timeout_s=0):
         self.prompts.append(prompt)
+        self.timeouts.append(timeout_s)
         if isinstance(self.raw, Exception):
             raise self.raw
         return parse_structured(self.raw, schema)
@@ -104,6 +106,28 @@ def test_matches_are_kept_only_for_items_and_topics_passed(conn) -> None:
         (DAY, c, other, "", "focus-match-v001"),
     ]
     assert f"[{b}] title b / 要約 b" in engine.prompts[0]  # 日本語の見出しが無ければ元の見出し
+    assert engine.timeouts == [120]  # 単独の経路は既定のまま
+
+
+def test_optional_budget_keeps_stored_matches_when_call_is_skipped(conn, caplog) -> None:
+    topic = add_topic(conn, "重点")
+    item = add_item(conn, "saved")
+    conn.execute(
+        "INSERT INTO focus_matches (digest_date, item_id, topic_id, prompt_version) "
+        "VALUES (?, ?, ?, 'v')",
+        (DAY, item, topic),
+    )
+    engine = RawEngine('{"matches": []}')
+    budget = OptionalLLMBudget(59, clock=lambda: 0.0)
+    with caplog.at_level(logging.WARNING):
+        result = select_focus_items(
+            conn, engine, logger, digest_date=DAY, topics=[FocusTopicRef(topic, "重点")],
+            pool=pool_rows(conn, (item, "見出し", "要約")), optional_llm_budget=budget,
+        )
+    assert result == {item: topic}
+    assert engine.timeouts == []
+    assert stored_focus_items(conn, DAY, {topic}) == result
+    assert "focus_match LLM を省略(上限 59 秒、残り 59.0 秒)" in caplog.text
 
 
 def test_reselection_replaces_the_day_and_failure_keeps_it(conn) -> None:

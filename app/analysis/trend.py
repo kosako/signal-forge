@@ -18,11 +18,18 @@ import json
 import logging
 import secrets
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from app.analysis.llm import LLMEngine, LLMError, complete_with_retry
+from app.analysis.llm import (
+    DEFAULT_TIMEOUT_S,
+    LLMEngine,
+    LLMError,
+    OptionalLLMBudget,
+    complete_with_retry,
+)
 from app.jst import jst_day_bounds_utc, today_jst
 from app.models import (
     NEWS_MAX_EVENTS,
@@ -69,6 +76,8 @@ def synthesize_trend(
     *,
     run_id: str | None = None,
     digest_date: str | None = None,
+    optional_llm_budget: OptionalLLMBudget | None = None,
+    fallback_enabled: bool = False,
 ) -> NewsSection | None:
     """対象日の分析から今日の IT ニュースの節を作る。日付省略時は当日。
 
@@ -86,8 +95,20 @@ def synthesize_trend(
     rows = rows[:MAX_INPUT_ITEMS]
     nonce = secrets.token_hex(4)
     prompt = _build_prompt(rows, nonce)
+    timeout_s = (
+        optional_llm_budget.timeout_s(fallback_enabled=fallback_enabled)
+        if optional_llm_budget else DEFAULT_TIMEOUT_S
+    )
+    if timeout_s is None:
+        logger.warning(
+            f"trend LLM を省略(上限 {optional_llm_budget.limit_s} 秒、"
+            f"残り {optional_llm_budget.remaining_s:.1f} 秒)",
+            extra={"run_id": run_id, "stage": "digest"},
+        )
+        return None
     try:
-        result = complete_with_retry(engine, prompt, TrendSummary)
+        with optional_llm_budget.measure() if optional_llm_budget else nullcontext():
+            result = complete_with_retry(engine, prompt, TrendSummary, timeout_s=timeout_s)
     except LLMError as e:
         # 付加機能なので失敗しても digest 本体は止めない(節を省くだけ)
         logger.warning(

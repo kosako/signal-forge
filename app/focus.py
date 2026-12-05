@@ -29,6 +29,7 @@ import logging
 import re
 import secrets
 import sqlite3
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,7 +37,13 @@ from typing import NamedTuple
 
 from pydantic import BaseModel
 
-from app.analysis.llm import LLMEngine, LLMError, complete_with_retry
+from app.analysis.llm import (
+    DEFAULT_TIMEOUT_S,
+    LLMEngine,
+    LLMError,
+    OptionalLLMBudget,
+    complete_with_retry,
+)
 from app.config import Config
 from app.models import FOCUS_MAX_TOPICS, FocusEntry
 from app.prompting import fill_template, sanitize
@@ -151,6 +158,7 @@ def run_focus(
     *,
     run_id: str | None = None,
     now: datetime | None = None,
+    optional_llm_budget: OptionalLLMBudget | None = None,
 ) -> FocusRunResult:
     """新しいシグナルを話題に振り分け、重みで今の重点を更新する。"""
     now = now or datetime.now(UTC)
@@ -162,20 +170,35 @@ def run_focus(
         topics = prompt_topics(conn, config, now)
         nonce = secrets.token_hex(4)
         prompt = build_prompt(config, topics, signals, nonce)
-        try:
-            drafts = complete_with_retry(engine, prompt, FocusAssignments)
-        except LLMError as e:
-            # 付加機能なので段を止めない。振り分けなかったシグナルは次の実行で振り分ける
+        timeout_s = (
+            optional_llm_budget.timeout_s(fallback_enabled=False)
+            if optional_llm_budget else DEFAULT_TIMEOUT_S
+        )
+        if timeout_s is None:
             result.llm_failed = True
             logger.warning(
-                f"今の重点の振り分けに失敗(重みの更新だけ進める): {type(e).__name__}",
+                f"focus LLM を省略(上限 {optional_llm_budget.limit_s} 秒、"
+                f"残り {optional_llm_budget.remaining_s:.1f} 秒)",
                 extra=extra,
             )
         else:
-            allowed = {t.topic_id for t in topics}
-            result.assigned, result.new_topics = apply_assignments(
-                conn, signals, drafts, allowed, run_id=run_id
-            )
+            try:
+                with optional_llm_budget.measure() if optional_llm_budget else nullcontext():
+                    drafts = complete_with_retry(
+                        engine, prompt, FocusAssignments, timeout_s=timeout_s
+                    )
+            except LLMError as e:
+                # 振り分けなかったシグナルは次の実行で振り分ける
+                result.llm_failed = True
+                logger.warning(
+                    f"今の重点の振り分けに失敗(重みの更新だけ進める): {type(e).__name__}",
+                    extra=extra,
+                )
+            else:
+                allowed = {t.topic_id for t in topics}
+                result.assigned, result.new_topics = apply_assignments(
+                    conn, signals, drafts, allowed, run_id=run_id
+                )
     result.activated, result.deactivated = refresh_status(conn, config, now)
     return result
 

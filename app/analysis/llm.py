@@ -46,6 +46,38 @@ from app.config import AnthropicApiConfig
 from app.http import FatalError, FetchDeadlineError, request_bounded
 
 DEFAULT_TIMEOUT_S = 120
+MIN_OPTIONAL_TIMEOUT_S = 30
+
+
+def worst_case_llm_wait_s(timeout_s: int, *, fallback_enabled: bool) -> int:
+    """初回と再試行、予備が有効な場合の両エンジンの最大待ち時間。"""
+    return timeout_s * 2 * (1 + int(fallback_enabled))
+
+
+@dataclass
+class OptionalLLMBudget:
+    """1 回の run_pipeline で共有し、付加 LLM の実際の待ちだけを引く。"""
+
+    limit_s: int
+    clock: Callable[[], float] = time.monotonic
+    elapsed_s: float = 0.0
+
+    @property
+    def remaining_s(self) -> float:
+        return max(0.0, self.limit_s - self.elapsed_s)
+
+    def timeout_s(self, *, fallback_enabled: bool) -> int | None:
+        multiplier = worst_case_llm_wait_s(1, fallback_enabled=fallback_enabled)
+        timeout_s = min(DEFAULT_TIMEOUT_S, int(self.remaining_s // multiplier))
+        return timeout_s if timeout_s >= MIN_OPTIONAL_TIMEOUT_S else None
+
+    @contextlib.contextmanager
+    def measure(self):
+        started = self.clock()
+        try:
+            yield
+        finally:
+            self.elapsed_s += max(0.0, self.clock() - started)
 
 M = TypeVar("M", bound=BaseModel)
 

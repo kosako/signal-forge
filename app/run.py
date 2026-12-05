@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from app.analysis.fallback import run_fallback_notice
-from app.analysis.llm import AnthropicApiEngine, LLMEngine
+from app.analysis.llm import AnthropicApiEngine, LLMEngine, OptionalLLMBudget
 from app.backup import backup_daily
 from app.collect import collect_all
 from app.config import AnthropicApiConfig, Config
@@ -94,6 +94,7 @@ def run_pipeline(
     """
     failures = RunFailures()
     pre_delivery_deadline = clock() + config.run.pre_delivery_budget_s
+    optional_llm_budget = OptionalLLMBudget(config.run.optional_llm_budget_s, clock=clock)
 
     def primary(effort: str) -> LLMEngine:
         # analyze・トレンド・focus は low、重点の照合と週の仮説は medium を求める(GH#437・GH#440)。
@@ -131,7 +132,10 @@ def run_pipeline(
         optional_stage("x_signals", lambda: _collect_x_signals(conn, config, env, logger, run_id))
     if config.focus.enabled:
         optional_stage(
-            "focus", lambda: focus_stage(conn, config, logger, run_id=run_id, primary=primary)
+            "focus", lambda: focus_stage(
+                conn, config, logger, run_id=run_id, primary=primary,
+                optional_llm_budget=optional_llm_budget,
+            )
         )
         if config.focus.hn_items > 0:  # 今の重点の語の HN の検索(GH#433 の 5 本目)。0 で省く
             optional_stage(
@@ -162,6 +166,7 @@ def run_pipeline(
                 # extract 段が落ちた日も障害の空になりうる。事前選別は抽出を待つ記事を本文なしで
                 # 選ばないため(GH#340)
                 hold_if_empty="analyze" in failures or "extract" in failures,
+                optional_llm_budget=optional_llm_budget,
             )
             digest_date = target_date
         except DigestHeldError as e:
@@ -229,6 +234,7 @@ def digest_stage(
     force: bool = False,
     hold_if_empty: bool = False,
     digest_date: str | None = None,
+    optional_llm_budget: OptionalLLMBudget | None = None,
 ) -> int | None:
     """digest 段: 先に「今日の IT ニュース」を synthesis(付加機能・失敗は節省略)し digest に渡す。
 
@@ -253,7 +259,9 @@ def digest_stage(
                 conn, config, env, logger, stage="trend", run_id=run_id, primary=primary
             )("low")
             trend = synthesize_trend(
-                conn, engine, logger, run_id=run_id, digest_date=digest_date
+                conn, engine, logger, run_id=run_id, digest_date=digest_date,
+                optional_llm_budget=optional_llm_budget,
+                fallback_enabled=bool(config.llm_fallback.engine),
             )
         except Exception as e:  # トレンドは付加機能。失敗しても digest 本体を止めない
             logger.warning(
@@ -276,6 +284,7 @@ def digest_stage(
             focus_items = _focus_items(
                 conn, config, logger, focus, run_id=run_id, primary=primary,
                 digest_date=digest_date,
+                optional_llm_budget=optional_llm_budget,
             )
     return generate_digest(
         conn, config, logger, run_id=run_id, force=force, news=trend, focus=focus,
@@ -292,6 +301,7 @@ def _focus_items(
     run_id: str | None,
     primary: Callable[[str], LLMEngine] | None,
     digest_date: str,
+    optional_llm_budget: OptionalLLMBudget | None = None,
 ) -> dict[int, int]:
     """今の重点に当たる記事(item_id → 話題の id。GH#433 の 4 本目)を選ぶ。
 
@@ -319,6 +329,7 @@ def _focus_items(
         return select_focus_items(
             conn, primary(MATCH_EFFORT), logger, digest_date=digest_date,
             topics=focus_topic_refs(conn, focus), pool=pool, run_id=run_id,
+            optional_llm_budget=optional_llm_budget,
         )
     except Exception as e:  # 種類だけを書く(例外の文に外部の文が混ざりうる)
         logger.warning(
@@ -370,6 +381,7 @@ def focus_stage(
     *,
     run_id: str | None = None,
     primary: Callable[[str], LLMEngine] | None = None,
+    optional_llm_budget: OptionalLLMBudget | None = None,
 ) -> FocusRunResult:
     """focus 段: 新しい興味シグナルを話題に振り分け、今の重点を更新する(GH#433)。
 
@@ -388,7 +400,10 @@ def focus_stage(
 
     engine = primary("low")
     now = datetime.now(UTC)
-    result = run_focus(conn, config, engine, logger, run_id=run_id, now=now)
+    result = run_focus(
+        conn, config, engine, logger, run_id=run_id, now=now,
+        optional_llm_budget=optional_llm_budget,
+    )
     # 重点から外れた話題で入れ替えていた X の検索の枠を閉じる(差し替えは収集が毎回確かめる)
     result.x_reverted = len(revert_stale(conn, now)[0])
     logger.info(
