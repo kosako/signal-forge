@@ -23,7 +23,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from app.backup import BACKUP_ARCHIVE_NAME
+from app.backup import BACKUP_ARCHIVE_NAME, BackupVerificationError, verify_backup_archive
 from app.config import Config, ConfigError, load_config, load_env
 from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations, verify_ledger
 from app.purge import RAW_PAYLOAD_EXPIRED, X_SIGNAL_EXCERPT_EXPIRED
@@ -847,6 +847,12 @@ def _check_backup(config: Config | None) -> CheckResult:
     mode = newest.stat().st_mode & 0o777
     if mode & 0o077:
         problems.append(f"パーミッション {mode:o}(600 であること)")
+    try:
+        verify_backup_archive(newest)
+    except BackupVerificationError as exc:
+        problems.append(str(exc))
+    except Exception:
+        problems.append("アーカイブを読み取れない")
     if problems:
         return CheckResult(10, "バックアップ", "WARN", " / ".join(problems))
     return CheckResult(10, "バックアップ", "PASS", f"最新: {newest.name}({age_hours:.0f}h 前)")
