@@ -49,7 +49,7 @@ from app.config import Config
 from app.jst import jst_day_bounds_utc, today_jst
 from app.prompting import fill_template, sanitize, sanitize_body
 
-PROMPT_VERSION = "analyze-review-v001"
+PROMPT_VERSION = "analyze-review-v002"
 PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
 # 確かめで足した analyses の行の prompt_version の頭。日次上限の使用量(stage1.analyzed_on)から外す印
 REVIEW_PROMPT_PREFIX = "analyze-review-"
@@ -349,6 +349,7 @@ def build_review_prompt(
         )
     mapping = {
         "interest_profile": profile_body,
+        "min_score": f"{config.ranking.min_score:g}",
         "recent_titles": titles,
         "items": "\n".join(blocks),
         "schema": json.dumps(ReviewBatch.model_json_schema(), ensure_ascii=False),
