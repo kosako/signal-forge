@@ -22,7 +22,14 @@ from app.analysis.review import (
     review_cost_this_month,
 )
 from app.analysis.stage1 import analyzed_on
-from app.config import AnalysisConfig, AnalysisReviewConfig, Config, ObsidianConfig, StorageConfig
+from app.config import (
+    AnalysisConfig,
+    AnalysisReviewConfig,
+    Config,
+    ObsidianConfig,
+    RankingConfig,
+    StorageConfig,
+)
 from app.db import apply_migrations, connect
 from app.ranking.ranker import digest_candidates
 
@@ -416,8 +423,10 @@ def test_review_rows_are_outside_the_daily_limit(conn, tmp_path) -> None:
     add_analysis(conn, a)
     review_analyses(conn, make_config(tmp_path),
                     FakeClaude([{"results": [fixed(a, relevance=90)]}]), "# 関心", logger)
+    old = add_item(conn, 2)
+    add_analysis(conn, old, engine="anthropic-api", prompt="analyze-review-v001")
 
-    assert conn.execute("SELECT count(*) FROM analyses").fetchone()[0] == 2
+    assert conn.execute("SELECT count(*) FROM analyses").fetchone()[0] == 3
     assert analyzed_on(conn, REVIEW_DAY) == 1
     assert PROMPT_VERSION.startswith(REVIEW_PROMPT_PREFIX)  # stage1 の SQL の印と同じ頭
 
@@ -446,6 +455,21 @@ def test_prompt_fences_first_analysis_and_strips_nonce(conn, tmp_path) -> None:
     assert data["item_id"] == a
     assert '"verdict"' in prompt  # ReviewBatch のスキーマを渡す
     assert prompt.count("abcd1234") == prompt.count("DATA-abcd1234")  # nonce は囲みの印にだけ出る
+
+
+@pytest.mark.parametrize(("min_score", "rendered"), [(None, "40"), (55.0, "55"), (42.5, "42.5")])
+def test_review_prompt_uses_configured_delivery_threshold(tmp_path, min_score, rendered) -> None:
+    config = make_config(tmp_path)
+    if min_score is not None:
+        config = replace(config, ranking=RankingConfig(min_score=min_score))
+
+    prompt = build_review_prompt(config, "# 関心", [], [], {}, nonce="abcd1234")
+
+    assert f"配信の下限 {rendered} 点をまたぐ" in prompt
+    assert "片方が下限未満、もう片方が下限以上" in prompt
+    assert "下から上への拾い漏れ" in prompt
+    assert "上から下への" in prompt
+    assert "{{min_score}}" not in prompt
 
 
 def test_changed_fields_compares_every_reviewable_field(conn) -> None:
