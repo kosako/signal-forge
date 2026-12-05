@@ -35,6 +35,7 @@ from app.config import Config
 from app.deliver_lock import delivery_lock
 from app.dig import items_with_material
 from app.digest.builder import BOOKMARK_SECTION_MAX
+from app.http import FatalError, FetchDeadlineError, request_bounded
 from app.language import language_mark
 from app.models import (
     EXTRACTION_FAILED_NOTE,
@@ -131,8 +132,10 @@ class TelegramApi:
         *,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._sleep = sleep
+        self._clock = clock
         self._client = httpx.Client(
             base_url=f"{TELEGRAM_API_BASE}/bot{token}",
             transport=transport,
@@ -210,11 +213,21 @@ class TelegramApi:
         self, method: str, payload: dict[str, object], *, timeout: float | None = None
     ) -> object:
         # timeout=None は httpx では「無制限」の意味になるため、未指定は client 既定に倒す
-        request_timeout = timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT
+        request_timeout = timeout if timeout is not None else TIMEOUT_S
         last_error = "不明"
         for attempt in range(MAX_RETRIES + 1):
             try:
-                response = self._client.post(f"/{method}", data=payload, timeout=request_timeout)
+                response = request_bounded(
+                    self._client,
+                    "POST",
+                    f"/{method}",
+                    data=payload,
+                    timeout=request_timeout,
+                    deadline_s=request_timeout + 30,
+                    clock=self._clock,
+                )
+            except (FetchDeadlineError, FatalError) as e:
+                raise DeliveryError(f"Telegram {method} の応答が失敗: {type(e).__name__}") from None
             except httpx.HTTPError as e:
                 # httpx 例外の repr は token 入り URL を含みうるため型名だけ持ち越す
                 last_error = f"transport エラー: {type(e).__name__}"
@@ -224,7 +237,8 @@ class TelegramApi:
             if body.get("ok") is True:
                 # result の形は method 依存(dict / list / bool)。検証は呼び出し側
                 return body.get("result")
-            last_error = f"HTTP {response.status_code}: {body.get('description', '(説明なし)')}"
+            # description は相手が自由に返せる。要求の token を反射されてもログへ載せない。
+            last_error = f"HTTP {response.status_code}"
             if response.status_code == 429:
                 self._wait_retry_after(body, attempt)
                 continue

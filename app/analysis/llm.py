@@ -32,7 +32,8 @@ import re
 import signal
 import subprocess
 import tempfile
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
@@ -41,6 +42,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from app.config import AnthropicApiConfig
+from app.http import FatalError, FetchDeadlineError, request_bounded
 
 DEFAULT_TIMEOUT_S = 120
 
@@ -527,6 +529,7 @@ class AnthropicApiEngine:
         input_usd_per_mtok: float,
         output_usd_per_mtok: float,
         transport: httpx.BaseTransport | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         # 印字可能な ASCII 以外(空白・制御文字・非 ASCII)を含むキーは、HTTP ヘッダの検査で
         # キーを含む例外になりうるため、送る前に止める(例外にキーを載せない)
@@ -539,6 +542,7 @@ class AnthropicApiEngine:
         self._input_price = input_usd_per_mtok
         self._output_price = output_usd_per_mtok
         self._transport = transport
+        self._clock = clock
         self.last_usage: LLMUsage | None = None
         # 費用が分からない呼び出しの、課金されうる最大の額(分かった・送っていないときは None)
         self.last_cost_bound_usd: float | None = None
@@ -573,9 +577,15 @@ class AnthropicApiEngine:
             with httpx.Client(
                 transport=self._transport, trust_env=False, timeout=timeout
             ) as client:
-                response = client.post(_ANTHROPIC_MESSAGES_URL, headers=headers, json=body)
+                response = request_bounded(
+                    client, "POST", _ANTHROPIC_MESSAGES_URL,
+                    headers=headers, json=body, deadline_s=timeout_s + 30,
+                    clock=self._clock,
+                )
         # 元の例外はつながない(from None)。通信の例外のメッセージはヘッダの値(= キー)を
         # 含みうり、つなぐと traceback 経由でログに出る(logs は原因の例外も書き出す)
+        except (FetchDeadlineError, FatalError) as e:
+            raise LLMError(f"Anthropic API の応答失敗: {type(e).__name__}") from None
         except httpx.HTTPError as e:
             if isinstance(e, _ANTHROPIC_NOT_SENT_ERRORS):
                 self.last_cost_bound_usd = None

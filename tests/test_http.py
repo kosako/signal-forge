@@ -22,6 +22,7 @@ from app.http import (
     ResponseTooLargeError,
     SsrfBlockedError,
     is_slow_host,
+    request_bounded,
 )
 
 PUBLIC = {"example.com": ["93.184.216.34"], "cdn.example": ["93.184.216.35"]}
@@ -408,6 +409,29 @@ def test_compressed_body_is_limited_while_decoding() -> None:
     try:
         with pytest.raises(ResponseTooLargeError):
             client.get("https://example.com/bomb")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < MAX_RESPONSE_BYTES * 3
+
+
+def test_direct_api_helper_limits_gzip_while_decoding() -> None:
+    compressor = zlib.compressobj(9, zlib.DEFLATED, zlib.MAX_WBITS | 16)
+    bomb = compressor.compress(bytes(100 * 1024 * 1024)) + compressor.flush()
+    assert len(bomb) < 200 * 1024
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["accept-encoding"] == "gzip, deflate"
+        return httpx.Response(
+            200, headers={"content-encoding": "gzip"}, stream=httpx.ByteStream(bomb)
+        )
+
+    transport = httpx.MockTransport(handler)
+    tracemalloc.start()
+    try:
+        with httpx.Client(transport=transport) as client, pytest.raises(ResponseTooLargeError):
+            request_bounded(
+                client, "GET", "https://api.example/test", deadline_s=60, clock=time.monotonic
+            )
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()

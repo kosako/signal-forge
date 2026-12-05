@@ -29,6 +29,7 @@ from app.connectors.x_oauth2 import (
     save_token,
     token_path,
 )
+from app.http import MAX_RESPONSE_BYTES
 
 NOW = datetime(2026, 7, 13, 12, 0, 0, tzinfo=UTC)
 
@@ -305,6 +306,51 @@ def make_session(tmp_path: Path, transport: httpx.MockTransport, token: XOAuth2T
         sleep=lambda _s: None,
         now=lambda: NOW,
     )
+
+
+@pytest.mark.parametrize("slow", [False, True])
+@pytest.mark.parametrize("token_request", [False, True])
+def test_oauth2_direct_responses_stop_at_bounds(
+    tmp_path: Path, slow: bool, token_request: bool
+) -> None:
+    now = [0.0]
+    calls = []
+
+    class UnendingStream(httpx.SyncByteStream):
+        sent = 0
+
+        def __iter__(self):
+            while True:
+                self.sent += 1
+                if slow:
+                    now[0] += 25
+                yield b"x" if slow else bytes(1024 * 1024)
+
+    stream = UnendingStream()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, stream=stream)
+
+    transport = httpx.MockTransport(handler)
+    if token_request:
+        with httpx.Client(transport=transport) as client, pytest.raises(XOAuth2Error) as excinfo:
+            refresh_token_grant(
+                client, client_id="cid", client_secret=None, refresh_token="rt-1",
+                fallback_scope=" ".join(OAUTH2_SCOPES), clock=lambda: now[0],
+            )
+    else:
+        session = XOAuth2Session(
+            client=httpx.Client(transport=transport), config_dir=tmp_path,
+            client_id="cid", client_secret=None, token=make_token(),
+            now=lambda: NOW, clock=lambda: now[0], sleep=lambda _s: None,
+        )
+        with pytest.raises(XOAuth2Error) as excinfo:
+            session.get(USERS_ME_URL)
+    expected = "FetchDeadlineError" if slow else "ResponseTooLargeError"
+    assert expected in str(excinfo.value)
+    assert stream.sent == (3 if slow else MAX_RESPONSE_BYTES // (1024 * 1024) + 1)
+    assert len(calls) == 1
 
 
 def test_session_refreshes_before_expiry_and_persists_rotation(tmp_path: Path) -> None:
