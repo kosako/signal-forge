@@ -84,7 +84,7 @@ _X_QUERY_MAX = 60
 _X_QUERY_TOKENS_MAX = 3
 # search/recent が読めるのは直近 7 日。要求までの時間と時計のずれに余裕を取る
 _X_MAX_AGE = timedelta(days=7) - timedelta(minutes=10)
-_X_TITLE_MAX = 60  # 投稿の材料の題(本文の先頭。カードと材料の一覧で使う)
+_X_TITLE_MAX = 60  # 投稿の材料の題(本文の先頭。LLM に渡す材料の見出しで使う)
 
 # カードの各欄の上限(UTF-16 の code unit。escape_and_truncate で切る)。どれも LLM の出力か外部由来で
 # 長さを検証していない。上限いっぱいでも 1 通が Telegram の 4096 字に収まる
@@ -1113,7 +1113,8 @@ def render_note(
     if materials:
         body += ["", "## 材料"]
         body += [
-            f"{m.number}. {_md_link(m.title or m.url, m.url)}"
+            f"{m.number}. "
+            f"{_md_link(m.url if m.kind == 'searched_post' else m.title or m.url, m.url)}"
             f"({m.host or '不明'}・{_KIND_LABELS[m.kind]})"
             for m in materials
         ]

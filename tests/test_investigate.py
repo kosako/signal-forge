@@ -422,6 +422,41 @@ def test_note_has_sections_materials_and_safe_markdown(conn) -> None:
     assert "起きた \\![x](https://evil.example/a.png)" in note
 
 
+def test_note_uses_url_as_searched_post_link_text(conn) -> None:
+    seed_event(conn)
+    request(conn)
+    claimed = claim_investigation(conn)
+    [base, *_] = gather_materials(conn, claimed)
+    post_body = "検索した投稿の本文はノートに残さない。続きの文も保存しない。"
+    materials = [
+        replace(base, number=1, kind="article", title="記事の題",
+                host="article.example", url="https://article.example/1"),
+        replace(base, number=2, kind="post", title="手元の投稿の題",
+                host="x.com", url="https://x.com/i/web/status/2"),
+        replace(base, number=3, kind="news", title="報道の題",
+                host="news.example", url="https://news.example/3"),
+        replace(base, number=4, kind="headline", title="報道の見出し",
+                host="headlines.example", url="https://headlines.example/4"),
+        replace(base, number=5, kind="searched_post", title=post_body[:60], body=post_body,
+                host="x.com", url="https://x.com/i/web/status/5"),
+    ]
+
+    note = render_note(claimed, DRAFT, materials, "2026-11-14T00:00:00Z")
+
+    assert post_body[:60] not in note
+    assert (
+        "5. [https://x.com/i/web/status/5](https://x.com/i/web/status/5)(x.com・X の投稿(検索))"
+        in note
+    )
+    assert "1. [記事の題](https://article.example/1)(article.example・記事)" in note
+    assert "2. [手元の投稿の題](https://x.com/i/web/status/2)(x.com・X の投稿)" in note
+    assert "3. [報道の題](https://news.example/3)(news.example・報道(検索))" in note
+    assert (
+        "4. [報道の見出し](https://headlines.example/4)(headlines.example・報道の見出し(検索))"
+        in note
+    )
+
+
 def test_generate_needs_material_with_body(conn, config) -> None:
     item = add_item(conn, "https://a.example/1", body="短い")
     add_digest(conn, ("A", "a。", [item]))
