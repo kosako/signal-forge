@@ -87,14 +87,14 @@ def apply_migrations(
 
     - 台帳: schema_migrations(version PRIMARY KEY, filename, applied_at)
     - 1 ファイル = 1 トランザクション(BEGIN IMMEDIATE)
-    - 未適用があるときのみ、適用前に `<name>.bak` へ一貫スナップショット(backup API)
-    - 台帳の読み取りから `.bak`・適用までを DB ごとのロックで直列化する(GH#200)
+    - 未適用があるとき、群の最初の適用前を `<name>.bak` に保持する
+    - 台帳の読み取りから退避・適用・完了印までを DB ごとのロックで直列化する(GH#200)
     """
     # 構成検証を台帳作成より先に行う(不正構成の検出だけで DB に痕跡を残さない)
     migrations = discover_migrations(migrations_dir)
     # GH#200: 朝バッチと answer などが同時に起動すると、両方が同じ未適用分を読み、後の方が
     # 適用済みの migration を流し直して起動に失敗する。後から来た方は先の適用が終わるまで待ち、
-    # 台帳を読み直す(適用済みなら何もしない。.bak も先の方の適用前の 1 回だけになる)
+    # 台帳を読み直す(適用済みなら退避・適用しない。.bak は先の方の適用前の 1 回だけになる)
     with _migration_lock(db_path):
         return _apply_pending(conn, db_path, migrations)
 
@@ -118,10 +118,16 @@ def _apply_pending(
     verify_ledger(applied, migrations)
 
     pending = [m for m in migrations if m.version not in applied]
+    marker = db_path.with_name(db_path.name + ".migrate.incomplete")
     if not pending:
+        marker.unlink(missing_ok=True)
         return []
 
-    _backup(conn, db_path)
+    if marker.exists():
+        _backup_retry(conn, db_path)
+    else:
+        _backup(conn, db_path)
+        marker.touch()
     for migration in pending:
         sql = migration.path.read_text(encoding="utf-8")
         conn.execute("BEGIN IMMEDIATE")
@@ -135,6 +141,7 @@ def _apply_pending(
         except sqlite3.Error as e:
             conn.execute("ROLLBACK")
             raise MigrationError(f"{migration.filename} の適用に失敗: {e}") from e
+    marker.unlink()
     return [m.filename for m in pending]
 
 
@@ -249,12 +256,20 @@ def _migration_lock(db_path: Path) -> Iterator[None]:
 
 
 def _backup(conn: sqlite3.Connection, db_path: Path) -> None:
+    _backup_to(conn, db_path, db_path.with_name(db_path.name + ".bak"))
+
+
+def _backup_retry(conn: sqlite3.Connection, db_path: Path) -> None:
+    _backup_to(conn, db_path, db_path.with_name(db_path.name + ".bak.retry"))
+
+
+def _backup_to(conn: sqlite3.Connection, db_path: Path, backup_path: Path) -> None:
     if not db_path.exists():
         return
     # 単純な file copy や wal_checkpoint 後の copy は、他プロセス(受信デーモン)稼働中に
     # WAL 未反映分を取りこぼしうる。SQLite backup API なら並行 writer がいても一貫する
     # (設計 05 §5 の日次バックアップと同じ理由で .backup 相当を使う)。
-    bak = sqlite3.connect(db_path.with_name(db_path.name + ".bak"))
+    bak = sqlite3.connect(backup_path)
     try:
         conn.backup(bak)
     finally:

@@ -343,6 +343,17 @@ fi
 
 Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成部分は DB から書き出せる(ただし通常の `intel run` の export が書くのは当日分と、まだ反映していない感想のある分だけで、過去分を一括では書き直さない)が、DeepDive ノートと、ノートに足した手書きのメモ・take は vault にしか無いので、vault は別に保全する(設計 05 §5)。
 
+### migration が途中で失敗したとき
+
+起動が `MigrationError` で止まり、DB の隣に `<DB>.migrate.incomplete` が残る。
+既定では `intel.db.migrate.incomplete`。
+`<DB>.bak` は失敗した migration 群の最初の適用前の状態を保つ。
+`<DB>.bak.retry` は再試行時に取る、その再試行前の状態。
+再試行していなければ `.bak.retry` は無い。
+
+- 前へ進める: 未適用で失敗した SQL ファイルを直す。次の起動、または `uv run intel doctor --cost` で残りを適用する。適用済みのファイルは編集しない。成功すると印が消える。
+- 元へ戻す: 上の復旧手順 0 と 3 に従い、DB に書くプロセスを止め、開いているプロセスが無いことを確認する。現在の DB と `-wal`・`-shm` を別の場所に退避する。`<DB>.bak` を DB の path へコピーして置き、印を消す。`.bak` は移動しない。古い WAL・SHM を復元した DB と一緒に使わない。再起動前に DB の整合性を確認する。
+
 ## 8. secrets ローテーション(設計 05 §6)
 
 - X: Developer Portal で再発行 → `.env` 差し替え → `intel doctor`
