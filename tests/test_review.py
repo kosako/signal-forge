@@ -448,6 +448,25 @@ def test_prompt_fences_first_analysis_and_strips_nonce(conn, tmp_path) -> None:
     assert prompt.count("abcd1234") == prompt.count("DATA-abcd1234")  # nonce は囲みの印にだけ出る
 
 
+def test_review_prompt_marks_truncated_body_outside_fence(conn, tmp_path) -> None:
+    item_id = add_item(conn, 1, body="あ" * 2000 + "abcd1234い")
+    add_analysis(conn, item_id)
+    batch = pending_reviews(conn, REVIEW_DAY)
+    rows = {r["id"]: r for r in conn.execute(
+        "SELECT items.*, documents.extracted_text, documents.extraction_status,"
+        " 'rss:feed-a' AS source_label FROM items JOIN documents ON documents.item_id = items.id"
+    )}
+
+    prompt = build_review_prompt(make_config(tmp_path), "# 関心", [], batch, rows,
+                                 nonce="abcd1234")
+    block = prompt.split(f'<item id="{item_id}">', 1)[1].split("</item>", 1)[0]
+
+    assert block.count("truncated:") == 1
+    assert "extraction: ok\ntruncated: 先頭 2000 字のみ (全 2001 字)\nbody:\n" in block
+    fenced = block.split("<<<DATA-abcd1234\n", 1)[1].split("\nDATA-abcd1234>>>", 1)[0]
+    assert fenced == "あ" * 2000
+
+
 def test_changed_fields_compares_every_reviewable_field(conn) -> None:
     a = add_item(conn, 1)
     row = conn.execute("SELECT * FROM analyses WHERE id = ?", (add_analysis(conn, a),)).fetchone()
