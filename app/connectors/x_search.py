@@ -63,6 +63,7 @@ from app.connectors.x import (
     build_x_client,
     credentials_from_env,
     parse_created_at,
+    parse_x_json_object,
     raise_for_auth,
     rate_limit_exhausted,
     status_error,
@@ -193,7 +194,8 @@ class XSearchConnector:
     ) -> tuple[list[dict], int | None, bool, Exception | None]:
         """1スロット分のページング取得。returns (tweets, http_status, stop_all, error)。
 
-        error = 部分取得のあとの HTTP・通信の失敗(GH#183・GH#182)。そのとき stop_all も真。
+        error = 部分取得のあとの HTTP・通信・JSON 解析の失敗(GH#183・GH#182)。
+        そのとき stop_all も真。
         prior_reads = 先のスロットまでの読取数(0 = 累計 0 件。認証の失敗に添える。GH#178)。
         """
         tweets: list[dict] = []
@@ -236,7 +238,12 @@ class XSearchConnector:
                 if not prior_reads and not tweets:
                     raise error
                 return tweets, http_status, True, error
-            body = response.json()
+            try:
+                body = parse_x_json_object(response, SEARCH_URL)
+            except RetryableError as e:
+                if not prior_reads and not tweets:
+                    raise
+                return tweets, http_status, True, e
             page = body.get("data", [])
             tweets.extend(page)
             if not page:

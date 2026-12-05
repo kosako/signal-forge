@@ -460,6 +460,67 @@ def test_transport_error_with_zero_total_raises() -> None:
         connector_from(pages, slots=("a", "b")).fetch(make_source(), {})
 
 
+@pytest.mark.parametrize("content", [b"not json", b"[]"])
+@pytest.mark.parametrize("failure_at", ["later_slot", "later_page", "later_slot_page"])
+def test_unreadable_page_returns_all_prior_reads_without_retry(
+    content: bytes, failure_at: str
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        slot = request.url.params["query"].split(")", 1)[0][1:]
+        if slot == "c":
+            pytest.fail("失敗後のスロットを要求した")
+        if failure_at == "later_slot" and slot == "b":
+            return httpx.Response(200, content=content)
+        if failure_at in ("later_page", "later_slot_page") and "next_token" in request.url.params:
+            return httpx.Response(200, content=content)
+        tweets = (
+            [tweet(str(500 - i)) for i in range(10)]
+            if failure_at == "later_page" or (failure_at == "later_slot_page" and slot == "b")
+            else [tweet("600" if failure_at == "later_slot_page" else "500")]
+        )
+        next_token = "tok1" if len(tweets) == 10 else None
+        return httpx.Response(200, json=page(tweets, next_token=next_token))
+
+    conn = XSearchConnector(
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        credentials=CREDS, slots=("a", "b", "c"), daily_read_cap=60,
+        unit_price_usd=0.004, sleep=lambda _s: None, now=lambda: DEFAULT_NOW,
+    )
+    result = conn.fetch(make_source(), {"since_id": "100"})
+    expected_reads = {"later_slot": 1, "later_page": 10, "later_slot_page": 11}[failure_at]
+    assert len(result.items) == expected_reads
+    assert result.stats.api_reads == expected_reads
+    assert result.stats.estimated_cost_usd == pytest.approx(expected_reads * 0.004)
+    assert isinstance(result.partial_error, RetryableError)
+    assert "解析" in str(result.partial_error)
+    assert "search/recent" in str(result.partial_error)
+    assert isinstance(result.partial_error.__cause__, ValueError)
+    assert result.next_cursor == {"since_id": "100"}
+    assert len(seen) == (3 if failure_at == "later_slot_page" else 2)
+
+
+@pytest.mark.parametrize("content", [b"not json", b"[]"])
+def test_unreadable_first_search_page_raises_retryable(content: bytes) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, content=content)
+
+    conn = XSearchConnector(
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        credentials=CREDS, slots=("a", "b"), daily_read_cap=35,
+        unit_price_usd=0.004, sleep=lambda _s: None, now=lambda: DEFAULT_NOW,
+    )
+    with pytest.raises(RetryableError, match="解析") as raised:
+        conn.fetch(make_source(), {})
+    assert isinstance(raised.value.__cause__, ValueError)
+    assert len(seen) == 1
+
+
 def test_budget_cut_is_normal_and_advances_cursor() -> None:
     # 予算に届いた打ち切りは正常な終わり(古い側を捨てるだけ。設計 02 §2)。失敗にせず進める
     pages = {

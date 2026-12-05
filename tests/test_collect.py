@@ -215,6 +215,60 @@ def test_x_home_transport_failure_on_second_page_keeps_first_page_and_cost(
     assert source["consecutive_failures"] == 1
 
 
+def test_x_home_unreadable_second_page_keeps_first_page_and_cost(
+    conn: sqlite3.Connection,
+) -> None:
+    conn.execute(
+        "INSERT INTO sources (type, name, cursor, last_success_at) "
+        "VALUES ('x', 'home', '{\"since_id\": \"100\"}', '2026-10-20T21:30:00Z')"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me"):
+            return httpx.Response(200, json={"data": {"id": "me"}})
+        if "pagination_token" in request.url.params:
+            return httpx.Response(200, content=b"not json")
+        return httpx.Response(200, json={
+            "data": [
+                {"id": "300", "text": "一つめの投稿", "author_id": "a1",
+                 "created_at": "2026-10-21T09:00:00.000Z"},
+                {"id": "299", "text": "二つめの投稿", "author_id": "a1",
+                 "created_at": "2026-10-21T08:00:00.000Z"},
+            ],
+            "meta": {"next_token": "tok1"},
+        })
+
+    connector = XConnector(
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        credentials=XCredentials(
+            api_key="ck", api_secret="cs", access_token="at", access_token_secret="ats"
+        ),
+        daily_read_cap=130, unit_price_usd=0.004, sleep=lambda _s: None,
+    )
+    collect_all(conn, {"rss": FakeConnector([]), "x": connector}, logger)
+
+    stored = conn.execute(
+        "SELECT external_id FROM items WHERE source_id = "
+        "(SELECT id FROM sources WHERE type='x') ORDER BY external_id"
+    ).fetchall()
+    assert [row["external_id"] for row in stored] == ["299", "300"]
+    run = conn.execute(
+        "SELECT status, error, items_fetched, api_reads, estimated_cost_usd FROM collect_runs "
+        "WHERE source_id = (SELECT id FROM sources WHERE type='x')"
+    ).fetchone()
+    assert (run["status"], run["items_fetched"], run["api_reads"]) == ("error", 2, 2)
+    assert run["estimated_cost_usd"] == pytest.approx(0.008)
+    assert "解析" in run["error"]
+    source = conn.execute(
+        "SELECT cursor, last_success_at, last_error, consecutive_failures "
+        "FROM sources WHERE type='x'"
+    ).fetchone()
+    assert json.loads(source["cursor"]) == {"since_id": "100"}
+    assert source["last_success_at"] == "2026-10-20T21:30:00Z"
+    assert "RetryableError" in source["last_error"]
+    assert source["consecutive_failures"] == 1
+
+
 def test_search_rerun_skipping_failed_slot_keeps_source_failure(
     conn: sqlite3.Connection,
 ) -> None:

@@ -362,6 +362,52 @@ def test_transport_error_is_retryable() -> None:
         conn.fetch(make_source(), {})
 
 
+@pytest.mark.parametrize("content", [b"not json", b"[]"])
+def test_unreadable_second_page_returns_partial_without_retry(content: bytes) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/users/me"):
+            return httpx.Response(200, json={"data": {"id": "me"}})
+        if "pagination_token" in request.url.params:
+            return httpx.Response(200, content=content)
+        return httpx.Response(200, json=page(
+            [tweet("500", "一つめ"), tweet("499", "二つめ")], next_token="tok1"
+        ))
+
+    conn = XConnector(
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        credentials=CREDS, daily_read_cap=130, unit_price_usd=0.004, sleep=lambda _s: None,
+    )
+    result = conn.fetch(make_source(), {"since_id": "100"})
+    assert [item.external_id for item in result.items] == ["500", "499"]
+    assert result.stats.api_reads == 2
+    assert result.stats.estimated_cost_usd == pytest.approx(0.008)
+    assert isinstance(result.partial_error, RetryableError)
+    assert "解析" in str(result.partial_error)
+    assert "reverse_chronological" in str(result.partial_error)
+    assert isinstance(result.partial_error.__cause__, ValueError)
+    assert result.next_cursor == {"since_id": "100"}
+    assert sum("pagination_token" in request.url.params for request in seen) == 1
+
+
+@pytest.mark.parametrize("content", [b"not json", b"[]"])
+def test_unreadable_first_page_raises_retryable(content: bytes) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/users/me"):
+            return httpx.Response(200, json={"data": {"id": "me"}})
+        return httpx.Response(200, content=content)
+
+    conn = XConnector(
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        credentials=CREDS, daily_read_cap=130, unit_price_usd=0.004, sleep=lambda _s: None,
+    )
+    with pytest.raises(RetryableError, match="解析") as raised:
+        conn.fetch(make_source(), {})
+    assert isinstance(raised.value.__cause__, ValueError)
+
+
 def test_has_x_credentials() -> None:
     full = dict(FULL_ENV)
     assert has_x_credentials(full) is True

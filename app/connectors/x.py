@@ -7,7 +7,7 @@
 - 打ち切りは3条件(いずれも「古い側を捨てる」。見逃し防止は非目標。設計 02 §2):
   (a) next_token なし = since_id 到達 / TL 末尾、(b) daily_read_cap 到達、
   (c) rate limit 残 0(15分待ちはしない)。
-- 2 ページ目以降の失敗(HTTP の失敗・通信のリトライ尽き)は、取得ぶんを返しつつ理由を
+- 2 ページ目以降の失敗(HTTP の失敗・通信のリトライ尽き・JSON 解析の失敗)は、取得ぶんを返しつつ理由を
   `FetchResult.partial_error` に載せ、since_id は据え置く(GH#182。検索と同じ形 = GH#183)。
   取得ぶんを捨てると、その読み取りの費用も台帳に残らないため。2 ページ目以降の 401/403 は
   致命の失敗(FatalError)のまま送出し、それまでの読取数と費用を例外に添える(GH#178。collect が
@@ -193,7 +193,7 @@ class XConnector:
     ) -> tuple[list[dict], int, int | None, Exception | None]:
         """returns (tweets, reads, http_status, error)。
 
-        error = 2 ページ目以降の HTTP の失敗・通信のリトライ尽き(GH#182)。1 ページ目の失敗は例外。
+        error = 2 ページ目以降の HTTP・通信・JSON 解析の失敗(GH#182)。1 ページ目の失敗は例外。
         """
         url = f"{API_BASE}/users/{me_id}/timelines/reverse_chronological"
         tweets: list[dict] = []
@@ -237,7 +237,12 @@ class XConnector:
                 if not tweets:
                     raise error
                 return tweets, reads, http_status, error
-            body = response.json()
+            try:
+                body = parse_x_json_object(response, url)
+            except RetryableError as e:
+                if not tweets:
+                    raise
+                return tweets, reads, http_status, e
             page = body.get("data", [])
             tweets.extend(page)
             reads += len(page)
@@ -268,6 +273,19 @@ def status_error(response: httpx.Response, url: str) -> Exception:
     if response.status_code == 429 or response.status_code >= 500:
         return RetryableError(f"X が HTTP {response.status_code}: {url}")
     return FatalError(f"X が HTTP {response.status_code}: {url}")
+
+
+def parse_x_json_object(response: httpx.Response, url: str) -> dict:
+    """ページ応答の JSON 解析失敗を、要求先つきの一時的な失敗に変える。"""
+    try:
+        body = response.json()
+    except ValueError as e:
+        raise RetryableError(f"X 応答の JSON 解析失敗: {url}") from e
+    if not isinstance(body, dict):
+        raise RetryableError(f"X 応答の JSON 解析失敗: {url}") from ValueError(
+            "最上位が JSON オブジェクトでない"
+        )
+    return body
 
 
 def has_x_credentials(env: dict[str, str]) -> bool:
