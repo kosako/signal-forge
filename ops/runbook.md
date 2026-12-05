@@ -17,6 +17,7 @@
 - §15: 配信の記帳に失敗したとき(届いた 1 通を台帳に入れてから再走する)
 - §16: 配信が日をまたいで届かなかったとき(日付を指定して送り直す)
 - §17: 分析の確かめ(Codex の記事の分析を Claude API が確かめて直す。既定は off)
+- §19: 処理できなかった操作の通知を受けたとき
 
 ## 前提
 
@@ -833,3 +834,20 @@ SQL
 戻した記事は次の `intel analyze`(朝バッチ)で事前選別からやり直す。
 正しい除外語に当たる記事は再び `blocklist` になる。鮮度規則の対象で 72 時間を過ぎた記事は `stale` になり、
 残りは日次上限の中で分析される。
+
+## 19. 処理できなかった操作の通知を受けたとき
+
+通知には、失敗した操作の件数と種類、最初と最後の失敗時刻(JST)が載る。
+ボタンはもう一度押し、URL やリプライはもう一度送る。
+同じ日に追加で失敗した操作は、翌日にまとめて通知される。
+
+原因を確かめるときは、DB の `failed_updates` で対象の `update_id` と UTC の `failed_at` を引く。
+その ID と時刻を使い、`poller.log` の「update 処理失敗」または「隔離」の行を探す。
+どちらの行も `update_id=<ID>` で検索できる。
+記録には本文や URL が無いので、必要なら自分が行った操作と時刻を照合する。
+
+```sh
+db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
+sqlite3 -readonly "$db" 'SELECT update_id, update_kind, error_class, failure_path, failed_at FROM failed_updates ORDER BY failed_at DESC LIMIT 20;'
+rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
+```
