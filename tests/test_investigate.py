@@ -22,6 +22,7 @@ from app.investigate import (
     CARD_POSTS_MAX,
     InvestigationDraft,
     InvestigationReaction,
+    Material,
     NoMaterialError,
     SearchOutcome,
     SearchPlan,
@@ -305,12 +306,74 @@ def test_clean_draft_keeps_known_citations_and_post_reactions(conn) -> None:
     cleaned = clean_draft(draft, materials)
     assert cleaned.title_ja == "題 2 行目"
     assert cleaned.what_happened == "起きた[1]。続き[2][3]。"
-    assert cleaned.background == "原因。"
+    assert cleaned.background == ""
     assert cleaned.coverage == "違い[1][1]"
     assert [(r.stance, r.summary, r.sources) for r in cleaned.reactions] == [
         ("不満", "声。", [3])  # X の投稿を根拠にした論調だけ。番号は sources から付ける
     ]
     assert cleaned.unknowns == ["a", "b", "c"]
+
+
+def test_fact_sentences_require_non_searched_citations(caplog) -> None:
+    materials = [
+        Material(n, None, kind, "題", "example.com", f"https://example.com/{n}", None, "本文")
+        for n, kind in enumerate(("article", "post", "news", "headline", "searched_post"), 1)
+    ]
+    draft = InvestigationDraft(
+        title_ja="題",
+        what_happened="検索だけ[5]。手元の投稿[2]。記事と検索[1, 5]。番号なし。",
+        background="報道[3]。\n見出し。[4]\n検索だけ。[5]",
+        impact="記事[1]！続き？[2]根拠なし！",
+        coverage="検索だけ[5]。",
+        reactions=[InvestigationReaction(stance="論調", summary="声", sources=[2, 5])],
+        unknowns=[],
+    )
+
+    with caplog.at_level(logging.INFO, logger="app.investigate"):
+        cleaned = clean_draft(draft, materials)
+
+    assert cleaned.what_happened == "手元の投稿[2]。記事と検索[1]。"
+    assert cleaned.background == "報道[3]。\n見出し。[4]"
+    assert cleaned.impact == "記事[1]！続き？[2]"
+    assert cleaned.coverage == ""
+    assert cleaned.reactions[0].sources == [2, 5]
+    assert [r.message for r in caplog.records] == [
+        "what_happened: 2",
+        "background: 1",
+        "impact: 1",
+        "coverage: 1",
+    ]
+
+
+def test_removed_fact_sentences_leave_no_card_or_note_heading(conn) -> None:
+    seed_event(conn)
+    request(conn)
+    claimed = claim_investigation(conn)
+    [base, *_] = gather_materials(conn, claimed)
+    materials = [
+        replace(base, number=1, kind="article", url="https://example.com/kept"),
+        replace(base, number=2, kind="searched_post", url="https://x.com/i/web/status/2"),
+    ]
+    draft = clean_draft(
+        DRAFT.model_copy(update={
+            "what_happened": "残す[1]。消す[2]。",
+            "background": "検索だけ[2]。",
+            "impact": "根拠なし。",
+            "coverage": "",
+            "reactions": [],
+            "unknowns": [],
+        }),
+        materials,
+    )
+    assert draft.what_happened == "残す[1]。"
+    assert draft.background == draft.impact == ""
+    card = render_card(claimed, draft, materials)
+    note = render_note(claimed, draft, materials, "2026-11-14T00:00:00Z")
+    for heading in ("経緯と原因", "影響"):
+        assert f"<b>{heading}</b>" not in card
+        assert f"## {heading}" not in note
+    assert "[2] <a href=" not in card
+    assert "x.com/i/web/status/2" not in card
 
 
 # --- カードとノート ---
