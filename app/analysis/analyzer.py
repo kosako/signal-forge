@@ -4,8 +4,9 @@
   プレースホルダ: interest_profile / recent_titles / items / schema / nonce
 - 外部由来フィールドは全て(メタデータ含む)サニタイズしてから注入し、body と
   recent_titles は実行ごとの乱数 nonce でフェンスする
-- バッチ(既定15件)→ AnalysisBatch 検証 → allowlist 外破棄 → 欠落は単発再分析1回 →
-  なお欠落・チャンク失敗は degraded 記録(黙って止まらない。設計 00 §6)
+- バッチ(既定15件)→ AnalysisBatch 検証 → allowlist 外破棄 → 欠落は単発再分析1回
+  (run 全体の件数・通算時間の上限内) → なお欠落・上限後・チャンク失敗は degraded 記録
+  (黙って止まらない。設計 00 §6)
 - 例外(GH#74): 環境障害(LLMUnavailableError)と全滅(analyzed=0)は degraded で
   握らず段の失敗として raise する(silent full-degradation 防止。失敗通知 = 設計 05 §4)
 - 同じ DB の分析は、事前選別から保存までを DB の隣の `<DB>.analyze.lock`(flock)で直列化する
@@ -22,7 +23,9 @@ import logging
 import os
 import secrets
 import sqlite3
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -37,6 +40,8 @@ PROMPT_VERSION = "analyze-v002"
 PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
 
 RECENT_DAYS = 14
+MAX_SINGLE_REANALYSES = 15
+SINGLE_REANALYSIS_BUDGET_S = 600
 
 # 分析の直列化のロック(GH#334)。DB の隣の `<DB>.analyze.lock`(deliver.lock・dig.lock と同じ名付け)
 ANALYZE_LOCK_SUFFIX = ".analyze.lock"
@@ -45,6 +50,12 @@ ANALYZE_LOCK_SUFFIX = ".analyze.lock"
 MAX_TITLE = 300
 MAX_AUTHOR = 100
 MAX_SOURCE = 100
+
+
+@dataclass
+class _SingleReanalysisBudget:
+    started: int = 0
+    elapsed_s: float = 0.0
 
 
 class ItemAnalysis(BaseModel):
@@ -117,6 +128,7 @@ def analyze_selected(
     logger: logging.Logger,
     *,
     run_id: str | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, int]:
     """選抜済み items を分析し analyses へ写像する。{analyzed, degraded} 件数を返す。"""
     counts = {"analyzed": 0, "degraded": 0}
@@ -124,10 +136,12 @@ def analyze_selected(
         return counts
     recent = _recent_titles(conn)
     batch_size = config.analysis.batch_size
+    single_budget = _SingleReanalysisBudget()
     for start in range(0, len(selected_ids), batch_size):
         chunk_ids = selected_ids[start : start + batch_size]
         chunk_counts = _analyze_chunk(
-            conn, config, engine, profile_body, recent, chunk_ids, logger, run_id
+            conn, config, engine, profile_body, recent, chunk_ids, logger, run_id,
+            single_budget, clock,
         )
         counts["analyzed"] += chunk_counts["analyzed"]
         counts["degraded"] += chunk_counts["degraded"]
@@ -149,6 +163,8 @@ def _analyze_chunk(
     chunk_ids: list[int],
     logger: logging.Logger,
     run_id: str | None,
+    single_budget: _SingleReanalysisBudget,
+    clock: Callable[[], float],
 ) -> dict[str, int]:
     rows = _load_rows(conn, chunk_ids)
     prompt = build_prompt(config, profile_body, recent_titles, rows)
@@ -184,11 +200,20 @@ def _analyze_chunk(
     # 単発再分析の途中で起きた環境障害。段の失敗として伝播させるが(GH#74)、
     # 先に取得した正常な結果を保存してから送出する(GH#243)
     unavailable: LLMUnavailableError | None = None
+    skipped_single_ids: list[int] = []
     if not chunk_failed:
         # スキーマ上は成功したが欠落した item のみ単発再分析(1回)
         for row in rows:
             if row["id"] in results:
                 continue
+            if (
+                single_budget.started >= MAX_SINGLE_REANALYSES
+                or single_budget.elapsed_s >= SINGLE_REANALYSIS_BUDGET_S
+            ):
+                skipped_single_ids.append(row["id"])
+                continue
+            started_at = clock()
+            single_budget.started += 1
             try:
                 analysis, single_hash = _reanalyze_single(
                     config, engine, profile_body, recent_titles, row, logger, run_id
@@ -196,11 +221,22 @@ def _analyze_chunk(
             except LLMUnavailableError as e:
                 unavailable = e
                 break
+            finally:
+                single_budget.elapsed_s += clock() - started_at
             # degraded になっても「実際に渡した入力」= 単発プロンプトの hash を記録する
             hashes[row["id"]] = single_hash
             if analysis is not None:
                 results[row["id"]] = analysis
                 answered_by[row["id"]] = _engine_identity(engine)
+    if skipped_single_ids:
+        logger.warning(
+            f"単発再分析の上限で {len(skipped_single_ids)} 件を省略し degraded 記録する",
+            extra={
+                "run_id": run_id,
+                "stage": "analyze",
+                "extra": {"item_ids": skipped_single_ids},
+            },
+        )
 
     # 分析結果の挿入と items の状態遷移を同一トランザクションで確定する
     # (別々だと途中クラッシュで status='new' のまま analyses だけ残り、再実行時に

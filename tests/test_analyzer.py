@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import app.analysis.analyzer as analyzer
 from app.analysis.analyzer import (
     AnalysisBatch,
     FullDegradationError,
@@ -170,6 +171,82 @@ def test_still_missing_after_retry_becomes_degraded(conn, tmp_path) -> None:
     assert row["degraded"] == 1
     assert row["summary"] == "タイトルX"
     assert row["relevance_score"] == 0
+
+
+def test_single_reanalysis_count_budget_spans_chunks(
+    conn, tmp_path, monkeypatch, caplog
+) -> None:
+    import hashlib
+
+    monkeypatch.setattr(analyzer, "MAX_SINGLE_REANALYSES", 2, raising=False)
+    ids = [
+        add_item(conn, f"https://a.example/{index}", title=f"見出し{index}")
+        for index in range(6)
+    ]
+
+    class EmptyBatches(FakeEngine):
+        def __init__(self):
+            self.prompts = []
+
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            self.prompts.append(prompt)
+            if prompt.count('<item id="') == 1:
+                raise LLMError("timeout")
+            return AnalysisBatch(results=[])
+
+    engine = EmptyBatches()
+    with caplog.at_level(logging.WARNING), pytest.raises(FullDegradationError):
+        analyze_selected(conn, make_config(tmp_path, batch_size=2), engine, "p", ids, logger)
+
+    assert len(engine.prompts) == 7  # 3 束 + 最初の 2 item の単発各 2 試行
+    assert sum(prompt.count('<item id="') == 1 for prompt in engine.prompts) == 4
+    rows = {
+        row["item_id"]: row
+        for row in conn.execute(
+            "SELECT item_id, degraded, relevance_score, summary, input_hash FROM analyses"
+        )
+    }
+    assert set(rows) == set(ids)
+    assert all(row["degraded"] == 1 for row in rows.values())
+    skipped = rows[ids[2]]
+    assert skipped["relevance_score"] == 0
+    assert skipped["summary"] == "見出し2"
+    batch_hash = "sha256:" + hashlib.sha256(engine.prompts[5].encode()).hexdigest()
+    assert skipped["input_hash"] == batch_hash
+    logged_ids = [
+        item_id
+        for record in caplog.records
+        for item_id in getattr(record, "extra", {}).get("item_ids", [])
+    ]
+    assert logged_ids == ids[2:]
+
+
+def test_single_reanalysis_time_budget_stops_before_next_item(
+    conn, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(analyzer, "MAX_SINGLE_REANALYSES", 6, raising=False)
+    monkeypatch.setattr(analyzer, "SINGLE_REANALYSIS_BUDGET_S", 5, raising=False)
+    ids = [add_item(conn, f"https://a.example/{index}") for index in range(6)]
+    elapsed = [0.0]
+
+    class TimedEmptyBatches(FakeEngine):
+        def __init__(self):
+            self.prompts = []
+
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            self.prompts.append(prompt)
+            if prompt.count('<item id="') == 1:
+                elapsed[0] += 2.5
+            return AnalysisBatch(results=[])
+
+    engine = TimedEmptyBatches()
+    with pytest.raises(FullDegradationError):
+        analyze_selected(
+            conn, make_config(tmp_path), engine, "p", ids, logger,
+            clock=lambda: elapsed[0],
+        )
+    assert len(engine.prompts) == 3  # 1 束 + 2 item の単発
+    assert all(row[0] == 1 for row in conn.execute("SELECT degraded FROM analyses"))
 
 
 def test_missing_title_ja_fails_validation_and_degrades(conn, tmp_path) -> None:

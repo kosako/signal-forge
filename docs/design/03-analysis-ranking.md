@@ -32,6 +32,8 @@ extraction_status=failed の items は除外**しない**(本文なしでタイ�
 ### Stage 2: 本分析(LLM)
 
 - 1 呼び出し 10〜20 件のバッチ(既定 15、config で調整)。timeout 120s・リトライ 1 回・スキーマ検証失敗は失敗チャンクのみ再実行。なお失敗なら該当チャンクを degraded 記録して先へ進む(予備 `[llm_fallback]`(既定 off)を有効にしているときは、主のエンジンが失敗した呼び出しを予備の `anthropic-api` でやり直し、予備も失敗した呼び出しだけが失敗になる。設計 00 §5・GH#156)。例外(GH#74): 環境障害(`LLMUnavailableError`)は degraded にせず raise。欠落項目の単発再分析の途中で環境障害になったときは、同じチャンクで取得済みの正常な結果を items の状態の遷移と一緒に保存してから raise し、未解決の項目は new のまま残す(再実行でそこだけを分析する。GH#243)。全チャンク degraded(analyzed=0)も全チャンク処理後に raise して失敗通知に載せる(degraded 行は書き込み済みのため劣化配信は維持)。保存は、今の状態が `new` のままの item だけを `analyzed` にし、分析の行もその item にだけ書く(GH#334)。ロックの外の経路との食い違いで、配信済み(`digested`)の item を候補に戻さないため。
+- 欠落 item の単発再分析には run 全体の件数と通算時間の上限を設ける。次の単発の前に確かめ、
+  上限に達した後の欠落 item は単発を呼ばずに degraded 記録する。数値は設計 05 §8 を参照。
 - 本文は先頭 2,000 字に切り詰めて注入(config `analysis.body_max_chars`)。理由: 要約とランキングには冒頭で十分で、トークン費を上限管理可能にする。
 
 ## 3. 分析プロンプト設計
@@ -121,6 +123,8 @@ class AnalysisBatch(BaseModel):
 ```
 
 検証追加規則: item_id が入力集合外 → その要素を破棄。入力集合に結果が無い item → 該当 item のみ単発再分析(1 回)、なお欠落なら relevance=0・summary=タイトルで degraded 記録。URL はスキーマに**持たせない**(配信・ノートは DB 正規 URL のみ使用)。
+
+単発再分析の上限に達した後の欠落 item は、単発を呼ばず同じ degraded 記録にする。数値は設計 05 §8 を参照。
 
 analyses への写像(01 §3 の列に対応): `relevance` → relevance_score / `novelty` → novelty(enum のまま)/ `negative` → negative_labels(JSON 配列のまま保存。ペナルティ計算は ranking/)/ `topic` → topic / `title_ja` → title_ja(表示は title_ja 優先・無ければ items.title)/ `summary`・`category`・`reason`・`implication` → 同名系列。`total_score` は analyze 段では書かず、ranking/ が §6 の式で算出して書き戻す。`extraction_failed` は LLM の出力でなく入力から決める(§3.2 の `extraction` が `failed` = 本文なしで渡した記事が 1。degraded 記録の行にも同じ値を入れる。GH#240)。`source_language`(元の記事の言語。GH#439)も LLM には聞かず、入力からコードで決める(`app/language.py` の detect_language。prompt は変えない)。取り出した本文(`documents.extracted_text`)で決め、使える本文が無い(空・文字が無い・PDF のバイト列)ときだけ見出しで決める。本文で決めなかった(下の規則で迷うもの)ときは見出しに戻らない。日本語の本文に英語の見出し(製品名など)が付いた記事に、外国語の印を付けないため。degraded 記録の行と、確かめ(§3.6)が直した行にも同じ値を入れる。判定の規則は次のとおりで、日本語にして出す記事に元の言語を示す印なので、迷うものは NULL にする(誤った言語を示すより、示さない方がよい)。
 
