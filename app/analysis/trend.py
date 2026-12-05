@@ -35,7 +35,7 @@ from app.models import (
 )
 from app.prompting import fill_template, sanitize
 
-PROMPT_VERSION = "trend-v003"
+PROMPT_VERSION = "trend-v004"
 PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
 
 MIN_ITEMS = 5  # これ未満は全体の出来事として意味が出ないので節を省く
@@ -44,7 +44,7 @@ MIN_ITEMS = 5  # これ未満は全体の出来事として意味が出ないの
 MAX_INPUT_ITEMS = 200
 MAX_EVENTS = NEWS_MAX_EVENTS
 MAX_LABEL = 40
-# 出来事の要約の切り詰め上限。prompt(v003)が 120 字以内を指示するため、遵守時は発動しない
+# 出来事の要約の切り詰め上限。prompt(v004)が 120 字以内を指示するため、遵守時は発動しない
 # 安全網(指示を無視した超過だけ切る)。6 件満載でもヘッダ 1 通は Telegram 4096 字に収まる
 MAX_SUMMARY = 160
 MAX_LINKS = NEWS_MAX_LINKS
@@ -111,9 +111,9 @@ def _fetch_today_items(
     start, end = jst_day_bounds_utc(digest_date)
     return conn.execute(
         """
-        SELECT items.id AS item_id, items.canonical_url,
+        SELECT items.id AS item_id, items.canonical_url, items.published_at,
                sources.type || ':' || sources.name AS source_label,
-               a.title_ja, a.topic, a.category, a.relevance_score
+               a.title_ja, a.summary, a.topic, a.category, a.relevance_score
         FROM items
         JOIN sources ON sources.id = items.source_id
         JOIN analyses a ON a.id = (
@@ -140,6 +140,13 @@ def _build_prompt(rows: list[sqlite3.Row], nonce: str) -> str:
         + " | ".join(
             [
                 sanitize(row["title_ja"] or "(タイトルなし)", 120, nonce),
+                f"summary: {sanitize(row['summary'], 200, nonce)}",
+                "published_at: "
+                + (
+                    sanitize(row["published_at"], 30, nonce)
+                    if row["published_at"] is not None
+                    else "(不明)"
+                ),
                 f"topic: {sanitize(row['topic'], 60, nonce)}",
                 f"category: {sanitize(row['category'], 40, nonce)}",
                 f"source: {sanitize(row['source_label'], 60, nonce)}",
