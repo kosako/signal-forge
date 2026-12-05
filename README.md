@@ -217,7 +217,7 @@ launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.intel.polle
 uv run intel doctor
 ```
 
-- `migrations/` に差分があれば、未適用の migration は入れ直した poller の起動時(または次の朝バッチ)に当たり、適用前に DB の `.bak`(DB と同じディレクトリの `intel.db.bak`)が自動で取られる。doctor の #3 が PASS であることを確かめる。
+- `migrations/` に差分があれば、未適用の migration は入れ直した poller の起動時(または次の朝バッチ)に当たり、最初の適用前に DB の `.bak`(DB と同じディレクトリの `intel.db.bak`)が自動で取られる。doctor の #3 が PASS であることを確かめる。途中で失敗したときは [runbook §7 の手順](ops/runbook.md#migration-が途中で失敗したとき)を参照する。
 - doctor の #6 が `LLMUnavailableError` で FAIL したら、codex を更新する。新しいコードが無効化する codex の機能名を増やすことがあり、古い codex はその起動引数を受け付けない(原因の見分け方は「はじめかた」の手順 7)。
 - 朝バッチは次の起動で新しいコードを使う。
 

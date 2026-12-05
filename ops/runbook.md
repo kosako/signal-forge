@@ -295,11 +295,11 @@ DB_PATH="${HOME}/.local/share/intel/intel.db"
 #    一覧が出たら閉じるか終わるのを待ってから、もう一度実行する。何も出なくなってから次へ進む
 [ -f "${DB_PATH}" ] && lsof -- "${DB_PATH}"
 
-# 4. 確かめた DB を配置する。WAL/SHM を残すと、復元した本体に
-#    古い WAL が適用されて不整合になるため、必ず 3 ファイルまとめて扱う
+# 4. 確かめた DB を配置する。古い WAL/SHM は復元した本体と一緒に使わない。
+#    印も残すと手順 5 で配置した DB の .bak を取れないため、一緒に退避する
 if [ "${RESTORE_OK}" = 1 ]; then
   if mkdir -p "${DB_PATH%/*}"; then
-    for suffix in "" "-wal" "-shm"; do
+    for suffix in "" "-wal" "-shm" ".migrate.incomplete"; do
       if [ -f "${DB_PATH}${suffix}" ] && ! mv "${DB_PATH}${suffix}" "${DB_PATH}${suffix}.pre-restore"; then
         echo "復旧を停止: 既存 DB 一式を退避できません"
         RESTORE_OK=
@@ -323,7 +323,8 @@ fi
 # 5. 今のコードより古いバックアップ(後から足した migration が入っていない)なら、ここで当てる。
 #    検査だけの doctor(フラグなし)は migration を当てず、未適用があると #3 が FAIL になる
 #    (README のセットアップの 5 と同じ)。--cost は migration を当て、当月コストを表示するだけ。
-#    当てる前に DB の隣に .bak を取る(設計 01 §10)。未適用が無ければ何もしない
+#    手順 4 で印も退避するので、配置した DB の適用前を隣の .bak に取る(設計 01 §10)。
+#    未適用が無ければ何もしない
 if [ "${RESTORE_PLACED}" = 1 ] && [ -f "${DB_PATH}" ]; then
   if ! uv run intel doctor --cost; then
     echo "復旧を停止: doctor --cost が失敗しました"
@@ -342,6 +343,17 @@ fi
 ```
 
 Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成部分は DB から書き出せる(ただし通常の `intel run` の export が書くのは当日分と、まだ反映していない感想のある分だけで、過去分を一括では書き直さない)が、DeepDive ノートと、ノートに足した手書きのメモ・take は vault にしか無いので、vault は別に保全する(設計 05 §5)。
+
+### migration が途中で失敗したとき
+
+起動が `MigrationError` で止まり、DB の隣に `<DB>.migrate.incomplete` が残る。
+既定では `intel.db.migrate.incomplete`。
+`<DB>.bak` は失敗した migration 群の最初の適用前の状態を保つ。
+`<DB>.bak.retry` はその群を再試行したときだけある、再試行前の状態。
+新しい群を始めるときに、前の群の `.bak.retry` は消える。
+
+- 前へ進める: 未適用で失敗した SQL ファイルを直す。次の起動、または `uv run intel doctor --cost` で残りを適用する。適用済みのファイルは編集しない。成功すると印が消える。
+- 元へ戻す: 上の復旧手順 0 と 3 に従い、DB に書くプロセスを止め、開いているプロセスが無いことを確認する。現在の DB と `-wal`・`-shm` を別の場所に退避する。`<DB>.bak` を DB の path へコピーして置き、印を消す。`.bak` は移動しない。古い WAL・SHM を復元した DB と一緒に使わない。再起動前に DB の整合性を確認する。
 
 ## 8. secrets ローテーション(設計 05 §6)
 

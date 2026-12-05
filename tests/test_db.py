@@ -226,6 +226,80 @@ def test_backup_is_consistent_snapshot_of_pre_apply_state(tmp_path: Path) -> Non
     bak.close()
 
 
+def test_failed_batch_keeps_original_backup_across_retry(tmp_path: Path) -> None:
+    db_path = tmp_path / "intel.db"
+    bak_path = tmp_path / "intel.db.bak"
+    retry_path = tmp_path / "intel.db.bak.retry"
+    marker_path = tmp_path / "intel.db.migrate.incomplete"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path)
+    other = tmp_path / "migrations"
+    other.mkdir()
+    applied = _copy_real_migrations(other)
+    first = other / f"{applied + 1:03d}_first.sql"
+    second = other / f"{applied + 2:03d}_second.sql"
+    third = other / f"{applied + 3:03d}_third.sql"
+    first.write_text("CREATE TABLE first_extra (id INTEGER PRIMARY KEY) STRICT;")
+    second.write_text("INVALID SQL;")
+    third.write_text("CREATE TABLE third_extra (id INTEGER PRIMARY KEY) STRICT;")
+
+    with pytest.raises(MigrationError, match=second.name):
+        apply_migrations(conn, db_path, other)
+    marker_after_failure = marker_path.exists()
+    retry_after_failure = retry_path.exists()
+    assert "first_extra" in _table_names(db_path)
+    assert "second_extra" not in _table_names(db_path)
+    assert "third_extra" not in _table_names(db_path)
+    assert "first_extra" not in _table_names(bak_path)
+
+    second.write_text("CREATE TABLE second_extra (id INTEGER PRIMARY KEY) STRICT;")
+    assert apply_migrations(conn, db_path, other) == [second.name, third.name]
+    assert "first_extra" not in _table_names(bak_path)
+    assert marker_after_failure
+    assert not retry_after_failure
+    assert "first_extra" in _table_names(retry_path)
+    assert "second_extra" not in _table_names(retry_path)
+    assert not marker_path.exists()
+
+    fourth = other / f"{applied + 4:03d}_fourth.sql"
+    fourth.write_text("CREATE TABLE fourth_extra (id INTEGER PRIMARY KEY) STRICT;")
+    assert apply_migrations(conn, db_path, other) == [fourth.name]
+    assert "first_extra" in _table_names(bak_path)
+    assert "third_extra" in _table_names(bak_path)
+    assert "fourth_extra" not in _table_names(bak_path)
+    assert not marker_path.exists()
+
+    fifth = other / f"{applied + 5:03d}_fifth.sql"
+    fifth.write_text("INVALID SQL;")
+    with pytest.raises(MigrationError, match=fifth.name):
+        apply_migrations(conn, db_path, other)
+    assert not retry_path.exists()
+    assert "fourth_extra" in _table_names(bak_path)
+    assert marker_path.exists()
+    conn.close()
+
+
+def test_successful_batch_leaves_no_marker_or_retry_backup(tmp_path: Path) -> None:
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path)
+    assert (tmp_path / "intel.db.bak").exists()
+    assert not (tmp_path / "intel.db.migrate.incomplete").exists()
+    assert not (tmp_path / "intel.db.bak.retry").exists()
+    conn.close()
+
+
+def test_no_pending_clears_incomplete_marker(tmp_path: Path) -> None:
+    db_path = tmp_path / "intel.db"
+    marker_path = tmp_path / "intel.db.migrate.incomplete"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path)
+    marker_path.touch()
+    assert apply_migrations(conn, db_path) == []
+    assert not marker_path.exists()
+    conn.close()
+
+
 def test_strict_rejects_wrong_type(conn: sqlite3.Connection) -> None:
     # STRICT の型強制(数値変換できない TEXT は INTEGER 列に入らない)
     with pytest.raises(sqlite3.IntegrityError, match="cannot store TEXT"):
@@ -454,6 +528,11 @@ def _copy_real_migrations(other: Path) -> int:
     for f in files:
         (other / f.name).write_text(f.read_text())
     return len(files)
+
+
+def _table_names(db_path: Path) -> set[str]:
+    with sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True) as conn:
+        return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 
 def test_card_requests_migration_keeps_questions_and_enforces_rules(tmp_path: Path) -> None:
