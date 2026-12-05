@@ -268,6 +268,14 @@ def test_failed_batch_keeps_original_backup_across_retry(tmp_path: Path) -> None
     assert "third_extra" in _table_names(bak_path)
     assert "fourth_extra" not in _table_names(bak_path)
     assert not marker_path.exists()
+
+    fifth = other / f"{applied + 5:03d}_fifth.sql"
+    fifth.write_text("INVALID SQL;")
+    with pytest.raises(MigrationError, match=fifth.name):
+        apply_migrations(conn, db_path, other)
+    assert not retry_path.exists()
+    assert "fourth_extra" in _table_names(bak_path)
+    assert marker_path.exists()
     conn.close()
 
 

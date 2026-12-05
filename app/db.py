@@ -127,6 +127,7 @@ def _apply_pending(
         _backup_retry(conn, db_path)
     else:
         _backup(conn, db_path)
+        db_path.with_name(db_path.name + ".bak.retry").unlink(missing_ok=True)
         marker.touch()
     for migration in pending:
         sql = migration.path.read_text(encoding="utf-8")

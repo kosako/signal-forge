@@ -438,7 +438,7 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 - `migrations/NNN_name.sql`(3桁ゼロ埋め連番・欠番禁止)。自前ランナー(`app/db.py`)が `schema_migrations(version INTEGER PRIMARY KEY, filename TEXT, applied_at TEXT)` を台帳に、未適用分を番号順に **1 ファイル = 1 トランザクション**(`BEGIN IMMEDIATE`)で適用する。
 - CLI 起動時(collect/run 等)に自動適用、`intel doctor` は未適用の有無と台帳の不整合(ファイルに無い適用済み番号・filename の不一致。自動適用は起動を拒否する)を表示。理由: 単一ユーザー・単一ホストでは適用忘れによる稼働停止の方が怖い。
 - 台帳の読み取りから退避・印の管理・適用までを、DB の隣の `<DB>.migrate.lock`(既定 `intel.db.migrate.lock`)の flock で直列化する(GH#200)。朝バッチと `intel answer` などの起動が重なっても、後から来た方は先の適用が終わるまで待ってから台帳を読むので、同じ migration を流し直して起動に失敗しない(適用済みなら退避・適用せず、`.bak` も取り直さない)。SQLite のロックは 1 トランザクションの間しか続かず、ファイルごとの適用をまたげないため専用のファイルを使う。
-- **forward-only(down なし)**。未適用があり、DB の隣に `<DB>.migrate.incomplete`(既定 `intel.db.migrate.incomplete`)が無いときは、backup API で `<DB>.bak`(既定 `intel.db.bak`)へ一貫したスナップショットを取る。その後に印を作って適用を始める。途中で失敗したら印を残し、次の起動では `.bak` を上書きせず、再試行前の DB を `<DB>.bak.retry`(既定 `intel.db.bak.retry`)に取る。群の未適用分が無くなれば印を消す。単純なファイルコピーでは WAL に未反映の分を取りこぼしうるため、退避には backup API を使う。理由: 個人運用ではロールバック SQL の保守より単一ファイルコピー復元が確実。
+- **forward-only(down なし)**。未適用があり、DB の隣に `<DB>.migrate.incomplete`(既定 `intel.db.migrate.incomplete`)が無いときは、backup API で `<DB>.bak`(既定 `intel.db.bak`)へ一貫したスナップショットを取る。その後に印を作って適用を始める。途中で失敗したら印を残し、次の起動では `.bak` を上書きせず、再試行前の DB を `<DB>.bak.retry`(既定 `intel.db.bak.retry`)に取る。新しい群を始めるときは前の群の `.bak.retry` を消すため、`.bak.retry` があるのはその群を再試行したときだけ。群の未適用分が無くなれば印を消す。単純なファイルコピーでは WAL に未反映の分を取りこぼしうるため、退避には backup API を使う。理由: 個人運用ではロールバック SQL の保守より単一ファイルコピー復元が確実。
 - 適用済みファイルは編集禁止。修正・変更は必ず新番号のファイルで行う。
 
 ## 11. 拡張点(実装しない。必要時にマイグレーション追加)
