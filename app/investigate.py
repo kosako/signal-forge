@@ -12,7 +12,7 @@
 - 作るのは `intel dig-now` の中(app.deepdive が、今すぐの深掘りの依頼の後に呼ぶ)。ノートの公開と
   カードの送信は、深掘りと同じ流れ(vault の時間の上限・公開のロック・送り直し)に乗せる
 - LLM には道具を持たせない。材料(DB の抽出本文)は nonce のフェンスで囲んでプロンプトに渡す
-- 主張の番号([1])は材料にあるものだけを残し、X の反応は X の投稿の材料を根拠にしたものだけを残す
+- 事実の文は検索した X の投稿を除く材料の番号が残るものだけを出し、X の反応は X の投稿を根拠にする
 - 材料のリンクは items の正規 URL だけ(LLM の出力の URL は使わない)
 """
 
@@ -45,7 +45,7 @@ from app.http import HttpClient
 from app.models import NewsEntry, link_host, parse_news_json
 from app.prompting import fill_template, load_writing_guide, sanitize, sanitize_body
 
-PROMPT_VERSION = "investigate-v001"
+PROMPT_VERSION = "investigate-v002"
 QUERY_PROMPT_VERSION = "investigate-query-v001"  # 検索の語を作る(GH#415 の 2 本目)
 _PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
@@ -110,6 +110,8 @@ UNKNOWNS_MAX = 3
 # 主張の番号。`[1]`・`[1, 3]`・`[1、3]` を読み、材料にある番号だけを `[1][3]` の形で残す
 _CITATION = re.compile(r"\[(\d{1,3}(?:\s*[,、]\s*\d{1,3})*)\]")
 _CITATION_SPLIT = re.compile(r"\s*[,、]\s*")
+# 句点の後の番号も直前の文に含める。改行は文を分ける
+_FACT_SENTENCE = re.compile(rf"[^。！？\n]+[。！？](?:[ \t]*{_CITATION.pattern})*|[^。！？\n]+")
 
 
 class NoMaterialError(Exception):
@@ -169,7 +171,7 @@ class InvestigationReaction(BaseModel):
 
 
 class InvestigationDraft(BaseModel):
-    """LLM の出力(prompts/investigate-v001.md)。上限は暴走の歯止めで、表示の上限は別に切る。"""
+    """LLM の出力(prompts/investigate-v002.md)。上限は暴走の歯止めで、表示の上限は別に切る。"""
 
     title_ja: str = Field(max_length=500)
     what_happened: str = Field(max_length=4000)
@@ -882,9 +884,14 @@ def _material_block(material: Material, limit: int, nonce: str) -> str:
 
 
 def clean_draft(draft: InvestigationDraft, materials: list[Material]) -> InvestigationDraft:
-    """材料に無い番号を外し、X の反応は X の投稿を根拠にしたものだけを残す。"""
-    valid = {m.number for m in materials}
+    """事実は検索した X の投稿以外を根拠にし、根拠のない文を外す。"""
+    facts = {m.number for m in materials if m.kind != "searched_post"}
     posts = {m.number for m in materials if m.kind in _POST_KINDS}
+    fields = {}
+    for name in ("what_happened", "background", "impact", "coverage"):
+        fields[name], removed = _clean_fact_field(getattr(draft, name), facts)
+        if removed:
+            logging.getLogger(__name__).info("%s: %d", name, removed)
     reactions = []
     for reaction in draft.reactions:
         # カードとノートに出すのは先頭の REACTION_SOURCES_MAX 件だけなので、そこで切る
@@ -900,10 +907,10 @@ def clean_draft(draft: InvestigationDraft, materials: list[Material]) -> Investi
             )
     return InvestigationDraft(
         title_ja=_without_citations(draft.title_ja),
-        what_happened=_clean_citations(draft.what_happened, valid),
-        background=_clean_citations(draft.background, valid),
-        impact=_clean_citations(draft.impact, valid),
-        coverage=_clean_citations(draft.coverage, valid),
+        what_happened=fields["what_happened"],
+        background=fields["background"],
+        impact=fields["impact"],
+        coverage=fields["coverage"],
         reactions=reactions[:REACTIONS_MAX],
         unknowns=[u for u in map(_without_citations, draft.unknowns) if u][:UNKNOWNS_MAX],
     )
@@ -926,6 +933,22 @@ def _clean_citations(text: str, valid: set[int]) -> str:
         return "".join(f"[{n}]" for n in dict.fromkeys(numbers) if n in valid)
 
     return _CITATION.sub(keep, text).strip()
+
+
+def _clean_fact_field(text: str, valid: set[int]) -> tuple[str, int]:
+    lines = []
+    removed = 0
+    for line in text.splitlines():
+        sentences = []
+        for match in _FACT_SENTENCE.finditer(line):
+            sentence = _clean_citations(match.group(), valid)
+            if _CITATION.search(sentence):
+                sentences.append(sentence)
+            else:
+                removed += 1
+        if sentences:
+            lines.append("".join(sentences))
+    return "\n".join(lines), removed
 
 
 def cited_numbers(draft: InvestigationDraft) -> set[int]:
