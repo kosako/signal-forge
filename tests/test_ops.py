@@ -104,9 +104,20 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
     if restored_db == "invalid":
         (restore_dir / "intel.db").write_bytes(b"not a sqlite database")
     elif restored_db == "valid":
-        with sqlite3.connect(restore_dir / "intel.db") as connection:
-            connection.execute("CREATE TABLE sentinel (value TEXT)")
-            connection.execute("INSERT INTO sentinel VALUES ('restored')")
+        source = sqlite3.connect(tmp_path / "source.db")
+        target = sqlite3.connect(restore_dir / "intel.db")
+        try:
+            source.execute("PRAGMA journal_mode=WAL")
+            source.execute("CREATE TABLE sentinel (value TEXT)")
+            source.execute("INSERT INTO sentinel VALUES ('restored')")
+            source.commit()
+            source.backup(target)
+        finally:
+            target.close()
+            source.close()
+        assert (restore_dir / "intel.db").read_bytes()[18:20] == b"\x02\x02"
+        assert not (restore_dir / "intel.db-wal").exists()
+        assert not (restore_dir / "intel.db-shm").exists()
 
     script = (
         "RESTORE_UNPACKED=1\nRESTORE_OK=\nRESTORE_PLACED=\n"
@@ -125,8 +136,11 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
 
     if restored_db == "valid":
         assert result.returncode == 0, result.stderr
-        with sqlite3.connect(db_path) as connection:
+        connection = sqlite3.connect(db_path)
+        try:
             assert connection.execute("SELECT value FROM sentinel").fetchone() == ("restored",)
+        finally:
+            connection.close()
         assert Path(f"{db_path}.pre-restore").read_bytes() == b"existing database"
         for suffix, contents in sidecars.items():
             assert Path(f"{db_path}{suffix}.pre-restore").read_bytes() == contents
@@ -139,3 +153,9 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
         for suffix, contents in sidecars.items():
             assert Path(f"{db_path}{suffix}").read_bytes() == contents
             assert not Path(f"{db_path}{suffix}.pre-restore").exists()
+
+
+def test_restore_code_block_has_no_inline_comments() -> None:
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    restore_steps = runbook.split("**復旧手順**", 1)[1].split("```sh", 1)[1].split("```", 1)[0]
+    assert not re.search(r"(?m)^(?![ \t]*#)[^\n]*[ \t]+#", restore_steps)

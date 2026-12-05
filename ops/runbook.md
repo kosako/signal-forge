@@ -234,7 +234,7 @@ fi
 if [ "${RESTORE_UNPACKED}" = 1 ]; then
   if [ ! -f "${RESTORE_DIR}/intel.db" ]; then
     echo "復旧を停止: 展開先に intel.db がありません"
-  elif integrity="$(sqlite3 -readonly "${RESTORE_DIR}/intel.db" 'PRAGMA integrity_check;')"; then
+  elif integrity="$(sqlite3 "file:${RESTORE_DIR}/intel.db?mode=ro&immutable=1" 'PRAGMA integrity_check;')"; then
     if [ "${integrity}" = "ok" ]; then
       RESTORE_OK=1
     else
@@ -267,29 +267,29 @@ fi
 #     止まる(設計 05 §5)。profile/ が無ければこの手順は飛ばす。profile_path が相対パスなら、
 #     intel を動かすディレクトリ(launchd の WorkingDirectory = repo)からのパスなので、
 #     絶対パスに直して PROFILE_PATH に書く
-if [ "${RESTORE_OK}" = 1 ]; then
-  if [ -d "${RESTORE_DIR}/profile" ]; then
-    if ls "${RESTORE_DIR}/profile/"; then
-      PROFILE_PATH="${HOME}/.config/intel/interest-profile.md"   # ← [analysis].profile_path 設定時は書き換える
-      if ! mkdir -p "$(dirname -- "${PROFILE_PATH}")"; then
-        echo "復旧を停止: profile の配置先を作れません"
-        RESTORE_OK=
-      elif ! cp -p "${RESTORE_DIR}/profile/<ファイル名>" "${PROFILE_PATH}"; then
-        echo "復旧を停止: profile を配置できません"
-        RESTORE_OK=
-      fi
-    else
-      echo "復旧を停止: profile を確認できません"
-      RESTORE_OK=
-    fi
+if [ "${RESTORE_OK}" = 1 ] && [ -d "${RESTORE_DIR}/profile" ]; then
+  if ! ls "${RESTORE_DIR}/profile/"; then
+    echo "復旧を停止: profile を確認できません"
+    RESTORE_OK=
   fi
-else
-  echo "復旧を停止: 展開した DB の確認が済んでいません"
+fi
+
+# ls の出力を見て <ファイル名> と、必要なら [analysis].profile_path の配置先を書き換える
+PROFILE_PATH="${HOME}/.config/intel/interest-profile.md"
+if [ "${RESTORE_OK}" = 1 ] && [ -d "${RESTORE_DIR}/profile" ]; then
+  if ! mkdir -p "$(dirname -- "${PROFILE_PATH}")"; then
+    echo "復旧を停止: profile の配置先を作れません"
+    RESTORE_OK=
+  elif ! cp -p "${RESTORE_DIR}/profile/<ファイル名>" "${PROFILE_PATH}"; then
+    echo "復旧を停止: profile を配置できません"
+    RESTORE_OK=
+  fi
 fi
 
 # 2. 復旧先 DB パスを確認する。config.toml の [storage].db_path を設定していれば
 #    その値、未設定なら既定の ~/.local/share/intel/intel.db
-DB_PATH="${HOME}/.local/share/intel/intel.db"   # ← [storage].db_path 設定時は書き換える
+# [storage].db_path 設定時は書き換える
+DB_PATH="${HOME}/.local/share/intel/intel.db"
 
 # 3. 補助の確認: DB を開いているプロセスが無いこと(手順 0 の (b) に出ない sqlite3 なども含む)。
 #    一覧が出たら閉じるか終わるのを待ってから、もう一度実行する。何も出なくなってから次へ進む
