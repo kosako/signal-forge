@@ -36,11 +36,11 @@ extraction_status=failed の items は除外**しない**(本文なしでタイ�
 - 1 呼び出し 10〜20 件のバッチ(既定 15、config で調整)。timeout 120s・リトライ 1 回・スキーマ検証失敗は失敗チャンクのみ再実行。なお失敗なら該当チャンクを degraded 記録して先へ進む(予備 `[llm_fallback]`(既定 off)を有効にしているときは、主のエンジンが失敗した呼び出しを予備の `anthropic-api` でやり直し、予備も失敗した呼び出しだけが失敗になる。設計 00 §5・GH#156)。例外(GH#74): 環境障害(`LLMUnavailableError`)は degraded にせず raise。欠落項目の単発再分析の途中で環境障害になったときは、同じチャンクで取得済みの正常な結果を items の状態の遷移と一緒に保存してから raise し、未解決の項目は new のまま残す(再実行でそこだけを分析する。GH#243)。全チャンク degraded(analyzed=0)も全チャンク処理後に raise して失敗通知に載せる(degraded 行は書き込み済みのため劣化配信は維持)。保存は、今の状態が `new` のままの item だけを `analyzed` にし、分析の行もその item にだけ書く(GH#334)。ロックの外の経路との食い違いで、配信済み(`digested`)の item を候補に戻さないため。
 - 欠落 item の単発再分析には run 全体の件数と通算時間の上限を設ける。次の単発の前に確かめ、
   上限に達した後の欠落 item は単発を呼ばずに degraded 記録する。数値は設計 05 §8 を参照。
-- 本文は先頭 2,000 字に切り詰めて注入(config `analysis.body_max_chars`)。理由: 要約とランキングには冒頭で十分で、トークン費を上限管理可能にする。
+- 本文は先頭 2,000 字に切り詰めて注入(config `analysis.body_max_chars`)。切ったときは `truncated` の行で渡した字数と元の字数を示す。理由: 要約とランキングには冒頭で十分で、トークン費を上限管理可能にする。
 
 ## 3. 分析プロンプト設計
 
-### 3.1 テンプレート構造(prompts/analyze-v002.md。旧版は履歴として凍結・編集禁止)
+### 3.1 テンプレート構造(prompts/analyze-v003.md。旧版は履歴として凍結・編集禁止)
 
 プレースホルダは `{{interest_profile}}` `{{recent_titles}}` `{{items}}` `{{schema}}` `{{nonce}}`(実行ごとの乱数。§3.2)の 5 つ。全文(実装はこのまま使う):
 
@@ -67,6 +67,8 @@ DATA-{{nonce}}>>>
 # 出力仕様
 次の JSON スキーマに厳密に従う:
 {{schema}}
+truncated の行があるアイテムは本文の先頭だけを読んでいる。
+title_ja・summary・reason・implication と relevance の根拠は、読めた範囲を超えて断定しない。
 フィールド基準:
 - relevance: 関心プロファイル照合 0-100。↑基準に直撃なら 70 以上、
   ↓基準のみ該当なら 30 以下。判断がつかないものは 40-60。
@@ -93,11 +95,14 @@ DATA-{{nonce}}>>>
 
 `{{recent_titles}}` の「配信済み」は記事単位の送信台帳(`digest_messages` の記事の行。設計 04 §2)で決める: 直近 14 日(`digest_date` = JST 暦日)の digest で、記事メッセージを実際に送れた item だけを入れる(配信に失敗して届いていない記事は既知にしない)。見出しは配信に使ったもの(最新の `analyses.title_ja`、無ければ `items.title`)で、原文タイトルを持たない X の投稿も入る。どちらも無い item は入れない(GH#177)。
 
+切り詰めの行は、本文を切ったときだけ `extraction` と `body` の間に置く。
+
 ```text
 <item id="42">
 title: ...
 source: rss:example / author: ... / published_at: 2026-07-05T01:23Z
 extraction: ok
+truncated: 先頭 2000 字のみ (全 8432 字)
 body:
 <<<DATA-a1b2c3d4
 (本文先頭2,000字)
@@ -153,15 +158,15 @@ analyses への写像(01 §3 の列に対応): `relevance` → relevance_score /
 - **失敗時**: 対象が少ない・LLM の失敗・接地のある出来事が 0 件のときは節を省く。digest を当日生成済みで作り直さない(`--force` でない)ときは呼ばない。
 - **載せる先**: `digests.trend_json`(migration 034。出来事とリンクにする記事の id と、出来事を報じた記事の id(`source_ids`。リンクにしない分も含めて最大 8 件。出来事の調査の材料。GH#415・設計 06 §9))と `digests.trend_markdown`(migration 003。リンクを含まないプレーンテキストの写し)に保存する。Telegram のヘッダメッセージは trend_json から、配信のときに items の正規 URL を引いてリンク付きで組む(設計 04 §2)。Obsidian の Daily ノートには digest の Markdown として、リンク付きで出す。degraded 配信では付けない。trend_json の無い前の digest は、今までどおり trend_markdown の文を出す。
 
-### 3.6 分析の確かめ(GH#423。`app/analysis/review.py`・`prompts/analyze-review-v001.md`)
+### 3.6 分析の確かめ(GH#423。`app/analysis/review.py`・`prompts/analyze-review-v002.md`)
 
 Codex(主のエンジン)が書いた分析を、別系統の AI(Claude API。既定 Sonnet 5.5)が同じ材料と照らして確かめ、誤りを直す。config `[analysis_review]`(既定 off)。ユーザーの判断(2026-11-16): 分析の費用は増えてよいので、件数を増やし(`[analysis].daily_llm_limit` を 200 に)、全件を確かめる。配信の候補だけを確かめる案は、Codex が低く付けた良い記事(拾い漏れ)を救えないので採らなかった。
 
 - **いつ・どれを**: analyze 段の本分析の後、同じ分析のロック(GH#334)の中で動く。本分析が途中で止まったとき(環境障害・全滅)も、保存できた分を確かめてから失敗を伝える(確かめないまま digest に載ると、digested になって対象から外れるため。確かめの側の想定外の失敗は種類だけをログに残し、本分析の失敗を隠さない)。対象は、その日(JST の暦日)に Codex が書き、まだ確かめていない、item の最新の分析(`engine = 'codex-cli'`・degraded でない・item が `analyzed` = digest 前)。予備の Claude が書いた分析(`engine = 'anthropic-api'`)は、確かめと同じ系統なので省く(深掘りのレビューの GH#180 と同じ考え)。ブックマークの item も対象(配信の 🔖 節に載るため)。
 - **材料**: §3.1 と同じ関心プロファイル・配信済みタイトル・アイテムのブロック(§3.2 のサニタイズと nonce の囲み)に、最初の分析(analyses の行を ItemAnalysis の形の JSON にしたもの)を `<first_analysis id="…">` として同じ nonce で囲んで足す。最初の分析も外部の記事に由来する LLM の出力なので、未検証データとして扱う(§8)。束は分析と同じ大きさ(`[analysis].batch_size`)。
-- **確かめる観点(prompt)**: 見出しと要約が本文と食い違っていないか(本文に無い事実・数字・固有名を足していないか)、relevance がプロファイルに照らして妥当か(↑基準に直撃する記事を低く・↓基準だけの記事を高く付けていないか)、novelty・negative・category・topic・reason・implication が合っているか。直すのは誤りか、判断が明らかにずれているときだけで、言い回しの好みや 10 点未満の差では直さない。
+- **確かめる観点(prompt)**: 見出しと要約が本文と食い違っていないか(本文に無い事実・数字・固有名を足していないか)、relevance がプロファイルに照らして妥当か(↑基準に直撃する記事を低く・↓基準だけの記事を高く付けていないか)、novelty・negative・category・topic・reason・implication が合っているか。`truncated` の行があるときは、最初の分析が読めた範囲を超えて断定していないかを見る。読めない後半を推し量って直さない。直すのは誤りか、判断が明らかにずれているときだけで、言い回しの好みや 10 点未満の差では直さない。
 - **出力**: 形は構造化出力で API に守らせる(GH#430。設計 00 §5 の 5.。11-19 に 1 束が JSON として読めない本文で失敗した)。アイテムごとに `verdict`(`ok` / `fixed`)・`fixed` のときの直した分析(全項目)・直した理由の 1 文(`note`)。Pydantic で検証し、束の中の item_id にだけ写す(§8)。`fixed` でも値が最初の分析と同じなら `ok` として扱う。`fixed` なのに直した分析が無い結果は、結果の無いアイテムと同じく確かめた記録を残さない(直すべきという判断を `ok` として失わない)。
-- **直した値の使い方**: 直した分析を analyses に**新しい行**として足す(`engine = 'anthropic-api'`・`prompt_version = 'analyze-review-v001'`)。item の最新の分析になるので、ランキング(§6)・digest・今日の IT ニュース(§3.5)・Obsidian の書き出し・深掘りの候補は、今までどおり最新の行を読むだけで直した値を使う。Codex の行は書き換えずに残す。日次上限の使用量(Stage 1 の規則 4・GH#178)は Codex の分析の件数なので、確かめで足した行は数えない(`prompt_version` が `analyze-review-` で始まる行を外す)。
+- **直した値の使い方**: 直した分析を analyses に**新しい行**として足す(`engine = 'anthropic-api'`・`prompt_version = 'analyze-review-v002'`)。item の最新の分析になるので、ランキング(§6)・digest・今日の IT ニュース(§3.5)・Obsidian の書き出し・深掘りの候補は、今までどおり最新の行を読むだけで直した値を使う。Codex の行は書き換えずに残す。日次上限の使用量(Stage 1 の規則 4・GH#178)は Codex の分析の件数なので、確かめで足した行は数えない(`prompt_version` が `analyze-review-` で始まる行を外す)。
 - **台帳(migration 038)**: `analysis_reviews` は確かめた分析ごとに 1 行(確かめた Codex の行・`ok` / `fixed`・足した行・変わった項目の名前・理由)。直した数と項目は ここから数える。`analysis_review_calls` は呼び出しごとに 1 行(失敗も)で、費用の正本(足した analyses の行の `estimated_cost_usd` は 0)。
 - **試し直さない**: 1 束 1 回の呼び出しで、失敗しても同じ束を試し直さない(費用を有界に保つ)。失敗した束の分析は Codex の値のまま配信し、同じ日の次の実行(`intel analyze` など)で確かめ直す。結果の無いアイテムも同じ。環境障害(`LLMUnavailableError`。キーの不正・認証の失敗)は続けても同じなので、残りの束を確かめない。確かめのエンジンを作れない(キーが無い)ときも確かめない。どれも analyze 段の失敗にしない(分析は Codex の値のまま使える。ログに残す)。
 - **知らせ**: 朝バッチの後、その日の Codex の分析に確かめていないものが残っていたら(呼び出しの失敗・月の上限・キーが無い・結果が無い)、件数と分かる理由を 1 通送る(設計 05 §4 の 6・runbook §17)。digest に載った後の item も、digest の選外の分析も数える(確かめを経ずに digest に載った分を数え落とさないため。配信の成否は設計 05 §4 の 1 と 2 の通知で見る)。全件を確かめた朝は送らない。
