@@ -32,7 +32,7 @@ def test_empty_file_returns_defaults(tmp_path: Path) -> None:
     assert config.retention.cache_ttl_days == 30
     assert config.retention.x_cache_ttl_days == 7
     assert config.llm.engine == "codex-cli"
-    assert config.run.pre_delivery_budget_s == 1500
+    assert config.run.pre_delivery_budget_s == 1680
     assert config.x.enabled is False
     assert config.db_path == Path.home() / ".local" / "share" / "intel" / "intel.db"
 

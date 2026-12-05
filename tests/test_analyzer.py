@@ -129,7 +129,7 @@ def test_run_deadline_defers_batches_without_using_daily_limit(conn, tmp_path, c
             pre_delivery_deadline=700.0,
         )
     assert counts == {"analyzed": 1, "degraded": 0}
-    assert "1 件を回し" in caplog.text and "1500 秒" in caplog.text
+    assert "1 件を回し" in caplog.text and "1680 秒" in caplog.text
     assert [tuple(row) for row in conn.execute("SELECT kind, deferred FROM budget_cuts")] == [
         ("analyze_deadline", 2)
     ]
@@ -214,7 +214,7 @@ def test_run_deadline_checks_each_missing_item_before_single_reanalysis(
         "SELECT item_id, degraded FROM analyses ORDER BY item_id"
     )] == [(item_id, int(index in degraded_ids)) for index, item_id in enumerate(ids)]
     if degraded_ids:
-        assert f"単発再分析を通算期限(1500 秒)で {len(degraded_ids)} 件省略" in caplog.text
+        assert f"単発再分析を通算期限(1680 秒)で {len(degraded_ids)} 件省略" in caplog.text
     else:
         assert "単発再分析を通算期限" not in caplog.text
 

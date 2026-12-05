@@ -224,7 +224,7 @@ def test_report_distinguishes_run_deadline_from_stage_budget(conn, tmp_path) -> 
     )
     report = source_health_report(conn, config(tmp_path), TODAY)
     for label in ("収集", "本文抽出", "本分析"):
-        assert f"{label}の段が通算期限(1500 秒)" in report
+        assert f"{label}の段が通算期限(1680 秒)" in report
     assert "本文抽出の段が時間の上限(600 秒)" in report
 
 

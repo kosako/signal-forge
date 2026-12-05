@@ -301,8 +301,9 @@ class ExtractConfig:
 
 @dataclass(frozen=True)
 class RunConfig:
-    # collect から analyze までの通算期限。配信前の digest・export・deliver に時間を残す
-    pre_delivery_budget_s: int = 1500
+    # collect から analyze までの通算期限。予備有効時の 1 束の最大待ちは 480 秒
+    # 06:30 起動なら、期限の 480 秒前に当たる 06:50 まで次の束を始められる
+    pre_delivery_budget_s: int = 1680
 
 
 @dataclass(frozen=True)
