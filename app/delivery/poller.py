@@ -29,7 +29,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 from app.config import Config
@@ -108,6 +108,9 @@ from app.normalize import (
 from app.weekly import ANSWER_CODES, ANSWER_LABELS, record_weekly_answer
 
 OFFSET_KEY = "getupdates_offset"
+POLLER_LAST_OK_KEY = "poller_last_ok_at"
+POLLER_HEARTBEAT_INTERVAL_S = 300
+POLLER_STALE_AFTER_S = 3600
 RECONNECT_BACKOFF_S = 30  # 連続失敗時の再接続間隔(設計 05 §8)
 # 受信の内容を DB の一時的な失敗(ロック競合)で保存できなかった同じ update を、やり直す回数
 # (初回 + やり直し 3 回。設計 05 §8 の Telegram 送信のリトライ回数に揃える。GH#181)
@@ -137,6 +140,25 @@ _URL_BRACKETS = {
 # scheme の後ろの authority(最初の `/` `?` `#` まで)。`@` を含めば userinfo 付き
 _URL_AUTHORITY_RE = re.compile(r"https?://([^/?#]*)")
 NO_URL_GUIDE = "URL を送ると翌朝のダイジェスト候補になります"
+
+
+def poller_last_ok_at(conn: sqlite3.Connection) -> datetime | None:
+    value = get_state(conn, POLLER_LAST_OK_KEY)
+    if value is None:
+        return None
+    recorded = datetime.fromisoformat(value)
+    if recorded.tzinfo is None:
+        raise ValueError("poller_last_ok_at にタイムゾーンがない")
+    return recorded.astimezone(UTC)
+
+
+def poller_liveness(conn: sqlite3.Connection, now: datetime) -> tuple[bool, str]:
+    """受信の停止疑いと、最後に成功した時刻の表示を返す。"""
+    last_ok = poller_last_ok_at(conn)
+    if last_ok is None:
+        return True, "記録なし"
+    last_ok_jst = last_ok.astimezone(JST).strftime("%Y-%m-%d %H:%M:%S JST")
+    return now.astimezone(UTC) - last_ok > timedelta(seconds=POLLER_STALE_AFTER_S), last_ok_jst
 
 
 def run_poller(
@@ -178,6 +200,25 @@ def run_poller(
     unrecorded_read_confirms: list[SentReadConfirm] = []
     # 送れたのに台帳へ記録できなかった夜の一覧(周期をまたいで持つ。GH#471)
     unrecorded_backlog_messages: list[SentBacklogMessage] = []
+    last_ok_written_at: datetime | None = None
+
+    def record_get_updates_success() -> None:
+        nonlocal last_ok_written_at
+        now = now_fn().astimezone(UTC)
+        if (
+            last_ok_written_at is not None
+            and now - last_ok_written_at < timedelta(seconds=POLLER_HEARTBEAT_INTERVAL_S)
+        ):
+            return
+        try:
+            set_state(conn, POLLER_LAST_OK_KEY, now.isoformat().replace("+00:00", "Z"))
+        except sqlite3.OperationalError as e:
+            if not _is_transient_db_error(e):
+                raise
+            logger.warning(f"受信成功時刻を記録できない: {e}", extra={"stage": "poll"})
+            return
+        last_ok_written_at = now
+
     while not should_stop():
         try:
             # 質問への返事の取りこぼしを拾う(GH#126)。受信やタイマーが失敗する周期でも
@@ -195,6 +236,7 @@ def run_poller(
             poll_once(
                 conn, config, api, logger, now_fn=now_fn, answer_worker=answer_worker,
                 dig_now_worker=dig_now_worker, transient_failures=transient_failures,
+                on_get_updates_success=record_get_updates_success,
             )
         except DeliveryError as e:
             logger.error(f"getUpdates 失敗(30s 後に再接続): {e}", extra={"stage": "poll"})
@@ -260,6 +302,7 @@ def poll_once(
     answer_worker: AnswerWorker | None = None,
     dig_now_worker: DigNowWorker | None = None,
     transient_failures: dict[int, int] | None = None,
+    on_get_updates_success: Callable[[], None] | None = None,
 ) -> int:
     """getUpdates 1回分を処理し、処理した update 数を返す。
 
@@ -273,6 +316,8 @@ def poll_once(
         transient_failures = {}
     offset = _load_offset(conn, logger)
     updates = api.get_updates(offset)
+    if on_get_updates_success is not None:
+        on_get_updates_success()
     for update in updates:
         update_id = update.get("update_id")
         if not isinstance(update_id, int):

@@ -2,7 +2,7 @@ import json
 import logging
 import sqlite3
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -699,6 +699,106 @@ def test_run_poller_backs_off_on_failure_and_stops(conn, tmp_path) -> None:
     assert sleeps == [RECONNECT_BACKOFF_S, RECONNECT_BACKOFF_S]
 
 
+def test_run_poller_records_success_at_most_every_five_minutes(
+    conn, tmp_path, monkeypatch
+) -> None:
+    from app.delivery import poller
+    from app.delivery.state import get_state
+
+    start = datetime(2026, 10, 20, 0, 0, tzinfo=UTC)
+    times = [start, start + timedelta(minutes=4), start + timedelta(minutes=5)]
+    api = FakeApi()
+    real_get_updates = api.get_updates
+    received = 0
+
+    def get_updates(offset):
+        nonlocal received
+        result = real_get_updates(offset)
+        received += 1
+        return result
+
+    api.get_updates = get_updates
+    writes: list[str] = []
+    real_set_state = poller.set_state
+
+    def set_state(conn, key, value):
+        if key == poller.POLLER_LAST_OK_KEY:
+            writes.append(value)
+        real_set_state(conn, key, value)
+
+    monkeypatch.setattr(poller, "set_state", set_state)
+    monkeypatch.setattr(poller, "_run_timers", lambda *args: True)
+    run_poller(
+        conn, make_config(tmp_path), api, logger,
+        should_stop=lambda: received == 3,
+        now_fn=lambda: times[max(0, received - 1)],
+        answer_worker=FakeWorker(), dig_now_worker=FakeWorker(),
+    )
+    assert writes == [
+        start.isoformat().replace("+00:00", "Z"),
+        times[2].isoformat().replace("+00:00", "Z"),
+    ]
+    assert get_state(conn, poller.POLLER_LAST_OK_KEY) == writes[-1]
+
+
+def test_run_poller_retries_transient_heartbeat_write_without_stopping_receive(
+    conn, tmp_path, monkeypatch, caplog
+) -> None:
+    from app.delivery import poller
+    from app.delivery.state import get_state
+
+    api = FakeApi()
+    real_get_updates = api.get_updates
+    received = 0
+
+    def get_updates(offset):
+        nonlocal received
+        result = real_get_updates(offset)
+        received += 1
+        return result
+
+    api.get_updates = get_updates
+    real_set_state = poller.set_state
+    attempts = 0
+
+    def set_state(conn, key, value):
+        nonlocal attempts
+        if key == poller.POLLER_LAST_OK_KEY:
+            attempts += 1
+            if attempts == 1:
+                raise sqlite3.OperationalError("database is locked")
+        real_set_state(conn, key, value)
+
+    monkeypatch.setattr(poller, "set_state", set_state)
+    monkeypatch.setattr(poller, "_run_timers", lambda *args: True)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        run_poller(
+            conn, make_config(tmp_path), api, logger,
+            should_stop=lambda: received == 2,
+            now_fn=lambda: datetime(2026, 10, 20, 0, 0, tzinfo=UTC),
+            answer_worker=FakeWorker(), dig_now_worker=FakeWorker(),
+        )
+    assert received == attempts == 2
+    assert get_state(conn, poller.POLLER_LAST_OK_KEY) is not None
+    assert "受信成功時刻を記録できない" in caplog.text
+
+
+def test_run_poller_heartbeat_permanent_db_error_still_crashes(conn, tmp_path, monkeypatch) -> None:
+    from app.delivery import poller
+
+    def set_state(conn, key, value):
+        raise sqlite3.OperationalError("no such table: telegram_state")
+
+    monkeypatch.setattr(poller, "set_state", set_state)
+    monkeypatch.setattr(poller, "_run_timers", lambda *args: True)
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        run_poller(
+            conn, make_config(tmp_path), FakeApi(), logger,
+            answer_worker=FakeWorker(), dig_now_worker=FakeWorker(),
+            now_fn=lambda: datetime(2026, 10, 20, 0, 0, tzinfo=UTC),
+        )
+
+
 def test_get_updates_api_payload_and_response() -> None:
     seen: list[dict] = []
 
@@ -753,7 +853,7 @@ def test_run_poller_backs_off_on_db_lock_instead_of_crashing(conn, tmp_path) -> 
     assert sleeps == [RECONNECT_BACKOFF_S, RECONNECT_BACKOFF_S]
 
 
-def test_locked_db_while_saving_note_redelivers_the_update(conn, tmp_path) -> None:
+def test_locked_db_while_saving_note_redelivers_the_update(conn, tmp_path, monkeypatch) -> None:
     # GH#181: 受信した後の記帳がロック競合で失敗したら offset を進めず、待った後に Telegram から
     # 再配達された同じ update で記帳する(上の LockedApi と違い、受信した後の DB 書き込みの失敗)
     add_delivered_item(conn, "https://a/article", message_id=500)
@@ -763,6 +863,18 @@ def test_locked_db_while_saving_note_redelivers_the_update(conn, tmp_path) -> No
     conn.execute("PRAGMA busy_timeout=0")  # busy_timeout の超過を待たずに起こす
     holder = connect(tmp_path / "intel.db")
     holder.execute("BEGIN IMMEDIATE")  # 朝バッチが書き込みのロックを握っている状態
+
+    # 受信成功時刻の書き込みはロックされる。後続の note の保存までロックを保つ。
+    from app.delivery import poller
+
+    real_set_state = poller.set_state
+
+    def set_state(conn, key, value):
+        if key == poller.POLLER_LAST_OK_KEY and holder.in_transaction:
+            raise sqlite3.OperationalError("database is locked")
+        real_set_state(conn, key, value)
+
+    monkeypatch.setattr(poller, "set_state", set_state)
 
     def release_lock() -> None:
         if holder.in_transaction:

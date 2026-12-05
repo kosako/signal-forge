@@ -6,7 +6,7 @@ import re
 import sqlite3
 import tarfile
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -50,6 +50,10 @@ def config_dir(tmp_path: Path) -> Path:
     env_path.chmod(0o600)
     conn = connect(tmp_path / "intel.db")
     apply_migrations(conn, tmp_path / "intel.db")
+    conn.execute(
+        "INSERT INTO telegram_state (key, value) VALUES ('poller_last_ok_at', ?)",
+        (datetime.now(UTC).isoformat(),),
+    )
     conn.close()
     return conf
 
@@ -173,7 +177,7 @@ def test_missing_config_is_fail_but_all_checks_run(tmp_path) -> None:
     assert "検査不可" in by_number(results, 4).detail
     assert by_number(results, 9).status == "WARN"
     # config 非依存の検査は通常どおり動く
-    assert by_number(results, 8).status == "PASS"
+    assert by_number(results, 8).status == "WARN"
     assert by_number(results, 12).status == "PASS"
 
 
@@ -207,7 +211,7 @@ def test_undecodable_config_is_fail_but_all_checks_run(config_dir, tmp_path) -> 
     assert result.status == "FAIL"
     assert "UnicodeDecodeError" in result.detail
     assert "検査不可" in by_number(results, 3).detail
-    assert by_number(results, 8).status == "PASS"
+    assert by_number(results, 8).status == "WARN"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root は権限の検査を素通りする")
@@ -221,7 +225,7 @@ def test_unreadable_config_dir_is_fail_but_all_checks_run(config_dir, tmp_path) 
     assert len(results) == 14
     assert "PermissionError" in by_number(results, 1).detail
     assert "PermissionError" in by_number(results, 2).detail
-    assert by_number(results, 8).status == "PASS"
+    assert by_number(results, 8).status == "WARN"
 
 
 def test_undecodable_env_is_fail_without_its_content(config_dir, tmp_path) -> None:
@@ -834,6 +838,27 @@ def test_launchd_not_loaded_is_warn(config_dir, tmp_path) -> None:
     result = by_number(doctor(config_dir, tmp_path, launchctl=lambda job: False), 8)
     assert result.status == "WARN"
     assert "com.intel.morning" in result.detail
+
+
+@pytest.mark.parametrize("age_minutes, expected", [(10, "PASS"), (61, "WARN"), (None, "WARN")])
+def test_launchd_checks_poller_liveness(config_dir, tmp_path, age_minutes, expected) -> None:
+    now = datetime(2026, 10, 20, 0, 0, tzinfo=UTC)
+    conn = connect(tmp_path / "intel.db")
+    conn.execute("DELETE FROM telegram_state WHERE key = 'poller_last_ok_at'")
+    if age_minutes is not None:
+        conn.execute(
+            "INSERT INTO telegram_state (key, value) VALUES ('poller_last_ok_at', ?)",
+            ((now - timedelta(minutes=age_minutes)).isoformat(),),
+        )
+    conn.close()
+    result = by_number(doctor(config_dir, tmp_path, now_fn=lambda: now), 8)
+    assert result.status == expected
+    assert "2ジョブともロード済み" in result.detail
+    if expected == "WARN":
+        assert "runbook §20" in result.detail
+    else:
+        assert "JST" in result.detail
+    assert ("記録なし" in result.detail) == (age_minutes is None)
 
 
 def test_cost_over_pace_is_warn(config_dir, tmp_path) -> None:

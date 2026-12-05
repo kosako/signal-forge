@@ -39,6 +39,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 - **朝バッチ `intel run`**: 上の段を順に実行して終わる。段の順序の正本は [設計 00 §2](docs/design/00-architecture.md)。
   - x_signals は `[x_signals].daily_read_cap > 0`、focus は `[focus].enabled`、dig は `[dig].daily_cap > 0`、weekly は `[weekly].enabled` のときだけ動く(weekly が仮説を作るのは日曜だけ)。deliver は Telegram が完全に未設定(`owner_chat_id` も bot token も無い)なら WARN を出して飛ばす。片方だけの設定は設定ミスとして deliver 段が失敗する。
   - 段の失敗はその段で止め、後の段は続ける。失敗した段があれば(Telegram が完全に未設定でなければ)Telegram に知らせ、exit 1 で終わる。
+  - 朝の実行後、poller が 60 分以上受信できていなければ、最後の受信成功時刻(JST)を Telegram に知らせる。同じ日は 1 通だけ。doctor #8 でも確認できる。[復旧手順](ops/runbook.md#20-受信デーモンの停止を知らされたときgh528)。
   - export を deliver より前に置くので、Telegram が失敗しても Obsidian への蓄積は済む。
   - 冪等なので再実行してよい。配信済みのダイジェストは送り直さない(`--force` を付けたときを除く)。
   - analyze 段が失敗して載せる記事が無い日は、空のダイジェストを作らず送らない。失敗の知らせにそう出るので、直してから同じ日のうちに再実行すれば届く。
@@ -144,7 +145,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 
    - FAIL があれば exit 1。#1〜#4・#6・#7 を PASS にする(X を有効にしたときは #5 も、`intel x-auth` を済ませたときは #13 も)。#6 は codex を実際に呼んで隔離を検査する。
    - #6 が `LLMUnavailableError` で FAIL するときは、codex が PATH に無い、`codex login` が済んでいない(`~/.codex/auth.json` が無い)、または codex の版が隔離に使う起動引数を受け付けない(古い版や、起動引数の名前を変えた新しい版)、のどれか。`command -v codex`、`codex login`、`codex --version` の順に確かめ、版が合わないときは runbook §1 の末尾に記録した確かめた版を入れる。
-   - launchd(#8)は runbook の §2 でロードするまで、バックアップ(#10)は `intel run` の backup 段が 1 回走るまで WARN のままになる。
+   - launchd(#8)は runbook の §2 でロードし、poller が初めて getUpdates に成功するまで WARN のままになる。バックアップ(#10)は `intel run` の backup 段が 1 回走るまで WARN のままになる。
 
 8. 手動で `uv run intel run` を 1 回流し、ダイジェストが Telegram に届くことを確かめる。続けて `uv run intel poll` を起動し、ボタンを押すと `✓` が付くことを確かめたら Ctrl-C で止める(poll は止めるまで常駐する。launchd の poller と同時に動かすと getUpdates を取り合う)。ダイジェストが「該当なし」(0 件)のときは記事のボタンが無いので、`✓` の確認は記事が載った日に行う(`[telegram].survey_time`(既定 21:30)を過ぎてから poll を起動すると、🔖 の記事があれば夜の未消化一覧が届くので、その行のボタンでも確かめられる)。そのうえで無人運用に移る。手順は [ops/runbook.md](ops/runbook.md) の §1〜§5(plist の生成、bootstrap、pmset wake、Full Disk Access、確認)。
 
