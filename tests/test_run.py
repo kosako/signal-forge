@@ -1066,6 +1066,51 @@ def test_trend_engine_falls_back_when_enabled(conn, tmp_path, monkeypatch) -> No
     assert isinstance(engines[1], FallbackEngine) and engines[1]._primary is primary
 
 
+@pytest.mark.parametrize(
+    ("fallback_engine", "expected_timeout"),
+    [("", 120), ("anthropic-api", 75)],
+)
+def test_digest_stage_passes_fallback_budget_to_trend_timeout(
+    conn, tmp_path, monkeypatch, fallback_engine, expected_timeout
+) -> None:
+    from dataclasses import replace
+
+    from app.analysis.llm import OptionalLLMBudget
+    from app.analysis.trend import TrendSummary
+    from app.config import LLMFallbackConfig
+    from app.run import digest_stage
+    from tests.test_ranking import add_analyzed
+
+    item_ids = [
+        add_analyzed(conn, f"https://trend.example/{i}", source_id=1)
+        for i in range(5)
+    ]
+    conn.executemany(
+        "UPDATE analyses SET analyzed_at = ? WHERE item_id = ?",
+        [("2026-07-06T00:00:00Z", item_id) for item_id in item_ids],
+    )
+    timeouts: list[int] = []
+
+    class RecordingEngine:
+        name = "codex-cli"
+        model = "fake"
+
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            timeouts.append(timeout_s)
+            assert schema is TrendSummary
+            return TrendSummary(themes=[])
+
+    monkeypatch.setattr("app.run.generate_digest", lambda *args, **kwargs: 1)
+    config = replace(
+        make_config(tmp_path), llm_fallback=LLMFallbackConfig(engine=fallback_engine)
+    )
+    digest_stage(
+        conn, config, {}, logger, primary=lambda _effort: RecordingEngine(),
+        digest_date="2026-07-06", optional_llm_budget=OptionalLLMBudget(300, clock=lambda: 0.0),
+    )
+    assert timeouts == [expected_timeout]
+
+
 def test_digest_stage_keeps_one_date_when_jst_day_changes(
     conn, tmp_path, monkeypatch
 ) -> None:
