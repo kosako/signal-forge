@@ -37,6 +37,7 @@ from app.analysis.llm import (
     LLMError,
     LLMUnavailableError,
     complete_with_retry,
+    worst_case_llm_wait_s,
 )
 from app.config import Config
 from app.db import record_budget_cut
@@ -49,7 +50,6 @@ PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / f"{PRO
 RECENT_DAYS = 14
 MAX_SINGLE_REANALYSES = 15
 SINGLE_REANALYSIS_BUDGET_S = 600
-BATCH_ATTEMPTS = 2  # complete_with_retry の初回と 1 回の再試行
 
 # 分析の直列化のロック(GH#334)。DB の隣の `<DB>.analyze.lock`(deliver.lock・dig.lock と同じ名付け)
 ANALYZE_LOCK_SUFFIX = ".analyze.lock"
@@ -147,7 +147,9 @@ def analyze_selected(
     batch_size = config.analysis.batch_size
     single_budget = _SingleReanalysisBudget()
     # 主の各試行に予備の呼び出しが続く場合を含める。予備の有効化は既存の設定に従う。
-    batch_wait_s = DEFAULT_TIMEOUT_S * BATCH_ATTEMPTS * (1 + bool(config.llm_fallback.engine))
+    batch_wait_s = worst_case_llm_wait_s(
+        DEFAULT_TIMEOUT_S, fallback_enabled=bool(config.llm_fallback.engine)
+    )
     for start in range(0, len(selected_ids), batch_size):
         if pre_delivery_deadline is not None and pre_delivery_deadline - clock() < batch_wait_s:
             deferred = len(selected_ids) - start

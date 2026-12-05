@@ -33,6 +33,7 @@ def test_empty_file_returns_defaults(tmp_path: Path) -> None:
     assert config.retention.x_cache_ttl_days == 7
     assert config.llm.engine == "codex-cli"
     assert config.run.pre_delivery_budget_s == 1680
+    assert config.run.optional_llm_budget_s == 300
     assert config.x.enabled is False
     assert config.db_path == Path.home() / ".local" / "share" / "intel" / "intel.db"
 
@@ -44,6 +45,15 @@ def test_run_budget_requires_positive_integer(tmp_path: Path, value: str) -> Non
         load_config(tmp_path)
     write_config(tmp_path, "[run]\npre_delivery_budget_s = 900\n")
     assert load_config(tmp_path).run.pre_delivery_budget_s == 900
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "true"])
+def test_optional_llm_budget_requires_positive_integer(tmp_path: Path, value: str) -> None:
+    write_config(tmp_path, f"[run]\noptional_llm_budget_s = {value}\n")
+    with pytest.raises(ConfigError):
+        load_config(tmp_path)
+    write_config(tmp_path, "[run]\noptional_llm_budget_s = 180\n")
+    assert load_config(tmp_path).run.optional_llm_budget_s == 180
 
 
 def test_analysis_section_lists_become_tuples(tmp_path: Path) -> None:

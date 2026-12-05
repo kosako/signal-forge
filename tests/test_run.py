@@ -1041,7 +1041,10 @@ def test_trend_engine_falls_back_when_enabled(conn, tmp_path, monkeypatch) -> No
 
     engines: list = []
 
-    def capture(conn, engine, logger, run_id=None, digest_date=None):
+    def capture(
+        conn, engine, logger, run_id=None, digest_date=None,
+        optional_llm_budget=None, fallback_enabled=False,
+    ):
         engines.append(engine)
         return None
 
@@ -1061,6 +1064,51 @@ def test_trend_engine_falls_back_when_enabled(conn, tmp_path, monkeypatch) -> No
         )
     assert engines[0] is primary  # 予備が無効なら主のまま
     assert isinstance(engines[1], FallbackEngine) and engines[1]._primary is primary
+
+
+@pytest.mark.parametrize(
+    ("fallback_engine", "expected_timeout"),
+    [("", 120), ("anthropic-api", 75)],
+)
+def test_digest_stage_passes_fallback_budget_to_trend_timeout(
+    conn, tmp_path, monkeypatch, fallback_engine, expected_timeout
+) -> None:
+    from dataclasses import replace
+
+    from app.analysis.llm import OptionalLLMBudget
+    from app.analysis.trend import TrendSummary
+    from app.config import LLMFallbackConfig
+    from app.run import digest_stage
+    from tests.test_ranking import add_analyzed
+
+    item_ids = [
+        add_analyzed(conn, f"https://trend.example/{i}", source_id=1)
+        for i in range(5)
+    ]
+    conn.executemany(
+        "UPDATE analyses SET analyzed_at = ? WHERE item_id = ?",
+        [("2026-07-06T00:00:00Z", item_id) for item_id in item_ids],
+    )
+    timeouts: list[int] = []
+
+    class RecordingEngine:
+        name = "codex-cli"
+        model = "fake"
+
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            timeouts.append(timeout_s)
+            assert schema is TrendSummary
+            return TrendSummary(themes=[])
+
+    monkeypatch.setattr("app.run.generate_digest", lambda *args, **kwargs: 1)
+    config = replace(
+        make_config(tmp_path), llm_fallback=LLMFallbackConfig(engine=fallback_engine)
+    )
+    digest_stage(
+        conn, config, {}, logger, primary=lambda _effort: RecordingEngine(),
+        digest_date="2026-07-06", optional_llm_budget=OptionalLLMBudget(300, clock=lambda: 0.0),
+    )
+    assert timeouts == [expected_timeout]
 
 
 def test_digest_stage_keeps_one_date_when_jst_day_changes(
@@ -1372,6 +1420,44 @@ def test_focus_stage_runs_before_extract_only_when_enabled(conn, tmp_path, monke
     assert order == ["focus", "extract"]
 
 
+def test_pipeline_shares_optional_llm_budget_and_resets_it_per_run(
+    conn, tmp_path, monkeypatch
+) -> None:
+    from dataclasses import replace
+
+    from app import run as run_module
+    from app.config import FocusConfig
+
+    now = {"t": 0.0}
+    focus_budgets = []
+    trend_budgets = []
+    trend_timeouts = []
+
+    def focus_spy(db, config, stage_logger, *, optional_llm_budget, **kwargs):
+        focus_budgets.append(optional_llm_budget)
+        with optional_llm_budget.measure():
+            now["t"] += 200
+
+    def trend_spy(db, engine, stage_logger, *, optional_llm_budget, **kwargs):
+        trend_budgets.append(optional_llm_budget)
+        trend_timeouts.append(optional_llm_budget.timeout_s(fallback_enabled=False))
+        return None
+
+    monkeypatch.setattr(run_module, "focus_stage", focus_spy)
+    monkeypatch.setattr("app.analysis.trend.synthesize_trend", trend_spy)
+    config = replace(make_config(tmp_path), focus=FocusConfig(enabled=True, hn_items=0))
+    args = (conn, config, {}, {"rss": StaticConnector()}, make_http())
+    for run_id in ("01RUN1", "01RUN2"):
+        assert run_pipeline(
+            *args, lambda: ScriptedEngine(conn), logger, run_id,
+            force_digest=True, clock=lambda: now["t"],
+        ) == []
+    assert focus_budgets[0] is trend_budgets[0]
+    assert focus_budgets[1] is trend_budgets[1]
+    assert focus_budgets[0] is not focus_budgets[1]
+    assert trend_timeouts == [50, 50]
+
+
 def test_weekly_stage_runs_after_dig_only_when_enabled(conn, tmp_path, monkeypatch) -> None:
     # 週の仮説の問い(GH#440)は既定で段ごと省く。有効なら dig の後・purge の前に、朝バッチの
     # run_id と主の作り方で呼ぶ(日曜かどうかは段の中で決める)
@@ -1552,9 +1638,14 @@ def test_digest_stage_selects_focus_items_with_the_replaced_digest(
 
     monkeypatch.setattr("app.ranking.focus_pool", pool)
     calls: list = []
+    budgets: list = []
 
-    def select(db, engine, stage_logger, *, digest_date, topics, pool, run_id):
+    def select(
+        db, engine, stage_logger, *, digest_date, topics, pool, run_id,
+        optional_llm_budget=None,
+    ):
         calls.append((engine.effort, [t.topic_id for t in topics], pool))
+        budgets.append(optional_llm_budget)
         return {5: 1}
 
     monkeypatch.setattr("app.focus_match.select_focus_items", select)
@@ -1564,7 +1655,12 @@ def test_digest_stage_selects_focus_items_with_the_replaced_digest(
             self.effort = effort
 
     enabled = replace(make_config(tmp_path), focus=FocusConfig(enabled=True))
-    run_module.digest_stage(conn, enabled, {}, logger, primary=Engine)
+    from app.analysis.llm import OptionalLLMBudget
+
+    budget = OptionalLLMBudget(300, clock=lambda: 0.0)
+    run_module.digest_stage(
+        conn, enabled, {}, logger, primary=Engine, optional_llm_budget=budget
+    )
     conn.execute(
         "INSERT INTO digests (digest_date, item_ids, item_count, markdown) "
         "VALUES (?, '[7, 8]', 2, 'm')",
@@ -1573,6 +1669,7 @@ def test_digest_stage_selects_focus_items_with_the_replaced_digest(
     run_module.digest_stage(conn, enabled, {}, logger, primary=Engine, force=True)
     assert pools == [[], [7, 8]]
     assert calls == [("medium", [1], ["row"])] * 2
+    assert budgets == [budget, None]
     assert passed == [{5: 1}, {5: 1}]
 
     # 重点が無い日・無効の日は聞かない。選ぶ途中で失敗しても digest は作る(点を足さない)

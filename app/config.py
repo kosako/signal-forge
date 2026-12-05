@@ -304,6 +304,8 @@ class RunConfig:
     # collect から analyze までの通算期限。予備有効時の 1 束の最大待ちは 480 秒
     # 06:30 起動なら、期限の 480 秒前に当たる 06:50 まで次の束を始められる
     pre_delivery_budget_s: int = 1680
+    # focus・トレンド・重点の照合の LLM 待ちだけを 1 回の run で合算する
+    optional_llm_budget_s: int = 300
 
 
 @dataclass(frozen=True)
@@ -637,6 +639,7 @@ def _validate(path: Path, config: Config) -> None:
         ("collect", "time_budget_s", config.collect.time_budget_s),
         ("extract", "time_budget_s", config.extract.time_budget_s),
         ("run", "pre_delivery_budget_s", config.run.pre_delivery_budget_s),
+        ("run", "optional_llm_budget_s", config.run.optional_llm_budget_s),
     ]
     nonnegatives = [
         ("x_signals", "daily_read_cap", config.x_signals.daily_read_cap),

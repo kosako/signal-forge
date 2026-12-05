@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app.analysis.llm import LLMError
+from app.analysis.llm import LLMError, OptionalLLMBudget
 from app.config import Config, FocusConfig, XSearchConfig
 from app.db import apply_migrations, connect
 from app.focus import (
@@ -77,9 +77,11 @@ class FakeEngine:
     def __init__(self, respond: Callable[[str], FocusAssignments] | None = None) -> None:
         self.respond = respond
         self.prompts: list[str] = []
+        self.timeouts: list[int] = []
 
     def complete_structured(self, prompt, schema, timeout_s=0):
         self.prompts.append(prompt)
+        self.timeouts.append(timeout_s)
         if self.respond is None:
             raise AssertionError("新しいシグナルが無いので LLM を呼ばない")
         return self.respond(prompt)
@@ -272,6 +274,46 @@ def test_llm_failure_keeps_signals_and_still_decays(conn, tmp_path) -> None:
     assert result.llm_failed and len(failing.prompts) == 2  # 同じエンジンで 1 回やり直した
     assert scores_by_name(conn, config, later)["話題"][1] == "candidate"
     assert len(collect_signals(conn, config, later)) == 1  # 振り分けなかったシグナルは次の実行へ
+
+
+def test_optional_budget_skips_focus_but_keeps_decay_and_signals(
+    conn, tmp_path, caplog
+) -> None:
+    config = make_config(tmp_path)
+    add_x_signal(conn, "self_rt", "1", text="a")
+    add_x_signal(conn, "self_rt", "2", text="b")
+    run_focus(
+        conn, config, FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1", "s2"]))),
+        logger, now=NOW,
+    )
+    add_x_signal(conn, "like", "3", text="c", days_ago=-8)
+    later = NOW + timedelta(days=9)
+    engine = FakeEngine()
+    budget = OptionalLLMBudget(59, clock=lambda: 0.0)
+
+    with caplog.at_level(logging.WARNING):
+        result = run_focus(
+            conn, config, engine, logger, now=later, optional_llm_budget=budget
+        )
+
+    assert result.llm_failed and engine.prompts == []
+    assert scores_by_name(conn, config, later)["話題"][1] == "candidate"
+    assert len(collect_signals(conn, config, later)) == 1
+    assert "focus LLM を省略(上限 59 秒、残り 59.0 秒)" in caplog.text
+
+
+def test_optional_budget_keeps_focus_default_timeout_when_fast(conn, tmp_path) -> None:
+    config = make_config(tmp_path)
+    add_x_signal(conn, "like", "1", text="新しい話題")
+    engine = FakeEngine(lambda _p: drafts(("new", "新しい話題", [], ["s1"])))
+    budget = OptionalLLMBudget(300, clock=lambda: 0.0)
+
+    result = run_focus(
+        conn, config, engine, logger, now=NOW, optional_llm_budget=budget
+    )
+    assert result.assigned == 1
+    assert engine.timeouts == [120]
+    assert budget.remaining_s == 300
 
 
 def test_max_active_keeps_the_highest_and_dismissed_stays_out(conn, tmp_path) -> None:

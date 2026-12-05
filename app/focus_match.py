@@ -19,11 +19,18 @@ import json
 import logging
 import secrets
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 
 from pydantic import BaseModel
 
-from app.analysis.llm import LLMEngine, LLMError, complete_with_retry
+from app.analysis.llm import (
+    DEFAULT_TIMEOUT_S,
+    LLMEngine,
+    LLMError,
+    OptionalLLMBudget,
+    complete_with_retry,
+)
 from app.focus import FocusTopicRef
 from app.prompting import fill_template, sanitize
 
@@ -87,6 +94,7 @@ def select_focus_items(
     topics: list[FocusTopicRef],
     pool: list[sqlite3.Row],
     run_id: str | None = None,
+    optional_llm_budget: OptionalLLMBudget | None = None,
 ) -> dict[int, int]:
     """今の重点に当たる記事(item_id → 話題の id)を選び、その日の行を入れ替える。
 
@@ -97,8 +105,20 @@ def select_focus_items(
     matches: dict[int, tuple[int, str]] = {}
     if topics and pool:
         prompt = build_prompt(topics, pool, secrets.token_hex(4))
+        timeout_s = (
+            optional_llm_budget.timeout_s(fallback_enabled=False)
+            if optional_llm_budget else DEFAULT_TIMEOUT_S
+        )
+        if timeout_s is None:
+            logger.warning(
+                f"focus_match LLM を省略(上限 {optional_llm_budget.limit_s} 秒、"
+                f"残り {optional_llm_budget.remaining_s:.1f} 秒)",
+                extra={"run_id": run_id, "stage": "digest"},
+            )
+            return stored_focus_items(conn, digest_date, topic_ids)
         try:
-            result = complete_with_retry(engine, prompt, FocusMatches)
+            with optional_llm_budget.measure() if optional_llm_budget else nullcontext():
+                result = complete_with_retry(engine, prompt, FocusMatches, timeout_s=timeout_s)
         except LLMError as e:
             logger.warning(
                 f"今の重点に当たる記事を選べない(その日の判定を使う): {type(e).__name__}",

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from app.analysis.llm import LLMError
+from app.analysis.llm import LLMError, OptionalLLMBudget
 from app.analysis.trend import (
     MAX_EVENTS,
     MAX_INPUT_ITEMS,
@@ -64,6 +64,58 @@ class FakeEngine:
         if isinstance(self._r, Exception):
             raise self._r
         return self._r
+
+
+def test_optional_budget_shortens_trend_for_fallback(conn) -> None:
+    seed_six(conn)
+    seen = []
+
+    class RecordingEngine(FakeEngine):
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            seen.append(timeout_s)
+            return super().complete_structured(prompt, schema, timeout_s)
+
+    engine = RecordingEngine(TrendSummary(themes=[]))
+    assert synthesize_trend(
+        conn, engine, logger,
+        optional_llm_budget=OptionalLLMBudget(300, clock=lambda: 0.0),
+        fallback_enabled=True,
+    ) is None
+    assert seen == [75]
+    assert synthesize_trend(conn, engine, logger) is None
+    assert seen == [75, 120]  # 単独の経路
+
+
+def test_optional_budget_shortens_trend_after_slow_focus(conn) -> None:
+    seed_six(conn)
+    now = {"t": 0.0}
+    budget = OptionalLLMBudget(300, clock=lambda: now["t"])
+    with budget.measure():
+        now["t"] += 200
+    seen = []
+
+    class RecordingEngine(FakeEngine):
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            seen.append(timeout_s)
+            return super().complete_structured(prompt, schema, timeout_s)
+
+    synthesize_trend(
+        conn, RecordingEngine(TrendSummary(themes=[])), logger,
+        optional_llm_budget=budget,
+    )
+    assert seen == [50]
+
+
+def test_optional_budget_skips_trend_without_failing_digest(conn, caplog) -> None:
+    seed_six(conn)
+    engine = FakeEngine(AssertionError("LLM を呼ばない"))
+    with caplog.at_level(logging.WARNING):
+        assert synthesize_trend(
+            conn, engine, logger,
+            optional_llm_budget=OptionalLLMBudget(119, clock=lambda: 0.0),
+            fallback_enabled=True,
+        ) is None
+    assert "trend LLM を省略(上限 119 秒、残り 119.0 秒)" in caplog.text
 
 
 def seed_six(conn) -> list[int]:
