@@ -128,9 +128,10 @@ class ApiRecorder:
     本文が Telegram の長さの制約に反すれば、実 API と同じく 400 を返す(GH#343)。
     """
 
-    def __init__(self, fail_statuses: list[int] | None = None):
+    def __init__(self, fail_statuses: list[int] | None = None, *, retry_after: int = 7):
         self.requests: list[dict] = []
         self._fail_statuses = fail_statuses or []
+        self._retry_after = retry_after
         self._next_message_id = 100
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -141,7 +142,7 @@ class ApiRecorder:
             if status == 429:
                 return httpx.Response(
                     429, json={"ok": False, "description": "Too Many Requests",
-                               "parameters": {"retry_after": 7}},
+                               "parameters": {"retry_after": self._retry_after}},
                 )
             return httpx.Response(status, json={"ok": False, "description": f"err {status}"})
         if request.url.path.endswith("/sendMessage"):
@@ -831,6 +832,49 @@ def test_retry_on_429_honors_retry_after_then_succeeds(conn, tmp_path) -> None:
     assert sent == 2
     assert 7 in sleeps  # retry_after 尊重
     assert conn.execute("SELECT delivery_status FROM digests").fetchone()[0] == "sent"
+
+
+def test_retry_on_429_above_cap_fails_without_sleep(conn, tmp_path) -> None:
+    digest_id = add_digest(conn, [])
+    recorder = ApiRecorder(fail_statuses=[429], retry_after=31)
+    sleeps: list[float] = []
+
+    with pytest.raises(DeliveryError) as exc_info:
+        deliver_digest(conn, make_config(tmp_path), recorder.api(sleeps), digest_id, logger)
+
+    assert "sendMessage" in str(exc_info.value)
+    assert "31" in str(exc_info.value)
+    assert "30" in str(exc_info.value)
+    assert "test-token" not in str(exc_info.value)
+    assert sleeps == []
+    assert len(recorder.requests) == 1
+    assert conn.execute("SELECT delivery_status FROM digests").fetchone()[0] == "failed"
+
+
+def test_retry_on_429_at_cap_waits_then_succeeds(conn, tmp_path) -> None:
+    digest_id = add_digest(conn, [])
+    recorder = ApiRecorder(fail_statuses=[429], retry_after=30)
+    sleeps: list[float] = []
+
+    sent = deliver_digest(conn, make_config(tmp_path), recorder.api(sleeps), digest_id, logger)
+
+    assert sent == 1
+    assert sleeps == [30]
+    assert len(recorder.requests) == 2
+    assert conn.execute("SELECT delivery_status FROM digests").fetchone()[0] == "sent"
+
+
+def test_retry_on_429_at_last_attempt_gives_up_without_wait(conn, tmp_path) -> None:
+    digest_id = add_digest(conn, [])
+    recorder = ApiRecorder(fail_statuses=[500, 500, 500, 429], retry_after=31)
+    sleeps: list[float] = []
+
+    with pytest.raises(DeliveryError, match="リトライ上限"):
+        deliver_digest(conn, make_config(tmp_path), recorder.api(sleeps), digest_id, logger)
+
+    assert len(recorder.requests) == 4
+    assert len(sleeps) == 3
+    assert conn.execute("SELECT delivery_status FROM digests").fetchone()[0] == "failed"
 
 
 def test_retry_on_5xx_then_gives_up_after_limit(conn, tmp_path) -> None:

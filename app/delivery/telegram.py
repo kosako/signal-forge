@@ -59,6 +59,7 @@ ENV_BOT_TOKEN = "TELEGRAM_BOT_TOKEN"
 
 TIMEOUT_S = 30  # 設計 05 §8
 MAX_RETRIES = 3  # 初回 + リトライ3回(同上)
+MAX_RETRY_AFTER_S = 30  # 429 の待機上限(同上)
 BACKOFF_S = (1.0, 2.0, 4.0)
 LONG_POLL_S = 50  # getUpdates の long polling 秒(設計 05 §8)
 
@@ -239,7 +240,7 @@ class TelegramApi:
                 return body.get("result")
             last_error = f"HTTP {response.status_code}: {body.get('description', '(説明なし)')}"
             if response.status_code == 429:
-                self._wait_retry_after(body, attempt)
+                self._wait_retry_after(method, body, attempt)
                 continue
             if 500 <= response.status_code <= 599:
                 self._backoff(attempt)
@@ -256,12 +257,17 @@ class TelegramApi:
             return {}
         return body if isinstance(body, dict) else {}
 
-    def _wait_retry_after(self, body: dict, attempt: int) -> None:
+    def _wait_retry_after(self, method: str, body: dict, attempt: int) -> None:
         if attempt >= MAX_RETRIES:
             return
         parameters = body.get("parameters")
         retry_after = parameters.get("retry_after") if isinstance(parameters, dict) else None
         if isinstance(retry_after, int) and retry_after >= 0:
+            if retry_after > MAX_RETRY_AFTER_S:
+                raise DeliveryError(
+                    f"Telegram {method} の retry_after {retry_after}s は"
+                    f"上限 {MAX_RETRY_AFTER_S}s を超える"
+                )
             self._sleep(retry_after)
         else:
             self._backoff(attempt)
