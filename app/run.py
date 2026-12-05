@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -84,6 +85,7 @@ def run_pipeline(
     *,
     force_digest: bool = False,
     engine_for_effort: Callable[[str], LLMEngine] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> RunFailures:
     """全段を直列実行し、失敗した段の名前リストを返す(空 = 全段成功。保留は digest_held)。
 
@@ -91,6 +93,7 @@ def run_pipeline(
     渡さなければ、どの effort でも engine_factory() を使う(テストで主を差し替えられる。設計 00 §5)。
     """
     failures = RunFailures()
+    pre_delivery_deadline = clock() + config.run.pre_delivery_budget_s
 
     def primary(effort: str) -> LLMEngine:
         # analyze・トレンド・focus は low、重点の照合と週の仮説は medium を求める(GH#437・GH#440)。
@@ -110,23 +113,41 @@ def run_pipeline(
                 exc_info=True,  # 障害調査用に traceback を JSON ログへ残す
             )
 
+    def optional_stage(name: str, action: Callable[[], object]) -> None:
+        if clock() >= pre_delivery_deadline:
+            logger.warning(
+                f"{name} 段は通算期限({config.run.pre_delivery_budget_s} 秒)を過ぎたため省略",
+                extra={"run_id": run_id, "stage": name},
+            )
+        else:
+            stage(name, action)
+
     stage("collect", lambda: collect_all(
         conn, connectors, logger, run_id=run_id, resolve_short=http.resolve_short_url,
         limits=config.collect,
+        clock=clock, pre_delivery_deadline=pre_delivery_deadline,
     ))
     if config.x_signals.daily_read_cap > 0:  # 0 = S1b 取込無効(段ごと省く)
-        stage("x_signals", lambda: _collect_x_signals(conn, config, env, logger, run_id))
+        optional_stage("x_signals", lambda: _collect_x_signals(conn, config, env, logger, run_id))
     if config.focus.enabled:
-        stage("focus", lambda: focus_stage(conn, config, logger, run_id=run_id, primary=primary))
+        optional_stage(
+            "focus", lambda: focus_stage(conn, config, logger, run_id=run_id, primary=primary)
+        )
         if config.focus.hn_items > 0:  # 今の重点の語の HN の検索(GH#433 の 5 本目)。0 で省く
-            stage(
+            optional_stage(
                 "focus_collect",
                 lambda: focus_collect_stage(conn, config, http, logger, run_id=run_id),
             )
-    stage("extract", lambda: extract_pending(conn, config, http, logger, run_id=run_id))
+    stage("extract", lambda: extract_pending(
+        conn, config, http, logger, run_id=run_id, clock=clock,
+        pre_delivery_deadline=pre_delivery_deadline,
+    ))
     stage(
         "analyze",
-        lambda: analyze_stage(conn, config, env, logger, run_id=run_id, primary=primary),
+        lambda: analyze_stage(
+            conn, config, env, logger, run_id=run_id, primary=primary,
+            clock=clock, pre_delivery_deadline=pre_delivery_deadline,
+        ),
     )
 
     digest_date: str | None = None
@@ -441,6 +462,8 @@ def analyze_stage(
     run_id: str | None = None,
     primary: Callable[[str], LLMEngine] | None = None,
     review_engine: Callable[[], AnthropicApiEngine] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    pre_delivery_deadline: float | None = None,
 ) -> dict[str, int]:
     """analyze 段: 関心プロファイル → 予備つきのエンジン → 事前選別 → 本分析 → 確かめ。件数を返す。
 
@@ -467,7 +490,8 @@ def analyze_stage(
         result = preselect(conn, config, logger, run_id=run_id)
         try:
             counts = analyze_selected(
-                conn, config, engine, profile.body, result.selected_ids, logger, run_id=run_id
+                conn, config, engine, profile.body, result.selected_ids, logger, run_id=run_id,
+                clock=clock, pre_delivery_deadline=pre_delivery_deadline,
             )
         except Exception:
             # 本分析が途中で止まっても(環境障害・全滅)、保存できた分は確かめてから失敗を伝える。

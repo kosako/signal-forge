@@ -542,6 +542,7 @@ sqlite3 -readonly -header -column "$db" \
   ⏱️ が毎日続くなら、`morning.log` の WARN で遅いソースを探して止めるか、`config.toml` の
   `[collect].time_budget_s` / `[extract].time_budget_s`(秒。既定 600)を上げる。📦 が続くフィードは、
   1 回に取り込む新しい記事の上限 `[collect].rss_max_items`(既定 100)を上げるか、ソースを見直す。
+- **通算期限で打ち切った(⏱️。GH#522)**: 表示された段と秒数を確認する。残りの記事は次の実行で事前選別される。既定の `[run].pre_delivery_budget_s` は 1680 秒で、06:30 起動なら 7:00 までの digest・export・deliver に約 2 分を見込む。予備が有効なときは 1 束の最悪の待ちが 480 秒なので、新しい束を始められるのは期限の 480 秒前まで。毎日続くなら配信時刻を確認し、期限を上げるか、ソース数や `[analysis].daily_llm_limit` を減らす。期限を上げる場合は、7:00 までの digest・export・deliver の時間が残る値にする。
 - 新しい RSS を足すときも同じ表に行を入れる。SQL は引用符付きのヒアドキュメントで渡す(シェルに
   展開させない)。名前や URL に `'` が含まれるときは `''` と重ねる。
   ```sh

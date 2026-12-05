@@ -83,6 +83,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (49, "049_dig_results_dig_date.sql"),
         (50, "050_dig_review_calls.sql"),
         (51, "051_failed_updates.sql"),
+        (52, "052_budget_cuts_deadline.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -91,6 +92,33 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
 def test_apply_migrations_is_idempotent(conn: sqlite3.Connection, tmp_path: Path) -> None:
     assert apply_migrations(conn, tmp_path / "intel.db") == []
     assert conn.execute("SELECT count(*) FROM sources").fetchone()[0] == 1
+
+
+def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> None:
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in MIGRATIONS_DIR.glob("*.sql"):
+        if int(path.name[:3]) <= 51:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path, before)
+    conn.execute(
+        "INSERT INTO budget_cuts (id, created_at, run_id, kind, deferred) "
+        "VALUES (7, '2026-10-01T00:00:00Z', 'run-1', 'collect_time', 3)"
+    )
+
+    assert apply_migrations(conn, db_path) == ["052_budget_cuts_deadline.sql"]
+    assert [tuple(row) for row in conn.execute(
+        "SELECT id, created_at, run_id, kind, deferred FROM budget_cuts"
+    )] == [(7, "2026-10-01T00:00:00Z", "run-1", "collect_time", 3)]
+    conn.execute(
+        "INSERT INTO budget_cuts (kind, deferred) VALUES ('analyze_deadline', 2)"
+    )
+    assert conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'ix_budget_cuts_created'"
+    ).fetchone()
+    conn.close()
 
 
 def test_dig_date_migration_backfills_existing_jst_date(tmp_path: Path) -> None:

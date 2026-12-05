@@ -120,7 +120,7 @@ def _quiet(conn: sqlite3.Connection, types: list[str], today: str) -> list[sqlit
 
 
 def _budget_cuts(conn: sqlite3.Connection, config: Config, today: str) -> list[str]:
-    """直近 CUT_DAYS 日に、段の上限で打ち切って残りを次の実行へ回した日(GH#340)。
+    """直近 CUT_DAYS 日に、段の上限か通算期限で残りを次へ回した日。
 
     日は JST の暦日で数える。上限を上げるか、ソースを減らすかの判断の材料にする。
     """
@@ -141,6 +141,11 @@ def _budget_cuts(conn: sqlite3.Connection, config: Config, today: str) -> list[s
         "collect_time": ("収集", config.collect.time_budget_s, "ソース"),
         "extract_time": ("本文抽出", config.extract.time_budget_s, "件"),
     }
+    deadlines = {
+        "collect_deadline": ("収集", "ソース"),
+        "extract_deadline": ("本文抽出", "件"),
+        "analyze_deadline": ("本分析", "件"),
+    }
     lines = []
     for row in rows:
         period = f"直近 {CUT_DAYS} 日のうち {row['days']} 日"
@@ -149,6 +154,12 @@ def _budget_cuts(conn: sqlite3.Connection, config: Config, today: str) -> list[s
             lines.append(
                 f"⏱️ {label}の段が時間の上限({budget_s} 秒)で打ち切られた({period}。"
                 f"最も多い回は {row['most']} {unit}を次の実行へ回した)"
+            )
+        elif row["kind"] in deadlines:
+            label, unit = deadlines[row["kind"]]
+            lines.append(
+                f"⏱️ {label}の段が通算期限({config.run.pre_delivery_budget_s} 秒)で打ち切られた"
+                f"({period}。最も多い回は {row['most']} {unit}を次の実行へ回した)"
             )
         else:
             lines.append(

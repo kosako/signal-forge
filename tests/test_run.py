@@ -186,6 +186,45 @@ def test_rerun_is_idempotent(conn, tmp_path) -> None:
     assert conn.execute("SELECT count(*) FROM digests").fetchone()[0] == 1
 
 
+def test_expired_run_deadline_skips_optional_pre_delivery_stages(
+    conn, tmp_path, monkeypatch, caplog
+) -> None:
+    from dataclasses import replace
+
+    from app import run as run_module
+    from app.config import FocusConfig, RunConfig, XSignalsConfig
+
+    now = {"t": 0.0}
+    called: list[str] = []
+
+    def collect_spy(*args, **kwargs):
+        now["t"] = 6.0
+
+    def must_skip(name):
+        def action(*args, **kwargs):
+            called.append(name)
+        return action
+
+    monkeypatch.setattr(run_module, "collect_all", collect_spy)
+    monkeypatch.setattr(run_module, "_collect_x_signals", must_skip("x_signals"))
+    monkeypatch.setattr(run_module, "focus_stage", must_skip("focus"))
+    monkeypatch.setattr(run_module, "focus_collect_stage", must_skip("focus_collect"))
+    config = replace(
+        make_config(tmp_path), run=RunConfig(pre_delivery_budget_s=5),
+        x_signals=XSignalsConfig(daily_read_cap=5),
+        focus=FocusConfig(enabled=True, hn_items=1),
+    )
+    with caplog.at_level(logging.WARNING):
+        failures = run_pipeline(
+            conn, config, {}, {}, make_http(), lambda: ScriptedEngine(conn), logger,
+            "01RUNID", clock=lambda: now["t"],
+        )
+    assert called == []
+    assert not set(failures) & {"x_signals", "focus", "focus_collect"}
+    for name in ("x_signals", "focus", "focus_collect"):
+        assert f"{name} 段は通算期限" in caplog.text
+
+
 def test_stage_failure_is_isolated_and_reported(conn, tmp_path, ttl_documents) -> None:
     # プロファイル欠落 → analyze 段は失敗するが、digest・purge まで進む
     config = Config(
@@ -784,7 +823,7 @@ def test_items_not_yet_extracted_are_not_analyzed(conn, tmp_path, monkeypatch) -
     # 後で手で流す単独の intel analyze も本文なしで分析せず、new のまま残す(GH#340)
     from app import run as run_module
 
-    def extract_deferring_all(db, config, http, stage_logger, *, run_id=None):
+    def extract_deferring_all(db, config, http, stage_logger, *, run_id=None, **kwargs):
         return {"ok": 0, "partial": 0, "failed": 0}  # 上限で 1 件も処理しなかった
 
     monkeypatch.setattr(run_module, "extract_pending", extract_deferring_all)
@@ -1296,7 +1335,7 @@ def test_focus_stage_runs_before_extract_only_when_enabled(conn, tmp_path, monke
         order.append("focus")
         calls.update(kwargs)
 
-    def extract_spy(db, config, http, stage_logger, *, run_id=None):
+    def extract_spy(db, config, http, stage_logger, *, run_id=None, **kwargs):
         order.append("extract")
         return {"ok": 0, "partial": 0, "failed": 0}
 

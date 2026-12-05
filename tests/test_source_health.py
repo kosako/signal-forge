@@ -214,6 +214,20 @@ def test_report_lists_budget_cut_days_of_last_7_days(conn, tmp_path) -> None:
     assert "✅" not in report
 
 
+def test_report_distinguishes_run_deadline_from_stage_budget(conn, tmp_path) -> None:
+    conn.execute(
+        "INSERT INTO budget_cuts (created_at, kind, deferred) VALUES "
+        "('2026-10-24T21:00:00Z', 'collect_deadline', 2), "
+        "('2026-10-24T21:00:00Z', 'extract_deadline', 3), "
+        "('2026-10-24T21:00:00Z', 'analyze_deadline', 4), "
+        "('2026-10-24T21:00:00Z', 'extract_time', 5)"
+    )
+    report = source_health_report(conn, config(tmp_path), TODAY)
+    for label in ("収集", "本文抽出", "本分析"):
+        assert f"{label}の段が通算期限(1680 秒)" in report
+    assert "本文抽出の段が時間の上限(600 秒)" in report
+
+
 def test_report_without_budget_cuts_has_no_cut_lines(conn, tmp_path) -> None:
     add_cut(conn, "extract_time", "2026-10-18T14:59:59Z", 9)  # 先週のぶんは載せない
     report = source_health_report(conn, config(tmp_path), TODAY)

@@ -69,6 +69,7 @@ def collect_all(
     resolve_short: Callable[[str], str] | None = None,
     limits: CollectConfig | None = None,
     clock: Callable[[], float] = time.monotonic,
+    pre_delivery_deadline: float | None = None,
 ) -> None:
     """有効なソースを順に取り込む。limits は件数と時間の上限(None = 既定の [collect])。"""
     limits = limits or CollectConfig()
@@ -80,15 +81,28 @@ def collect_all(
         ORDER BY (SELECT max(id) FROM collect_runs WHERE collect_runs.source_id = sources.id), id
         """
     ).fetchall()
-    deadline = clock() + limits.time_budget_s
+    stage_deadline = clock() + limits.time_budget_s
+    deadline = (
+        min(stage_deadline, pre_delivery_deadline)
+        if pre_delivery_deadline is not None else stage_deadline
+    )
+    cut_kind = (
+        "collect_deadline"
+        if pre_delivery_deadline is not None and pre_delivery_deadline <= stage_deadline
+        else "collect_time"
+    )
+    limit_label = (
+        "通算期限" if cut_kind == "collect_deadline"
+        else f"時間の上限({limits.time_budget_s} 秒)"
+    )
 
     def cut(deferred: int) -> None:
         logger.warning(
-            f"collect の段が時間の上限({limits.time_budget_s} 秒)に達した。"
+            f"collect の段が{limit_label}に達した。"
             f"残りの {deferred} ソースは次の実行へ回す",
             extra={"run_id": run_id, "stage": "collect", "extra": {"deferred": deferred}},
         )
-        record_budget_cut(conn, "collect_time", deferred=deferred, run_id=run_id)
+        record_budget_cut(conn, cut_kind, deferred=deferred, run_id=run_id)
 
     for index, row in enumerate(rows):
         if clock() >= deadline:

@@ -300,6 +300,13 @@ class ExtractConfig:
 
 
 @dataclass(frozen=True)
+class RunConfig:
+    # collect から analyze までの通算期限。予備有効時の 1 束の最大待ちは 480 秒
+    # 06:30 起動なら、期限の 480 秒前に当たる 06:50 まで次の束を始められる
+    pre_delivery_budget_s: int = 1680
+
+
+@dataclass(frozen=True)
 class RetentionConfig:
     cache_ttl_days: int = 30  # RSS/manual(設計 01 §6)
     x_cache_ttl_days: int = 7  # 確定値(Issue #2)
@@ -373,6 +380,7 @@ class Config:
     llm_fallback: LLMFallbackConfig = field(default_factory=LLMFallbackConfig)
     collect: CollectConfig = field(default_factory=CollectConfig)
     extract: ExtractConfig = field(default_factory=ExtractConfig)
+    run: RunConfig = field(default_factory=RunConfig)
     retention: RetentionConfig = field(default_factory=RetentionConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
@@ -416,6 +424,7 @@ _SECTIONS = {
     "llm_fallback": LLMFallbackConfig,
     "collect": CollectConfig,
     "extract": ExtractConfig,
+    "run": RunConfig,
     "retention": RetentionConfig,
     "budget": BudgetConfig,
     "telegram": TelegramConfig,
@@ -627,6 +636,7 @@ def _validate(path: Path, config: Config) -> None:
         ("collect", "rss_max_items", config.collect.rss_max_items),
         ("collect", "time_budget_s", config.collect.time_budget_s),
         ("extract", "time_budget_s", config.extract.time_budget_s),
+        ("run", "pre_delivery_budget_s", config.run.pre_delivery_budget_s),
     ]
     nonnegatives = [
         ("x_signals", "daily_read_cap", config.x_signals.daily_read_cap),
