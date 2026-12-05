@@ -12,7 +12,7 @@
 - 送信済み管理は telegram_state の日付キー。**送信前に記録する**(部分送信の再送で
   同じ質問を連打するより、失敗日は未送信 = 未回答の fail-closed 集計(PROPOSAL)に
   倒す。Telegram 送信自体のリトライは TelegramApi が3回行う)
-- 通知のレート制限: 同一種別1日1通(設計 05 §4)
+- 通知のレート制限: 同一種別1日1通。朝バッチ失敗は新しい段があれば追加する(設計 05 §4)
 """
 
 from __future__ import annotations
@@ -62,7 +62,8 @@ from app.weekly import (
 STATE_SURVEY_SENT = "survey_sent_date"
 STATE_WATCHDOG_NOTIFIED = "watchdog_notified_date"
 STATE_WATCHDOG_CHECKED = "watchdog_checked_date"
-STATE_RUN_FAILURE_NOTIFIED = "run_failure_notified_date"
+STATE_RUN_FAILURE_NOTIFIED = "run_failure_notified_date"  # 旧キー。配備当日の抑止にだけ使う
+STATE_RUN_FAILURE_NOTIFIED_STAGES = "run_failure_notified_stages"
 STATE_FAILED_UPDATE_NOTIFIED = "failed_update_notified_date"
 STATE_SOURCE_REPORT_SENT = "source_report_sent_date"
 STATE_READ_CONFIRM_SENT = "read_confirm_sent_date"
@@ -1186,9 +1187,9 @@ def notify_run_failure(
     digest_held: bool = False,
     deliver_date: str | None = None,
 ) -> bool:
-    """朝バッチ失敗通知(設計 05 §4)。同一種別1日1通。通知自体の失敗はログのみ。
+    """朝バッチ失敗通知(設計 05 §4)。その日初めて失敗した段を知らせる。
 
-    この呼び出しで送れたときだけ True(今日は通知済み・送信の失敗は False)。材料不足の
+    この呼び出しで送れたときだけ True(同じ段の再失敗・送信の失敗は False)。材料不足の
     リプライ指定は、送れたときだけ外す(GH#337)。
 
     digest_held: 分析の障害で当日の digest を確定しなかった(GH#191)。同じ 1 通で、
@@ -1197,8 +1198,21 @@ def notify_run_failure(
     ときに日付を指定して送り直せることを添える。翌日の再走は当日分しか送らないため(GH#247)。
     """
     today = today_jst()
-    if get_state(conn, STATE_RUN_FAILURE_NOTIFIED) == today:
+    notified = get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES)
+    if notified is None and get_state(conn, STATE_RUN_FAILURE_NOTIFIED) == today:
+        # 旧キーだけでは通知済みの段が分からない。配備日は従来の抑止を保つ。
         return False
+    saved = json.loads(notified) if notified is not None else None
+    notified_stages = (
+        set(saved["stages"]) if saved is not None and saved["date"] == today else set()
+    )
+    new_stages = set(failures) - notified_stages
+    if not new_stages:
+        return False
+    stages_text = ", ".join(failures)
+    if notified_stages:
+        new_in_run = [stage for stage in failures if stage in new_stages]
+        stages_text += f" (新しく失敗: {', '.join(new_in_run)})"
     guide = (
         "分析の障害で今日のダイジェストを作れませんでした。"
         "復旧したら今日のうちに `intel run` で再走すれば届きます"
@@ -1210,10 +1224,13 @@ def notify_run_failure(
     try:
         api.send_message(
             _require_chat_id(config),
-            f"⚠️ 朝バッチ失敗(段: {', '.join(failures)} / run_id={run_id})。{guide}",
+            f"⚠️ 朝バッチ失敗(段: {stages_text} / run_id={run_id})。{guide}",
         )
         # 送信成功後に記録(失敗した日は次の再走で再通知できる)
-        set_state(conn, STATE_RUN_FAILURE_NOTIFIED, today)
+        set_state(
+            conn, STATE_RUN_FAILURE_NOTIFIED_STAGES,
+            json.dumps({"date": today, "stages": sorted(notified_stages | new_stages)}),
+        )
     except Exception as e:
         # 通知の失敗で run の終了コードを汚さない(フォールバック経路は作らない)
         logger.error(f"失敗通知の送信に失敗: {type(e).__name__}: {e}", extra={"stage": "run"})

@@ -19,6 +19,7 @@ from app.delivery.surveys import (
     STATE_FAILED_UPDATE_NOTIFIED,
     STATE_READ_CONFIRM_SENT,
     STATE_RUN_FAILURE_NOTIFIED,
+    STATE_RUN_FAILURE_NOTIFIED_STAGES,
     STATE_SOURCE_REPORT_SENT,
     STATE_SURVEY_SENT,
     STATE_WATCHDOG_CHECKED,
@@ -557,18 +558,55 @@ def test_watchdog_not_due_before_time(conn, tmp_path) -> None:
 # --- 朝バッチ失敗通知 ---
 
 
-def test_notify_run_failure_once_per_day(conn, tmp_path) -> None:
+def test_notify_run_failure_sends_only_for_new_stages_that_day(conn, tmp_path) -> None:
     api = FakeApi()
     config = make_config(tmp_path)
     # 送れたかを返す(材料不足のリプライ指定は、送れたときだけ外す。GH#337)
     assert notify_run_failure(conn, config, api, ["collect", "digest"], "01RUN", logger)
-    assert not notify_run_failure(conn, config, api, ["export"], "01RUN2", logger)
+    assert not notify_run_failure(conn, config, api, ["collect"], "01RUN2", logger)
+    assert notify_run_failure(
+        conn, config, api, ["collect", "deliver"], "01RUN3", logger,
+        deliver_date="2026-10-23", digest_held=True,
+    )
+    assert not notify_run_failure(conn, config, api, ["deliver"], "01RUN4", logger)
 
-    assert len(api.sent) == 1
+    assert len(api.sent) == 2
     assert "collect, digest" in api.sent[0][1]
+    assert "新しく失敗" not in api.sent[0][1]
     assert "intel run" in api.sent[0][1]
-    assert get_state(conn, STATE_RUN_FAILURE_NOTIFIED) == today_jst()
+    assert "段: collect, deliver (新しく失敗: deliver)" in api.sent[1][1]
+    assert "今日のダイジェストを作れませんでした" in api.sent[1][1]
+    assert "`intel deliver --date 2026-10-23`" in api.sent[1][1]
+    assert json.loads(get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES)) == {
+        "date": today_jst(), "stages": ["collect", "deliver", "digest"],
+    }
     assert "ダイジェストを作れませんでした" not in api.sent[0][1]
+
+
+def test_notify_run_failure_resets_stages_next_day(conn, tmp_path, monkeypatch) -> None:
+    day = ["2026-10-23"]
+    monkeypatch.setattr("app.delivery.surveys.today_jst", lambda: day[0])
+    api = FakeApi()
+    config = make_config(tmp_path)
+    assert notify_run_failure(conn, config, api, ["analyze"], "01RUN", logger)
+
+    day[0] = "2026-10-24"
+    assert notify_run_failure(conn, config, api, ["analyze"], "01RUN2", logger)
+    assert len(api.sent) == 2
+    assert "新しく失敗" not in api.sent[1][1]
+    assert json.loads(get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES)) == {
+        "date": "2026-10-24", "stages": ["analyze"],
+    }
+
+
+def test_notify_run_failure_keeps_legacy_day_suppressed(conn, tmp_path) -> None:
+    set_state(conn, STATE_RUN_FAILURE_NOTIFIED, today_jst())
+    api = FakeApi()
+    assert not notify_run_failure(
+        conn, make_config(tmp_path), api, ["deliver"], "01RUN", logger
+    )
+    assert api.sent == []
+    assert get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES) is None
 
 
 def test_notify_run_failure_tells_resend_by_date_of_failed_delivery(
@@ -631,7 +669,26 @@ def test_notify_run_failure_swallows_send_error(conn, tmp_path) -> None:
         conn, make_config(tmp_path), FailingApi(), ["deliver"], "01RUN", logger
     )  # 例外が漏れず、送れなかったと返す(GH#337)
     # 送信できなかった日は通知枠を消費しない(次の再走で再通知できる)
-    assert get_state(conn, STATE_RUN_FAILURE_NOTIFIED) is None
+    assert get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES) is None
+    api = FakeApi()
+    assert notify_run_failure(conn, make_config(tmp_path), api, ["deliver"], "01RUN2", logger)
+    assert len(api.sent) == 1
+
+
+def test_notify_run_failure_retries_new_stage_after_send_error(conn, tmp_path) -> None:
+    class FailingApi(FakeApi):
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            raise DeliveryError("送信失敗")
+
+    config = make_config(tmp_path)
+    api = FakeApi()
+    assert notify_run_failure(conn, config, api, ["collect"], "01RUN", logger)
+    assert not notify_run_failure(conn, config, FailingApi(), ["deliver"], "01RUN2", logger)
+    assert json.loads(get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES))["stages"] == [
+        "collect"
+    ]
+    assert notify_run_failure(conn, config, api, ["deliver"], "01RUN3", logger)
+    assert len(api.sent) == 2
 
 
 def test_watchdog_retries_after_send_failure(conn, tmp_path) -> None:

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -729,6 +730,7 @@ def _material_request(tmp_path):
     ("case", "released"),
     [
         ("sent", True),
+        ("new_stage", True),  # 同じ日に別の段を通知できた再走でも外す
         ("already_notified", False),  # 今日は通知済み。次の朝に知らせてから外す
         ("send_failed", False),
         ("telegram_unset", False),
@@ -743,7 +745,10 @@ def test_run_releases_material_request_only_after_failure_notice_is_sent(
     from app import logs, run
     from app.delivery import telegram
     from app.delivery.state import set_state
-    from app.delivery.surveys import STATE_RUN_FAILURE_NOTIFIED
+    from app.delivery.surveys import (
+        STATE_RUN_FAILURE_NOTIFIED,
+        STATE_RUN_FAILURE_NOTIFIED_STAGES,
+    )
     from app.delivery.telegram import DeliveryError
     from app.jst import today_jst
     from tests.test_poller import FakeApi
@@ -757,6 +762,11 @@ def test_run_releases_material_request_only_after_failure_notice_is_sent(
     conn, item_id, candidates = _material_request(tmp_path)
     if case == "already_notified":
         set_state(conn, STATE_RUN_FAILURE_NOTIFIED, today_jst())
+    if case == "new_stage":
+        set_state(
+            conn, STATE_RUN_FAILURE_NOTIFIED_STAGES,
+            json.dumps({"date": today_jst(), "stages": ["analyze"]}),
+        )
     if case == "respecified":
         conn.execute(
             "UPDATE dig_queue SET angle = '新しい観点', requested_at = '2026-07-21T21:00:00Z' "
@@ -772,7 +782,7 @@ def test_run_releases_material_request_only_after_failure_notice_is_sent(
 
     result = runner.invoke(app, ["run", "--config-dir", str(tmp_path)])
     assert result.exit_code == 1  # 段の失敗のまま(外せたかで終了コードを変えない)
-    assert len(api.sent) == (1 if case in ("sent", "respecified") else 0)
+    assert len(api.sent) == (1 if case in ("sent", "new_stage", "respecified") else 0)
     requested_at = conn.execute(
         "SELECT requested_at FROM dig_queue WHERE item_id = ?", (item_id,)
     ).fetchone()["requested_at"]
