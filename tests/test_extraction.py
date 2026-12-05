@@ -405,3 +405,20 @@ def test_time_budget_processes_newest_first_and_defers_rest(conn, tmp_path) -> N
     counts = extract_pending(conn, config(tmp_path), http, logger)
     assert counts == {"ok": 1, "partial": 0, "failed": 0}
     assert conn.execute("SELECT count(*) FROM documents").fetchone()[0] == 3
+
+
+def test_run_deadline_cuts_extract_before_stage_budget(conn, tmp_path) -> None:
+    first = add_item(conn, url="https://example.com/first", raw_content=ARTICLE_HTML)
+    second = add_item(conn, url="https://example.com/second", raw_content=ARTICLE_HTML)
+    ticks = iter([0.0, 0.0, 60.0])
+    counts = extract_pending(
+        conn, config(tmp_path), make_http(lambda request: httpx.Response(404)), logger,
+        run_id="run-1", clock=lambda: next(ticks), pre_delivery_deadline=30.0,
+    )
+    assert counts == {"ok": 1, "partial": 0, "failed": 0}
+    assert conn.execute("SELECT count(*) FROM documents").fetchone()[0] == 1
+    assert conn.execute("SELECT status FROM items WHERE id = ?", (first,)).fetchone()[0] == "new"
+    assert conn.execute("SELECT status FROM items WHERE id = ?", (second,)).fetchone()[0] == "new"
+    assert [tuple(r) for r in conn.execute("SELECT kind, deferred FROM budget_cuts")] == [
+        ("extract_deadline", 1)
+    ]

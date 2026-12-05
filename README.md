@@ -99,6 +99,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
    ```
 
    - `owner_user_id` は受け付ける相手(これ以外からの update は破棄)、`owner_chat_id` は配信・通知の送り先(bot との DM)。未設定だと doctor #4 が FAIL になる。
+   - 朝バッチの配信前の通算期限は `[run].pre_delivery_budget_s`(既定 1500 秒)。手動の `intel run` でも開始から数える。足りない記事は次の実行へ回し、単独の collect・extract・analyze には適用しない。
    - ID を調べるには、BotFather で発行した bot token(手順 3 で `.env` に置くもの)を使う。poller を起動する前に bot へ DM を 1 通送り、ブラウザか curl で `https://api.telegram.org/bot<token>/getUpdates` を開いて、応答の `message.from.id`(user_id)と `message.chat.id`(chat_id)を見る。token を含む URL はブラウザやシェルの履歴に残るので、確かめ終えたら履歴から消す(気になる場合は runbook §8 の手順で token を再発行する)。
 
 3. `~/.config/intel/.env` を作り、`chmod 600` にする(group/other に開いていると読み込みを拒否してエラー(ConfigError)で止まり、`.env` を読むコマンド(run・poll・deliver など)が動かない。doctor では #2 が FAIL)。`KEY=VALUE` 形式で、置くキーは次のとおり。

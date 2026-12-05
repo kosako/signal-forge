@@ -75,6 +75,7 @@ def extract_pending(
     *,
     run_id: str | None = None,
     clock: Callable[[], float] = time.monotonic,
+    pre_delivery_deadline: float | None = None,
 ) -> dict[str, int]:
     """未抽出の items を新しい記事から処理し、status 別件数を返す。アイテム単位でエラー隔離する。"""
     # 新しい記事 = 公開日時(無ければ取得日時)の新しい順。時間の上限で打ち切ったとき、鮮度の
@@ -90,17 +91,29 @@ def extract_pending(
     ).fetchall()
 
     counts = {"ok": 0, "partial": 0, "failed": 0}
-    budget_s = config.extract.time_budget_s
-    started = clock()
+    stage_deadline = clock() + config.extract.time_budget_s
+    deadline = (
+        min(stage_deadline, pre_delivery_deadline)
+        if pre_delivery_deadline is not None else stage_deadline
+    )
+    cut_kind = (
+        "extract_deadline"
+        if pre_delivery_deadline is not None and pre_delivery_deadline <= stage_deadline
+        else "extract_time"
+    )
+    limit_label = (
+        "通算期限" if cut_kind == "extract_deadline"
+        else f"時間の上限({config.extract.time_budget_s} 秒)"
+    )
     for index, row in enumerate(rows):
-        if clock() - started >= budget_s:
+        if clock() >= deadline:
             deferred = len(rows) - index
             logger.warning(
-                f"extract の段が時間の上限({budget_s} 秒)に達した。"
+                f"extract の段が{limit_label}に達した。"
                 f"残りの {deferred} 件は次の実行へ回す",
                 extra={"run_id": run_id, "stage": "extract", "extra": {"deferred": deferred}},
             )
-            record_budget_cut(conn, "extract_time", deferred=deferred, run_id=run_id)
+            record_budget_cut(conn, cut_kind, deferred=deferred, run_id=run_id)
             break
         try:
             status = _extract_item(conn, config, http, row)

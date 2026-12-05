@@ -942,6 +942,23 @@ def test_collect_time_budget_applies_within_source(conn: sqlite3.Connection) -> 
     assert len(budget_cuts(conn)) == 1
 
 
+def test_collect_run_deadline_cuts_before_stage_budget(conn: sqlite3.Connection) -> None:
+    now = {"t": 0.0}
+
+    def resolver(url: str) -> str:
+        now["t"] += 100.0
+        return f"https://example.com/{url.rsplit('/', 1)[-1]}"
+
+    connector = FakeConnector([short_entry("s1", 3, "a"), short_entry("s2", 2, "b")])
+    collect_all(
+        conn, {"rss": connector}, logger, resolve_short=resolver,
+        limits=CollectConfig(time_budget_s=600), clock=lambda: now["t"],
+        pre_delivery_deadline=50.0, run_id="run-1",
+    )
+    assert guids(conn) == ["s1"]
+    assert budget_cuts(conn) == [("collect_deadline", None, 1)]
+
+
 def test_collect_time_budget_within_x_source_keeps_cursor(conn: sqlite3.Connection) -> None:
     # RSS 以外も同じ。解決した分を保存し、カーソル(X は since_id)を進めずに次の実行で読み直す
     conn.execute("UPDATE sources SET enabled = 0 WHERE type = 'rss'")

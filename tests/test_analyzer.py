@@ -16,9 +16,10 @@ from app.analysis.analyzer import (
     build_prompt,
 )
 from app.analysis.llm import CodexCliEngine, LLMError, LLMUnavailableError, parse_structured
+from app.analysis.stage1 import analyzed_on, preselect
 from app.config import AnalysisConfig, Config
 from app.db import apply_migrations, connect
-from app.jst import JST
+from app.jst import JST, today_jst
 
 logger = logging.getLogger("test-analyzer")
 
@@ -108,6 +109,71 @@ def test_batch_analyzed_and_mapped(conn, tmp_path) -> None:
     assert rows[1]["novelty"] == "known"
     statuses = {r["status"] for r in conn.execute("SELECT status FROM items")}
     assert statuses == {"analyzed"}
+
+
+def test_run_deadline_defers_batches_without_using_daily_limit(conn, tmp_path, caplog) -> None:
+    ids = [add_item(conn, f"https://a.example/{i}") for i in range(3)]
+    config = make_config(tmp_path, batch_size=1, daily_llm_limit=3)
+    now = {"t": 0.0}
+
+    class AdvancingEngine(FakeEngine):
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            result = super().complete_structured(prompt, schema, timeout_s)
+            now["t"] = 500.0
+            return result
+
+    with caplog.at_level(logging.WARNING):
+        counts = analyze_selected(
+            conn, config, AdvancingEngine([AnalysisBatch(results=[analysis_for(ids[0])])]),
+            "プロファイル", ids, logger, run_id="run-1", clock=lambda: now["t"],
+            pre_delivery_deadline=700.0,
+        )
+    assert counts == {"analyzed": 1, "degraded": 0}
+    assert "1 件を回し" in caplog.text and "1500 秒" in caplog.text
+    assert [tuple(row) for row in conn.execute("SELECT kind, deferred FROM budget_cuts")] == [
+        ("analyze_deadline", 2)
+    ]
+    assert analyzed_on(conn, today_jst()) == 1
+    assert [row[0] for row in conn.execute("SELECT id FROM items WHERE status = 'new'")] == ids[1:]
+
+    selected = preselect(conn, config, logger).selected_ids
+    assert selected == ids[1:]
+    remaining = FakeEngine([
+        AnalysisBatch(results=[analysis_for(ids[1])]),
+        AnalysisBatch(results=[analysis_for(ids[2])]),
+    ])
+    assert analyze_selected(conn, config, remaining, "プロファイル", selected, logger) == {
+        "analyzed": 2, "degraded": 0,
+    }
+    assert analyzed_on(conn, today_jst()) == 3
+
+
+def test_run_deadline_with_room_analyzes_all_batches(conn, tmp_path) -> None:
+    ids = [add_item(conn, f"https://a.example/{i}") for i in range(2)]
+    engine = FakeEngine([AnalysisBatch(results=[analysis_for(i)]) for i in ids])
+    assert analyze_selected(
+        conn, make_config(tmp_path, batch_size=1), engine, "プロファイル", ids, logger,
+        clock=lambda: 0.0, pre_delivery_deadline=1000.0,
+    ) == {"analyzed": 2, "degraded": 0}
+    assert conn.execute("SELECT count(*) FROM budget_cuts").fetchone()[0] == 0
+
+
+def test_run_deadline_reserves_fallback_wait_when_enabled(conn, tmp_path) -> None:
+    from dataclasses import replace
+
+    from app.config import LLMFallbackConfig
+
+    item_id = add_item(conn, "https://a.example/fallback")
+    config = replace(
+        make_config(tmp_path), llm_fallback=LLMFallbackConfig(engine="anthropic-api")
+    )
+    engine = FakeEngine([AnalysisBatch(results=[analysis_for(item_id)])])
+    assert analyze_selected(
+        conn, config, engine, "プロファイル", [item_id], logger,
+        clock=lambda: 0.0, pre_delivery_deadline=400.0,
+    ) == {"analyzed": 0, "degraded": 0}
+    assert engine.prompts == []
+    assert conn.execute("SELECT status FROM items WHERE id = ?", (item_id,)).fetchone()[0] == "new"
 
 
 def test_out_of_allowlist_item_id_dropped_and_missing_reanalyzed(conn, tmp_path) -> None:

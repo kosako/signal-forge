@@ -231,9 +231,10 @@ def record_budget_cut(
     run_id: str | None,
     source_id: int | None = None,
 ) -> None:
-    """段の上限で打ち切り、deferred 件を次の実行へ回したことを残す(migration 028。GH#340)。
+    """段の上限か通算期限で打ち切り、deferred 件を次の実行へ回した記録。
 
-    kind は rss_items / collect_time / extract_time。週 1 回のソースの健康診断が読む。
+    kind は rss_items / collect_time / extract_time / collect_deadline /
+    extract_deadline / analyze_deadline。週 1 回のソースの健康診断が読む。
     トランザクションは張らない(1 行の INSERT。呼び出し側のトランザクションの外で呼ぶ)。
     """
     conn.execute(
