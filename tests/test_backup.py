@@ -1,5 +1,6 @@
 import errno
 import fcntl
+import io
 import logging
 import os
 import shutil
@@ -520,6 +521,41 @@ def test_same_day_rerun_failure_keeps_previous_archive(conn, tmp_path, monkeypat
     names, config_text = _restore(archive, tmp_path / "restore")
     assert names == {"before"}
     assert config_text == "# config\n"
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def test_invalid_backup_keeps_all_existing_generations(conn, tmp_path, monkeypatch, damage) -> None:
+    monkeypatch.setattr("app.backup.today_jst", lambda: TODAY)
+    config = make_config(tmp_path)
+    prompts = make_prompts(tmp_path)
+    archive = backup_daily(conn, config, logger, prompts_dir=prompts)
+    for day in range(17 - GENERATIONS, 17):
+        (config.backup_dir / f"intel-202606{day:02d}.tar.gz").write_bytes(
+            f"older-{day}".encode()
+        )
+    before = {path.name: path.read_bytes() for path in config.backup_dir.iterdir()}
+    assert len(before) == GENERATIONS + 1
+
+    original_add = tarfile.TarFile.add
+
+    def damage_snapshot(tar, name, arcname=None, *args, **kwargs):
+        if arcname == "intel.db":
+            if damage == "corrupt":
+                payload = b"not a sqlite database"
+                info = tarfile.TarInfo("intel.db")
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+            return None
+        return original_add(tar, name, arcname, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(tarfile.TarFile, "add", damage_snapshot)
+        with pytest.raises(Exception, match="intel.db"):
+            backup_daily(conn, config, logger, prompts_dir=prompts)
+
+    assert {path.name: path.read_bytes() for path in config.backup_dir.iterdir()} == before
+    assert not list(config.backup_dir.glob(".*partial*"))
+    assert archive.read_bytes() == before[archive.name]
 
 
 def test_each_backup_uses_a_distinct_private_partial(conn, tmp_path, monkeypatch) -> None:

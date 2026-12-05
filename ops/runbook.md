@@ -192,7 +192,7 @@ FDA を付与する:
 
 - `~/Backups/` が iCloud 等のクラウド同期対象外であることを確認する
   (secrets 入り tar.gz を同期経路に流さない。設計 05 §5)。
-- 手動で `uv run intel run` を1回流し、`intel doctor` #10 が PASS になること。
+- 手動で `uv run intel run` を1回流し、`intel doctor` #10 が PASS になること。PASS には最新世代の gzip・tar を読めること、`intel.db` があり、整合性の検査に通ることも含む。
 
 **復旧手順**(リハーサルを1回実施すること):
 

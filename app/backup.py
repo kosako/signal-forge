@@ -5,6 +5,8 @@
   prompts/(git 管理だが世代の一貫性のため)/ 設定ディレクトリの外の関心プロファイル
   ([analysis].profile_path で外に置いた場合だけ profile/ に。GH#199)
 - tar.gz は 600 を強制(.env の secrets が同梱されるため。doctor #10 が検査)
+- 完成した一時アーカイブは読み戻し、gzip・tar・intel.db の整合性を確かめてから置換する。
+  doctor #10 も最新世代に同じ検証を行う
 - 日次14世代。同日の再実行は当日世代を置換(冪等)。世代に数えて消すのは日次の世代名だけ(GH#339)
 - ~/Backups/intel/ をクラウド同期対象外に置く確認は運用(runbook)の責務
 """
@@ -13,12 +15,15 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import gzip
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import tarfile
 import tempfile
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -31,6 +36,43 @@ GENERATIONS = 14
 BACKUP_ARCHIVE_NAME = re.compile(r"intel-\d{8}\.tar\.gz")
 BACKUP_PARTIAL_NAME = re.compile(r"\.intel-\d{8}\.tar\.gz\.partial(?:\.[a-z0-9_]+)?")
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
+
+
+class BackupVerificationError(ValueError):
+    """バックアップ世代の検証失敗。メッセージは内容を含まない種類だけにする。"""
+
+
+def verify_backup_archive(archive: Path) -> None:
+    """gzip・tar を最後まで読み、intel.db を一時展開して整合性を検証する。"""
+    try:
+        with gzip.open(archive, "rb") as stream:
+            while stream.read(1024 * 1024):
+                pass
+        with tarfile.open(archive, "r:gz") as tar:
+            try:
+                member = tar.getmember("intel.db")
+            except KeyError as exc:
+                raise BackupVerificationError("intel.db が無い") from exc
+            if not member.isfile():
+                raise BackupVerificationError("intel.db が通常の file ではない")
+            with tempfile.TemporaryDirectory(prefix="intel-backup-verify-") as tmp:
+                db_path = Path(tmp) / "intel.db"
+                source = tar.extractfile(member)
+                if source is None:
+                    raise BackupVerificationError("intel.db を読み取れない")
+                with source, db_path.open("wb") as target:
+                    shutil.copyfileobj(source, target)
+                try:
+                    with contextlib.closing(
+                        sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)
+                    ) as conn:
+                        rows = conn.execute("PRAGMA integrity_check")
+                        if rows.fetchone() != ("ok",) or rows.fetchone() is not None:
+                            raise BackupVerificationError("intel.db の整合性の検査が通らない")
+                except sqlite3.DatabaseError as exc:
+                    raise BackupVerificationError("intel.db の整合性の検査が通らない") from exc
+    except (OSError, EOFError, tarfile.TarError, zlib.error) as exc:
+        raise BackupVerificationError("アーカイブを読み取れない") from exc
 
 
 def backup_daily(
@@ -85,6 +127,7 @@ def backup_daily(
                             "バックアップ置き場をアーカイブから除外",
                             extra={"run_id": run_id, "stage": "backup"},
                         )
+                verify_backup_archive(partial_path)
                 os.replace(partial_path, archive_path)  # 当日再実行は置換(冪等)
             except BaseException:
                 partial_path.unlink(missing_ok=True)

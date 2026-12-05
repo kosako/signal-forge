@@ -1,4 +1,5 @@
 import calendar
+import io
 import json
 import os
 import re
@@ -139,8 +140,8 @@ def make_fresh_backup(tmp_path: Path) -> Path:
     backup_dir = tmp_path / "backups"
     backup_dir.mkdir(exist_ok=True)
     archive = backup_dir / "intel-20260707.tar.gz"
-    with tarfile.open(archive, "w:gz"):
-        pass
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(tmp_path / "intel.db", arcname="intel.db")
     archive.chmod(0o600)
     return backup_dir
 
@@ -875,6 +876,44 @@ def test_backup_permission_warn(config_dir, tmp_path) -> None:
     result = by_number(doctor(config_dir, tmp_path), 10)
     assert result.status == "WARN"
     assert "パーミッション" in result.detail
+
+
+@pytest.mark.parametrize(
+    "damage", ["empty", "missing_db", "directory_db", "truncated", "bad_crc", "corrupt_db"]
+)
+def test_backup_invalid_archive_warns_without_stopping_other_checks(
+    config_dir, tmp_path, damage
+) -> None:
+    backup_dir = make_fresh_backup(tmp_path)
+    archive = backup_dir / "intel-20260707.tar.gz"
+    if damage == "truncated":
+        archive.write_bytes(archive.read_bytes()[:-8])
+    elif damage == "bad_crc":
+        payload = bytearray(archive.read_bytes())
+        payload[-8] ^= 1
+        archive.write_bytes(payload)
+    else:
+        with tarfile.open(archive, "w:gz") as tar:
+            if damage == "missing_db":
+                payload = b"other file"
+                info = tarfile.TarInfo("other.txt")
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+            elif damage == "directory_db":
+                info = tarfile.TarInfo("intel.db")
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            elif damage == "corrupt_db":
+                payload = b"not a sqlite database"
+                info = tarfile.TarInfo("intel.db")
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+    result = by_number(doctor(config_dir, tmp_path), 10)
+    assert result.status == "WARN"
+    expected = "読み取れない" if damage in {"truncated", "bad_crc"} else "intel.db"
+    assert expected in result.detail
+    assert "not a sqlite database" not in result.detail
+    assert len(doctor(config_dir, tmp_path)) == 14
 
 
 def test_backup_ignores_unrelated_archives(config_dir, tmp_path) -> None:
