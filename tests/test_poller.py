@@ -852,6 +852,7 @@ def test_update_failing_transiently_too_often_is_quarantined(
     quarantined = [r for r in caplog.records if "隔離" in r.getMessage()]
     assert len(quarantined) == 1
     assert quarantined[0].levelno == logging.WARNING
+    assert "update_id=1" in quarantined[0].getMessage()
     assert quarantined[0].extra == {"update_id": 1, "keys": ["message"]}
     assert "隔離される本文" not in caplog.text
 

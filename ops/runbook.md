@@ -843,10 +843,11 @@ SQL
 
 原因を確かめるときは、DB の `failed_updates` で対象の `update_id` と UTC の `failed_at` を引く。
 その ID と時刻を使い、`poller.log` の「update 処理失敗」または「隔離」の行を探す。
+どちらの行も `update_id=<ID>` で検索できる。
 記録には本文や URL が無いので、必要なら自分が行った操作と時刻を照合する。
 
 ```sh
 db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
 sqlite3 -readonly "$db" 'SELECT update_id, update_kind, error_class, failure_path, failed_at FROM failed_updates ORDER BY failed_at DESC LIMIT 20;'
-rg 'update_id=<通知の時刻に近い行の ID>' ~/.local/state/intel/logs/poller.log
+rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
 ```

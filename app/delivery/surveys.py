@@ -118,6 +118,7 @@ DIG_STATE_MARKS: dict[DigState, str] = {
 # 失敗し、watchdog が届かない。GH#124 でソースの行が可変長になった)
 WATCHDOG_TEXT_MAX_CHARS = 4000
 SOURCE_REPORT_MAX_CHARS = 4000
+FAILED_UPDATE_TEXT_MAX_CHARS = 4000
 
 # 週 1 回の読んだのまとめ確認(GH#399。設計 04 §4・06 §2)。日曜の夜アンケート(未消化一覧)の後に
 # 1 通。載せる行は未消化一覧と同じく 15 件まで(行のボタン 15 個と全部のボタン 1 個)
@@ -494,7 +495,10 @@ def _notify_failed_updates(
         "もう一度送ってください。",
         "詳しくは runbook §19 を参照してください。",
     ))
-    api.send_message(_require_chat_id(config), escape_and_truncate("\n".join(lines), 4000))
+    api.send_message(
+        _require_chat_id(config),
+        escape_and_truncate("\n".join(lines), FAILED_UPDATE_TEXT_MAX_CHARS),
+    )
     conn.execute(
         "UPDATE failed_updates SET notified_at = ? "
         "WHERE notified_at IS NULL AND update_id IN (SELECT value FROM json_each(?))",

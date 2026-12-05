@@ -304,7 +304,7 @@ def poll_once(
                 # 本文は残さない(設計 04 §6 と同じく、update_id と種別だけ)
                 logger.warning(
                     f"一時的な保存の失敗が {failures} 回続いた update を隔離して進める: "
-                    f"{type(e).__name__}: {e}",
+                    f"update_id={update_id} {type(e).__name__}: {e}",
                     extra={
                         "stage": "poll",
                         "extra": {
