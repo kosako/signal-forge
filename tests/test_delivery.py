@@ -164,6 +164,36 @@ class ApiRecorder:
         return [r["text"] for r in self.requests]
 
 
+class AcceptedTimeoutRecorder:
+    """受理後に応答だけを失う sendMessage の模型(設計 05 §8、GH#523)。"""
+
+    def __init__(self, timeout_calls: set[int]) -> None:
+        self.timeout_calls = timeout_calls
+        self.accepted: list[dict[str, str]] = []
+        self.sleeps: list[float] = []
+        self.events: list[str] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/sendMessage")
+        payload = dict(httpx.QueryParams(request.content.decode()))
+        self.accepted.append(payload)
+        self.events.append("accepted")
+        message_id = 100 + len(self.accepted)
+        if len(self.accepted) in self.timeout_calls:
+            raise httpx.ReadTimeout("response lost after acceptance", request=request)
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": message_id}})
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.events.append("sleep")
+
+    def api(self) -> TelegramApi:
+        return TelegramApi(
+            "test-token", transport=httpx.MockTransport(self.handler),
+            sleep=self.sleep, clock=lambda: 0.0,
+        )
+
+
 def test_delivers_header_and_items_and_marks_sent(conn, tmp_path) -> None:
     a = add_item(conn, "https://a/1", title="タイトルA")
     b = add_item(conn, "https://a/2", title="タイトルB")
@@ -886,6 +916,67 @@ def test_retry_on_5xx_then_gives_up_after_limit(conn, tmp_path) -> None:
         deliver_digest(conn, make_config(tmp_path), recorder.api(), digest_id, logger)
     assert len(recorder.requests) == 4
     assert conn.execute("SELECT delivery_status FROM digests").fetchone()[0] == "failed"
+
+
+def test_read_timeout_after_acceptance_retries_same_message() -> None:
+    """設計 05 §8: 稀な二重送信を許容し、取りこぼしを避ける(GH#523)。"""
+    recorder = AcceptedTimeoutRecorder({1})
+
+    message_id = recorder.api().send_message(CHAT_ID, "本文")
+
+    assert message_id == 102
+    assert len(recorder.accepted) == 2
+    assert recorder.accepted[0] == recorder.accepted[1]
+    assert recorder.accepted[0]["text"] == "本文"
+    assert recorder.events == ["accepted", "sleep", "accepted"]
+    assert len(recorder.sleeps) == 1
+    assert 1.0 <= recorder.sleeps[0] < 2.0
+
+
+def test_digest_read_timeout_after_acceptance_records_retry_response(conn, tmp_path) -> None:
+    a = add_item(conn, "https://a/1")
+    b = add_item(conn, "https://a/2")
+    digest_id = add_digest(conn, [a, b])
+    recorder = AcceptedTimeoutRecorder({2})
+
+    sent = deliver_digest(conn, make_config(tmp_path), recorder.api(), digest_id, logger)
+
+    assert sent == 3
+    assert conn.execute("SELECT delivery_status FROM digests").fetchone()[0] == "sent"
+    assert len(recorder.accepted) == sent + 1
+    assert recorder.accepted[1] == recorder.accepted[2]
+    assert recorder.accepted[0]["text"] != recorder.accepted[1]["text"]
+    assert recorder.accepted[3]["text"] != recorder.accepted[1]["text"]
+    assert recorder.events == ["accepted", "accepted", "sleep", "accepted", "accepted"]
+    ledger = conn.execute(
+        "SELECT item_id, message_id FROM digest_messages ORDER BY id"
+    ).fetchall()
+    assert [tuple(row) for row in ledger] == [(None, 101), (a, 103), (b, 104)]
+
+
+def test_digest_accepted_read_timeouts_exhaust_retries_without_ledger_row(
+    conn, tmp_path
+) -> None:
+    a = add_item(conn, "https://a/1")
+    digest_id = add_digest(conn, [a])
+    recorder = AcceptedTimeoutRecorder({2, 3, 4, 5})
+
+    with pytest.raises(DeliveryError, match="リトライ上限"):
+        deliver_digest(conn, make_config(tmp_path), recorder.api(), digest_id, logger)
+
+    assert conn.execute("SELECT delivery_status FROM digests").fetchone()[0] == "failed"
+    assert len(recorder.accepted) == 5
+    assert all(payload == recorder.accepted[1] for payload in recorder.accepted[2:])
+    assert len(recorder.sleeps) == 3
+    ledger = conn.execute(
+        "SELECT item_id, message_id FROM digest_messages ORDER BY id"
+    ).fetchall()
+    assert [tuple(row) for row in ledger] == [(None, 101)]
+
+    # 台帳に無い通は再走で送られる。先に届いた 4 通は取り消せない。
+    retry = AcceptedTimeoutRecorder(set())
+    assert deliver_digest(conn, make_config(tmp_path), retry.api(), digest_id, logger) == 1
+    assert retry.accepted == [recorder.accepted[1]]
 
 
 def test_permanent_4xx_does_not_retry(conn, tmp_path) -> None:
