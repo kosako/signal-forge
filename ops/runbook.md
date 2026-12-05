@@ -215,24 +215,42 @@ done
 #    実行する
 pgrep -fl 'app\.cli|(^|[ /])intel( |$)'
 
-RESTORE_DIR="$(mktemp -d)"
-tar -xzf "${HOME}/Backups/intel/intel-<日付>.tar.gz" -C "${RESTORE_DIR}"
+restore_intel() {
+RESTORE_DIR="$(mktemp -d)" || { echo "復旧を停止: 展開先を作れません"; return 1; }
+tar -xzf "${HOME}/Backups/intel/intel-<日付>.tar.gz" -C "${RESTORE_DIR}" || {
+  echo "復旧を停止: アーカイブを展開できません"
+  return 1
+}
 
 # 1. 設定類を先に配置(必要な場合のみ。.env は chmod 600 を維持)
-cp -a "${RESTORE_DIR}/config/." "${HOME}/.config/intel/"
-chmod 600 "${HOME}/.config/intel/.env"
+cp -a "${RESTORE_DIR}/config/." "${HOME}/.config/intel/" || {
+  echo "復旧を停止: 設定類を配置できません"
+  return 1
+}
+chmod 600 "${HOME}/.config/intel/.env" || {
+  echo "復旧を停止: .env の権限を設定できません"
+  return 1
+}
 
 # 1b. アーカイブに profile/ があれば(関心プロファイルを設定ディレクトリの外に置いていた場合。
 #     GH#199)、そのファイルを、展開した config.toml の [analysis].profile_path が指す場所
 #     (未設定なら設定ディレクトリの interest-profile.md)へ置く。その場所が symlink なら、
 #     リンクの先へ置くか、リンクをこのファイルで置き換える。置かないと分析・深掘り・返事が
-#     止まる(設計 05 §5)。ls で何も出なければこの手順は飛ばす。profile_path が相対パスなら、
+#     止まる(設計 05 §5)。profile/ が無ければこの手順は飛ばす。profile_path が相対パスなら、
 #     intel を動かすディレクトリ(launchd の WorkingDirectory = repo)からのパスなので、
 #     絶対パスに直して PROFILE_PATH に書く
-ls "${RESTORE_DIR}/profile/" 2>/dev/null
-PROFILE_PATH="${HOME}/.config/intel/interest-profile.md"   # ← [analysis].profile_path 設定時は書き換える
-mkdir -p "$(dirname -- "${PROFILE_PATH}")"
-cp -p "${RESTORE_DIR}/profile/<ファイル名>" "${PROFILE_PATH}"
+if [ -d "${RESTORE_DIR}/profile" ]; then
+  ls "${RESTORE_DIR}/profile/" || { echo "復旧を停止: profile を確認できません"; return 1; }
+  PROFILE_PATH="${HOME}/.config/intel/interest-profile.md"   # ← [analysis].profile_path 設定時は書き換える
+  mkdir -p "$(dirname -- "${PROFILE_PATH}")" || {
+    echo "復旧を停止: profile の配置先を作れません"
+    return 1
+  }
+  cp -p "${RESTORE_DIR}/profile/<ファイル名>" "${PROFILE_PATH}" || {
+    echo "復旧を停止: profile を配置できません"
+    return 1
+  }
+fi
 
 # 2. 復旧先 DB パスを確認する。config.toml の [storage].db_path を設定していれば
 #    その値、未設定なら既定の ~/.local/share/intel/intel.db
@@ -242,22 +260,46 @@ DB_PATH="${HOME}/.local/share/intel/intel.db"   # ← [storage].db_path 設定�
 #    一覧が出たら閉じるか終わるのを待ってから、もう一度実行する。何も出なくなってから次へ進む
 [ -f "${DB_PATH}" ] && lsof -- "${DB_PATH}"
 
-# 4. 既存 DB 一式を退避してから配置する。WAL/SHM を残すと、復元した本体に
+# 4. 展開した DB を確かめてから、既存 DB 一式を退避して配置する。WAL/SHM を残すと、復元した本体に
 #    古い WAL が適用されて不整合になるため、必ず 3 ファイルまとめて扱う
-mkdir -p "${DB_PATH%/*}"
+if [ ! -f "${RESTORE_DIR}/intel.db" ]; then
+  echo "復旧を停止: 展開先に intel.db がありません"
+  return 1
+fi
+integrity="$(sqlite3 -readonly "${RESTORE_DIR}/intel.db" 'PRAGMA integrity_check;')" || {
+  echo "復旧を停止: 展開した DB の整合性を確認できません"
+  return 1
+}
+if [ "${integrity}" != "ok" ]; then
+  echo "復旧を停止: 展開した DB の整合性確認が ok ではありません"
+  return 1
+fi
+mkdir -p "${DB_PATH%/*}" || { echo "復旧を停止: DB の配置先を作れません"; return 1; }
 for suffix in "" "-wal" "-shm"; do
-  [ -f "${DB_PATH}${suffix}" ] && mv "${DB_PATH}${suffix}" "${DB_PATH}${suffix}.pre-restore"
+  if [ -f "${DB_PATH}${suffix}" ] && ! mv "${DB_PATH}${suffix}" "${DB_PATH}${suffix}.pre-restore"; then
+    echo "復旧を停止: 既存 DB 一式を退避できません"
+    return 1
+  fi
 done
-mv "${RESTORE_DIR}/intel.db" "${DB_PATH}"
+mv "${RESTORE_DIR}/intel.db" "${DB_PATH}" || {
+  echo "復旧を停止: 展開した DB を配置できません"
+  return 1
+}
 
 # 5. 今のコードより古いバックアップ(後から足した migration が入っていない)なら、ここで当てる。
 #    検査だけの doctor(フラグなし)は migration を当てず、未適用があると #3 が FAIL になる
 #    (README のセットアップの 5 と同じ)。--cost は migration を当て、当月コストを表示するだけ。
 #    当てる前に DB の隣に .bak を取る(設計 01 §10)。未適用が無ければ何もしない
-uv run intel doctor --cost
+if [ ! -f "${DB_PATH}" ]; then
+  echo "復旧を停止: DB が配置されていないため doctor --cost を実行しません"
+  return 1
+fi
+uv run intel doctor --cost || { echo "復旧を停止: doctor --cost が失敗しました"; return 1; }
 
 # 6. 健全性確認(#3 が「適用済み」になること) → 問題なければ launchd を再 bootstrap(§2)
-uv run intel doctor
+uv run intel doctor || { echo "復旧を停止: doctor が失敗しました"; return 1; }
+}
+restore_intel
 ```
 
 Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成部分は DB から書き出せる(ただし通常の `intel run` の export が書くのは当日分と、まだ反映していない感想のある分だけで、過去分を一括では書き直さない)が、DeepDive ノートと、ノートに足した手書きのメモ・take は vault にしか無いので、vault は別に保全する(設計 05 §5)。
