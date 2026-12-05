@@ -7,6 +7,13 @@ from app.cli import app
 
 runner = CliRunner()
 
+
+@pytest.fixture(autouse=True)
+def _isolate_poller_liveness_notice(monkeypatch):
+    from app import run
+
+    monkeypatch.setattr(run, "notify_poller_liveness", lambda *args: None)
+
 ALL_COMMANDS = (
     "collect", "extract", "analyze", "digest", "deliver", "dig", "answer", "poll", "run",
     "doctor", "x-auth", "x-signals", "x-insights", "focus",
@@ -612,9 +619,15 @@ def test_run_notifies_fallback_after_pipeline(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         run, "notify_llm_fallback", lambda conn, config, env, run_id, logger: calls.append(run_id)
     )
+    poller_calls: list[str] = []
+    monkeypatch.setattr(
+        run, "notify_poller_liveness",
+        lambda conn, config, env, run_id, logger: poller_calls.append(run_id),
+    )
     result = runner.invoke(app, ["run", "--config-dir", str(tmp_path)])
     assert result.exit_code == 0, result.output
     assert len(calls) == 1 and calls[0]
+    assert poller_calls == calls
 
 
 def test_run_passes_engine_factory_by_effort(tmp_path, monkeypatch) -> None:

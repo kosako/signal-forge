@@ -857,3 +857,22 @@ db=~/.local/share/intel/intel.db   # [storage].db_path を設定していれば�
 sqlite3 -readonly "$db" 'SELECT update_id, update_kind, error_class, failure_path, failed_at FROM failed_updates ORDER BY failed_at DESC LIMIT 20;'
 rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
 ```
+
+## 20. 受信デーモンの停止を知らされたとき(GH#528)
+
+朝の Telegram 通知、または `intel doctor` の #8 が WARN のときに確かめる。
+通知には最後の getUpdates 成功時刻(JST)が載る。配備直後などは「記録なし」となる。
+受信が止まると、ボタン、URL、夜の一覧、watchdog も止まる。
+
+1. `launchctl print` で poller の状態と最後の終了コードを見る。ジョブのロードだけでは受信の成功は分からない。
+2. `poller-launchd.log` と `poller.log` を見て、起動直後のクラッシュ、Telegram への接続失敗、DB エラーを調べる。
+3. 原因を直し、`launchctl kickstart -k` で poller を起動し直す。朝バッチのジョブは触らない。
+4. getUpdates が成功した後に `intel doctor` を再実行し、#8 が PASS になることを確かめる。
+
+```sh
+launchctl print "gui/$(id -u)/com.intel.poller"
+tail -n 100 ~/.local/state/intel/logs/poller-launchd.log
+tail -n 100 ~/.local/state/intel/logs/poller.log
+launchctl kickstart -k "gui/$(id -u)/com.intel.poller"
+uv run intel doctor
+```

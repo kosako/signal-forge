@@ -36,12 +36,13 @@ from app.backup import backup_daily
 from app.collect import collect_all
 from app.config import AnthropicApiConfig, Config
 from app.connectors.base import Connector
+from app.delivery.poller import poller_liveness
 from app.delivery.telegram import create_api, deliver_digest, is_telegram_configured
 from app.digest.builder import DigestHeldError, generate_digest
 from app.export import export_digest, export_pending_notes
 from app.extraction import extract_pending
 from app.http import HttpClient
-from app.jst import today_jst
+from app.jst import JST, today_jst
 from app.purge import purge_expired
 from app.vault_guard import VaultGuard
 
@@ -758,6 +759,43 @@ def notify_analysis_review(
     _send_owner_notice(config, env, notice, run_id, logger, what="分析の確かめの知らせ")
 
 
+POLLER_LIVENESS_NOTIFIED_DATE_KEY = "poller_liveness_notified_date"
+
+
+def notify_poller_liveness(
+    conn: sqlite3.Connection,
+    config: Config,
+    env: dict[str, str],
+    run_id: str,
+    logger: logging.Logger,
+    *,
+    now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> None:
+    """朝バッチの後、poller の受信停止を当日一度だけ知らせる。"""
+    from app.delivery.state import get_state, set_state
+
+    try:
+        now = now_fn()
+        stale, last_ok = poller_liveness(conn, now)
+        if not stale:
+            return
+        today = now.astimezone(JST).date().isoformat()
+        if get_state(conn, POLLER_LIVENESS_NOTIFIED_DATE_KEY) == today:
+            return
+        notice = (
+            f"受信デーモン (poller) が {last_ok} から受信できていません。"
+            "ボタン、URL、夜の一覧、watchdog が止まっています。\n"
+            "確認と復旧: runbook §20"
+        )
+        if _send_owner_notice(config, env, notice, run_id, logger, what="受信停止の知らせ"):
+            set_state(conn, POLLER_LIVENESS_NOTIFIED_DATE_KEY, today)
+    except Exception as e:
+        logger.error(
+            f"受信停止の知らせを作る・記録する処理に失敗: {type(e).__name__}",
+            extra={"run_id": run_id, "stage": "run"},
+        )
+
+
 def _send_owner_notice(
     config: Config,
     env: dict[str, str],
@@ -766,11 +804,11 @@ def _send_owner_notice(
     logger: logging.Logger,
     *,
     what: str,
-) -> None:
+) -> bool:
     """朝バッチの後の知らせをログに残し、Telegram の持ち主に送る。送れなくてもログだけにする。"""
     logger.warning(notice.replace("\n", " / "), extra={"run_id": run_id, "stage": "run"})
     if not is_telegram_configured(config, env) or config.telegram.owner_chat_id is None:
-        return
+        return False
     try:
         create_api(env).send_message(config.telegram.owner_chat_id, notice)
     except Exception as e:
@@ -778,3 +816,5 @@ def _send_owner_notice(
             f"{what}を送れない: {type(e).__name__}: {e}",
             extra={"run_id": run_id, "stage": "run"},
         )
+        return False
+    return True

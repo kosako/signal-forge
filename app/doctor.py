@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from app.backup import BACKUP_ARCHIVE_NAME, BackupVerificationError, verify_backup_archive
 from app.config import Config, ConfigError, load_config, load_env
 from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations, verify_ledger
+from app.delivery.poller import poller_liveness
 from app.purge import RAW_PAYLOAD_EXPIRED, X_SIGNAL_EXCERPT_EXPIRED
 from app.vault_dir import VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VaultGuard, VaultStalled
@@ -64,6 +65,7 @@ def run_doctor(
     x_oauth1_probe: Callable[[dict[str, str]], str] | None = None,
     x_oauth2_probe: Callable[[Config, dict[str, str], Path], str] | None = None,
     vault: VaultGuard | None = None,
+    now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> list[CheckResult]:
     """14項目を実行して結果リストを返す(表示・終了コードは CLI 側)。"""
     environ = dict(os.environ) if environ is None else environ
@@ -134,7 +136,7 @@ def run_doctor(
                 ),
             ),
             (7, "Obsidian Vault", lambda: _check_vault(config, vault)),
-            (8, "launchd", lambda: _check_launchd(launchctl)),
+            (8, "launchd", lambda: _check_launchd(conn, launchctl, now_fn())),
             (9, "当月コスト", lambda: _check_cost(conn, config)),
             (10, "バックアップ", lambda: _check_backup(config)),
             (11, "TTL 残存", lambda: _check_ttl_leftovers(conn, config)),
@@ -680,13 +682,26 @@ def _write_and_remove_probe(folder: VaultDir, probe: str) -> None:
         os.unlink(probe, dir_fd=dir_fd)
 
 
-def _check_launchd(launchctl: Callable[[str], bool] | None) -> CheckResult:
+def _check_launchd(
+    conn: sqlite3.Connection | None, launchctl: Callable[[str], bool] | None, now: datetime
+) -> CheckResult:
     if launchctl is None:
         launchctl = _launchctl_loaded
     missing = [job for job in LAUNCHD_JOBS if not launchctl(job)]
     if missing:
         return CheckResult(8, "launchd", "WARN", f"未ロード: {', '.join(missing)}(plan #22)")
-    return CheckResult(8, "launchd", "PASS", "2ジョブともロード済み")
+    if conn is None:
+        return CheckResult(
+            8, "launchd", "WARN",
+            "2ジョブともロード済み。最後の受信成功: 確認不可(DB 接続不可)。runbook §20",
+        )
+    stale, last_ok = poller_liveness(conn, now)
+    if stale:
+        return CheckResult(
+            8, "launchd", "WARN",
+            f"2ジョブともロード済み。受信停止の疑い。最後の受信成功: {last_ok}。runbook §20",
+        )
+    return CheckResult(8, "launchd", "PASS", f"2ジョブともロード済み。最後の受信成功: {last_ok}")
 
 
 def _launchctl_loaded(job: str) -> bool:

@@ -6,7 +6,7 @@ import re
 import sqlite3
 import tarfile
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -1012,6 +1012,69 @@ def test_fallback_notice_send_failure_is_only_logged(conn, tmp_path, monkeypatch
     )
     run_module.notify_llm_fallback(conn, config, {"TELEGRAM_BOT_TOKEN": "t"}, "01RUN", logger)
     assert "予備の利用の知らせを送れない" in caplog.text
+
+
+@pytest.mark.parametrize("age_minutes", [61, None, 10])
+def test_poller_liveness_notice_is_daily_and_only_when_stale(
+    conn, tmp_path, monkeypatch, age_minutes
+) -> None:
+    from dataclasses import replace
+
+    from app import run as run_module
+    from app.config import TelegramConfig
+    from app.delivery.state import get_state, set_state
+
+    now = datetime(2026, 10, 20, 0, 0, tzinfo=UTC)
+    if age_minutes is not None:
+        set_state(
+            conn, "poller_last_ok_at", (now - timedelta(minutes=age_minutes)).isoformat()
+        )
+    sent: list[str] = []
+
+    class Api:
+        def send_message(self, chat_id, text):
+            sent.append(text)
+
+    monkeypatch.setattr(run_module, "create_api", lambda env: Api())
+    config = replace(
+        make_config(tmp_path), telegram=TelegramConfig(owner_user_id=1, owner_chat_id=10)
+    )
+    for _ in range(2):
+        run_module.notify_poller_liveness(
+            conn, config, {"TELEGRAM_BOT_TOKEN": "t"}, "01RUN", logger,
+            now_fn=lambda: now,
+        )
+    assert len(sent) == (0 if age_minutes == 10 else 1)
+    if sent:
+        assert "ボタン、URL、夜の一覧、watchdog" in sent[0]
+        assert "runbook §20" in sent[0]
+        assert ("記録なし" in sent[0]) == (age_minutes is None)
+        assert get_state(conn, run_module.POLLER_LIVENESS_NOTIFIED_DATE_KEY) == "2026-10-20"
+
+
+def test_poller_liveness_send_failure_is_logged_and_retryable(
+    conn, tmp_path, monkeypatch, caplog
+) -> None:
+    from dataclasses import replace
+
+    from app import run as run_module
+    from app.config import TelegramConfig
+    from app.delivery.state import get_state
+
+    class Api:
+        def send_message(self, chat_id, text):
+            raise RuntimeError("送れない")
+
+    monkeypatch.setattr(run_module, "create_api", lambda env: Api())
+    config = replace(
+        make_config(tmp_path), telegram=TelegramConfig(owner_user_id=1, owner_chat_id=10)
+    )
+    run_module.notify_poller_liveness(
+        conn, config, {"TELEGRAM_BOT_TOKEN": "t"}, "01RUN", logger,
+        now_fn=lambda: datetime(2026, 10, 20, 0, 0, tzinfo=UTC),
+    )
+    assert "受信停止の知らせを送れない" in caplog.text
+    assert get_state(conn, run_module.POLLER_LIVENESS_NOTIFIED_DATE_KEY) is None
 
 
 def test_dig_stage_engine_falls_back_when_enabled(conn, tmp_path, monkeypatch) -> None:
