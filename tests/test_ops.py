@@ -87,8 +87,10 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
 
     runbook = RUNBOOK.read_text(encoding="utf-8")
     restore_steps = runbook.split("**復旧手順**", 1)[1].split("```sh", 1)[1].split("```", 1)[0]
-    match = re.search(r"(?ms)^# 4\. .*?(?=^# 5\.)", restore_steps)
-    assert match is not None
+    check = re.search(r"(?ms)^# 展開した DB .*?(?=^# 1\.)", restore_steps)
+    move = re.search(r"(?ms)^# 4\. .*?(?=^# 5\.)", restore_steps)
+    assert check is not None
+    assert move is not None
 
     db_path = tmp_path / "current" / "intel.db"
     db_path.parent.mkdir()
@@ -106,7 +108,12 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
             connection.execute("CREATE TABLE sentinel (value TEXT)")
             connection.execute("INSERT INTO sentinel VALUES ('restored')")
 
-    script = "restore_db() {\n" + match.group() + "\n}\nrestore_db\n"
+    script = (
+        "RESTORE_UNPACKED=1\nRESTORE_OK=\nRESTORE_PLACED=\n"
+        + check.group()
+        + move.group()
+        + '[ "${RESTORE_PLACED}" = 1 ]\n'
+    )
     result = subprocess.run(
         ["sh"],
         input=script,
@@ -126,6 +133,7 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
             assert not Path(f"{db_path}{suffix}").exists()
     else:
         assert result.returncode != 0
+        assert "復旧を停止" in result.stdout
         assert db_path.read_bytes() == b"existing database"
         assert not Path(f"{db_path}.pre-restore").exists()
         for suffix, contents in sidecars.items():
