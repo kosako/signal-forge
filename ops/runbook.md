@@ -23,6 +23,7 @@
 
 - `~/.config/intel/config.toml` と関心プロファイル、`.env`(chmod 600)が配置済み(`intel doctor` #1〜2 が PASS。#1 はプロファイルの欠落と front matter の不正も検査する)
 - 手動の `intel run` / `intel poll` が動くこと(先に動作確認してから無人化する)
+- launchd の poller が動いている間に手動で `intel poll` を起動すると、「別の poller が実行中」を stderr に出して終了する。手動で動作確認するときは、先に launchd の poller を止める。
 - codex CLI が入り、`codex login` が済んでいること(`intel doctor` #6 が PASS)。配布の形・確かめた版・
   更新の手順は §1 の末尾
 

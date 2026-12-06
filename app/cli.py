@@ -640,6 +640,9 @@ def poll(
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
 ) -> None:
     """受信デーモン(long polling 常駐+内蔵タイマー)。"""
+    import fcntl
+    import os
+
     from app.config import load_config, load_env
     from app.db import apply_migrations, connect
     from app.delivery.poller import run_poller
@@ -648,10 +651,22 @@ def poll(
 
     config = load_config(config_dir)
     env = load_env(config_dir)
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)
-    logger = setup_logging(DEFAULT_LOG_DIR, "poller.log")
-    run_poller(conn, config, create_api(env), logger)
+    lock_path = config.db_path.with_name("poller.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600), "r+") as lock:
+        os.fchmod(lock.fileno(), 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            typer.echo("別の poller が実行中", err=True)
+            raise typer.Exit(code=1) from None
+        conn = connect(config.db_path)
+        try:
+            apply_migrations(conn, config.db_path)
+            logger = setup_logging(DEFAULT_LOG_DIR, "poller.log")
+            run_poller(conn, config, create_api(env), logger)
+        finally:
+            conn.close()
 
 
 @app.command()
