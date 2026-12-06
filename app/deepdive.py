@@ -96,26 +96,30 @@ from app.dig import (
     select_from_queue,
 )
 from app.dig_prompt import (
-    AUTO_BRIEF,
-    PROMPT_VERSION as PROMPT_VERSION,
-    DigDraft,
-    DigQuote,
     _CARD_TITLE_MAX,
     _PROMPTS_DIR,
     _TWEET_QUOTES_MAX,
+    AUTO_BRIEF,
+    DigDraft,
+    DigQuote,
     _is_japanese_source,
     _is_tweet_url,
     _item_meta_lines,
     _prompt_body,
     build_dig_prompt,
 )
+from app.dig_prompt import (
+    PROMPT_VERSION as PROMPT_VERSION,
+)
 from app.dig_publish import (
     DEEPDIVE_FOLDER,
     DigError,
-    _PublishLock as _PublishLock,
     _db_file,
     _publish_pending_notes,
     _send_pending_cards,
+)
+from app.dig_publish import (
+    _PublishLock as _PublishLock,
 )
 from app.export.neutralize import neutralize_markdown
 from app.export.obsidian import FORBIDDEN_IN_SLUG, render_frontmatter
