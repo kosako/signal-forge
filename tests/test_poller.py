@@ -902,9 +902,11 @@ def test_run_poller_heartbeat_permanent_db_error_still_crashes(conn, tmp_path, m
 
 def test_get_updates_api_payload_and_response() -> None:
     seen: list[dict] = []
+    read_timeouts: list[float] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(dict(httpx.QueryParams(request.content.decode())))
+        read_timeouts.append(request.extensions["timeout"]["read"])
         return httpx.Response(
             200, json={"ok": True, "result": [{"update_id": 1}, {"update_id": 2}]}
         )
@@ -914,6 +916,9 @@ def test_get_updates_api_payload_and_response() -> None:
     assert seen[0]["timeout"] == str(LONG_POLL_S)
     assert seen[0]["offset"] == "42"
     assert updates == [{"update_id": 1}, {"update_id": 2}]
+    api.get_updates(43, timeout=5)
+    assert seen[1] == {"timeout": "5", "offset": "43"}
+    assert read_timeouts == [LONG_POLL_S + 10, 15]
 
 
 def test_invalid_get_updates_does_not_advance_offset_or_success_time(
@@ -1264,12 +1269,17 @@ class FakeWorker:
     def __init__(self):
         self.kicks = 0
         self.sweeps = 0
+        self.running = False
+        self.pending = False
 
     def kick(self, logger) -> None:
         self.kicks += 1
 
     def sweep(self, conn, logger) -> None:
         self.sweeps += 1
+
+    def has_pending_while_running(self, conn) -> bool:
+        return self.running and self.pending
 
 
 def add_dig_card(conn, *, message_id: int = 700) -> tuple[int, int]:
@@ -1564,6 +1574,93 @@ def test_run_poller_sweeps_answers_each_cycle(conn, tmp_path, fail_updates) -> N
     )
     assert worker.sweeps == 2
     assert dig_now_worker.sweeps == 2
+
+
+@pytest.mark.parametrize("active_worker", ["answer", "dig-now"])
+@pytest.mark.parametrize("running,pending,expected", [
+    (True, True, 5),
+    (True, False, LONG_POLL_S),
+    (False, True, LONG_POLL_S),
+])
+def test_run_poller_shortens_wait_only_for_running_worker_with_pending_work(
+    conn, tmp_path, active_worker, running, pending, expected,
+) -> None:
+    class TimeoutApi(FakeApi):
+        def __init__(self):
+            super().__init__()
+            self.timeouts = []
+
+        def get_updates(self, offset, *, timeout=LONG_POLL_S):
+            self.timeouts.append(timeout)
+            return super().get_updates(offset)
+
+    api = TimeoutApi()
+    answer_worker = FakeWorker()
+    dig_now_worker = FakeWorker()
+    worker = answer_worker if active_worker == "answer" else dig_now_worker
+    worker.running = running
+    worker.pending = pending
+    calls = 0
+
+    def should_stop() -> bool:
+        nonlocal calls
+        calls += 1
+        return calls > 1
+
+    run_poller(
+        conn, make_config(tmp_path), api, logger, should_stop=should_stop,
+        answer_worker=answer_worker, dig_now_worker=dig_now_worker,
+    )
+    assert api.timeouts == [expected]
+
+
+def test_run_poller_uses_normal_wait_when_pending_check_fails(conn, tmp_path) -> None:
+    class FailingWorker(FakeWorker):
+        def has_pending_while_running(self, conn):
+            raise sqlite3.OperationalError("database is locked")
+
+    worker = FailingWorker()
+    api = FakeApi()
+    run_poller(
+        conn, make_config(tmp_path), api, logger,
+        should_stop=lambda: bool(api.offsets),
+        answer_worker=worker, dig_now_worker=FakeWorker(),
+    )
+    assert api.offsets == [None]
+
+
+def test_run_poller_retries_reception_after_short_wait_failure(conn, tmp_path) -> None:
+    class FailingApi(FakeApi):
+        def __init__(self):
+            super().__init__()
+            self.timeouts = []
+
+        def get_updates(self, offset, *, timeout=LONG_POLL_S):
+            self.timeouts.append(timeout)
+            if len(self.timeouts) == 1:
+                raise DeliveryError("接続失敗")
+            return super().get_updates(offset)
+
+    api = FailingApi()
+    worker = FakeWorker()
+    worker.running = True
+    worker.pending = True
+    calls = 0
+    sleeps = []
+
+    def should_stop() -> bool:
+        nonlocal calls
+        calls += 1
+        return calls > 2
+
+    run_poller(
+        conn, make_config(tmp_path), api, logger,
+        should_stop=should_stop, sleep=sleeps.append,
+        answer_worker=worker, dig_now_worker=FakeWorker(),
+    )
+    assert api.timeouts == [5, 5]
+    assert worker.sweeps == 2
+    assert sleeps == [RECONNECT_BACKOFF_S]
 
 
 def test_reply_outside_item_ledger_falls_back_to_url_flow(conn, tmp_path) -> None:

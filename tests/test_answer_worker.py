@@ -122,6 +122,32 @@ def test_sweep_starts_only_when_questions_are_pending(conn, tmp_path) -> None:
     assert len(popen.calls) == 1
 
 
+def test_answer_worker_reports_pending_only_while_child_runs(conn, tmp_path) -> None:
+    popen = FakePopen()
+    worker = AnswerWorker(tmp_path, popen=popen)
+    add_question(conn)
+
+    assert not worker.has_pending_while_running(conn)
+    worker.sweep(conn, logger)
+    assert worker.has_pending_while_running(conn)
+    popen.procs[0].code = 0
+    assert worker.has_pending_while_running(conn)  # sweep 後に子が終わった場合も短く待つ
+    conn.execute("UPDATE dig_questions SET status = 'answered'")
+    assert not worker.has_pending_while_running(conn)
+
+
+def test_answer_worker_restarts_on_first_sweep_after_child_exits(conn, tmp_path) -> None:
+    popen = FakePopen()
+    worker = AnswerWorker(tmp_path, popen=popen)
+    add_question(conn)
+    worker.sweep(conn, logger)
+    popen.procs[0].code = 0
+
+    worker.sweep(conn, logger)
+
+    assert len(popen.calls) == 2
+
+
 def test_sweep_retries_unsent_answers_with_backoff(conn, tmp_path) -> None:
     add_question(conn, status="answered")  # 作ったが送れていない
     popen, clock = FakePopen(), Clock()
@@ -256,6 +282,20 @@ def test_dig_now_worker_restarts_after_child_exits_while_requests_remain(conn, t
     worker.sweep(conn, logger)
 
     assert len(popen.calls) == 2
+
+
+def test_dig_now_worker_reports_pending_only_while_child_runs(conn, tmp_path) -> None:
+    popen = FakePopen()
+    worker = DigNowWorker(tmp_path, popen=popen)
+    add_now_request(conn)
+
+    assert not worker.has_pending_while_running(conn)
+    worker.sweep(conn, logger)
+    assert worker.has_pending_while_running(conn)
+    popen.procs[0].code = 0
+    assert worker.has_pending_while_running(conn)
+    conn.execute("UPDATE dig_queue SET status = 'done'")
+    assert not worker.has_pending_while_running(conn)
 
 
 def test_dig_now_worker_retries_unsent_cards_at_interval(conn, tmp_path) -> None:

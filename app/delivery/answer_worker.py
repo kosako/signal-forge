@@ -87,6 +87,11 @@ class _ChildWorker(ABC):
             self._last_unsent_start = self._clock()
             self._start(logger)
 
+    def has_pending_while_running(self, conn: sqlite3.Connection) -> bool:
+        """今周期に動いていた子に、まだ台帳に残る仕事があるか。"""
+        # sweep 後に子が終わっても、次の周期の sweep まで短い待ちを保つ。
+        return self._proc is not None and self._has_pending(conn)
+
     def _running(self, logger: logging.Logger) -> bool:
         if self._proc is None:
             return False

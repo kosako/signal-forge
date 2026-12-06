@@ -1206,7 +1206,10 @@ def test_followup_without_dig_rejected(conn, tmp_path) -> None:
     poll_once(conn, make_config(tmp_path), api, logger)
 
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 0
-    assert api.answered == [("cb1", "⚠️ 記録失敗、もう一度")]
+    assert api.answered == [
+        ("cb1", "今は 🔖 の付いた記事ではありません。記事の反応ボタンで 🔖 を付け直せます")
+    ]
+    assert len(api.answered[0][1]) <= 200
 
 
 def test_followup_after_dig_corrected_to_noise_rejected(conn, tmp_path) -> None:
@@ -1228,7 +1231,9 @@ def test_followup_after_dig_corrected_to_noise_rejected(conn, tmp_path) -> None:
         conn.execute("SELECT count(*) FROM signals WHERE kind='followup_dig'").fetchone()[0]
         == 0
     )
-    assert api.answered == [("cb1", "⚠️ 記録失敗、もう一度")]
+    assert api.answered == [
+        ("cb1", "今は 🔖 の付いた記事ではありません。記事の反応ボタンで 🔖 を付け直せます")
+    ]
 
 
 def test_followup_multiday_dig_with_latest_correction_rejected(conn, tmp_path) -> None:
@@ -1250,7 +1255,9 @@ def test_followup_multiday_dig_with_latest_correction_rejected(conn, tmp_path) -
         conn.execute("SELECT count(*) FROM signals WHERE kind='followup_dig'").fetchone()[0]
         == 0
     )
-    assert api.answered == [("cb1", "⚠️ 記録失敗、もう一度")]
+    assert api.answered == [
+        ("cb1", "今は 🔖 の付いた記事ではありません。記事の反応ボタンで 🔖 を付け直せます")
+    ]
 
 
 def test_survey_deadline_boundary(conn, tmp_path) -> None:

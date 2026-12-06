@@ -59,6 +59,7 @@ from app.delivery.surveys import (
     weekly_keyboard,
 )
 from app.delivery.telegram import (
+    LONG_POLL_S,
     DeliveryError,
     TelegramApi,
     dig_card_keyboard,
@@ -118,6 +119,8 @@ TRANSIENT_RETRIES = 3
 # 内蔵タイマーが失敗した後、次に試すまでの間隔(設計 05 §8。GH#224)。受信の周期とは別に数え、
 # 送れない通知で Telegram を毎周期叩かない
 TIMER_RETRY_S = 300
+# 子が台帳を読み終えた後に積まれた仕事を、子の終了後すぐ拾うための待ち時間(GH#620)。
+SHORT_POLL_S = 5
 
 # callback_data の code → signals.value(設計 04 §3 / 01 §7)
 _REACTION_VALUES = {"up": "useful", "dig": "dig", "knw": "known", "no": "noise"}
@@ -177,7 +180,8 @@ def run_poller(
     """常駐ループ。失敗は即時再接続、連続失敗は30s間隔(設計 05 §8)。
 
     各周期で内蔵タイマー(夜アンケート・watchdog。設計 05 §1.2)→ getUpdates の順に
-    実行する。long poll は最大50sブロックするため、タイマーの発火粒度は約1分。
+    実行する。通常の long poll は最大50sブロックするため、タイマーの発火粒度は約1分。
+    動いている子に未処理の仕事が残る間だけ 5s に短縮し、次の見回りを早める。
     タイマーが失敗しても同じ周期の getUpdates は止めず、タイマーは TIMER_RETRY_S 後に
     試し直す(GH#224)。プロセス生存は launchd KeepAlive の責務。should_stop / now_fn /
     clock はテスト用の注入点。
@@ -234,10 +238,24 @@ def run_poller(
                     now_fn=now_fn,
                 )
                 timer_failed_at = None if timer_ok else clock()
+            poll_timeout_s = LONG_POLL_S
+            try:
+                if (
+                    answer_worker.has_pending_while_running(conn)
+                    or dig_now_worker.has_pending_while_running(conn)
+                ):
+                    poll_timeout_s = SHORT_POLL_S
+            except sqlite3.Error as e:
+                # 待ちの判定だけが失敗しても受信を続ける。通常の待ちに戻す。
+                logger.warning(
+                    f"子の未処理の確認に失敗: {type(e).__name__}: {e}",
+                    extra={"stage": "poll"},
+                )
             poll_once(
                 conn, config, api, logger, now_fn=now_fn, answer_worker=answer_worker,
                 dig_now_worker=dig_now_worker, transient_failures=transient_failures,
                 on_get_updates_success=record_get_updates_success,
+                poll_timeout_s=poll_timeout_s,
             )
         except DeliveryError as e:
             logger.error(f"getUpdates 失敗(30s 後に再接続): {e}", extra={"stage": "poll"})
@@ -307,6 +325,7 @@ def poll_once(
     dig_now_worker: DigNowWorker | None = None,
     transient_failures: dict[int, int] | None = None,
     on_get_updates_success: Callable[[], None] | None = None,
+    poll_timeout_s: int = LONG_POLL_S,
 ) -> int:
     """getUpdates 1回分を処理し、処理した update 数を返す。
 
@@ -319,7 +338,10 @@ def poll_once(
     if transient_failures is None:
         transient_failures = {}
     offset = _load_offset(conn, logger)
-    updates = api.get_updates(offset)
+    if poll_timeout_s == LONG_POLL_S:
+        updates = api.get_updates(offset)
+    else:
+        updates = api.get_updates(offset, timeout=poll_timeout_s)
     if on_get_updates_success is not None:
         on_get_updates_success()
     for update in updates:
@@ -2038,7 +2060,10 @@ def _record_followup(
             "🔖 状態でない item への followup を破棄",
             extra={"stage": "poll", "item_id": item_id},
         )
-        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
+        api.answer_callback_query(
+            callback_id,
+            text="今は 🔖 の付いた記事ではありません。記事の反応ボタンで 🔖 を付け直せます",
+        )
         return
     value = {"y": "yes", "n": "no"}[code]
     if not already_recorded:
