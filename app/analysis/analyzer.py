@@ -1,6 +1,6 @@
 """分析 Stage 2: LLM 本分析(設計 03 §3)。
 
-- プロンプトは prompts/analyze-v002.md(全文は設計 03 §3.1 の正本)。
+- プロンプトは prompts/analyze-v003.md(全文は設計 03 §3.1 の正本)。
   プレースホルダ: interest_profile / recent_titles / items / schema / nonce
 - 外部由来フィールドは全て(メタデータ含む)サニタイズしてから注入し、body と
   recent_titles は実行ごとの乱数 nonce でフェンスする
@@ -44,7 +44,7 @@ from app.db import record_budget_cut
 from app.language import detect_language, has_language_text
 from app.prompting import fill_template, sanitize, sanitize_body
 
-PROMPT_VERSION = "analyze-v002"
+PROMPT_VERSION = "analyze-v003"
 PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
 
 RECENT_DAYS = 14
@@ -391,7 +391,13 @@ def build_prompt(
 
 
 def _item_block(row: sqlite3.Row, nonce: str, body_max_chars: int) -> str:
-    body = sanitize_body(row["extracted_text"] or "", nonce)[:body_max_chars]
+    sanitized_body = sanitize_body(row["extracted_text"] or "", nonce)
+    extraction = _extraction_status(row)
+    truncated = (
+        f"truncated: 先頭 {body_max_chars} 字のみ (全 {len(sanitized_body)} 字)\n"
+        if extraction != "failed" and len(sanitized_body) > body_max_chars else ""
+    )
+    body = sanitized_body[:body_max_chars]
     meta = " / ".join(
         [
             f"source: {sanitize(row['source_label'], MAX_SOURCE, nonce)}",
@@ -403,7 +409,8 @@ def _item_block(row: sqlite3.Row, nonce: str, body_max_chars: int) -> str:
         f'<item id="{row["id"]}">\n'
         f"title: {sanitize(row['title'], MAX_TITLE, nonce)}\n"
         f"{meta}\n"
-        f"extraction: {_extraction_status(row)}\n"
+        f"extraction: {extraction}\n"
+        f"{truncated}"
         "body:\n"
         f"<<<DATA-{nonce}\n"
         f"{body}\n"
