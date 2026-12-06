@@ -1819,7 +1819,10 @@ def test_translate_body_verifies_original_callouts(
         lambda *args, **kwargs: TranslationChunk(markdown=markdown),
     )
 
-    with caplog.at_level(logging.INFO, logger="app.deepdive"):
+    intel_logger = logging.getLogger("intel")
+    monkeypatch.setattr(intel_logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(intel_logger, "propagate", False)
+    with caplog.at_level(logging.INFO, logger="intel"):
         actual = _translate_body(config, make_factory({}), body)
 
     if unchanged:
@@ -1837,6 +1840,31 @@ def test_translate_body_verifies_original_callouts(
         assert f"removed={removed}" in caplog.records[0].getMessage()
         assert "chunk=1/1" in caplog.records[0].getMessage()
         assert "Alpha" not in caplog.records[0].getMessage()
+
+
+def test_translate_body_replacement_logs_to_intel(config, monkeypatch, caplog) -> None:
+    source = "Private source words."
+    output = "> [!quote]- 原文(英語)\n> Altered source words.\n\n訳文"
+    monkeypatch.setattr(
+        deepdive,
+        "complete_with_retry",
+        lambda *args, **kwargs: TranslationChunk(markdown=output),
+    )
+    intel_logger = logging.getLogger("intel")
+    monkeypatch.setattr(intel_logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(intel_logger, "propagate", False)
+
+    with caplog.at_level(logging.INFO, logger="intel"):
+        _translate_body(config, make_factory({}), source)
+
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    assert record.name == "intel"
+    assert record.levelno == logging.INFO
+    assert record.stage == "dig"
+    assert "chunk=1/1 removed=1" in record.getMessage()
+    assert source not in record.getMessage()
+    assert "Altered source words." not in record.getMessage()
 
 
 def test_translate_body_preserves_source_quote_marker(config, monkeypatch) -> None:

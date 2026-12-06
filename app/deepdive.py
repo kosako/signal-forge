@@ -2293,8 +2293,12 @@ def _verified_translation_markdown(
     ):
         return markdown
 
-    logging.getLogger(__name__).info(
-        "対訳原文の callout を置換: chunk=%d/%d removed=%d", index, total, removed
+    logging.getLogger("intel").info(
+        "対訳原文の callout を置換: chunk=%d/%d removed=%d",
+        index,
+        total,
+        removed,
+        extra={"stage": "dig"},
     )
     original = "> [!quote]- 原文(英語)\n" + "\n".join(
         f"> {line}" for line in chunk.split("\n")
