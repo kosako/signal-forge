@@ -9,7 +9,7 @@
 - 接続時 PRAGMA(全プロセス共通、`app/db.py` の接続ファクトリで一元設定):
   - `journal_mode=WAL` / `busy_timeout=5000` / `foreign_keys=ON` / `synchronous=NORMAL`
   - 理由: 朝バッチと受信デーモンの**2プロセスが同一 DB に並行書き込み**するため、WAL + busy_timeout が必須。
-- 時刻の規約: **タイムスタンプ列はすべて UTC の ISO 8601 TEXT**(`YYYY-MM-DDTHH:MM:SSZ`、`strftime('%Y-%m-%dT%H:%M:%SZ','now')`)。**暦日列(`digest_date` / `signal_date`)のみ JST の `YYYY-MM-DD`**。理由: KPI の「日」は生活時間(JST)で判定するが、比較・演算は UTC が安全なため役割で分ける。
+- 時刻の規約: **時刻を表す列は UTC の ISO 8601 TEXT**(`YYYY-MM-DDTHH:MM:SSZ`、`strftime('%Y-%m-%dT%H:%M:%SZ','now')`)。**暦日を表す列(`digest_date` / `signal_date` / `weekly_questions.week_date` / `dig_results.dig_date`)は JST の `YYYY-MM-DD`**。`week_date` は問いを作った日曜(migration 044)、`dig_date` は深掘り候補を選んだ日(migration 049)。理由: KPI や日次処理の「日」は生活時間(JST)で判定するが、時刻の比較・演算は UTC で行うため役割で分ける。
 - JSON を持つ TEXT 列は `json_valid()` CHECK を付ける。理由: 壊れた JSON の混入を書き込み時点で弾く。
 
 ## 2. ER 図(text)

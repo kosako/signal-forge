@@ -9,9 +9,9 @@
 
 - 起動は受信デーモン(intel poll)の内蔵タイマー(送信経路をポーラーに集約)。
   時刻は config([telegram].survey_time / watchdog_time。JST)
-- 送信済み管理は telegram_state の日付キー。**送信前に記録する**(部分送信の再送で
-  同じ質問を連打するより、失敗日は未送信 = 未回答の fail-closed 集計(PROPOSAL)に
-  倒す。Telegram 送信自体のリトライは TelegramApi が3回行う)
+- 送信済み管理は telegram_state の日付キー。**送信前に記録する**(途中まで送れた
+  一覧を、もう一度頭から送らないため。送れなかった晩の記事も翌晩の一覧に出る。
+  Telegram 送信自体のリトライは TelegramApi が3回行う)
 - 通知のレート制限: 同一種別1日1通。朝バッチ失敗は新しい段があれば追加する(設計 05 §4)
 """
 
