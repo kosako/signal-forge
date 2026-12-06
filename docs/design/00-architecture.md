@@ -95,7 +95,11 @@ app/
                   #   trend.py(今日の IT ニュース)、profile.py(関心プロファイルの読込と、承認した 1 行の追記)— analyses を produce
   ranking/        # スコア順選抜・最大10件・ネガティブフィルタ後処理
   digest/         # digests(日本語 Markdown)を produce
-  delivery/       # telegram.py(Bot API 直叩き・配信)、poller.py(受信デーモン)、
+  delivery/       # telegram.py(Bot API 直叩き・配信)、poller.py(受信周期・認可・振り分け)、
+                  #   poller_common.py(共通の記帳判定・盤面更新)、poller_signals.py(反応・アンケート・追い掛け)、
+                  #   poller_dig_cards.py(深掘りカード)、poller_backlog.py(未消化一覧・今すぐ)、
+                  #   poller_focus.py(出来事の調査・重点)、poller_weekly.py(週の問い・関心の案)、
+                  #   poller_messages.py(リプライ・URL 投入)、
                   #   surveys.py(夜アンケート・watchdog・失敗通知)、state.py(telegram_state KV)、
                   #   answer_worker.py(poller から intel answer を起動する。GH#126)
   dig.py          # 深掘りキュー(夜の入口。GH#104。poller から import — 軽量に保つ)
