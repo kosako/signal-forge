@@ -221,11 +221,16 @@ done
 #    実行する
 pgrep -fl 'app\.cli|(^|[ /])intel( |$)'
 
+# [storage].backup_dir 設定時は書き換える
+BACKUP_DIR="${HOME}/Backups/intel"
+# 一覧から復旧する <日付> を選ぶ
+ls "${BACKUP_DIR}"/intel-*.tar.gz
+
 RESTORE_OK=
 RESTORE_PLACED=
 RESTORE_UNPACKED=
 if RESTORE_DIR="$(mktemp -d)"; then
-  if tar -xzf "${HOME}/Backups/intel/intel-<日付>.tar.gz" -C "${RESTORE_DIR}"; then
+  if tar -xzf "${BACKUP_DIR}/intel-<日付>.tar.gz" -C "${RESTORE_DIR}"; then
     RESTORE_UNPACKED=1
   else
     echo "復旧を停止: アーカイブを展開できません"
