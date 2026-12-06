@@ -1295,6 +1295,36 @@ def has_dig_backlog_message(
     return bool(backlog or plan)
 
 
+_PENDING_DIG_ITEMS_MARKED_SQL = """
+    WITH marked AS (
+          SELECT s.item_id, s.created_at AS marked_at
+          FROM signals AS s
+          WHERE s.kind = 'reaction' AND s.value = 'dig'
+            AND s.id = (
+              SELECT id FROM signals AS s2
+              WHERE s2.kind = 'reaction' AND s2.item_id = s.item_id
+              ORDER BY s2.created_at DESC, s2.id DESC LIMIT 1
+            )
+          UNION ALL
+          SELECT xs.item_id, MAX(xs.observed_at) AS marked_at
+          FROM x_signals AS xs
+          WHERE xs.kind = 'bookmark' AND xs.item_id IS NOT NULL
+          GROUP BY xs.item_id
+    )
+"""
+
+_PENDING_DIG_ITEMS_FROM_SQL = """
+        FROM marked
+        JOIN items ON items.id = marked.item_id
+        WHERE (
+            SELECT f.value FROM signals AS f
+            WHERE f.kind = 'followup_dig' AND f.item_id = marked.item_id
+            ORDER BY f.created_at DESC, f.id DESC LIMIT 1
+          ) IS NOT 'yes'
+          AND NOT EXISTS (SELECT 1 FROM dig_dismissals AS d WHERE d.item_id = marked.item_id)
+"""
+
+
 def pending_dig_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """未消化 🔖 の累計: Telegram の 🔖 反応と X ブックマーク(GH#99)を合流した
     深掘り候補一覧(GH#88)。
@@ -1309,34 +1339,13 @@ def pending_dig_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     - 深掘りカードの 👎 不要(台帳 dig_dismissals。GH#403)の item も消える。取り消すと戻る
     """
     return conn.execute(
-        """
-        WITH marked AS (
-          SELECT s.item_id, s.created_at AS marked_at
-          FROM signals AS s
-          WHERE s.kind = 'reaction' AND s.value = 'dig'
-            AND s.id = (
-              SELECT id FROM signals AS s2
-              WHERE s2.kind = 'reaction' AND s2.item_id = s.item_id
-              ORDER BY s2.created_at DESC, s2.id DESC LIMIT 1
-            )
-          UNION ALL
-          SELECT xs.item_id, MAX(xs.observed_at) AS marked_at
-          FROM x_signals AS xs
-          WHERE xs.kind = 'bookmark' AND xs.item_id IS NOT NULL
-          GROUP BY xs.item_id
-        )
+        f"""
+        {_PENDING_DIG_ITEMS_MARKED_SQL}
         SELECT items.id AS item_id, items.title, items.canonical_url,
                (SELECT a.title_ja FROM analyses AS a WHERE a.item_id = items.id
                 ORDER BY a.analyzed_at DESC, a.id DESC LIMIT 1) AS title_ja,
                MAX(marked.marked_at) AS marked_at
-        FROM marked
-        JOIN items ON items.id = marked.item_id
-        WHERE (
-            SELECT f.value FROM signals AS f
-            WHERE f.kind = 'followup_dig' AND f.item_id = marked.item_id
-            ORDER BY f.created_at DESC, f.id DESC LIMIT 1
-          ) IS NOT 'yes'
-          AND NOT EXISTS (SELECT 1 FROM dig_dismissals AS d WHERE d.item_id = marked.item_id)
+        {_PENDING_DIG_ITEMS_FROM_SQL}
         GROUP BY items.id
         ORDER BY marked_at DESC, items.id DESC
         """
@@ -1348,9 +1357,18 @@ def on_backlog(conn: sqlite3.Connection, item_id: int) -> bool:
 
     夜の一覧の行の読んだ・不要のボタン(GH#409)の answer で、押した後に一覧から外れる・戻るかを
     言い分けるのに使う(予定の行だけで載った item は、🔖 もブックマークも無いので戻らない)。
-    条件を写さないよう、一覧と同じ問い合わせから探す(一覧は数百行の規模)。
+    一覧と同じ候補条件で、指定した item が載るかだけを調べる。
     """
-    return any(row["item_id"] == item_id for row in pending_dig_items(conn))
+    return conn.execute(
+        f"""
+        {_PENDING_DIG_ITEMS_MARKED_SQL}
+        SELECT 1
+        {_PENDING_DIG_ITEMS_FROM_SQL}
+          AND items.id = ?
+        LIMIT 1
+        """,
+        (item_id,),
+    ).fetchone() is not None
 
 
 def _watchdog_problems(

@@ -30,6 +30,7 @@ from app.delivery.surveys import (
     notify_run_failure,
     old_bulk_button,
     old_rows_count,
+    on_backlog,
     pending_dig_items,
     pick_old_rows,
     q1_keyboard,
@@ -3203,6 +3204,62 @@ def followups(conn, item_id: int) -> list[tuple[str, str]]:
 
 def listed_ids(conn) -> list[int]:
     return [row["item_id"] for row in pending_dig_items(conn)]
+
+
+def test_on_backlog_matches_pending_items_without_loading_list(conn) -> None:
+    day = "2026-10-24"
+    reaction = add_item(conn, "https://a/reaction")
+    bookmarked = add_bookmarked(conn, "https://a/bookmark", "2026-10-24T01:00:00Z")
+    retapped = add_item(conn, "https://a/retapped")
+    answered = add_item(conn, "https://a/answered")
+    dismissed = add_bookmarked(conn, "https://a/dismissed", "2026-10-24T02:00:00Z")
+    plain = add_item(conn, "https://a/plain")
+    for item_id in (reaction, retapped, answered):
+        add_dig_reaction(conn, item_id, day)
+    conn.execute(
+        "INSERT INTO signals (kind, item_id, value, signal_date) "
+        "VALUES ('reaction', ?, 'noise', ?)",
+        (retapped, day),
+    )
+    conn.execute(
+        "INSERT INTO signals (kind, item_id, value, signal_date) "
+        "VALUES ('followup_dig', ?, 'yes', ?)",
+        (answered, day),
+    )
+    dig_result = add_card(conn, dismissed)
+    conn.execute(
+        "INSERT INTO dig_dismissals (item_id, dig_result_id) VALUES (?, ?)",
+        (dismissed, dig_result),
+    )
+
+    expected = {
+        reaction: True,
+        bookmarked: True,
+        retapped: False,
+        answered: False,
+        dismissed: False,
+        plain: False,
+    }
+    for item_id, listed in expected.items():
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            actual = on_backlog(conn, item_id)
+        finally:
+            conn.set_trace_callback(None)
+        assert actual == (item_id in listed_ids(conn)) == listed
+        assert len(statements) == 1
+        assert "LIMIT 1" in statements[0]
+        assert "ORDER BY marked_at" not in statements[0]
+        assert "SELECT items.id AS item_id, items.title" not in statements[0]
+
+    conn.execute(
+        "INSERT INTO signals (kind, item_id, value, signal_date) "
+        "VALUES ('followup_dig', ?, 'no', ?)",
+        (answered, day),
+    )
+    assert answered in listed_ids(conn)
+    assert on_backlog(conn, answered)
 
 
 def test_backlog_rows_get_read_button_only_when_a_card_was_sent(conn, tmp_path) -> None:
