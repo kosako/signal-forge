@@ -45,7 +45,11 @@ from app.investigate import (
     x_month_cost,
     x_window,
 )
-from app.investigate_ledger import has_unsent_investigations, request_investigation
+from app.investigate_ledger import (
+    cli_investigation_event,
+    has_unsent_investigations,
+    request_investigation,
+)
 from app.jst import today_jst
 from app.models import NewsEntry
 from tests.test_deepdive import BODY, FakeApi, add_item, deepdive_dir
@@ -95,8 +99,8 @@ def add_digest(conn, *events, day: str | None = None, with_sources: bool = True)
 
 
 def request(conn, day: str | None = None, index: int = 1) -> str:
-    digest_id, entry = event_of_digest(conn, day or today_jst(), index)
-    return request_investigation(conn, digest_id, index, entry)
+    digest_id, generation_key, entry = cli_investigation_event(conn, day or today_jst(), index)
+    return request_investigation(conn, digest_id, generation_key, index, entry)
 
 
 def status_of(conn) -> sqlite3.Row:
@@ -198,7 +202,7 @@ def test_failed_request_is_accepted_again(conn) -> None:
 def test_event_without_sources_is_not_requested(conn) -> None:
     digest_id = add_digest(conn, ("材料なし", "要約。", []))
     entry = NewsEntry("材料なし", "要約。", [], [])
-    assert request_investigation(conn, digest_id, 1, entry) == "no_sources"
+    assert request_investigation(conn, digest_id, "trend:test", 1, entry) == "no_sources"
     assert status_of(conn) is None
 
 

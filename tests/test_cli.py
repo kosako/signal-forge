@@ -579,10 +579,14 @@ def _investigate_db(tmp_path):
         "VALUES (2, 'https://a.example/1', 'https://a.example/1', 't', 'sha256:x')"
     ).lastrowid
     trend = {"events": [{"label": "A", "summary": "a。", "item_ids": [item], "source_ids": [item]}]}
-    conn.execute(
+    digest_id = conn.execute(
         "INSERT INTO digests (digest_date, markdown, item_ids, item_count, trend_json) "
         "VALUES (?, '# md', '[]', 0, ?)",
         (today_jst(), json.dumps(trend)),
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO digest_messages (digest_id, item_id, message_id, news_json) "
+        "VALUES (?, NULL, 101, ?)", (digest_id, json.dumps(trend)),
     )
     return conn
 
@@ -605,8 +609,9 @@ def test_investigate_requests_and_runs_dig_now(tmp_path, monkeypatch, state, run
     if state is not None:
         conn.execute(
             "INSERT INTO news_investigations "
-            "(digest_id, event_index, label, summary, item_ids, status, message_id) "
-            "VALUES (1, 1, 'A', 'a。', '[1]', 'done', ?)",
+            "(digest_id, generation_key, event_index, label, summary, item_ids, "
+            "status, message_id) "
+            "VALUES (1, 'header:1', 1, 'A', 'a。', '[1]', 'done', ?)",
             (900 if state == "sent" else None,),
         )
     calls: list[dict] = []
@@ -642,6 +647,32 @@ def test_investigate_rejects_missing_event_and_bad_date(tmp_path, monkeypatch, a
     result = runner.invoke(app, ["investigate", *args, "--config-dir", str(tmp_path)])
     assert result.exit_code == 1
     assert message in result.output
+
+
+def test_investigate_uses_latest_header_generation(tmp_path, monkeypatch) -> None:
+    import json
+
+    from app import logs, run
+
+    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
+    _answer_config(tmp_path, telegram=True)
+    conn = _investigate_db(tmp_path)
+    conn.execute("UPDATE digest_messages SET superseded_at = '2026-11-14T00:00:00Z'")
+    current = {"events": [{"label": "B", "summary": "b。", "item_ids": [1], "source_ids": [1]}]}
+    conn.execute("UPDATE digests SET trend_json = ?", (json.dumps(current),))
+    conn.execute(
+        "INSERT INTO digest_messages (digest_id, message_id, news_json) "
+        "VALUES (1, 102, ?)", (json.dumps(current),),
+    )
+    monkeypatch.setattr(run, "dig_now_stage", lambda *a, **k: True)
+
+    result = runner.invoke(app, ["investigate", "--event", "1", "--config-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    row = conn.execute(
+        "SELECT generation_key, event_index, label FROM news_investigations"
+    ).fetchone()
+    assert tuple(row) == ("header:2", 1, "B")
+    conn.close()
 
 
 def test_run_notifies_fallback_after_pipeline(tmp_path, monkeypatch) -> None:

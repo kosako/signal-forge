@@ -8,11 +8,12 @@ models だけに依存させる(取り出し・記帳・生成は app.investigat
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from typing import Literal
 
-from app.models import NewsEntry
+from app.models import NewsEntry, parse_news_json
 
 RequestOutcome = Literal[
     "accepted", "requested", "running", "unsent", "done", "no_sources", "failed"
@@ -22,12 +23,13 @@ RequestOutcome = Literal[
 def request_investigation(
     conn: sqlite3.Connection,
     digest_id: int,
+    generation_key: str,
     event_index: int,
     entry: NewsEntry,
     *,
     callback_id: str | None = None,
 ) -> RequestOutcome:
-    """出来事の調査を依頼する。同じ digest の同じ見出しの出来事は 1 回だけ作る。
+    """出来事の調査を依頼する。同じ世代の同じ番号の出来事は 1 回だけ作る。
 
     戻り値は accepted(受け付けた)・requested / running(受け付け済みで、待っている / 作っている)・
     unsent(作り終えたが、公開か送信がまだ)・done(カードを送った)・no_sources(材料の記事が無い)・
@@ -42,10 +44,12 @@ def request_investigation(
     if not entry.source_ids:
         return "no_sources"
     inserted = conn.execute(
-        "INSERT INTO news_investigations (digest_id, event_index, label, summary, item_ids, "
-        "request_callback_id) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (digest_id, label) DO NOTHING",
+        "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, "
+        "summary, item_ids, request_callback_id) VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (digest_id, generation_key, event_index) DO NOTHING",
         (
             digest_id,
+            generation_key,
             event_index,
             entry.label,
             entry.summary,
@@ -57,8 +61,8 @@ def request_investigation(
         return "accepted"
     row = conn.execute(
         "SELECT id, status, message_id, request_callback_id FROM news_investigations"
-        " WHERE digest_id = ? AND label = ?",
-        (digest_id, entry.label),
+        " WHERE digest_id = ? AND generation_key = ? AND event_index = ?",
+        (digest_id, generation_key, event_index),
     ).fetchone()
     if callback_id is not None and row["request_callback_id"] == callback_id:
         return _current_outcome(row)  # 同じ callback の再配達。受け付け直さない
@@ -84,15 +88,44 @@ def _current_outcome(row: sqlite3.Row) -> RequestOutcome:
     return row["status"]
 
 
-def investigated_labels(conn: sqlite3.Connection, digest_id: int) -> set[str]:
-    """その digest で、調査を受け付けた(か、作った)出来事の見出し。ヘッダのボタンの ✓ に使う。"""
+def investigated_indexes(conn: sqlite3.Connection, digest_id: int, generation_key: str) -> set[int]:
+    """そのヘッダで調査を受け付けた(か、作った)出来事の番号。✓ に使う。"""
     return {
-        row["label"]
+        row["event_index"]
         for row in conn.execute(
-            "SELECT label FROM news_investigations WHERE digest_id = ? AND status != 'failed'",
-            (digest_id,),
+            "SELECT event_index FROM news_investigations WHERE digest_id = ? "
+            "AND generation_key = ? AND status != 'failed'",
+            (digest_id, generation_key),
         )
     }
+
+
+def cli_investigation_event(
+    conn: sqlite3.Connection, digest_date: str, event_index: int
+) -> tuple[int, str, NewsEntry] | None:
+    """CLI の対象。最新の調査ボタン付きヘッダ、未配信なら現在の trend を読む。"""
+    digest = conn.execute(
+        "SELECT id, trend_json FROM digests WHERE digest_date = ?", (digest_date,)
+    ).fetchone()
+    if digest is None:
+        return None
+    header = conn.execute(
+        "SELECT id, news_json FROM digest_messages WHERE digest_id = ? "
+        "AND item_id IS NULL AND news_json IS NOT NULL ORDER BY id DESC LIMIT 1",
+        (digest["id"],),
+    ).fetchone()
+    if header is not None:
+        generation_key = f"header:{header['id']}"
+        entries = parse_news_json(header["news_json"]) or []
+    else:
+        trend_json = digest["trend_json"]
+        if trend_json is None:
+            return None
+        generation_key = f"trend:{hashlib.sha256(trend_json.encode()).hexdigest()}"
+        entries = parse_news_json(trend_json) or []
+    if not 1 <= event_index <= len(entries):
+        return None
+    return digest["id"], generation_key, entries[event_index - 1]
 
 
 def has_investigation_requests(conn: sqlite3.Connection) -> bool:

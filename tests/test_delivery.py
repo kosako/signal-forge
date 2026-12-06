@@ -1351,7 +1351,7 @@ def test_investigate_keyboard_marks_requested_events() -> None:
         NewsEntry("B", "s", (2,), (2,)),
         NewsEntry("C", "s", (), ()),
     ]
-    keyboard = investigate_keyboard(7, entries, marked={"B", "C"})
+    keyboard = investigate_keyboard(7, entries, marked={2, 3})
     assert keyboard == {
         "inline_keyboard": [
             [
