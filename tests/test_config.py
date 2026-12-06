@@ -209,6 +209,46 @@ def test_valid_config_overrides_defaults(tmp_path: Path) -> None:
     assert config.telegram.owner_chat_id is None
 
 
+@pytest.mark.parametrize("value", ["0", "-12345", "true", "false"])
+def test_telegram_owner_user_id_requires_positive_integer(tmp_path: Path, value: str) -> None:
+    write_config(tmp_path, f"[telegram]\nowner_user_id = {value}\n")
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(tmp_path)
+    detail = str(excinfo.value).removeprefix(f"{tmp_path / 'config.toml'}: ")
+    assert "[telegram].owner_user_id" in detail
+    assert "1 以上の整数" in detail
+    assert value.capitalize() not in detail
+
+
+@pytest.mark.parametrize("value", [1, 12345])
+def test_telegram_owner_user_id_accepts_positive_integer(tmp_path: Path, value: int) -> None:
+    write_config(tmp_path, f"[telegram]\nowner_user_id = {value}\n")
+    assert load_config(tmp_path).telegram.owner_user_id == value
+
+
+@pytest.mark.parametrize("value", ["0", "true", "false"])
+def test_telegram_owner_chat_id_requires_nonzero_integer(tmp_path: Path, value: str) -> None:
+    write_config(tmp_path, f"[telegram]\nowner_chat_id = {value}\n")
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(tmp_path)
+    detail = str(excinfo.value).removeprefix(f"{tmp_path / 'config.toml'}: ")
+    assert "[telegram].owner_chat_id" in detail
+    assert "ゼロ以外の整数" in detail
+    assert value.capitalize() not in detail
+
+
+@pytest.mark.parametrize("value", [-12345, 1, 12345])
+def test_telegram_owner_chat_id_accepts_nonzero_integer(tmp_path: Path, value: int) -> None:
+    write_config(tmp_path, f"[telegram]\nowner_chat_id = {value}\n")
+    assert load_config(tmp_path).telegram.owner_chat_id == value
+
+
+def test_telegram_owner_ids_can_be_unset(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, "[telegram]\n"))
+    assert config.telegram.owner_user_id is None
+    assert config.telegram.owner_chat_id is None
+
+
 def test_unknown_section_fails(tmp_path: Path) -> None:
     write_config(tmp_path, "[degist]\nmax_items = 5\n")
     with pytest.raises(ConfigError, match="不明なセクション"):

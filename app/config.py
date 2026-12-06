@@ -480,6 +480,9 @@ def _build_section(path: Path, name: str, cls: type, values: dict) -> object:
     if unknown:
         raise ConfigError(f"{path}: [{name}] に不明なキー: {', '.join(sorted(unknown))}")
     for key, value in values.items():
+        if name == "telegram" and key in ("owner_user_id", "owner_chat_id"):
+            # owner ID は値を表示しないエラーに揃えるため _validate で型と値域を検証する
+            continue
         if not _type_ok(fields[key], value):
             raise ConfigError(f"{path}: [{name}].{key} の型が不正: {value!r}")
         # nan/inf は TOML として合法だが、nan は大小比較が常に偽、inf は「0 以上」「正」を満たすので
@@ -512,6 +515,12 @@ def _type_ok(annotation: str, value: object) -> bool:
 
 
 def _validate(path: Path, config: Config) -> None:
+    user_id = config.telegram.owner_user_id
+    if user_id is not None and (type(user_id) is not int or user_id < 1):
+        raise ConfigError(f"{path}: [telegram].owner_user_id は 1 以上の整数であること")
+    chat_id = config.telegram.owner_chat_id
+    if chat_id is not None and (type(chat_id) is not int or chat_id == 0):
+        raise ConfigError(f"{path}: [telegram].owner_chat_id はゼロ以外の整数であること")
     if any(not keyword.strip() for keyword in config.analysis.block_keywords):
         raise ConfigError(
             f"{path}: [analysis].block_keywords に空文字・空白だけの除外語は指定できない"
