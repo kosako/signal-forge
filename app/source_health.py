@@ -14,6 +14,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 
 from app.config import Config
+from app.delivery.telegram import escape_text
 from app.jst import JST
 
 # consecutive_failures がこの回数に達したら人に知らせる(設計 02 §2・§3)。
@@ -28,6 +29,9 @@ RATE_DAYS = 28  # 👍・🔖 の率を見る配信の期間(直近 4 週)
 RATE_MIN_DELIVERED = 10  # 率を出す最低の配信件数(少ないと率がぶれる)
 RATE_SHOW = 3  # 率の低い方から並べるソースの数
 CUT_DAYS = 7  # 段の上限で打ち切った日を数える期間(今日を含む直近 7 日。前の週の報告と重ねない)
+# 送信側の安全網と同じ上限。HTML エスケープ後の UTF-16 文字数で数える。
+SOURCE_REPORT_MAX_CHARS = 4000
+_OMITTED_NOTE = "(省いた。DB の sources と collect_runs で確かめる)"
 
 
 def source_failure_alerts(
@@ -79,18 +83,92 @@ def source_health_report(conn: sqlite3.Connection, config: Config, today: str) -
         f"(👍・🔖 {row['positive']} / 配信 {row['delivered']})"
         for row in _lowest_rates(conn, types, today)
     ]
-    lines = ["🩺 ソースの健康診断(週 1 回)", ""]
+    title = "🩺 ソースの健康診断(週 1 回)"
+    rate_title = (
+        f"📊 👍・🔖 の率が低いソース(直近 {RATE_DAYS // 7} 週・"
+        f"配信 {RATE_MIN_DELIVERED} 件以上)"
+    )
+    guidance = (
+        "止める・URL を直すかはあなたが決めます"
+        "(自動では変えません。手順は runbook §12)"
+    )
+    lines = [title, ""]
     lines += findings or ["✅ 失敗・移転・新着なしのソースはありません"]
-    lines += [
-        "",
-        f"📊 👍・🔖 の率が低いソース(直近 {RATE_DAYS // 7} 週・配信 {RATE_MIN_DELIVERED} 件以上)",
-    ]
+    lines += ["", rate_title]
     lines += rates or ["(対象のソースなし)"]
-    lines += [
-        "",
-        "止める・URL を直すかはあなたが決めます(自動では変えません。手順は runbook §12)",
-    ]
-    return "\n".join(lines)
+    lines += ["", guidance]
+    report = "\n".join(lines)
+    if _escaped_len(report) <= SOURCE_REPORT_MAX_CHARS:
+        return report
+    return _fit_report(findings, rates, title, rate_title, guidance)
+
+
+def _escaped_len(text: str) -> int:
+    return len(escape_text(text).encode("utf-16-le")) // 2
+
+
+def _fit_report(
+    findings: list[str], rates: list[str], title: str, rate_title: str, guidance: str
+) -> str:
+    """節ごとの先頭行を残し、省略件数と案内の場所を先に確保する。"""
+
+    def render(shown_findings: list[str], shown_rates: list[str]) -> str:
+        lines = [title, ""]
+        lines += shown_findings
+        if not findings:
+            lines.append("✅ 失敗・移転・新着なしのソースはありません")
+        if omitted := len(findings) - len(shown_findings):
+            lines.append(f"…ほか {omitted} 件{_OMITTED_NOTE}")
+        lines += ["", rate_title]
+        lines += shown_rates
+        if not rates:
+            lines.append("(対象のソースなし)")
+        if omitted := len(rates) - len(shown_rates):
+            lines.append(f"…ほか {omitted} 件{_OMITTED_NOTE}")
+        lines += ["", guidance]
+        return "\n".join(lines)
+
+    shown_findings: list[str] = []
+    for line in findings:
+        if _escaped_len(render([*shown_findings, line], [])) <= SOURCE_REPORT_MAX_CHARS:
+            shown_findings.append(line)
+            continue
+        # 単独でも入らない行だけを切る。通常の行は省略件数に含める。
+        if _escaped_len(render([line], [])) > SOURCE_REPORT_MAX_CHARS:
+            available = SOURCE_REPORT_MAX_CHARS - _escaped_len(render([*shown_findings, ""], []))
+            if shortened := _truncate_line(line, available):
+                shown_findings.append(shortened)
+        break
+
+    shown_rates: list[str] = []
+    for line in rates:
+        if _escaped_len(render(shown_findings, [*shown_rates, line])) <= SOURCE_REPORT_MAX_CHARS:
+            shown_rates.append(line)
+            continue
+        if _escaped_len(render([], [line])) > SOURCE_REPORT_MAX_CHARS:
+            available = SOURCE_REPORT_MAX_CHARS - _escaped_len(
+                render(shown_findings, [*shown_rates, ""])
+            )
+            if shortened := _truncate_line(line, available):
+                shown_rates.append(shortened)
+        break
+
+    return render(shown_findings, shown_rates)
+
+
+def _truncate_line(line: str, budget: int) -> str:
+    """エスケープ済みの実体参照を分断せず、平文の 1 行だけを切る。"""
+    if budget < 2:
+        return ""
+    parts: list[str] = []
+    used = 0
+    for char in line:
+        piece_len = _escaped_len(char)
+        if used + piece_len > budget - 1:
+            break
+        parts.append(char)
+        used += piece_len
+    return "".join(parts) + "…" if parts else ""
 
 
 def _moved(conn: sqlite3.Connection, types: list[str]) -> list[sqlite3.Row]:
