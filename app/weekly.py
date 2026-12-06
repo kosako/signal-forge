@@ -797,7 +797,7 @@ def record_weekly_answer(
         proposal = None
         if known is not None:
             previous_row = conn.execute(
-                "SELECT value, focus_dismissed_at FROM weekly_answers WHERE question_id = ? "
+                "SELECT value, focus_dismiss_seq FROM weekly_answers WHERE question_id = ? "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 (question_id,),
             ).fetchone()
@@ -812,22 +812,24 @@ def record_weekly_answer(
             if recorded and topic_id is not None and value == "no":
                 focus_outcome = dismiss_topic(conn, topic_id, now)
                 if focus_outcome == "dismissed":
-                    dismissed_at = conn.execute(
-                        "SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic_id,)
-                    ).fetchone()["dismissed_at"]
+                    topic = conn.execute(
+                        "SELECT dismissed_at, dismiss_seq FROM focus_topics WHERE id = ?",
+                        (topic_id,),
+                    ).fetchone()
                     conn.execute(
-                        "UPDATE weekly_answers SET focus_dismissed_at = ? WHERE id = ?",
-                        (dismissed_at, answer_id),
+                        "UPDATE weekly_answers SET focus_dismissed_at = ?, focus_dismiss_seq = ? "
+                        "WHERE id = ?",
+                        (topic["dismissed_at"], topic["dismiss_seq"], answer_id),
                     )
             elif recorded and topic_id is not None and previous == "no":
                 topic = conn.execute(
-                    "SELECT status, dismissed_at FROM focus_topics WHERE id = ?", (topic_id,)
+                    "SELECT status, dismiss_seq FROM focus_topics WHERE id = ?", (topic_id,)
                 ).fetchone()
                 if topic is not None and topic["status"] == "dismissed":
-                    previous_dismissed_at = previous_row["focus_dismissed_at"]
+                    previous_dismiss_seq = previous_row["focus_dismiss_seq"]
                     if (
-                        previous_dismissed_at is not None
-                        and previous_dismissed_at == topic["dismissed_at"]
+                        previous_dismiss_seq is not None
+                        and previous_dismiss_seq == topic["dismiss_seq"]
                     ):
                         restored = restore_topic(conn, topic_id)
                         focus_outcome = "restored" if restored == "restored" else None
