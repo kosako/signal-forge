@@ -611,9 +611,16 @@ def _run_dig_now_locked(
         failures.extend(_publish_and_send(conn, config, api, logger, run_id, vault))
 
     completed = True
+    review_ledger_failed = False
+    deferred_after_ledger_failure = 0
     while has_now_requests(conn):  # 無ければ dig.lock を取りに行かない(朝の段と競わない)
         with _dig_lock(conn, "dig-now") as acquired:
             if not acquired:
+                if review_ledger_failed:
+                    # 未記帳のまま poller に残りの依頼を渡さない。朝の段がロックを
+                    # 放した後に取り出して閉じる。
+                    time.sleep(_DIG_LOCK_POLL_S)
+                    continue
                 logger.info(
                     "dig-now: 別の実行が調査段を進めているので、残りの依頼は後で作る"
                     "(poller が起動し直す)",
@@ -631,11 +638,24 @@ def _run_dig_now_locked(
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
-            dug_today = candidate is not None and dug_on(conn, candidate.item_id, day)
+            dug_today = (
+                candidate is not None
+                and not review_ledger_failed
+                and dug_on(conn, candidate.item_id, day)
+            )
         if candidate is None:
             break
         assert candidate.now_started_at is not None  # claim_now_request が付けた印
         log_extra = {"run_id": run_id, "stage": "dig-now", "item_id": candidate.item_id}
+        if review_ledger_failed:
+            if close_now_request(
+                conn, candidate.item_id, candidate.now_started_at, to_morning=True
+            ):
+                deferred_after_ledger_failure += 1
+                _notify_now(
+                    config, api, logger, run_id, _NOW_FAILED.format(item_id=candidate.item_id)
+                )
+            continue
         if dug_today:
             close_now_request(
                 conn, candidate.item_id, candidate.now_started_at, to_morning=False
@@ -684,8 +704,17 @@ def _run_dig_now_locked(
                 _notify_now(
                     config, api, logger, run_id, _NOW_FAILED.format(item_id=candidate.item_id)
                 )
+            if isinstance(e, _ReviewLedgerError):
+                review_ledger_failed = True
             continue
         failures.extend(_publish_and_send(conn, config, api, logger, run_id, vault))
+
+    if review_ledger_failed:
+        logger.warning(
+            "レビュー費用の記帳に失敗したため、残りの今すぐの依頼を明朝に回した: %d 件",
+            deferred_after_ledger_failure,
+            extra={"run_id": run_id, "stage": "dig-now"},
+        )
 
     # 出来事の調査(GH#415)。生成の間は dig.lock を持たない(朝の選定と関わらない)
     failures.extend(

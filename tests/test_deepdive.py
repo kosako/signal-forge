@@ -3105,6 +3105,86 @@ def test_dig_now_failure_goes_to_morning_and_notifies(conn, config) -> None:
     assert [c.item_id for c in selected] == [item] and selected[0].requested
 
 
+def test_dig_now_review_ledger_failure_defers_remaining_requests(
+    conn, config, caplog, monkeypatch
+) -> None:
+    items = []
+    for number in (1, 2, 3):
+        item = add_item(conn, f"https://ja.example/{number}", language="ja")
+        enqueue(conn, item)
+        request_now(conn, config, item)
+        items.append(item)
+    reviews = [ReviewEngine([], cost=0.12) for _ in items]
+    engines: dict[str, ScriptedEngine] = {}
+    api = FakeApi()
+    dug: list[int] = []
+    dig_one = deepdive._dig_one
+
+    def record_dig_one(*args):
+        dug.append(args[4].item_id)
+        return dig_one(*args)
+
+    monkeypatch.setattr(deepdive, "_dig_one", record_dig_one)
+    dig_lock = deepdive._dig_lock
+    lock_attempts = 0
+
+    @contextlib.contextmanager
+    def busy_once_after_failure(conn, holder="stage"):
+        nonlocal lock_attempts
+        lock_attempts += 1
+        if lock_attempts == 2:
+            yield False
+        else:
+            with dig_lock(conn, holder) as acquired:
+                yield acquired
+
+    monkeypatch.setattr(deepdive, "_dig_lock", busy_once_after_failure)
+    conn.execute(
+        "CREATE TRIGGER fail_review_call BEFORE INSERT ON dig_review_calls "
+        "BEGIN SELECT RAISE(ABORT, 'ledger insert failed'); END"
+    )
+
+    with pytest.raises(DigError, match="_ReviewLedgerError"):
+        run_dig_now(
+            conn, config, make_factory(engines), api, logger,
+            review_engine_factory=iter(reviews).__next__,
+        )
+
+    assert dug == items[:1]
+    assert lock_attempts >= 4
+    assert [len(review.prompts) for review in reviews] == [1, 0, 0]
+    assert len([name for name, _ in engines["medium"].prompts if name == "DigDraft"]) == 1
+    assert conn.execute("SELECT count(*) FROM dig_results").fetchone()[0] == 0
+    for item in items:
+        row = queue_state(conn, item)
+        assert (row["status"], row["now_requested_at"], row["now_started_at"]) == (
+            "queued", None, None,
+        )
+        assert row["requested_at"] is not None
+    assert [text for _, text in api.sent] == [NOW_FAILED.format(id=item) for item in items]
+    assert not deepdive.has_now_requests(conn)
+    assert "2 件" in caplog.text
+
+
+def test_dig_now_llm_failure_continues_to_next_request(conn, config) -> None:
+    first = add_item(conn, "https://ja.example/1", language="ja")
+    second = add_item(conn, "https://ja.example/2", language="ja")
+    for item in (first, second):
+        enqueue(conn, item)
+        request_now(conn, config, item)
+    engines = iter((ScriptedEngine({"DigDraft"}), ScriptedEngine()))
+    api = FakeApi()
+
+    with pytest.raises(DigError):
+        run_dig_now(conn, config, lambda effort: next(engines), api, logger)
+
+    assert queue_state(conn, first)["requested_at"] is not None
+    assert queue_state(conn, second)["status"] == "done"
+    assert not deepdive.has_now_requests(conn)
+    assert api.sent[0] == (10, NOW_FAILED.format(id=first))
+    assert len(api.sent) == 2
+
+
 def test_dig_now_does_not_redo_interrupted_request(conn, config) -> None:
     # 作り始めた印が残った依頼(前の実行が途中で止まった)は、LLM を呼ばずに明朝へ回して知らせる
     item = add_item(conn, "https://ja.example/記事", language="ja")
