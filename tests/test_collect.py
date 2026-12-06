@@ -1,5 +1,7 @@
+import fcntl
 import json
 import logging
+import os
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +31,103 @@ def conn(tmp_path: Path) -> sqlite3.Connection:
     )
     yield conn
     conn.close()
+
+
+def test_collection_lock_skips_fetch_and_connector_build(conn, tmp_path) -> None:
+    path = tmp_path / "collect.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.chmod(path, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def build():
+            pytest.fail("ロックが取れないときはコネクタを作らない")
+
+        collect_all(conn, build, logger)
+        assert conn.execute("SELECT count(*) FROM collect_runs").fetchone()[0] == 0
+        assert path.stat().st_mode & 0o777 == 0o600
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("mode", ["home", "search"])
+def test_two_x_sources_share_remaining_mode_budget(conn, monkeypatch, mode) -> None:
+    for suffix in ("a", "b"):
+        conn.execute(
+            "INSERT INTO sources (type, name, config) VALUES ('x', ?, ?)",
+            (f"x:{mode}:{suffix}", json.dumps({"mode": mode})),
+        )
+    credentials = XCredentials(
+        api_key="ck", api_secret="cs", access_token="at", access_token_secret="ats"
+    )
+    budgets = []
+    if mode == "home":
+        connector = XConnector(
+            client=httpx.Client(), credentials=credentials,
+            daily_read_cap=10, unit_price_usd=0.004,
+        )
+        monkeypatch.setattr(connector, "_get_me_id", lambda: "me")
+
+        def fetch_timeline(_me, _since):
+            budgets.append(connector._read_budget)
+            tweets = [
+                {"id": str(100 + len(budgets) * 10 + i), "text": "本文"}
+                for i in range(4)
+            ]
+            return tweets, 4, 200, None
+
+        monkeypatch.setattr(connector, "_fetch_timeline", fetch_timeline)
+        expected = [10, 6]
+    else:
+        connector = XSearchConnector(
+            client=httpx.Client(), credentials=credentials, slots=("query",),
+            daily_read_cap=25, unit_price_usd=0.004,
+        )
+
+        def fetch_slot(_query, budget, _start, _end, *, prior_reads):
+            budgets.append(budget)
+            tweets = [
+                {"id": str(100 + len(budgets) * 10 + i), "text": "本文"}
+                for i in range(10)
+            ]
+            return tweets, 200, False, None
+
+        monkeypatch.setattr(connector, "_fetch_slot", fetch_slot)
+        expected = [25, 15]
+    collect_all(conn, {"rss": FakeConnector([]), "x": connector}, logger)
+    assert budgets == expected
+    assert [row[0] for row in conn.execute(
+        "SELECT api_reads FROM collect_runs WHERE source_id IN "
+        "(SELECT id FROM sources WHERE type='x') ORDER BY id"
+    )] == ([4, 4] if mode == "home" else [10, 10])
+
+
+def test_x_partial_auth_failure_uses_budget_before_next_source(conn, monkeypatch) -> None:
+    for suffix in ("a", "b"):
+        conn.execute("INSERT INTO sources (type, name) VALUES ('x', ?)", (f"x:home:{suffix}",))
+    connector = XConnector(
+        client=httpx.Client(),
+        credentials=XCredentials(
+            api_key="ck", api_secret="cs", access_token="at", access_token_secret="ats"
+        ),
+        daily_read_cap=10, unit_price_usd=0.004,
+    )
+    monkeypatch.setattr(connector, "_get_me_id", lambda: "me")
+    budgets = []
+
+    def fetch_timeline(_me, _since):
+        budgets.append(connector._read_budget)
+        if len(budgets) == 1:
+            raise FatalError("認証失敗", api_reads=4, estimated_cost_usd=0.016)
+        return [], 0, 200, None
+
+    monkeypatch.setattr(connector, "_fetch_timeline", fetch_timeline)
+    collect_all(conn, {"rss": FakeConnector([]), "x": connector}, logger)
+    assert budgets == [10, 6]
+    assert [tuple(row) for row in conn.execute(
+        "SELECT status, api_reads FROM collect_runs WHERE source_id IN "
+        "(SELECT id FROM sources WHERE type='x') ORDER BY id"
+    )] == [("error", 4), ("ok", 0)]
 
 
 class FakeConnector:

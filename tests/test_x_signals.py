@@ -1,5 +1,7 @@
+import fcntl
 import json
 import logging
+import os
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +40,19 @@ def conn(tmp_path: Path) -> sqlite3.Connection:
     apply_migrations(conn, db_path)
     yield conn
     conn.close()
+
+
+def test_collection_lock_skips_signal_requests(conn, tmp_path) -> None:
+    path = tmp_path / "collect.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        session = FakeSession({})
+        assert collect_x_signals(conn, make_config(tmp_path), session, logger) is None
+        assert session.calls == []
+        assert conn.execute("SELECT count(*) FROM x_signal_runs").fetchone()[0] == 0
+    finally:
+        os.close(fd)
 
 
 def make_config(tmp_path: Path, cap: int = 50) -> Config:
