@@ -15,6 +15,7 @@ import pytest
 from app.analysis.profile import load_interest_profile
 from app.backup import GENERATIONS, _rotate, backup_daily
 from app.config import AnalysisConfig, Config, StorageConfig, load_config
+from app.connectors.x_oauth2 import XOAuth2Token, load_token, save_token
 from app.db import apply_migrations, connect
 
 logger = logging.getLogger("test-backup")
@@ -62,6 +63,26 @@ def test_backup_creates_600_archive_with_expected_members(conn, tmp_path) -> Non
     assert "config/config.toml" in names
     assert "config/.env" in names
     assert "prompts/analyze-v001.md" in names
+
+
+def test_backup_restores_readable_x_oauth2_token(conn, tmp_path) -> None:
+    config = make_config(tmp_path)
+    token = XOAuth2Token(
+        "test-access-token",
+        "test-refresh-token",
+        "2030-01-01T00:00:00Z",
+        "tweet.read users.read bookmark.read like.read offline.access",
+    )
+    save_token(config.config_dir, token)
+
+    archive = backup_daily(conn, config, logger, prompts_dir=make_prompts(tmp_path))
+    restore_dir = tmp_path / "restore"
+    restore_dir.mkdir()
+    with tarfile.open(archive) as tar:
+        assert "config/x-oauth2-token.json" in tar.getnames()
+        tar.extractall(path=restore_dir, filter="data")
+
+    assert load_token(restore_dir / "config") == token
 
 
 @pytest.mark.parametrize("symlink_config", [False, True])
