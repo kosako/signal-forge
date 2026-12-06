@@ -67,11 +67,14 @@ class RunFailures(list[str]):
     その時点の日付からは推し量らない。deliver 段が digest を引けなかった実行は None。
     material_requests: dig 段が材料不足で掘れなかったリプライ指定(GH#337)。失敗の通知を
     送れた後に、CLI が指定を外す(app.deepdive.release_material_request)。
+    review_missing: この実行の分析の確かめで、応答に結果が無かった件数。
+    朝の知らせに渡すため、台帳から後で推測しない。
     """
 
     digest_held: bool = False
     deliver_date: str | None = None
     material_requests: tuple[DigCandidate, ...] = ()
+    review_missing: int = 0
 
 
 def run_pipeline(
@@ -147,13 +150,14 @@ def run_pipeline(
         conn, config, http, logger, run_id=run_id, clock=clock,
         pre_delivery_deadline=pre_delivery_deadline,
     ))
-    stage(
-        "analyze",
-        lambda: analyze_stage(
+    def analyze() -> None:
+        counts = analyze_stage(
             conn, config, env, logger, run_id=run_id, primary=primary,
             clock=clock, pre_delivery_deadline=pre_delivery_deadline,
-        ),
-    )
+        )
+        failures.review_missing = counts["review_missing"]
+
+    stage("analyze", analyze)
 
     digest_date: str | None = None
 
@@ -522,8 +526,11 @@ def analyze_stage(
                         extra={"run_id": run_id, "stage": "analyze"},
                     )
             raise
+        counts["review_missing"] = 0
         if config.analysis_review.enabled:
-            _review_stage(conn, config, env, profile.body, logger, run_id, review_engine)
+            counts["review_missing"] = _review_stage(
+                conn, config, env, profile.body, logger, run_id, review_engine
+            )
         return counts
 
 
@@ -535,7 +542,7 @@ def _review_stage(
     logger: logging.Logger,
     run_id: str | None,
     review_engine: Callable[[], AnthropicApiEngine] | None,
-) -> None:
+) -> int:
     """分析の確かめ(GH#423)。エンジンを作れない(キーが無いなど)ときは確かめずにログに残す。"""
     from app.analysis.llm import LLMUnavailableError, create_anthropic_engine
     from app.analysis.review import review_analyses
@@ -560,8 +567,8 @@ def _review_stage(
             f"分析の確かめのエンジンを作れないので、確かめない: {e}",
             extra={"run_id": run_id, "stage": "analyze"},
         )
-        return
-    review_analyses(conn, config, engine, profile_body, logger, run_id=run_id)
+        return 0
+    return review_analyses(conn, config, engine, profile_body, logger, run_id=run_id).missing
 
 
 def dig_stage(
@@ -737,6 +744,8 @@ def notify_analysis_review(
     env: dict[str, str],
     run_id: str,
     logger: logging.Logger,
+    *,
+    missing: int = 0,
 ) -> None:
     """朝バッチの後、その日の分析に確かめていないものが残ったら 1 通知らせる(GH#423)。
 
@@ -747,7 +756,7 @@ def notify_analysis_review(
     try:
         from app.analysis.review import run_review_notice
 
-        notice = run_review_notice(conn, config, env, run_id, today_jst())
+        notice = run_review_notice(conn, config, env, run_id, today_jst(), missing=missing)
     except Exception as e:  # 種類だけを書く
         logger.error(
             f"分析の確かめの知らせを作れない({type(e).__name__})",

@@ -703,7 +703,7 @@ def run(
     # 予備(GH#156)を使ったら知らせる。段が成功していても Codex は止まっているため
     notify_llm_fallback(conn, config, env, run_id, logger)
     # 分析の確かめ(GH#423)を経ないまま使った分析が残ったら知らせる。段の失敗にはしないため
-    notify_analysis_review(conn, config, env, run_id, logger)
+    notify_analysis_review(conn, config, env, run_id, logger, missing=failures.review_missing)
     notify_poller_liveness(conn, config, env, run_id, logger)
     if failures:
         # 朝バッチ失敗通知(設計 05 §4)。通知の失敗は notify 側でログのみに握る

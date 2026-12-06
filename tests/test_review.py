@@ -723,6 +723,21 @@ def test_review_notice_is_quiet_when_all_reviewed_or_disabled(conn, tmp_path) ->
     assert run_review_notice(conn, config, {}, "R", REVIEW_DAY) is None
 
 
+def test_review_notice_uses_missing_count_from_this_run(conn, tmp_path) -> None:
+    from app.analysis.review import run_review_notice
+
+    add_analysis(conn, add_item(conn, 1))
+    config = make_config(tmp_path)
+
+    without_missing = run_review_notice(conn, config, {}, "R", REVIEW_DAY, missing=0)
+    with_missing = run_review_notice(conn, config, {}, "R", REVIEW_DAY, missing=1)
+
+    assert without_missing is not None
+    assert "確かめの応答に結果が無かった" not in without_missing
+    assert with_missing is not None
+    assert "・確かめの応答に結果が無かった: 1 件" in with_missing
+
+
 class SentMessages:
     def __init__(self, error: Exception | None = None):
         self.sent: list[tuple[int, str]] = []

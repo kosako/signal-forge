@@ -163,6 +163,8 @@ def run_review_notice(
     env: Mapping[str, str],
     run_id: str,
     day: str,
+    *,
+    missing: int = 0,
 ) -> str | None:
     """朝バッチ 1 回の後の、確かめなかった分析の知らせ(無効か、全件を確かめたなら None)。
 
@@ -185,6 +187,8 @@ def run_review_notice(
     if failures:
         kinds = "・".join(f"{row['error_kind']} {row['calls']} 回" for row in failures)
         lines.append(f"・確かめの呼び出しの失敗: {kinds}")
+    if missing:
+        lines.append(f"・確かめの応答に結果が無かった: {missing} 件")
     spent = review_cost_this_month(conn)
     if spent >= settings.monthly_cap_usd:
         lines.append(

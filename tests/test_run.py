@@ -6,6 +6,7 @@ import re
 import sqlite3
 import tarfile
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -163,6 +164,7 @@ def test_full_pipeline_end_to_end(conn, tmp_path) -> None:
         lambda: ScriptedEngine(conn), logger, "01RUNID",
     )
     assert failures == []
+    assert failures.review_missing == 0
 
     digest = conn.execute("SELECT * FROM digests").fetchone()
     assert digest["run_id"] == "01RUNID"  # run_id が digests を貫通
@@ -175,6 +177,52 @@ def test_full_pipeline_end_to_end(conn, tmp_path) -> None:
     assert daily.exists()
     assert list((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
     assert list((tmp_path / "backups").glob("intel-*.tar.gz"))  # backup 段(設計 05 §5)
+
+
+def test_run_pipeline_returns_review_missing_for_notice(conn, tmp_path, monkeypatch) -> None:
+    from app import run as run_module
+    from app.config import AnalysisReviewConfig
+
+    config = replace(
+        make_config(tmp_path), analysis_review=AnalysisReviewConfig(enabled=True)
+    )
+    monkeypatch.setattr(run_module, "_review_stage", lambda *args: 2)
+
+    failures = run_pipeline(
+        conn, config, {}, {"rss": StaticConnector()}, make_http(),
+        lambda: ScriptedEngine(conn), logger, "01RUNID",
+    )
+
+    assert failures == []
+    assert failures.review_missing == 2
+
+
+@pytest.mark.parametrize("missing", [0, 2])
+def test_cli_run_passes_review_missing_to_notice(tmp_path, monkeypatch, missing) -> None:
+    from typer.testing import CliRunner
+
+    from app import logs, run as run_module
+    from app.cli import app
+
+    (tmp_path / "config.toml").write_text(
+        f'[storage]\ndb_path = "{tmp_path}/intel.db"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
+    failures = run_module.RunFailures()
+    failures.review_missing = missing
+    monkeypatch.setattr(run_module, "run_pipeline", lambda *args, **kwargs: failures)
+    monkeypatch.setattr(run_module, "notify_llm_fallback", lambda *args: None)
+    monkeypatch.setattr(run_module, "notify_poller_liveness", lambda *args: None)
+    passed = []
+    monkeypatch.setattr(
+        run_module, "notify_analysis_review",
+        lambda *args, missing: passed.append(missing),
+    )
+
+    result = CliRunner().invoke(app, ["run", "--config-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert passed == [missing]
 
 
 def test_rerun_is_idempotent(conn, tmp_path) -> None:
