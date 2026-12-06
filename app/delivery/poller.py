@@ -106,7 +106,7 @@ from app.normalize import (
     normalize_text_for_hash,
     normalize_url,
 )
-from app.weekly import ANSWER_CODES, ANSWER_LABELS, record_weekly_answer
+from app.weekly import ANSWER_CODES, ANSWER_LABELS, latest_answer, record_weekly_answer
 
 OFFSET_KEY = "getupdates_offset"
 POLLER_LAST_OK_KEY = "poller_last_ok_at"
@@ -890,6 +890,19 @@ _DIG_READ_ANSWERS = {
 _DIG_READ_UNDO_DISMISSED = "↩️ 読んだを取り消しました(不要にしてあるので、一覧には載りません)"
 
 
+def _processed_callback_exists(conn: sqlite3.Connection, callback_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM processed_callbacks WHERE callback_id = ?", (callback_id,)
+    ).fetchone() is not None
+
+
+def _mark_processed_callback(conn: sqlite3.Connection, callback_id: str, kind: str) -> None:
+    conn.execute(
+        "INSERT INTO processed_callbacks (callback_id, kind) VALUES (?, ?)",
+        (callback_id, kind),
+    )
+
+
 def _record_dig_read(
     conn: sqlite3.Connection,
     config: Config,
@@ -917,9 +930,14 @@ def _record_dig_read(
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            written = mark_read(
-                conn, card["item_id"], read, now.astimezone(JST).date().isoformat()
-            )
+            duplicate = _processed_callback_exists(conn, callback_id)
+            written = False
+            if not duplicate:
+                written = mark_read(
+                    conn, card["item_id"], read, now.astimezone(JST).date().isoformat()
+                )
+                _mark_processed_callback(conn, callback_id, "dig_read")
+            current_read = is_read(conn, card["item_id"])
             dismissed = is_dismissed(conn, card["item_id"])
             conn.execute("COMMIT")
         except BaseException:
@@ -931,20 +949,22 @@ def _record_dig_read(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info(
+        "読んだのボタンの再配達を省いた" if duplicate else
         "読んだのボタンを記録した" if written else "読んだのボタン(記録済み。書かない)",
         extra=log_extra,
     )
+    answer_read = current_read if duplicate else read
     answer = (
         _DIG_READ_UNDO_DISMISSED
-        if (read, written, dismissed) == (False, True, True)
-        else _DIG_READ_ANSWERS[(read, written)]
+        if (answer_read, written, dismissed) == (False, True, True)
+        else _DIG_READ_ANSWERS[(answer_read, written)]
     )
     api.answer_callback_query(callback_id, text=answer)
     keyboard = dig_card_keyboard(
         dig_result_id,
         card["canonical_url"],
         with_requests=config.dig.answer_daily_cap > 0,
-        read=read,
+        read=current_read,
         dismissed=dismissed,
     )
     _edit_markup_best_effort(api, callback, keyboard, logger)
@@ -998,9 +1018,15 @@ def _record_dig_dismiss(
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            written = mark_dismissed(conn, card["item_id"], dig_result_id, dismissed)
-            passed = dismissed and dismiss_from_queue(conn, card["item_id"])
+            duplicate = _processed_callback_exists(conn, callback_id)
+            written = False
+            passed = False
+            if not duplicate:
+                written = mark_dismissed(conn, card["item_id"], dig_result_id, dismissed)
+                passed = dismissed and dismiss_from_queue(conn, card["item_id"])
+                _mark_processed_callback(conn, callback_id, "dig_dismiss")
             read = is_read(conn, card["item_id"])
+            current_dismissed = is_dismissed(conn, card["item_id"])
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -1011,13 +1037,15 @@ def _record_dig_dismiss(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info(
+        "不要のボタンの再配達を省いた" if duplicate else
         "不要のボタンを記録した" if written else "不要のボタン(記録済み。書かない)",
         extra={**log_extra, "extra": {"dismissed": dismissed, "passed": passed}},
     )
+    answer_dismissed = current_dismissed if duplicate else dismissed
     answer = (
         _DIG_DISMISS_PASSED_ANSWERS[written]
         if passed
-        else _DIG_DISMISS_ANSWERS[(dismissed, written)]
+        else _DIG_DISMISS_ANSWERS[(answer_dismissed, written)]
     )
     api.answer_callback_query(callback_id, text=answer)
     keyboard = dig_card_keyboard(
@@ -1025,7 +1053,7 @@ def _record_dig_dismiss(
         card["canonical_url"],
         with_requests=config.dig.answer_daily_cap > 0,
         read=read,
-        dismissed=dismissed,
+        dismissed=current_dismissed,
     )
     _edit_markup_best_effort(api, callback, keyboard, logger)
 
@@ -1074,7 +1102,12 @@ def _record_read_confirm(
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            written = [item_id for item_id in targets if mark_read(conn, item_id, read, day)]
+            duplicate = _processed_callback_exists(conn, callback_id)
+            written = [] if duplicate else [
+                item_id for item_id in targets if mark_read(conn, item_id, read, day)
+            ]
+            if not duplicate:
+                _mark_processed_callback(conn, callback_id, "read_confirm")
             now_read = read_items(conn, item_ids)
             # 不要にしてある item は、読んだを取り消しても一覧に戻らない(GH#403)
             dismissed = code == "u" and is_dismissed(conn, targets[0])
@@ -1091,11 +1124,15 @@ def _record_read_confirm(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info(
-        "まとめ確認の読んだを記録した",
+        "まとめ確認の読んだの再配達を省いた" if duplicate else "まとめ確認の読んだを記録した",
         extra={"stage": "poll", "extra": {"code": code, "written": len(written)}},
     )
     api.answer_callback_query(
-        callback_id, text=_read_confirm_answer(code, targets, written, dismissed=dismissed)
+        callback_id,
+        text=(
+            _read_confirm_duplicate_answer(code, targets, now_read)
+            if duplicate else _read_confirm_answer(code, targets, written, dismissed=dismissed)
+        ),
     )
     _edit_markup_best_effort(api, callback, read_confirm_keyboard(item_ids, now_read), logger)
 
@@ -1123,6 +1160,17 @@ def _read_confirm_answer(
     if dismissed:
         return f"↩️ {item_id} の読んだを取り消しました(不要にしてあるので、一覧には載りません)"
     return f"↩️ {item_id} の読んだを取り消しました(夜の一覧に戻ります)"
+
+
+def _read_confirm_duplicate_answer(code: str, targets: list[int], now_read: set[int]) -> str:
+    if code == "a":
+        count = sum(item_id in now_read for item_id in targets)
+        return f"✅ 現在 {count} 件を読んだにしてあります"
+    item_id = targets[0]
+    return (
+        f"✅ {item_id} は読んだにしてあります" if item_id in now_read
+        else f"↩️ {item_id} は読んだにしていません"
+    )
 
 
 # 未消化一覧の行のボタンの callback_data(skip = p は GH#349、今すぐ = n は GH#388、読んだ = r|u と
@@ -1282,8 +1330,13 @@ def _record_backlog_read(
         conn.execute("BEGIN IMMEDIATE")
         try:
             listed_before = on_backlog(conn, item_id)
-            written = mark_read(conn, item_id, read, now.astimezone(JST).date().isoformat())
+            duplicate = _processed_callback_exists(conn, callback_id)
+            written = False
+            if not duplicate:
+                written = mark_read(conn, item_id, read, now.astimezone(JST).date().isoformat())
+                _mark_processed_callback(conn, callback_id, "backlog_read")
             listed_after = on_backlog(conn, item_id)
+            current_read = is_read(conn, item_id)
             # 不要にしてある item は、読んだを取り消しても一覧に戻らない(GH#403)
             dismissed = is_dismissed(conn, item_id)
             conn.execute("COMMIT")
@@ -1298,13 +1351,14 @@ def _record_backlog_read(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info(
+        "一覧の読んだのボタンの再配達を省いた" if duplicate else
         "一覧の読んだのボタンを記録した" if written else "一覧の読んだのボタン(記録済み。書かない)",
         extra=log_extra,
     )
     api.answer_callback_query(
         callback_id,
         text=_backlog_mark_answer(
-            item_id, "read", read, written,
+            item_id, "read", current_read if duplicate else read, written,
             listed=(listed_before, listed_after), other_mark=dismissed,
         ),
     )
@@ -1386,10 +1440,16 @@ def _record_backlog_dismiss(
         conn.execute("BEGIN IMMEDIATE")
         try:
             listed_before = on_backlog(conn, item_id)
-            written = mark_dismissed(conn, item_id, None, dismissed)
-            passed = dismissed and dismiss_from_queue(conn, item_id)
+            duplicate = _processed_callback_exists(conn, callback_id)
+            written = False
+            passed = False
+            if not duplicate:
+                written = mark_dismissed(conn, item_id, None, dismissed)
+                passed = dismissed and dismiss_from_queue(conn, item_id)
+                _mark_processed_callback(conn, callback_id, "backlog_dismiss")
             listed_after = on_backlog(conn, item_id)
             read = is_read(conn, item_id)
+            current_dismissed = is_dismissed(conn, item_id)
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -1402,13 +1462,14 @@ def _record_backlog_dismiss(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info(
+        "一覧の不要のボタンの再配達を省いた" if duplicate else
         "一覧の不要のボタンを記録した" if written else "一覧の不要のボタン(記録済み。書かない)",
         extra={**log_extra, "extra": {"dismissed": dismissed, "passed": passed}},
     )
     api.answer_callback_query(
         callback_id,
         text=_backlog_mark_answer(
-            item_id, "dismiss", dismissed, written,
+            item_id, "dismiss", current_dismissed if duplicate else dismissed, written,
             listed=(listed_before, listed_after), other_mark=read, passed=passed,
         ),
     )
@@ -1469,13 +1530,17 @@ def _record_backlog_old_bulk(
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            duplicate = _processed_callback_exists(conn, callback_id)
             written = 0
-            for item_id in item_ids:
-                if is_read(conn, item_id) or item_id in dismissed_items(conn, [item_id]):
-                    continue
-                if mark_dismissed(conn, item_id, None, True):
-                    dismiss_from_queue(conn, item_id)
-                    written += 1
+            if not duplicate:
+                for item_id in item_ids:
+                    if is_read(conn, item_id) or item_id in dismissed_items(conn, [item_id]):
+                        continue
+                    if mark_dismissed(conn, item_id, None, True):
+                        dismiss_from_queue(conn, item_id)
+                        written += 1
+                _mark_processed_callback(conn, callback_id, "backlog_old_bulk")
+            current_dismissed_count = len(dismissed_items(conn, item_ids))
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -1488,11 +1553,15 @@ def _record_backlog_old_bulk(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info(
-        "古い記事のまとめて不要を記録した", extra={**log_extra, "extra": {"written": written}}
+        "古い記事のまとめて不要の再配達を省いた" if duplicate else
+        "古い記事のまとめて不要を記録した",
+        extra={**log_extra, "extra": {"written": written}},
     )
     api.answer_callback_query(
         callback_id,
         text=(
+            f"👎 古い記事のうち {current_dismissed_count} 件を不要にしてあります"
+            if duplicate else
             f"👎 古い記事 {written} 件を不要にしました(夜の一覧に載りません)"
             if written
             else "👎 古い記事はどれも不要か読んだにしてあります"
@@ -2176,7 +2245,7 @@ def _record_weekly_answer(
         api.answer_callback_query(callback_id, text="⚠️ この問いには対応できません")
         return
     try:
-        result = record_weekly_answer(conn, question_id, message_id, value, now)
+        result = record_weekly_answer(conn, question_id, message_id, value, now, callback_id)
     except sqlite3.Error as e:
         logger.error(
             f"週の仮説の答えを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra
@@ -2187,12 +2256,14 @@ def _record_weekly_answer(
         logger.warning("週の仮説の問いと結び付かないボタンを破棄", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ この問いには対応できません")
         return
-    label = ANSWER_LABELS[value]
+    selected = latest_answer(conn, question_id)
+    label = ANSWER_LABELS[selected if result.duplicate else value]
     recorded = result.recorded
     focus_outcome = result.focus_outcome
     proposal = result.proposal
     send_proposal = proposal is not None and proposal["message_id"] is None
     logger.info(
+        "週の仮説の答えの再配達を省いた" if result.duplicate else
         "週の仮説の答えを記録" if recorded else "週の仮説の答えは記録済み",
         extra={
             "stage": "poll",
@@ -2213,7 +2284,7 @@ def _record_weekly_answer(
     api.answer_callback_query(callback_id, text=text)
     try:
         _edit_markup_best_effort(
-            api, callback, weekly_keyboard(question_id, selected=value), logger
+            api, callback, weekly_keyboard(question_id, selected=selected), logger
         )
     finally:
         # 盤面を書き換えられなくても、記録した案は送る(盤面の失敗はこの後に投げ直す)

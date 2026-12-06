@@ -2858,6 +2858,42 @@ def test_read_confirm_all_button_marks_every_listed_item(conn, tmp_path) -> None
     assert all_row == [{"text": "✅ 全部読んだにする ✓", "callback_data": "c:0:a"}]
 
 
+def test_read_confirm_callback_redelivery_after_undo_skips_all_rows(conn, tmp_path) -> None:
+    a, b = sent_read_confirm(conn, tmp_path)
+    api = FakeApi([[
+        confirm_button("c:0:a"),
+        confirm_button(f"c:{a}:u", update_id=2),
+        confirm_button(f"c:{b}:u", update_id=3),
+        confirm_button("c:0:a"),
+        confirm_button("c:0:a", update_id=4),
+    ]])
+    poll_once(conn, make_config(tmp_path), api, logger)
+
+    rows = [tuple(row) for row in conn.execute(
+        "SELECT item_id, value FROM signals WHERE kind = 'followup_dig' ORDER BY id"
+    )]
+    assert rows == [(a, "yes"), (b, "yes"), (a, "no"), (b, "no"),
+                    (a, "yes"), (b, "yes")]
+    assert api.edited[3][2] == read_confirm_keyboard([a, b], set())
+
+
+def test_read_confirm_row_redelivery_after_undo_skips_row(conn, tmp_path) -> None:
+    a, b = sent_read_confirm(conn, tmp_path)
+    api = FakeApi([[
+        confirm_button(f"c:{a}:r"),
+        confirm_button(f"c:{a}:u", update_id=2),
+        confirm_button(f"c:{a}:r"),
+        confirm_button(f"c:{a}:r", update_id=3),
+    ]])
+    poll_once(conn, make_config(tmp_path), api, logger)
+
+    assert latest_followups(conn) == {a: "yes"}
+    assert conn.execute(
+        "SELECT count(*) FROM signals WHERE kind = 'followup_dig'"
+    ).fetchone()[0] == 3
+    assert api.edited[2][2] == read_confirm_keyboard([a, b], set())
+
+
 @pytest.mark.parametrize(
     ("data", "message_id", "chat_id"),
     [
@@ -3189,6 +3225,41 @@ def backlog_press(
     update = skip_press(0, message_id, markup, update_id=update_id)
     update["callback_query"]["data"] = data
     return update
+
+
+@pytest.mark.parametrize("kind", ["read", "dismiss"])
+def test_backlog_callback_redelivery_after_undo_does_not_write(conn, tmp_path, kind) -> None:
+    silence_watchdog(conn)
+    observed_at = (jst_now() - timedelta(days=1)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    item = add_bookmarked(conn, f"https://x/{kind}", observed_at)
+    if kind == "read":
+        add_card(conn, item)
+    config = config_with_cap(tmp_path, 2)
+    [(message_id, _, markup)] = sent_backlog(conn, config)
+    start, undo = ("r", "u") if kind == "read" else ("x", "y")
+    api = FakeApi([[
+        backlog_press(f"b:{item}:{start}", message_id, markup),
+        backlog_press(f"b:{item}:{undo}", message_id, markup, update_id=2),
+        backlog_press(f"b:{item}:{start}", message_id, markup),
+        backlog_press(f"b:{item}:{start}", message_id, markup, update_id=3),
+    ]])
+    poll_once(conn, config, api, logger)
+
+    if kind == "read":
+        assert [value for value, _ in followups(conn, item)] == ["yes", "no", "yes"]
+        assert read_button(item) in [
+            button for row in api.edited[2][2]["inline_keyboard"] for button in row
+        ]
+    else:
+        assert conn.execute(
+            "SELECT count(*) FROM dig_dismissals WHERE item_id = ?", (item,)
+        ).fetchone()[0] == 1
+        assert dismiss_button(item) in [
+            button for row in api.edited[2][2]["inline_keyboard"] for button in row
+        ]
+    assert [row["callback_id"] for row in conn.execute(
+        "SELECT callback_id FROM processed_callbacks ORDER BY callback_id"
+    )] == ["cb1", "cb2", "cb3"]
 
 
 def followups(conn, item_id: int) -> list[tuple[str, str]]:
@@ -3791,6 +3862,33 @@ def test_bulk_dismiss_marks_only_the_old_rows_of_the_pressed_message(conn, tmp_p
     assert api.edited[0][2]["inline_keyboard"][-1] == [old_bulk_button(5, done=True)]
     for item in set(oldest_first[:5]) - {read_after}:
         assert [dismiss_button(item, dismissed=True)] in api.edited[0][2]["inline_keyboard"]
+
+
+def test_bulk_dismiss_redelivery_skips_every_row_after_undo(conn, tmp_path) -> None:
+    silence_watchdog(conn)
+    newest_first = old_backlog(conn, 15 + 25)
+    oldest = newest_first[-1]
+    config = config_with_cap(tmp_path, 2)
+    [(message_id, _, markup)] = sent_backlog(conn, config)
+    api = FakeApi([
+        [backlog_press("b:0:z", message_id, markup)],
+        [backlog_press(f"b:{oldest}:y", message_id, markup, update_id=2)],
+        [backlog_press("b:0:z", message_id, markup)],
+        [backlog_press("b:0:z", message_id, markup, update_id=3)],
+    ])
+    for _ in range(3):
+        poll_once(conn, config, api, logger)
+    assert conn.execute(
+        "SELECT count(*) FROM dig_dismissals WHERE item_id = ?", (oldest,)
+    ).fetchone()[0] == 0
+    poll_once(conn, config, api, logger)
+
+    assert conn.execute(
+        "SELECT count(*) FROM dig_dismissals WHERE item_id = ?", (oldest,)
+    ).fetchone()[0] == 1
+    assert [row["kind"] for row in conn.execute(
+        "SELECT kind FROM processed_callbacks ORDER BY callback_id"
+    )] == ["backlog_old_bulk", "backlog_dismiss", "backlog_old_bulk"]
 
 
 @pytest.mark.parametrize("case", ["no_old_section", "not_on_board", "other_chat"])

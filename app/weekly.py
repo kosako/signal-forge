@@ -140,6 +140,7 @@ class WeeklyAnswerResult:
     recorded: bool
     focus_outcome: str | None
     proposal: sqlite3.Row | None
+    duplicate: bool = False
 
 
 def run_weekly(
@@ -783,6 +784,7 @@ def record_weekly_answer(
     message_id: int,
     value: str,
     now: datetime,
+    callback_id: str | None = None,
 ) -> WeeklyAnswerResult:
     """問いの答えと、それに伴う重点・関心の案を一括で記録する。"""
     conn.execute("BEGIN IMMEDIATE")
@@ -795,14 +797,18 @@ def record_weekly_answer(
         recorded = False
         focus_outcome = None
         proposal = None
+        duplicate = False
         if known is not None:
+            duplicate = callback_id is not None and conn.execute(
+                "SELECT 1 FROM processed_callbacks WHERE callback_id = ?", (callback_id,)
+            ).fetchone() is not None
             previous_row = conn.execute(
                 "SELECT value, focus_dismiss_seq FROM weekly_answers WHERE question_id = ? "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 (question_id,),
             ).fetchone()
             previous = previous_row["value"] if previous_row else None
-            if previous != value:
+            if not duplicate and previous != value:
                 answer_id = conn.execute(
                     "INSERT INTO weekly_answers (question_id, value) VALUES (?, ?)",
                     (question_id, value),
@@ -836,24 +842,32 @@ def record_weekly_answer(
                     else:
                         focus_outcome = "kept"
             section = PROFILE_KINDS.get(known["kind"])
-            if value == "yes" and known["profile_line"] and section is not None:
-                conn.execute(
-                    "INSERT OR IGNORE INTO weekly_profile_proposals "
-                    "(question_id, section, line) VALUES (?, ?, ?)",
-                    (question_id, section, known["profile_line"]),
-                )
+            current_value = value if recorded else previous
+            if current_value == "yes" and known["profile_line"] and section is not None:
+                if not duplicate:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO weekly_profile_proposals "
+                        "(question_id, section, line) VALUES (?, ?, ?)",
+                        (question_id, section, known["profile_line"]),
+                    )
                 proposal = conn.execute(
                     "SELECT p.id, p.section, p.line, p.message_id, q.position "
                     "FROM weekly_profile_proposals p "
                     "JOIN weekly_questions q ON q.id = p.question_id WHERE p.question_id = ?",
                     (question_id,),
                 ).fetchone()
+            if callback_id is not None and not duplicate:
+                conn.execute(
+                    "INSERT INTO processed_callbacks (callback_id, kind) "
+                    "VALUES (?, 'weekly_answer')",
+                    (callback_id,),
+                )
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    return WeeklyAnswerResult(known is not None, recorded, focus_outcome, proposal)
+    return WeeklyAnswerResult(known is not None, recorded, focus_outcome, proposal, duplicate)
 
 
 def render_week(conn: sqlite3.Connection, week_date: str | None = None) -> str:
