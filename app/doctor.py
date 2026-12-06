@@ -129,7 +129,17 @@ def run_doctor(
     try:
         if config is not None:
             try:
-                conn = connect(config.db_path)
+                if not config.db_path.is_file():
+                    detail = (
+                        f"DB がファイルではない: {config.db_path}。設定を確認してください"
+                        if config.db_path.exists()
+                        else f"DB が無い: {config.db_path}。intel doctor --cost または intel run で作成してください"
+                    )
+                    results.append(
+                        CheckResult(3, "SQLite/migrations", "FAIL", detail)
+                    )
+                else:
+                    conn = connect(config.db_path)
             except Exception as e:  # sqlite3.Error だけでなく、置き場の mkdir の OSError も
                 results.append(CheckResult(3, "SQLite/migrations", "FAIL", f"接続失敗: {e}"))
         # 検査内の例外はその項目の FAIL に局所化する(1つの例外で全体を落とさない)
