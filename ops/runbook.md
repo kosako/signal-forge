@@ -318,7 +318,11 @@ if [ "${RESTORE_OK}" = 1 ]; then
     done
     if [ "${RESTORE_OK}" = 1 ]; then
       if mv "${RESTORE_DIR}/intel.db" "${DB_PATH}"; then
-        RESTORE_PLACED=1
+        if chmod 700 "${DB_PATH%/*}" && chmod 600 "${DB_PATH}"; then
+          RESTORE_PLACED=1
+        else
+          echo "復旧を停止: 配置した DB の権限を設定できません"
+        fi
       else
         echo "復旧を停止: 展開した DB を配置できません"
       fi

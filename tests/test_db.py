@@ -30,6 +30,64 @@ def test_connect_sets_pragmas(tmp_path: Path) -> None:
     assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
 
 
+def test_connect_creates_private_db_and_sidecars(tmp_path: Path) -> None:
+    db_path = tmp_path / "data" / "intel.db"
+    connection = connect(db_path)
+    try:
+        connection.execute("CREATE TABLE sample (id INTEGER)")
+        assert db_path.parent.stat().st_mode & 0o777 == 0o700
+        for path in (db_path, db_path.with_name("intel.db-wal"), db_path.with_name("intel.db-shm")):
+            assert path.exists()
+            assert path.stat().st_mode & 0o777 == 0o600
+        apply_migrations(connection, db_path)
+        assert db_path.with_name("intel.db.bak").stat().st_mode & 0o777 == 0o600
+    finally:
+        connection.close()
+
+
+def test_connect_restricts_existing_db_sidecars_and_backup(tmp_path: Path) -> None:
+    db_path = tmp_path / "data" / "intel.db"
+    connection = connect(db_path)
+    connection.execute("CREATE TABLE sample (id INTEGER)")
+    backup_path = db_path.with_name("intel.db.bak")
+    backup_path.write_bytes(b"backup")
+    db_path.parent.chmod(0o755)
+    paths = (
+        db_path,
+        db_path.with_name("intel.db-wal"),
+        db_path.with_name("intel.db-shm"),
+        backup_path,
+    )
+    for path in paths:
+        path.chmod(0o644)
+    second = connect(db_path)
+    try:
+        assert db_path.parent.stat().st_mode & 0o777 == 0o700
+        for path in paths:
+            assert path.stat().st_mode & 0o777 == 0o600
+    finally:
+        second.close()
+        connection.close()
+
+
+def test_connect_continues_when_chmod_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "intel.db"
+    db_path.touch(mode=0o644)
+
+    def deny_chmod(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("chmod denied")
+
+    monkeypatch.setattr(os, "chmod", deny_chmod)
+    connection = connect(db_path)
+    try:
+        connection.execute("CREATE TABLE sample (id INTEGER)")
+        assert connection.execute("SELECT count(*) FROM sample").fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
 def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connection) -> None:
     ledger = conn.execute("SELECT version, filename FROM schema_migrations").fetchall()
     assert [(row["version"], row["filename"]) for row in ledger] == [

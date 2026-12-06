@@ -9,8 +9,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import os
 from datetime import UTC, datetime
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
@@ -37,14 +39,34 @@ class JsonLinesFormatter(logging.Formatter):
         return json.dumps(line, ensure_ascii=False, default=str)
 
 
+class PrivateTimedRotatingFileHandler(TimedRotatingFileHandler):
+    def _open(self):
+        def private_open(path: str, flags: int) -> int:
+            return os.open(path, flags, 0o600)
+
+        stream = open(  # noqa: SIM115  handler.close() が stream を閉じる
+            self.baseFilename,
+            self.mode,
+            encoding=self.encoding,
+            errors=self.errors,
+            opener=private_open,
+        )
+        # 権限変更の失敗だけでログの出力を止めない。
+        with contextlib.suppress(OSError):
+            os.chmod(self.baseFilename, 0o600)
+        return stream
+
+
 def setup_logging(log_dir: Path, filename: str, *, verbose: bool = False) -> logging.Logger:
     """JSON Lines ロガーを構成して返す。
 
     filename は `morning.log` / `poller.log`(launchd の2プロセスに対応)。
     再呼び出し時はハンドラを付け直す(テスト・poll の再起動で重複出力しない)。
     """
-    log_dir.mkdir(parents=True, exist_ok=True)
-    handler = TimedRotatingFileHandler(
+    log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        log_dir.chmod(0o700)
+    handler = PrivateTimedRotatingFileHandler(
         log_dir / filename, when="midnight", backupCount=BACKUP_DAYS, encoding="utf-8"
     )
     handler.setFormatter(JsonLinesFormatter())

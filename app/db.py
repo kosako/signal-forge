@@ -27,18 +27,43 @@ class MigrationError(Exception):
     """マイグレーションファイルの構成不正・適用失敗。"""
 
 
+def _restrict_mode(path: Path, mode: int) -> None:
+    # 権限変更の失敗だけで DB の利用を止めない。
+    with contextlib.suppress(OSError):
+        path.chmod(mode)
+
+
+def _prepare_private_file(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        pass
+    except OSError:
+        # 作成できない場合も SQLite の既存のエラー処理に任せる。
+        pass
+    else:
+        os.close(fd)
+    _restrict_mode(path, 0o600)
+
+
 def connect(db_path: Path) -> sqlite3.Connection:
     """PRAGMA を一元設定した接続を返す(設計 01 §1)。
 
     朝バッチと受信デーモンの2プロセスが並行書き込みするため WAL + busy_timeout が必須。
     """
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _restrict_mode(db_path.parent, 0o700)
+    _prepare_private_file(db_path)
+    for suffix in ("-wal", "-shm", ".bak", ".bak.retry"):
+        _restrict_mode(db_path.with_name(db_path.name + suffix), 0o600)
     conn = sqlite3.connect(db_path, autocommit=True)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA synchronous=NORMAL")
+    for suffix in ("-wal", "-shm"):
+        _restrict_mode(db_path.with_name(db_path.name + suffix), 0o600)
     return conn
 
 
@@ -271,6 +296,7 @@ def _backup_to(conn: sqlite3.Connection, db_path: Path, backup_path: Path) -> No
     # 単純な file copy や wal_checkpoint 後の copy は、他プロセス(受信デーモン)稼働中に
     # WAL 未反映分を取りこぼしうる。SQLite backup API なら並行 writer がいても一貫する
     # (設計 05 §5 の日次バックアップと同じ理由で .backup 相当を使う)。
+    _prepare_private_file(backup_path)
     bak = sqlite3.connect(backup_path)
     try:
         conn.backup(bak)
