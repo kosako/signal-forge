@@ -2038,7 +2038,10 @@ def _record_followup(
             "🔖 状態でない item への followup を破棄",
             extra={"stage": "poll", "item_id": item_id},
         )
-        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
+        api.answer_callback_query(
+            callback_id,
+            text="今は 🔖 の付いた記事ではありません。記事の反応ボタンで 🔖 を付け直せます",
+        )
         return
     value = {"y": "yes", "n": "no"}[code]
     if not already_recorded:
