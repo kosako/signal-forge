@@ -64,7 +64,7 @@ app/
   doctor.py       # intel doctor の検査(設計 05 §2)
   config.py       # config.toml + .env の読込・検証(Pydantic Settings 相当の薄い自前)
   db.py           # sqlite3 接続・migrations/ 適用ランナー・薄いリポジトリ層
-  models.py       # sources/items/documents/analyses/signals/digests の dataclass/Pydantic
+  models.py       # sources/items/analyses の行 dataclass と共通の型・処理
   http.py         # 共通 HTTP(SSRF ガード・接続先のピン留め。設計 05 §8)
   normalize.py    # canonical_url の正規化(u1)と content_hash(h1)。設計 01 §4〜5
   logs.py         # JSON Lines のログ(設計 05 §3)
