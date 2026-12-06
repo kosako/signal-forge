@@ -1,8 +1,7 @@
-"""テーブル行の型(設計 01 §3 の列と 1:1)。
+"""共通の型と処理。
 
-共通語彙6テーブル(sources/items/documents/analyses/signals/digests)+
-運用系5テーブル(collect_runs/telegram_state/digest_messages/item_notes/digest_notes)。
-`from_row` が薄いリポジトリ層の共通入口(SELECT 結果 → 型付きオブジェクト)。
+Source・Item・Analysis はテーブル行の型(設計 01 §3)。
+`from_row` は SELECT 結果を型付きオブジェクトに変換する。
 列挙値の正本は DDL の CHECK 制約(ここに enum を二重定義しない)。
 """
 
@@ -253,18 +252,6 @@ class Item(_Row):
 
 
 @dataclass(frozen=True)
-class Document(_Row):
-    id: int
-    item_id: int
-    extracted_text: str | None
-    language: str | None
-    extraction_status: str
-    extraction_error: str | None
-    extracted_at: str
-    expires_at: str
-
-
-@dataclass(frozen=True)
 class Analysis(_Row):
     id: int
     item_id: int
@@ -290,78 +277,3 @@ class Analysis(_Row):
     title_ja: str | None  # 002 で追加(ALTER のため実テーブルでは末尾列)
     extraction_failed: int = 0  # migration 021(GH#240。本文なしで分析した = 1)
     source_language: str | None = None  # migration 043(GH#439。元の記事の言語。NULL = 未判定)
-
-
-@dataclass(frozen=True)
-class Signal(_Row):
-    id: int
-    kind: str
-    item_id: int | None
-    value: str
-    signal_date: str
-    created_at: str
-
-
-@dataclass(frozen=True)
-class Digest(_Row):
-    id: int
-    digest_date: str
-    run_id: str | None
-    generated_at: str
-    status: str
-    markdown: str
-    item_ids: str
-    item_count: int
-    delivery_status: str
-    sent_at: str | None
-
-
-@dataclass(frozen=True)
-class CollectRun(_Row):
-    id: int
-    source_id: int
-    started_at: str
-    finished_at: str | None
-    status: str
-    items_fetched: int
-    api_reads: int
-    estimated_cost_usd: float
-    error: str | None
-
-
-@dataclass(frozen=True)
-class TelegramState(_Row):
-    key: str
-    value: str
-    updated_at: str
-
-
-@dataclass(frozen=True)
-class DigestMessage(_Row):
-    id: int
-    digest_id: int
-    item_id: int | None
-    message_id: int
-    sent_at: str
-
-
-@dataclass(frozen=True)
-class ItemNote(_Row):
-    id: int
-    item_id: int
-    note: str
-    created_at: str
-    exported_at: str | None
-    chat_id: int | None = None  # migration 019(GH#193。受信したリプライの冪等キー)
-    message_id: int | None = None  # 同上
-
-
-@dataclass(frozen=True)
-class DigestNote(_Row):
-    id: int
-    digest_id: int
-    note: str
-    created_at: str
-    exported_at: str | None
-    chat_id: int | None = None  # migration 019(GH#193。受信したリプライの冪等キー)
-    message_id: int | None = None  # 同上
