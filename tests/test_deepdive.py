@@ -1771,6 +1771,87 @@ def test_translate_body_keeps_each_chunk_within_limit(config) -> None:
     assert "".join(chunks) == body
 
 
+@pytest.mark.parametrize(
+    ("markdown", "unchanged", "removed"),
+    [
+        (
+            "## 対訳\n\n> [!quote]- 原文(英語)\n> Alpha beta.\n>\n> Gamma delta.\n\n訳文",
+            True,
+            0,
+        ),
+        (
+            "## 対訳\n\n> [!quote]- 原文(英語)\n  > Alpha  beta.\n> Gamma\tdelta.\n\n訳文",
+            True,
+            0,
+        ),
+        (
+            "## 前半\n\n> [!quote]- 原文(英語)\n> Alpha beta.\n\n前半の訳文"
+            "\n\n## 後半\n\n> [!quote]- 原文(英語)\n> Gamma delta.\n\n後半の訳文",
+            True,
+            0,
+        ),
+        (
+            "## 対訳\n\n> [!quote]- 原文(英語)\n> Alpha zeta.\n> Gamma delta.\n\n訳文",
+            False,
+            1,
+        ),
+        (
+            "## 対訳\n\n> [!quote]- 原文(英語)\n> Alpha beta.\n\n訳文",
+            False,
+            1,
+        ),
+        ("## 対訳\n\n訳文", False, 0),
+        (
+            "## 対訳\n\n> [!quote]- 原文(英語)\n> Alpha zeta.\n\n訳文"
+            "\n\n> [!quote]- 原文(英語)\n> Gamma delta.\n\n続きの訳文",
+            False,
+            2,
+        ),
+    ],
+)
+def test_translate_body_verifies_original_callouts(
+    config, monkeypatch, caplog, markdown: str, unchanged: bool, removed: int
+) -> None:
+    body = "Alpha beta.\n\nGamma delta."
+    monkeypatch.setattr(
+        deepdive,
+        "complete_with_retry",
+        lambda *args, **kwargs: TranslationChunk(markdown=markdown),
+    )
+
+    with caplog.at_level(logging.INFO, logger="app.deepdive"):
+        actual = _translate_body(config, make_factory({}), body)
+
+    if unchanged:
+        assert actual == markdown
+        assert not caplog.records
+    else:
+        assert actual.startswith(
+            "> [!quote]- 原文(英語)\n> Alpha beta.\n> \n> Gamma delta.\n\n"
+        )
+        assert "訳文" in actual
+        assert actual.endswith("続きの訳文" if "続きの訳文" in markdown else "訳文")
+        assert "Alpha zeta." not in actual
+        assert actual.count("> [!quote]- 原文(英語)") == 1
+        assert len(caplog.records) == 1
+        assert f"removed={removed}" in caplog.records[0].getMessage()
+        assert "chunk=1/1" in caplog.records[0].getMessage()
+        assert "Alpha" not in caplog.records[0].getMessage()
+
+
+def test_translate_body_preserves_source_quote_marker(config, monkeypatch) -> None:
+    markdown = "> [!quote]- 原文(英語)\n> > Alpha beta.\n> Gamma delta.\n\n訳文"
+    monkeypatch.setattr(
+        deepdive,
+        "complete_with_retry",
+        lambda *args, **kwargs: TranslationChunk(markdown=markdown),
+    )
+
+    assert _translate_body(
+        config, make_factory({}), "> Alpha beta.\nGamma delta."
+    ) == markdown
+
+
 @pytest.mark.parametrize("answer_daily_cap", [20, 0])
 def test_card_is_sent_with_source_and_request_buttons(conn, config, answer_daily_cap) -> None:
     # GH#141: スマホの Telegram で完結させる。🔗 元記事 / 📖 詳しく(📝 要約は付けない。GH#403)
