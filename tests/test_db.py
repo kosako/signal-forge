@@ -144,6 +144,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (51, "051_failed_updates.sql"),
         (52, "052_budget_cuts_deadline.sql"),
         (53, "053_signal_callback_id.sql"),
+        (54, "054_focus_dismiss_seq.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -168,7 +169,9 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
         "VALUES ('survey_patrol', 'yes', '2026-11-20')"
     )
 
-    assert apply_migrations(conn, db_path) == ["053_signal_callback_id.sql"]
+    assert apply_migrations(conn, db_path) == [
+        "053_signal_callback_id.sql", "054_focus_dismiss_seq.sql"
+    ]
     rows = conn.execute(
         "SELECT kind, value, signal_date, callback_id FROM signals"
     ).fetchall()
@@ -209,7 +212,9 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
     )
 
     assert apply_migrations(conn, db_path) == [
-        "052_budget_cuts_deadline.sql", "053_signal_callback_id.sql"
+        "052_budget_cuts_deadline.sql",
+        "053_signal_callback_id.sql",
+        "054_focus_dismiss_seq.sql",
     ]
     assert [tuple(row) for row in conn.execute(
         "SELECT id, created_at, run_id, kind, deferred FROM budget_cuts"

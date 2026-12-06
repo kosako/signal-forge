@@ -648,6 +648,7 @@ def dismiss_topic(conn: sqlite3.Connection, topic_id: int, now: datetime) -> str
     stamp = _iso(now)
     conn.execute(
         "UPDATE focus_topics SET status = 'dismissed', dismissed_at = ?, "
+        "dismiss_seq = dismiss_seq + 1, "
         "deactivated_at = CASE WHEN status = 'active' THEN ? ELSE deactivated_at END "
         "WHERE id = ?",
         (stamp, stamp, topic_id),

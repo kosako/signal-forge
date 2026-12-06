@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from app.analysis.llm import LLMError
 from app.config import FocusConfig, WeeklyConfig
-from app.db import apply_migrations, connect
+from app.db import MIGRATIONS_DIR, apply_migrations, connect
 from app.delivery.poller import _run_timers, poll_once
 from app.delivery.state import get_state, set_state
 from app.delivery.surveys import (
@@ -889,6 +889,11 @@ def test_record_weekly_answer_changes_focus_without_poller(conn, tmp_path) -> No
     ).fetchone()[0] == conn.execute(
         "SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)
     ).fetchone()[0]
+    assert conn.execute(
+        "SELECT focus_dismiss_seq FROM weekly_answers WHERE question_id = ?", (focus_q,)
+    ).fetchone()[0] == conn.execute(
+        "SELECT dismiss_seq FROM focus_topics WHERE id = ?", (topic,)
+    ).fetchone()[0] == 1
 
     repeated = record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
     assert repeated.matched and not repeated.recorded
@@ -939,6 +944,56 @@ def test_record_weekly_answer_keeps_a_topic_dismissed_again_by_hand(conn, tmp_pa
     assert conn.execute(
         "SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)
     ).fetchone()[0] == at(later)
+
+
+def test_record_weekly_answer_keeps_a_topic_dismissed_again_in_same_second(
+    conn, tmp_path
+) -> None:
+    topic, focus_q, _, _ = answer_week(conn, tmp_path)
+    first = record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
+    assert first.focus_outcome == "dismissed"
+    assert restore_topic(conn, topic) == "restored"
+    assert dismiss_topic(conn, topic, SUNDAY_NIGHT) == "dismissed"
+    conn.commit()
+
+    corrected = record_weekly_answer(conn, focus_q, 901, "unsure", SUNDAY_NIGHT)
+    assert corrected.focus_outcome == "kept"
+    assert topic_status(conn, topic) == "dismissed"
+
+
+def test_record_weekly_answer_keeps_a_legacy_dismissal(conn, tmp_path) -> None:
+    topic, focus_q, _, _ = answer_week(conn, tmp_path)
+    record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
+    conn.execute(
+        "UPDATE weekly_answers SET focus_dismiss_seq = NULL WHERE question_id = ?", (focus_q,)
+    )
+    conn.commit()
+
+    corrected = record_weekly_answer(conn, focus_q, 901, "yes", SUNDAY_NIGHT)
+    assert corrected.focus_outcome == "kept"
+    assert topic_status(conn, topic) == "dismissed"
+
+
+def test_focus_dismiss_seq_migration_keeps_existing_rows() -> None:
+    old = sqlite3.connect(":memory:")
+    try:
+        old.executescript(
+            "CREATE TABLE focus_topics (id INTEGER PRIMARY KEY, dismissed_at TEXT);"
+            "CREATE TABLE weekly_answers (id INTEGER PRIMARY KEY, focus_dismissed_at TEXT);"
+            "INSERT INTO focus_topics VALUES (1, '2026-10-25T12:30:00Z');"
+            "INSERT INTO weekly_answers VALUES (1, '2026-10-25T12:30:00Z');"
+        )
+        migration = (MIGRATIONS_DIR / "054_focus_dismiss_seq.sql").read_text(encoding="utf-8")
+        old.executescript(migration)
+
+        assert old.execute(
+            "SELECT dismissed_at, dismiss_seq FROM focus_topics WHERE id = 1"
+        ).fetchone() == ("2026-10-25T12:30:00Z", 0)
+        assert old.execute(
+            "SELECT focus_dismissed_at, focus_dismiss_seq FROM weekly_answers WHERE id = 1"
+        ).fetchone() == ("2026-10-25T12:30:00Z", None)
+    finally:
+        old.close()
 
 
 def test_record_weekly_answer_does_not_restore_a_topic_already_restored_by_hand(
