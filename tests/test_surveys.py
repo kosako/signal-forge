@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import re
@@ -10,6 +11,7 @@ import pytest
 
 from app.config import Config, DigConfig, TelegramConfig, WeeklyConfig, XConfig
 from app.db import apply_migrations, connect
+from app.delivery import surveys as surveys_module
 from app.delivery.poller import TIMER_RETRY_S, poll_once, run_poller
 from app.delivery.state import get_state, set_state
 from app.delivery.surveys import (
@@ -1552,6 +1554,102 @@ def send_backlog(conn, config: Config, now: datetime | None = None) -> str | Non
 
 def backlog_line(text: str, item_id: int) -> str:
     return next(line for line in text.splitlines() if line.startswith(f"{item_id}. "))
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_count", "expected_old_ids", "expected_digest"),
+    [
+        ("small", 1, [()], "e77815fc263c7e3d5f89f0a828df1dd08fe8694b173f6861d79ebb265e76583b"),
+        ("planned", 1, [()], "c82182f780885b85e8856e4619cbceda4e4c29c1f81bdf3a9b7f08aca32baa11"),
+        ("boundary", 1, [()], "ea5de3bf195497ec6d507f7847cbffaa89d8c1a88dd8a8996d6b064c15b4ee53"),
+        ("old", 1, [(21, 22)], "3e33fad17a9471ea466f66895b661c9a4730b1e9ea0c1bf1126f8ce59d9ee276"),
+        (
+            "split", 5, [(), (), (), (31, 32), ()],
+            "4b4d82465265d804eabef0eb47a017faa5f01553c68b108c0249146e56fe1ad5",
+        ),
+    ],
+)
+def test_dig_backlog_render_matches_before_refactor(
+    monkeypatch, case, expected_count, expected_old_ids, expected_digest
+) -> None:
+    # 各 digest は分割前の _dig_backlog_text の本文・全ボタン・古い記事 ID から固定した。
+    def row(item_id, *, title=None):
+        return {
+            "item_id": item_id,
+            "title": title or f"記事 {item_id}",
+            "title_ja": None,
+            "canonical_url": f"https://example.com/{item_id}",
+            "marked_at": "2026-07-01T00:00:00Z",
+        }
+
+    cases = {
+        "small": ([row(1)], {"with_buttons": False}),
+        "planned": (
+            [row(11), row(12)],
+            {
+                "plan_rows": [row(1), row(2)],
+                "states": {11: "waiting", 12: "no_body"},
+                "digest_fill": 2,
+                "with_buttons": True,
+                "dug_today": {2},
+                "carded": {1, 11},
+                "read_marked": {1},
+                "dismissed": {2},
+                "refetchable": {12},
+            },
+        ),
+        "boundary": (
+            [row(i) for i in range(1, 8)],
+            {
+                "states": {6: "no_body", 7: "passed"},
+                "with_buttons": True,
+                "carded": {1, 5, 6},
+                "refetchable": {6},
+            },
+        ),
+        "old": (
+            [row(i) for i in range(1, 17)],
+            {
+                "old_rows": [row(21), row(22)],
+                "old_total": 10,
+                "old_min_days": 14,
+                "states": {21: "no_body"},
+                "with_buttons": True,
+                "carded": {21, 22},
+                "read_marked": {21},
+                "dismissed": {22},
+                "refetchable": {21},
+            },
+        ),
+        "split": (
+            [row(i) for i in range(21, 28)],
+            {
+                "plan_rows": [
+                    row(i, title=f"予定記事 {i} " + "長い題名" * 5) for i in range(1, 15)
+                ],
+                "old_rows": [row(31), row(32)],
+                "old_total": 9,
+                "old_min_days": 14,
+                "with_buttons": True,
+                "carded": {31},
+                "dismissed": {32},
+            },
+        ),
+    }
+    if case == "split":
+        monkeypatch.setattr(surveys_module, "DIG_BACKLOG_TEXT_MAX_CHARS", 240)
+    rows, options = cases[case]
+    messages = surveys_module._dig_backlog_text(rows, **options)
+    serialized = json.dumps(
+        [message._asdict() for message in messages],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+    assert len(messages) == expected_count
+    assert [message.old_item_ids for message in messages] == expected_old_ids
+    assert hashlib.sha256(serialized.encode()).hexdigest() == expected_digest, serialized
 
 
 def test_dig_backlog_marks_each_state(conn, tmp_path) -> None:
