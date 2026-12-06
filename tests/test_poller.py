@@ -187,6 +187,107 @@ def test_reaction_recorded_answered_and_checkmarked(conn, tmp_path) -> None:
     assert "👍 価値あり ✓" in labels  # 選択ボタンに ✓
 
 
+@pytest.mark.parametrize(
+    ("data", "answer", "kind"),
+    [
+        ("s:{item}:up", "👍 記録しました", "reaction"),
+        ("q1:20261120:y", "📝 記録しました", "survey_patrol"),
+        ("f:{item}:y", "🔖 記録しました", "followup_dig"),
+    ],
+)
+def test_signal_callback_redelivery_after_insert(
+    conn, tmp_path, data, answer, kind, caplog
+) -> None:
+    item = add_item(conn, "https://a/1")
+    add_digest(conn, [item])
+    if kind == "followup_dig":
+        conn.execute(
+            "INSERT INTO signals (kind, item_id, value, signal_date) "
+            "VALUES ('reaction', ?, 'dig', '2026-11-20')",
+            (item,),
+        )
+    update = make_callback_update(item, data=data.format(item=item))
+
+    class StopBeforeAnswer(RedeliveringApi):
+        def answer_callback_query(self, callback_query_id, *, text=None):
+            if not self.answered:
+                self.answered.append((callback_query_id, text))
+                raise _Stopped
+            super().answer_callback_query(callback_query_id, text=text)
+
+    api = StopBeforeAnswer([update])
+    now = datetime(2026, 11, 20, 21, 0, tzinfo=JST)
+    config = make_config(tmp_path)
+    with pytest.raises(_Stopped):
+        poll_once(conn, config, api, logger, now_fn=lambda: now)
+    with caplog.at_level(logging.INFO):
+        poll_once(conn, config, api, logger, now_fn=lambda: now)
+
+    rows = conn.execute(
+        "SELECT callback_id FROM signals WHERE kind = ?", (kind,)
+    ).fetchall()
+    assert [row["callback_id"] for row in rows] == ["cb1"]
+    assert api.answered == [("cb1", answer), ("cb1", answer)]
+    assert len(api.edited) == 1  # 最初は answer 前で止まった。再配達で盤面を更新する
+    assert any("再送" in record.message for record in caplog.records)
+
+    second = make_callback_update(item, data=data.format(item=item), update_id=2)
+    api.pending.append(second)
+    poll_once(conn, config, api, logger, now_fn=lambda: now)
+    rows = conn.execute(
+        "SELECT callback_id FROM signals WHERE kind = ? ORDER BY id", (kind,)
+    ).fetchall()
+    assert [row["callback_id"] for row in rows] == ["cb1", "cb2"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "kind", "answer", "selected"),
+    [
+        ("s:{item}:up", "s:{item}:no", "reaction", "👍 記録しました", "👎 不要 ✓"),
+        ("q1:20261120:y", "q1:20261120:n", "survey_patrol", "📝 記録しました", "いいえ ✓"),
+        ("f:{item}:y", "f:{item}:n", "followup_dig", "🔖 記録しました", "いいえ ✓"),
+    ],
+)
+def test_signal_callback_redelivery_uses_current_board(
+    conn, tmp_path, first, second, kind, answer, selected
+) -> None:
+    item = add_item(conn, "https://a/1")
+    add_digest(conn, [item])
+    if kind == "followup_dig":
+        conn.execute(
+            "INSERT INTO signals (kind, item_id, value, signal_date) "
+            "VALUES ('reaction', ?, 'dig', '2026-11-20')",
+            (item,),
+        )
+    first_update = make_callback_update(item, data=first.format(item=item))
+    second_update = make_callback_update(
+        item, data=second.format(item=item), update_id=2
+    )
+    api = FakeApi([[first_update, second_update]])
+    config = make_config(tmp_path)
+    now = datetime(2026, 11, 20, 21, 0, tzinfo=JST)
+    poll_once(conn, config, api, logger, now_fn=lambda: now)
+    if kind == "followup_dig":
+        conn.execute(
+            "INSERT INTO signals (kind, item_id, value, signal_date) "
+            "VALUES ('reaction', ?, 'noise', '2026-11-20')",
+            (item,),
+        )
+    replay = make_callback_update(item, data=first.format(item=item), update_id=3)
+    replay["callback_query"]["id"] = "cb1"
+    api._batches = [[replay]]
+    late = datetime(2026, 11, 22, 13, 0, tzinfo=JST)
+    poll_once(conn, config, api, logger, now_fn=lambda: late)
+
+    rows = conn.execute(
+        "SELECT callback_id FROM signals WHERE kind = ? ORDER BY id", (kind,)
+    ).fetchall()
+    assert [row["callback_id"] for row in rows] == ["cb1", "cb2"]
+    assert api.answered[-1] == ("cb1", answer)
+    labels = [button["text"] for button in api.edited[-1][2]["inline_keyboard"][0]]
+    assert selected in labels
+
+
 def test_offset_persisted_and_used_on_next_poll(conn, tmp_path) -> None:
     a = add_item(conn, "https://a/1")
     add_digest(conn, [a])
