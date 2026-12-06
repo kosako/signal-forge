@@ -925,7 +925,7 @@ def _dig_backlog_message(
     """
     if config.dig.daily_cap <= 0:
         return (_dig_backlog_text(backlog) if backlog else []), None
-    if not backlog and not plan:
+    if not has_dig_backlog_message(backlog, plan):
         return [], None
     by_id = {row["item_id"]: row for row in backlog}
     planned_ids = {candidate.item_id for candidate in plan}
@@ -1269,6 +1269,13 @@ def _followup_targets(conn: sqlite3.Connection, dig_date: str) -> list[sqlite3.R
         """,
         (start, end),
     ).fetchall()
+
+
+def has_dig_backlog_message(
+    backlog: Sequence[sqlite3.Row], plan: Sequence[DigCandidate]
+) -> bool:
+    """未読 🔖 または明朝の予定があれば、夜の一覧を送る。"""
+    return bool(backlog or plan)
 
 
 def pending_dig_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
