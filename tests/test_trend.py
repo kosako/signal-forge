@@ -13,6 +13,8 @@ from app.analysis.trend import (
     MAX_SUMMARY,
     TrendSummary,
     TrendTheme,
+    _build_prompt,
+    _fetch_today_items,
     synthesize_trend,
 )
 from app.db import apply_migrations, connect
@@ -36,20 +38,39 @@ def conn(tmp_path: Path) -> sqlite3.Connection:
 
 
 def add_analyzed(
-    conn, url, *, topic, title_ja, degraded=0, relevance=80, status="analyzed", analyzed_at=None
+    conn,
+    url,
+    *,
+    topic,
+    title_ja,
+    summary="要約",
+    published_at=None,
+    degraded=0,
+    relevance=80,
+    status="analyzed",
+    analyzed_at=None,
 ) -> int:
     item_id = conn.execute(
-        "INSERT INTO items (source_id, url, canonical_url, title, content_hash, status) "
-        "VALUES (2, ?, ?, ?, 'sha256:x', ?)",
-        (url, url, f"t {url}", status),
+        "INSERT INTO items (source_id, url, canonical_url, title, published_at, content_hash, "
+        "status) VALUES (2, ?, ?, ?, ?, 'sha256:x', ?)",
+        (url, url, f"t {url}", published_at, status),
     ).lastrowid
     conn.execute(
         "INSERT INTO analyses (item_id, title_ja, summary, category, topic, relevance_score, "
         "novelty, negative_labels, recommendation_reason, implication, degraded, engine, model, "
         "prompt_version, input_hash, analyzed_at) "
-        "VALUES (?, ?, '要約', '課題直結', ?, ?, 'new', '[]', '理由', '示唆', ?, 'codex-cli', "
+        "VALUES (?, ?, ?, '課題直結', ?, ?, 'new', '[]', '理由', '示唆', ?, 'codex-cli', "
         "'m', 'analyze-v001', ?, ?)",
-        (item_id, title_ja, topic, relevance, degraded, f"sha256:{url}", analyzed_at or _now_utc()),
+        (
+            item_id,
+            title_ja,
+            summary,
+            topic,
+            relevance,
+            degraded,
+            f"sha256:{url}",
+            analyzed_at or _now_utc(),
+        ),
     )
     return item_id
 
@@ -159,7 +180,7 @@ def test_summary_truncated_to_bound(conn) -> None:
 
 
 def test_prompt_compliant_summary_not_truncated(conn) -> None:
-    # prompt(v003)の指示上限 120 字を守った要約は文中で切らない(GH#78)。
+    # prompt(v004)の指示上限 120 字を守った要約は文中で切らない(GH#78)。
     # MAX_SUMMARY はあくまで指示無視時の安全網
     ids = seed_six(conn)
     compliant_summary = "い" * 119 + "。"
@@ -291,9 +312,55 @@ def test_prompt_passes_every_item_of_a_full_day_with_relevance(conn) -> None:
     assert MAX_INPUT_ITEMS > 160
     assert all(f"[id={item_id}]" in prompt for item_id in ids)
     line = (
-        f"[id={ids[0]}] 記事0 | topic: t | category: 課題直結 | source: rss:feed-a | relevance: 0"
+        f"[id={ids[0]}] 記事0 | summary: 要約 | published_at: (不明) | topic: t"
+        " | category: 課題直結 | source: rss:feed-a | relevance: 0"
     )
     assert line in prompt
+
+
+def test_prompt_passes_latest_analysis_summary_and_published_at(conn) -> None:
+    item_id = add_analyzed(
+        conn,
+        "https://example.com/news",
+        topic="t",
+        title_ja="初版",
+        summary="初版の要約",
+        published_at="2026-12-05T01:23:45Z",
+    )
+    conn.execute(
+        "INSERT INTO analyses (item_id, title_ja, summary, category, topic, relevance_score, "
+        "novelty, negative_labels, recommendation_reason, implication, degraded, engine, model, "
+        "prompt_version, input_hash, analyzed_at) "
+        "VALUES (?, '改訂版', '製品の提供を開始した。', '課題直結', 't', 80, 'new', '[]', "
+        "'理由', '示唆', 0, 'codex-cli', 'm', 'analyze-v001', 'sha256:revised', ?)",
+        (item_id, _now_utc()),
+    )
+    prompt = _build_prompt(_fetch_today_items(conn), "testnonce")
+    assert (
+        f"[id={item_id}] 改訂版 | summary: 製品の提供を開始した。"
+        " | published_at: 2026-12-05T01:23:45Z"
+    ) in prompt
+    assert "初版の要約" not in prompt
+
+
+def test_prompt_sanitizes_summary_and_published_at(conn) -> None:
+    item_id = add_analyzed(
+        conn,
+        "https://example.com/news",
+        topic="t",
+        title_ja="見出し",
+        summary="前半\n差込testnonce後半" + "あ" * 210,
+        published_at="2026-12-05T01:23:45Z\ntestnonce" + "x" * 30,
+    )
+    prompt = _build_prompt(_fetch_today_items(conn), "testnonce")
+    line = next(line for line in prompt.splitlines() if line.startswith(f"[id={item_id}]"))
+    summary = line.split("summary: ", 1)[1].split(" | published_at: ", 1)[0]
+    published_at = line.split("published_at: ", 1)[1].split(" | topic: ", 1)[0]
+    assert summary == ("前半 差込後半" + "あ" * 210)[:200]
+    assert published_at == "2026-12-05T01:23:45Z " + "x" * 9
+    assert "testnonce" not in line
+    assert len(summary) == 200
+    assert len(published_at) == 30
 
 
 def test_links_prefer_reports_over_x_posts_and_one_per_host(conn) -> None:
