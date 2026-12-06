@@ -23,6 +23,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from app.analysis.profile import ProfileError, load_interest_profile
 from app.backup import BACKUP_ARCHIVE_NAME, BackupVerificationError, verify_backup_archive
 from app.config import Config, ConfigError, load_config, load_env
 from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations, verify_ledger
@@ -85,7 +86,19 @@ def run_doctor(
             results.append(CheckResult(1, "config.toml", "FAIL", f"{config_path} が存在しない"))
         else:
             config = load_config(config_dir)
-            results.append(CheckResult(1, "config.toml", "PASS", "スキーマ検証 OK"))
+            try:
+                load_interest_profile(config.profile_path)
+            except ProfileError as e:
+                results.append(CheckResult(1, "config.toml", "FAIL", str(e)))
+            except Exception as e:
+                # 読込例外の文にはプロファイルの中身が含まれうる
+                results.append(
+                    CheckResult(1, "config.toml", "FAIL", f"検査中に例外: {type(e).__name__}")
+                )
+            else:
+                results.append(
+                    CheckResult(1, "config.toml", "PASS", "スキーマ検証 OK・関心プロファイル OK")
+                )
     except ConfigError as e:
         results.append(CheckResult(1, "config.toml", "FAIL", str(e)))
     except Exception as e:

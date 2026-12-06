@@ -111,7 +111,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
    - X を使うときだけ: `X_API_KEY` / `X_API_SECRET` / `X_ACCESS_TOKEN` / `X_ACCESS_TOKEN_SECRET`。ブックマーク等の取り込み(OAuth 2.0)を Web App 型で使うなら `X_OAUTH2_CLIENT_SECRET`。
    - Claude API を使うときだけ: `INTEL_ANTHROPIC_API_KEY`。深掘りノートのレビュー(`[dig].review = true`。[ops/runbook.md](ops/runbook.md) の §13)と、Codex が失敗したときの予備(`[llm_fallback].engine = "anthropic-api"`。同 §14)と、Codex の分析を確かめる段(`[analysis_review].enabled = true`。[設計 03 §3.6](docs/design/03-analysis-ranking.md))で使う。名前を `ANTHROPIC_API_KEY` にしない。
 
-4. 関心プロファイルを置く。分析・深掘り・質問への返事はこれを基準にし、無いと analyze・dig・answer が失敗する。
+4. 関心プロファイルを置く。分析・深掘り・質問への返事はこれを基準にし、無いと analyze・dig・answer が失敗する。`intel doctor` の #1 は欠落と front matter の不正を検査する。
 
    ```sh
    cp docs/templates/interest-profile.md ~/.config/intel/interest-profile.md

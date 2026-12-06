@@ -48,6 +48,9 @@ def config_dir(tmp_path: Path) -> Path:
     env_path = conf / ".env"
     env_path.write_text("TELEGRAM_BOT_TOKEN=tok\n", encoding="utf-8")
     env_path.chmod(0o600)
+    (conf / "interest-profile.md").write_text(
+        "---\nupdated: 2026-12-06\n---\n# 関心プロファイル\n", encoding="utf-8"
+    )
     conn = connect(tmp_path / "intel.db")
     apply_migrations(conn, tmp_path / "intel.db")
     conn.execute(
@@ -163,6 +166,48 @@ def test_baseline_has_no_failure(config_dir, tmp_path) -> None:
     assert statuses[12] == "PASS"
     assert statuses[13] == "SKIP"  # OAuth2 未認可(S1 前は恒久 FAIL にしない)
     assert statuses[14] == "PASS"
+    assert by_number(results, 1).detail == "スキーマ検証 OK・関心プロファイル OK"
+
+
+def test_configured_interest_profile_passes(config_dir, tmp_path) -> None:
+    profile = tmp_path / "custom-profile.md"
+    profile.write_text("---\nupdated: 2026-12-06\n---\n本文\n", encoding="utf-8")
+    config_path = config_dir / "config.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + f'\n[analysis]\nprofile_path = "{profile}"\n',
+        encoding="utf-8",
+    )
+    result = by_number(doctor(config_dir, tmp_path), 1)
+    assert result.status == "PASS"
+    assert result.detail == "スキーマ検証 OK・関心プロファイル OK"
+
+
+def test_missing_interest_profile_fails_only_config_item(config_dir, tmp_path) -> None:
+    (config_dir / "interest-profile.md").unlink()
+    results = doctor(config_dir, tmp_path)
+    assert len(results) == 14
+    assert by_number(results, 1).status == "FAIL"
+    assert "雛形にして作成" in by_number(results, 1).detail
+    assert by_number(results, 2).status == "PASS"
+    assert by_number(results, 3).status == "PASS"
+    assert by_number(results, 4).status == "PASS"
+
+
+def test_interest_profile_without_updated_fails(config_dir, tmp_path) -> None:
+    (config_dir / "interest-profile.md").write_text(
+        "---\ntitle: test\n---\n本文\n", encoding="utf-8"
+    )
+    result = by_number(doctor(config_dir, tmp_path), 1)
+    assert result.status == "FAIL"
+    assert "front matter に updated: YYYY-MM-DD がない" in result.detail
+
+
+def test_unreadable_interest_profile_hides_content(config_dir, tmp_path) -> None:
+    (config_dir / "interest-profile.md").write_bytes(b"secret\xff\n")
+    result = by_number(doctor(config_dir, tmp_path), 1)
+    assert result.status == "FAIL"
+    assert result.detail == "検査中に例外: UnicodeDecodeError"
 
 
 def test_missing_config_is_fail_but_all_checks_run(tmp_path) -> None:

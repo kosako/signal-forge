@@ -21,7 +21,7 @@
 
 ## 前提
 
-- `~/.config/intel/config.toml` と `.env`(chmod 600)が配置済み(`intel doctor` #1〜2 が PASS)
+- `~/.config/intel/config.toml` と関心プロファイル、`.env`(chmod 600)が配置済み(`intel doctor` #1〜2 が PASS。#1 はプロファイルの欠落と front matter の不正も検査する)
 - 手動の `intel run` / `intel poll` が動くこと(先に動作確認してから無人化する)
 - codex CLI が入り、`codex login` が済んでいること(`intel doctor` #6 が PASS)。配布の形・確かめた版・
   更新の手順は §1 の末尾

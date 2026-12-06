@@ -210,7 +210,7 @@ updated: 2026-07-05
 
 本文を書き換えるのは人だけで、例外は週の仮説の問いで人が承認した 1 行(§4.2)。受信デーモンが、案の写しを「↑ 上げる」か「↓ 下げる」の節の末尾に箇条書きで足し、`updated` を承認した日(JST)にする。ほかの行はそのまま残す。同じ行が節にあれば足さない。節の見出しが無い・front matter が不正なら足さずに知らせる。書くときは同じ directory の一時 file に書いてから置き換え、symlink なら指す先を書き換える(`append_profile_line`)。
 
-プロファイルの欠落と front matter の不正(`updated: YYYY-MM-DD` が無い)は、プロファイルを使う処理(analyze・深掘りの調査段・質問への返事)の実行時に `ProfileError` で止まる(fail fast)。`intel doctor` はプロファイルを検査しない。`updated` が古い(14 日超)ときの警告は未実装。
+プロファイルの欠落と front matter の不正(`updated: YYYY-MM-DD` が無い)は、プロファイルを使う処理(analyze・深掘りの調査段・質問への返事)の実行時に `ProfileError` で止まる(fail fast)。`intel doctor` の #1 も同じ規則で検査し、欠落や不正があれば FAIL にする。`updated` が古い(14 日超)ときの警告は未実装。
 
 ### 興味シグナルの重みとインサイト(S1c = GH#58 / ADR 0001)
 
