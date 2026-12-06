@@ -182,13 +182,13 @@ class TelegramApi:
             raise DeliveryError(f"getMe の応答形が不正: {type(result).__name__}")
         return result
 
-    def get_updates(self, offset: int | None) -> list[dict]:
-        """getUpdates(long polling 50s。設計 05 §8)。update の list を返す。"""
-        payload: dict[str, object] = {"timeout": LONG_POLL_S}
+    def get_updates(self, offset: int | None, *, timeout: int = LONG_POLL_S) -> list[dict]:
+        """getUpdates(long polling。通常 50s。設計 05 §8)。update の list を返す。"""
+        payload: dict[str, object] = {"timeout": timeout}
         if offset is not None:
             payload["offset"] = offset
         # read timeout は long poll 秒より長く取る(通常の 30s では poll 中に切れる)
-        result = self._post("getUpdates", payload, timeout=LONG_POLL_S + 10)
+        result = self._post("getUpdates", payload, timeout=timeout + 10)
         if not isinstance(result, list):
             raise DeliveryError(f"getUpdates の応答形が不正: {type(result).__name__}")
         for index, update in enumerate(result):
