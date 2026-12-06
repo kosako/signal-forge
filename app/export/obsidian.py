@@ -362,8 +362,9 @@ def _export_vault(conn: sqlite3.Connection, vault: VaultGuard) -> Iterator[_Expo
 
 def _stalled_message(reason: str) -> str:
     return (
-        "vault が応答しないか通算期限を過ぎたので、この実行では export を止める(書けなかったノートは同じ日の"
-        f"再走で、感想の投影は次の実行で書く。runbook §11): {reason}"
+        "vault が応答しないか通算期限を過ぎたので、この実行では export を止める"
+        "(書けなかったノートは同じ日の再走で、感想の投影は次の実行で書く。"
+        f"runbook §11): {reason}"
     )
 
 

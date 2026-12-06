@@ -111,7 +111,7 @@ def test_unchanged_note_changed_after_read_is_reread(conn, tmp_path, monkeypatch
 
 def test_export_stage_deadline_stops_remaining_notes(conn, tmp_path, monkeypatch) -> None:
     items = [add_digested(conn, f"https://a/{n}", title=f"記事{n}") for n in range(2)]
-    digest_id = add_digest(conn, items)
+    add_digest(conn, items)
     clock = [0.0]
     fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _seconds: None)
     monkeypatch.setattr(run_module, "time", fake_time)
@@ -132,6 +132,42 @@ def test_export_stage_deadline_stops_remaining_notes(conn, tmp_path, monkeypatch
         )
     assert written == [f"20260706-{items[0]}-記事0.md"]
     assert not (tmp_path / "vault" / "SignalForge" / "Daily" / "2026-07-06.md").exists()
+
+
+@pytest.mark.parametrize("has_pending", [False, True])
+def test_export_stage_deadline_after_last_write_succeeds(
+    conn, tmp_path, monkeypatch, has_pending
+) -> None:
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    if has_pending:
+        add_digest_note(conn, digest_id, "日次の感想")
+    clock = [0.0]
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _seconds: None)
+    monkeypatch.setattr(run_module, "time", fake_time)
+    monkeypatch.setattr(vault_guard_module, "time", fake_time)
+    original = obsidian_module._write_note
+    daily_writes = 0
+
+    def advancing(*args, **kwargs):
+        nonlocal daily_writes
+        result = original(*args, **kwargs)
+        if args[1] == "2026-07-06.md":
+            daily_writes += 1
+            if daily_writes == (2 if has_pending else 1):
+                clock[0] = run_module.EXPORT_STAGE_TIMEOUT_S + 1
+        return result
+
+    monkeypatch.setattr(obsidian_module, "_write_note", advancing)
+    run_module._export_today(
+        conn, make_config(tmp_path), logger, "test-run", digest_date="2026-07-06"
+    )
+    note = tmp_path / "vault" / "SignalForge" / "Daily" / "2026-07-06.md"
+    assert note.exists()
+    assert daily_writes == (2 if has_pending else 1)
+    if has_pending:
+        assert "日次の感想" in note.read_text()
+        assert conn.execute("SELECT exported_at FROM digest_notes").fetchone()[0] is not None
 
 
 def test_export_stage_deadline_is_shared_with_pending_notes(conn, tmp_path, monkeypatch) -> None:

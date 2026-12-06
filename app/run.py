@@ -39,12 +39,12 @@ from app.connectors.base import Connector
 from app.delivery.poller import poller_liveness
 from app.delivery.telegram import create_api, deliver_digest, is_telegram_configured
 from app.digest.builder import DigestHeldError, generate_digest
-from app.export import ExportError, export_digest, export_pending_notes
+from app.export import export_digest, export_pending_notes
 from app.extraction import extract_pending
 from app.http import HttpClient
 from app.jst import JST, today_jst
 from app.purge import purge_expired
-from app.vault_guard import VaultGuard, VaultStalled
+from app.vault_guard import VaultGuard
 
 # 通常の export は 1 秒未満。同期フォルダでも 60 秒で見切り、朝の配信を遅らせ続けない。
 EXPORT_STAGE_TIMEOUT_S = 60.0
@@ -712,17 +712,17 @@ def _export_today(
     # 障害で当日の digest を確定しなかった日(GH#191)は当日分が無いので書かない。
     # vault の 1 回の待ちと export 全体の期限の短い方で見切り、後続の段へ進む(GH#341・#614)
     vault = VaultGuard(deadline_s=time.monotonic() + EXPORT_STAGE_TIMEOUT_S)
-    try:
-        if not held:
-            export_digest(
-                conn, config, _today_digest_id(conn, digest_date), logger, run_id=run_id, vault=vault
-            )
-        vault.remaining_s()
-        # 既配信 item に付いた感想(Telegram リプライ)を該当ノートへ投影(GH#92)
-        export_pending_notes(conn, config, logger, run_id=run_id, vault=vault)
-        vault.remaining_s()
-    except VaultStalled as e:
-        raise ExportError(f"export の通算期限を過ぎた: {e}") from e
+    if not held:
+        export_digest(
+            conn,
+            config,
+            _today_digest_id(conn, digest_date),
+            logger,
+            run_id=run_id,
+            vault=vault,
+        )
+    # 既配信 item に付いた感想(Telegram リプライ)を該当ノートへ投影(GH#92)
+    export_pending_notes(conn, config, logger, run_id=run_id, vault=vault)
 
 
 def _deliver_today(
