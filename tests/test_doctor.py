@@ -1184,6 +1184,38 @@ def test_month_cost_summary_breakdown(config_dir, tmp_path) -> None:
     assert summary["cap_usd"] == 30.0
 
 
+def test_month_cost_summary_uses_one_utc_month_at_boundary(
+    config_dir, tmp_path, monkeypatch
+) -> None:
+    from app.config import load_config
+
+    class AdvancingDateTime(datetime):
+        calls = 0
+
+        @classmethod
+        def now(cls, tz=None):
+            values = (
+                datetime(2026, 1, 31, 23, 59, tzinfo=UTC),
+                datetime(2026, 2, 1, tzinfo=UTC),
+            )
+            value = values[cls.calls]
+            cls.calls += 1
+            return value
+
+    conn = connect(tmp_path / "intel.db")
+    conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'feed')")
+    conn.execute(
+        "INSERT INTO collect_runs (source_id, status, estimated_cost_usd, started_at) "
+        "VALUES (2, 'ok', 31, '2026-01-31T23:00:00Z')"
+    )
+    monkeypatch.setattr("app.doctor.datetime", AdvancingDateTime)
+    summary = month_cost_summary(conn, load_config(config_dir))
+    conn.close()
+    assert AdvancingDateTime.calls == 1
+    assert summary["spent_usd"] == 31
+    assert summary["projected_usd"] == 31
+
+
 def test_month_cost_summary_includes_investigation_x_reads(config_dir, tmp_path) -> None:
     # 出来事の調査の X の反応(GH#415 の 3 本目)は X に入れ、内訳を添える。前の月の分は入れない
     from app.config import load_config

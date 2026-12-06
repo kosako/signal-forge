@@ -744,7 +744,8 @@ def _launchctl_loaded(job: str) -> bool:
 
 def month_cost_summary(conn: sqlite3.Connection, config: Config) -> dict[str, float]:
     """当月のコスト実績と着地見込み(doctor #9 / --cost で共用。月次レポート plan #25 は未実装)。"""
-    month_prefix = datetime.now(UTC).strftime("%Y-%m")
+    now = datetime.now(UTC)
+    month_prefix = now.strftime("%Y-%m")
     llm_cost = conn.execute(
         "SELECT coalesce(sum(estimated_cost_usd), 0) FROM analyses "
         "WHERE analyzed_at LIKE ? || '%'",
@@ -798,7 +799,6 @@ def month_cost_summary(conn: sqlite3.Connection, config: Config) -> dict[str, fl
             (month_prefix,),
         ).fetchone()[0]
         x_cost += investigate_x
-    now = datetime.now(UTC)
     days_in_month = calendar.monthrange(now.year, now.month)[1]
     spent = llm_cost + x_cost
     projected = spent / now.day * days_in_month
