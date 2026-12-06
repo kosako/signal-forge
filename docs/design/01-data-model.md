@@ -5,6 +5,7 @@
 ## 1. 前提と共通規約
 
 - DB は SQLite 単一ファイル(`~/.local/share/intel/intel.db` を既定、config.toml で変更可)。ORM は使わず `sqlite3` + 薄いリポジトリ層。
+- DB の置き場は 0700、DB 本体と `-wal`・`-shm`、migration 前の `.bak`・`.bak.retry` は 0600 にする。既存の置き場とファイルも接続時に権限を絞る。
 - **全テーブル STRICT**。理由: 型の暗黙変換によるサイレント破損を防ぐ(SQLite 3.37+ 必須。Python 3.12 同梱で充足)。
 - 接続時 PRAGMA(全プロセス共通、`app/db.py` の接続ファクトリで一元設定):
   - `journal_mode=WAL` / `busy_timeout=5000` / `foreign_keys=ON` / `synchronous=NORMAL`
