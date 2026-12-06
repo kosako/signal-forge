@@ -342,6 +342,7 @@ collect と extraction は DB 経由でのみ受け渡す(設計 00 §3)ため�
 | `survey_read_min` | 分数の整数文字列 | NULL | 同上 |
 | `followup_dig` | `yes` / `no`(深掘りした?) | 必須(🔖済みアイテム。take の記録では 🔖 の無い深掘りアイテムも) | 🔖 の reaction と同じ日(そのアイテムを配信した digest_date。KPI 06 の帰属)。**MVP で送信・記録する**(🔖 を押した翌日の夜に追い掛け1通。押した日は reaction の created_at を JST に直した日付で決め、配信日の signal_date では決めない。過去の digest に後から付けた 🔖 も追い掛けるため。GH#226。設計 04 §4。フェーズ2境界の「50%深掘り」判定に必要)。深掘りカードへの take(GH#106)と、カードの ✅ 読んだ(GH#398)でも `yes` を記録する(読んだを取り消すと `no`)。🔖 の無いアイテムは take の日・押した日(KPI 06 の分子には入れない) |
 
+- `callback_id`(migration 053)は NULL 可の列。受信デーモンが反応・夜アンケート・追い掛けの callback を記録するとき、その callback の id を入れる。NULL でない値だけ一意とし、同じ callback の再配達では行を足さない。既存行と callback 以外からの記録は NULL のまま。
 - 同一アイテムへの再タップは行を追加し、**集計は created_at 最新の行を採用**(同じ秒は id の大きい方。未消化 🔖 一覧が見る `followup_dig` も最新の行。GH#195)。理由: 上書きせず履歴を残すと、👍校正(遅延スポットチェック)の乖離分析材料になる。
 - 日次 KPI(👍∨🔖 ≥3)の手動の集計は、正本の `scripts/kpi/01-daily-kpi.sql` を使う(一覧と使い方は `docs/project/kpi-queries.md`)。母集団は配信済みの digest で、反応ゼロの配信日も無効日として行に出る。反応は item × 日の最新の行(上の再タップの規則のとおり、同じ秒は id の大きい方)を採用する。ここに SQL の例を複製しない(正本とずれるため。GH#342)。
 - 受信デーモンは callback の `from.id` を allowlist 照合してから書き込む(認可は設計 04 Telegram の責務。本テーブルは認可済みデータのみ格納)。

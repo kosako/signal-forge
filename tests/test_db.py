@@ -143,6 +143,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (50, "050_dig_review_calls.sql"),
         (51, "051_failed_updates.sql"),
         (52, "052_budget_cuts_deadline.sql"),
+        (53, "053_signal_callback_id.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -151,6 +152,46 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
 def test_apply_migrations_is_idempotent(conn: sqlite3.Connection, tmp_path: Path) -> None:
     assert apply_migrations(conn, tmp_path / "intel.db") == []
     assert conn.execute("SELECT count(*) FROM sources").fetchone()[0] == 1
+
+
+def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> None:
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in MIGRATIONS_DIR.glob("*.sql"):
+        if int(path.name[:3]) <= 52:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path, before)
+    conn.execute(
+        "INSERT INTO signals (kind, value, signal_date) "
+        "VALUES ('survey_patrol', 'yes', '2026-11-20')"
+    )
+
+    assert apply_migrations(conn, db_path) == ["053_signal_callback_id.sql"]
+    rows = conn.execute(
+        "SELECT kind, value, signal_date, callback_id FROM signals"
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [
+        ("survey_patrol", "yes", "2026-11-20", None)
+    ]
+    conn.execute(
+        "INSERT INTO signals (kind, value, signal_date, callback_id) "
+        "VALUES ('survey_patrol', 'no', '2026-11-20', 'cb1')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO signals (kind, value, signal_date, callback_id) "
+            "VALUES ('survey_patrol', 'yes', '2026-11-20', 'cb1')"
+        )
+    conn.execute(
+        "INSERT INTO signals (kind, value, signal_date) "
+        "VALUES ('survey_patrol', 'no', '2026-11-20')"
+    )
+    assert conn.execute(
+        "SELECT count(*) FROM signals WHERE callback_id IS NULL"
+    ).fetchone()[0] == 2
+    conn.close()
 
 
 def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> None:
@@ -167,7 +208,9 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
         "VALUES (7, '2026-10-01T00:00:00Z', 'run-1', 'collect_time', 3)"
     )
 
-    assert apply_migrations(conn, db_path) == ["052_budget_cuts_deadline.sql"]
+    assert apply_migrations(conn, db_path) == [
+        "052_budget_cuts_deadline.sql", "053_signal_callback_id.sql"
+    ]
     assert [tuple(row) for row in conn.execute(
         "SELECT id, created_at, run_id, kind, deferred FROM budget_cuts"
     )] == [(7, "2026-10-01T00:00:00Z", "run-1", "collect_time", 3)]

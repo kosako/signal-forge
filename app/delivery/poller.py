@@ -1,7 +1,7 @@
 """受信デーモン intel poll(設計 04 §3, §5, §6 / 00 §2)。
 
 - getUpdates long polling(50s)。offset は telegram_state に永続化し、再起動で
-  取りこぼし・二重処理しない(at-least-once。signals は追記型なので重複は集計側で吸収し、
+  取りこぼし・二重処理しない(at-least-once。同じ callback の signals は id で重複を防ぎ、
   感想は受信したリプライの chat_id・message_id で 1 回だけ記帳する。GH#193)。受信の内容を
   DB のロック競合で保存できなかった update は offset を進めず、次の poll で再処理する(GH#181)
 - callback 処理順: ①認可(from.id)→ ②検証(item 実在+digests 帰属)→
@@ -603,8 +603,12 @@ def _record_reaction(
     # 検証+INSERT を answer より先に行う(ローカル SQLite でミリ秒オーダー。10秒失効に
     # 対して十分速く、「記帳できたら記録しました / 記帳できなければ警告」を answer 1回の
     # 制約(設計 04 §3)で満たすには書込を先にする必要がある)
-    digest_date = _digest_date_of_item(conn, item_id)
-    if digest_date is None:
+    already_recorded = _signal_callback_exists(conn, callback_id, logger)
+    if already_recorded is None:
+        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
+        return
+    digest_date = None if already_recorded else _digest_date_of_item(conn, item_id)
+    if not already_recorded and digest_date is None:
         # 古いメッセージ・偽造 data を KPI 分母に入れない(設計 04 §3)
         logger.warning(
             "digests 帰属のない item への reaction を破棄",
@@ -612,22 +616,30 @@ def _record_reaction(
         )
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
-    if not _insert_signal(conn, "reaction", item_id, _REACTION_VALUES[code], digest_date, logger):
-        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
-        return
+    if not already_recorded:
+        inserted = _insert_signal(
+            conn, "reaction", item_id, _REACTION_VALUES[code], digest_date, callback_id, logger
+        )
+        if inserted is None:
+            api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
+            return
+    else:
+        inserted = False
 
     api.answer_callback_query(callback_id, text=f"{_REACTION_EMOJI[code]} 記録しました")
-    logger.info(
-        "reaction 記録",
-        extra={
-            "stage": "poll",
-            "item_id": item_id,
-            "extra": {"value": _REACTION_VALUES[code], "signal_date": digest_date},
-        },
+    if inserted:
+        logger.info(
+            "reaction 記録",
+            extra={
+                "stage": "poll",
+                "item_id": item_id,
+                "extra": {"value": _REACTION_VALUES[code], "signal_date": digest_date},
+            },
+        )
+    keyboard = _digest_item_keyboard(
+        conn, callback, item_id, selected=_latest_reaction_code(conn, item_id)
     )
-    _edit_markup_best_effort(
-        api, callback, _digest_item_keyboard(conn, callback, item_id, selected=code), logger
-    )
+    _edit_markup_best_effort(api, callback, keyboard, logger)
 
 
 def _survey_value(prefix: str, code: str) -> str | None:
@@ -657,7 +669,11 @@ def _record_survey(
         api.answer_callback_query(callback_id)
         logger.warning("callback_data の日付が不正", extra={"stage": "poll"})
         return
-    if now > deadline:
+    already_recorded = _signal_callback_exists(conn, callback_id, logger)
+    if already_recorded is None:
+        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
+        return
+    if now > deadline and not already_recorded:
         # 翌日 12:00 JST を過ぎた回答は記帳しない(設計 04 §4)
         api.answer_callback_query(callback_id, text="⚠️ 回答期限(翌日12:00)を過ぎています")
         logger.warning("期限切れの survey 回答を破棄", extra={"stage": "poll"})
@@ -665,19 +681,30 @@ def _record_survey(
 
     signal_date = f"{date_compact[:4]}-{date_compact[4:6]}-{date_compact[6:]}"
     kind = "survey_patrol" if prefix == "q1" else "survey_read_min"
-    if not _insert_signal(conn, kind, None, value, signal_date, logger):
-        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
-        return
+    if not already_recorded:
+        inserted = _insert_signal(conn, kind, None, value, signal_date, callback_id, logger)
+        if inserted is None:
+            api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
+            return
+    else:
+        inserted = False
 
     api.answer_callback_query(callback_id, text="📝 記録しました")
-    logger.info(
-        "survey 記録",
-        extra={"stage": "poll", "extra": {"kind": kind, "signal_date": signal_date}},
-    )
+    if inserted:
+        logger.info(
+            "survey 記録",
+            extra={"stage": "poll", "extra": {"kind": kind, "signal_date": signal_date}},
+        )
+    latest = conn.execute(
+        "SELECT value FROM signals WHERE kind = ? AND signal_date = ? "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (kind, signal_date),
+    ).fetchone()
+    selected = ("y" if latest["value"] == "yes" else "n") if prefix == "q1" else latest["value"]
     keyboard = (
-        q1_keyboard(date_compact, selected=code)
+        q1_keyboard(date_compact, selected=selected)
         if prefix == "q1"
-        else q2_keyboard(date_compact, selected=code)
+        else q2_keyboard(date_compact, selected=selected)
     )
     _edit_markup_best_effort(api, callback, keyboard, logger)
 
@@ -1993,6 +2020,10 @@ def _record_followup(
     dig の後に 👎 等へ訂正された item は 🔖 対象でなくなるため、古い追い掛けボタン
     からの回答を過去の dig 日へフォールバックさせない(followup_dig 率の汚染防止)。
     """
+    already_recorded = _signal_callback_exists(conn, callback_id, logger)
+    if already_recorded is None:
+        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
+        return
     latest = conn.execute(
         """
         SELECT value, signal_date FROM signals
@@ -2001,7 +2032,7 @@ def _record_followup(
         """,
         (item_id,),
     ).fetchone()
-    if latest is None or latest["value"] != "dig":
+    if not already_recorded and (latest is None or latest["value"] != "dig"):
         # 🔖 が付いていない(または訂正で外れた)item への追い掛け回答は破棄
         logger.warning(
             "🔖 状態でない item への followup を破棄",
@@ -2010,20 +2041,48 @@ def _record_followup(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     value = {"y": "yes", "n": "no"}[code]
-    if not _insert_signal(conn, "followup_dig", item_id, value, latest["signal_date"], logger):
-        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
-        return
+    if not already_recorded:
+        inserted = _insert_signal(
+            conn, "followup_dig", item_id, value, latest["signal_date"], callback_id, logger
+        )
+        if inserted is None:
+            api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
+            return
+    else:
+        inserted = False
 
     api.answer_callback_query(callback_id, text="🔖 記録しました")
-    logger.info(
-        "followup_dig 記録",
-        extra={
-            "stage": "poll",
-            "item_id": item_id,
-            "extra": {"value": value, "signal_date": latest["signal_date"]},
-        },
-    )
-    _edit_markup_best_effort(api, callback, followup_keyboard(item_id, selected=code), logger)
+    if inserted:
+        logger.info(
+            "followup_dig 記録",
+            extra={
+                "stage": "poll",
+                "item_id": item_id,
+                "extra": {"value": value, "signal_date": latest["signal_date"]},
+            },
+        )
+    current = conn.execute(
+        "SELECT value FROM signals WHERE kind = 'followup_dig' AND item_id = ? "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (item_id,),
+    ).fetchone()
+    selected = "y" if current["value"] == "yes" else "n"
+    _edit_markup_best_effort(api, callback, followup_keyboard(item_id, selected=selected), logger)
+
+
+def _signal_callback_exists(
+    conn: sqlite3.Connection, callback_id: str, logger: logging.Logger
+) -> bool | None:
+    try:
+        exists = conn.execute(
+            "SELECT 1 FROM signals WHERE callback_id = ?", (callback_id,)
+        ).fetchone() is not None
+    except sqlite3.Error as e:
+        logger.error(f"signals callback 確認失敗: {type(e).__name__}: {e}", extra={"stage": "poll"})
+        return None
+    if exists:
+        logger.info("signals callback 再送: 行を追加しない", extra={"stage": "poll"})
+    return exists
 
 
 def _insert_signal(
@@ -2032,18 +2091,24 @@ def _insert_signal(
     item_id: int | None,
     value: str,
     signal_date: str,
+    callback_id: str,
     logger: logging.Logger,
-) -> bool:
+) -> bool | None:
     try:
-        conn.execute(
-            "INSERT INTO signals (kind, item_id, value, signal_date) VALUES (?, ?, ?, ?)",
-            (kind, item_id, value, signal_date),
+        cursor = conn.execute(
+            "INSERT INTO signals (kind, item_id, value, signal_date, callback_id) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(callback_id) WHERE callback_id IS NOT NULL DO NOTHING",
+            (kind, item_id, value, signal_date, callback_id),
         )
+        if cursor.rowcount == 0:
+            logger.info("signals callback 再送: 行を追加しない", extra={"stage": "poll"})
+            return False
         return True
     except sqlite3.Error as e:
         # 記帳失敗を owner に伝える(⚠️)ため、ここでは握りつぶして answer 側で分岐する
         logger.error(f"signals INSERT 失敗: {type(e).__name__}: {e}", extra={"stage": "poll"})
-        return False
+        return None
 
 
 def _record_weekly_answer(
