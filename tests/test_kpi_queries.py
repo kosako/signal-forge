@@ -156,6 +156,24 @@ def test_invalid_streak_detects_three_zero_reaction_days(conn) -> None:
     assert [r["third_day_of_streak"] for r in rows] == ["2026-07-03"]
 
 
+@pytest.mark.parametrize(
+    "days",
+    [
+        ("2026-07-01", "2026-07-02", "2026-07-04"),
+        ("2026-07-01", "2026-07-03", "2026-07-04"),
+    ],
+)
+def test_invalid_streak_stops_at_undelivered_day(conn, days: tuple[str, ...]) -> None:
+    for n, day in enumerate(days):
+        item = add_delivered_item(conn, f"https://a/quiet-gap{n}")
+        add_sent_digest(conn, day, [item])
+
+    rows = conn.execute(
+        (KPI_DIR / "07-invalid-streak.sql").read_text(encoding="utf-8")
+    ).fetchall()
+    assert [r["third_day_of_streak"] for r in rows] == []
+
+
 def test_source_rates_include_unreacted_delivered_items(conn) -> None:
     # 無反応の配信 item も分母に入る(Codex must 4 の回帰)
     item = add_delivered_item(conn, "https://a/unreacted")
