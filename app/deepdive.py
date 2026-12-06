@@ -2259,8 +2259,51 @@ def _translate_body(
         result = complete_with_retry(
             engine, prompt, TranslationChunk, timeout_s=config.dig.timeout_s
         )
-        parts.append(result.markdown.strip())
+        parts.append(
+            _verified_translation_markdown(result.markdown.strip(), chunk, index, len(chunks))
+        )
     return "\n\n".join(parts) + truncated
+
+
+def _verified_translation_markdown(
+    markdown: str, chunk: str, index: int, total: int
+) -> str:
+    """LLM の原文欄を入力チャンクと照合し、食い違えば原文欄だけを作り直す。"""
+    lines = markdown.splitlines(keepends=True)
+    quoted: list[str] = []
+    kept: list[str] = []
+    removed = 0
+    line_index = 0
+    while line_index < len(lines):
+        if lines[line_index].strip() != "> [!quote]- 原文(英語)":
+            kept.append(lines[line_index])
+            line_index += 1
+            continue
+        removed += 1
+        line_index += 1
+        while line_index < len(lines):
+            quote = re.match(r"^[ \t]*>[ \t]?", lines[line_index])
+            if quote is None:
+                break
+            quoted.append(lines[line_index][quote.end() :])
+            line_index += 1
+
+    if removed and re.sub(r"\s+", "", "".join(quoted)) == re.sub(
+        r"\s+", "", chunk
+    ):
+        return markdown
+
+    logging.getLogger("intel").info(
+        "対訳原文の callout を置換: chunk=%d/%d removed=%d",
+        index,
+        total,
+        removed,
+        extra={"stage": "dig"},
+    )
+    original = "> [!quote]- 原文(英語)\n" + "\n".join(
+        f"> {line}" for line in chunk.split("\n")
+    )
+    return f"{original}\n\n{''.join(kept).strip()}"
 
 
 def _split_paragraphs(text: str, chunk_chars: int) -> list[str]:
