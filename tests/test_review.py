@@ -680,6 +680,7 @@ def test_analyze_stage_reviews_after_analysis(conn, tmp_path) -> None:
     )
 
     assert counts["analyzed"] == 1
+    assert counts["review_day_start"] == counts["review_day_end"]
     assert digest_candidates(conn)[0]["relevance_score"] == 88
 
 
@@ -706,6 +707,8 @@ def test_analyze_stage_reviews_analysis_saved_before_midnight(
     )
 
     assert counts["analyzed"] == 1
+    assert counts["review_day_start"] == REVIEW_DAY
+    assert counts["review_day_end"] == next_day
     assert len(engine.prompts) == 1
     assert conn.execute("SELECT count(*) FROM analysis_reviews").fetchone()[0] == 1
 
@@ -787,6 +790,8 @@ def test_analyze_stage_without_key_keeps_codex_values(conn, tmp_path, caplog) ->
         )
 
     assert counts["analyzed"] == 1
+    assert counts["review_day_start"] is None
+    assert counts["review_day_end"] is None
     assert "確かめない" in caplog.text
     assert conn.execute("SELECT count(*) FROM analysis_review_calls").fetchone()[0] == 0
 

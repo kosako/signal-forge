@@ -651,7 +651,7 @@ def test_run_notifies_fallback_after_pipeline(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     _answer_config(tmp_path, telegram=True)
     calls: list[str] = []
-    monkeypatch.setattr(run, "run_pipeline", lambda *args, **kwargs: [])
+    monkeypatch.setattr(run, "run_pipeline", lambda *args, **kwargs: run.RunFailures())
     monkeypatch.setattr(
         run, "notify_llm_fallback", lambda conn, config, env, run_id, logger: calls.append(run_id)
     )
@@ -675,7 +675,9 @@ def test_run_passes_engine_factory_by_effort(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     _answer_config(tmp_path, telegram=True)
     seen: dict = {}
-    monkeypatch.setattr(run, "run_pipeline", lambda *args, **kwargs: seen.update(kwargs) or [])
+    monkeypatch.setattr(
+        run, "run_pipeline", lambda *args, **kwargs: seen.update(kwargs) or run.RunFailures()
+    )
     made: list[str] = []
     monkeypatch.setattr(
         llm, "create_engine",

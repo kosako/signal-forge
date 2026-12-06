@@ -27,7 +27,6 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable
-from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -56,12 +55,6 @@ if TYPE_CHECKING:
     from app.weekly import Question, WeeklyRunResult
 
 
-# CLI は missing だけを渡すので、日付範囲は実行 ID とともに通知まで保持する。
-_review_days: ContextVar[tuple[str, str, str | None] | None] = ContextVar(
-    "review_days", default=None
-)
-
-
 class RunFailures(list[str]):
     """run_pipeline の結果。失敗した段の名前の一覧(空 = 全段成功)。
 
@@ -76,12 +69,15 @@ class RunFailures(list[str]):
     送れた後に、CLI が指定を外す(app.deepdive.release_material_request)。
     review_missing: この実行の分析の確かめで、応答に結果が無かった件数。
     朝の知らせに渡すため、台帳から後で推測しない。
+    review_day_start / review_day_end: 確かめで扱った日付範囲。確かめが動かなければ None。
     """
 
     digest_held: bool = False
     deliver_date: str | None = None
     material_requests: tuple[DigCandidate, ...] = ()
     review_missing: int = 0
+    review_day_start: str | None = None
+    review_day_end: str | None = None
 
 
 def run_pipeline(
@@ -159,13 +155,14 @@ def run_pipeline(
     ))
     def analyze() -> None:
         review_day_start = today_jst()
-        _review_days.set((run_id, review_day_start, None))
         counts = analyze_stage(
             conn, config, env, logger, run_id=run_id, primary=primary,
             clock=clock, pre_delivery_deadline=pre_delivery_deadline,
             review_day_start=review_day_start,
         )
         failures.review_missing = counts["review_missing"]
+        failures.review_day_start = counts["review_day_start"]
+        failures.review_day_end = counts["review_day_end"]
 
     stage("analyze", analyze)
 
@@ -495,7 +492,7 @@ def analyze_stage(
     clock: Callable[[], float] = time.monotonic,
     pre_delivery_deadline: float | None = None,
     review_day_start: str | None = None,
-) -> dict[str, int]:
+) -> dict[str, int | str | None]:
     """analyze 段: 関心プロファイル → 予備つきのエンジン → 事前選別 → 本分析 → 確かめ。件数を返す。
 
     朝バッチと `intel analyze` が呼ぶ(GH#206)。primary は主のエンジンの作り方
@@ -543,11 +540,17 @@ def analyze_stage(
                     )
             raise
         counts["review_missing"] = 0
+        counts["review_day_start"] = None
+        counts["review_day_end"] = None
         if config.analysis_review.enabled:
-            counts["review_missing"] = _review_stage(
+            missing, review_day_end = _review_stage(
                 conn, config, env, profile.body, logger, run_id, review_engine,
                 review_day_start,
             )
+            counts["review_missing"] = missing
+            if review_day_end is not None:
+                counts["review_day_start"] = review_day_start
+                counts["review_day_end"] = review_day_end
         return counts
 
 
@@ -560,7 +563,7 @@ def _review_stage(
     run_id: str | None,
     review_engine: Callable[[], AnthropicApiEngine] | None,
     review_day_start: str,
-) -> int:
+) -> tuple[int, str | None]:
     """分析の確かめ(GH#423)。エンジンを作れない(キーが無いなど)ときは確かめずにログに残す。"""
     from app.analysis.llm import LLMUnavailableError, create_anthropic_engine
     from app.analysis.review import review_analyses
@@ -585,15 +588,13 @@ def _review_stage(
             f"分析の確かめのエンジンを作れないので、確かめない: {e}",
             extra={"run_id": run_id, "stage": "analyze"},
         )
-        return 0
+        return 0, None
     review_day_end = today_jst()
-    run_days = _review_days.get()
-    if run_days is not None and run_days[:2] == (run_id, review_day_start):
-        _review_days.set((run_id, review_day_start, review_day_end))
-    return review_analyses(
+    missing = review_analyses(
         conn, config, engine, profile_body, logger, run_id=run_id,
         day=review_day_start, end_day=review_day_end,
     ).missing
+    return missing, review_day_end
 
 
 def dig_stage(
@@ -771,6 +772,8 @@ def notify_analysis_review(
     logger: logging.Logger,
     *,
     missing: int = 0,
+    review_day_start: str | None = None,
+    review_day_end: str | None = None,
 ) -> None:
     """朝バッチの後、対象の日付範囲に未確認の分析が残ったら 1 通知らせる(GH#423)。
 
@@ -782,13 +785,8 @@ def notify_analysis_review(
         from app.analysis.review import run_review_notice
 
         notice_day = today_jst()
-        run_days = _review_days.get()
-        if run_days is not None and run_days[0] == run_id:
-            start_day = run_days[1]
-            end_day = run_days[2] or notice_day
-            _review_days.set(None)
-        else:
-            start_day = end_day = notice_day
+        start_day = review_day_start or notice_day
+        end_day = review_day_end or notice_day
         notice = run_review_notice(
             conn, config, env, run_id, start_day, missing=missing, end_day=end_day
         )

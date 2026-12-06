@@ -186,7 +186,7 @@ def test_run_pipeline_returns_review_missing_for_notice(conn, tmp_path, monkeypa
     config = replace(
         make_config(tmp_path), analysis_review=AnalysisReviewConfig(enabled=True)
     )
-    monkeypatch.setattr(run_module, "_review_stage", lambda *args: 2)
+    monkeypatch.setattr(run_module, "_review_stage", lambda *args: (2, args[-1]))
 
     failures = run_pipeline(
         conn, config, {}, {"rss": StaticConnector()}, make_http(),
@@ -195,6 +195,7 @@ def test_run_pipeline_returns_review_missing_for_notice(conn, tmp_path, monkeypa
 
     assert failures == []
     assert failures.review_missing == 2
+    assert failures.review_day_start == failures.review_day_end
 
 
 def test_pipeline_notice_uses_analyze_start_day_after_midnight(
@@ -210,7 +211,10 @@ def test_pipeline_notice_uses_analyze_start_day_after_midnight(
 
     def analyze_spy(*args, **kwargs):
         day["value"] = "2026-07-07"
-        return {"analyzed": 0, "review_missing": 0}
+        return {
+            "analyzed": 0, "review_missing": 0,
+            "review_day_start": kwargs["review_day_start"], "review_day_end": day["value"],
+        }
 
     monkeypatch.setattr(run_module, "analyze_stage", analyze_spy)
     failures = run_pipeline(
@@ -223,8 +227,12 @@ def test_pipeline_notice_uses_analyze_start_day_after_midnight(
         lambda *args, **kwargs: received.append((args[4], kwargs["end_day"])) or None,
     )
     run_module.notify_analysis_review(conn, config, {}, "01RUNID", logger,
-                                      missing=failures.review_missing)
+                                      missing=failures.review_missing,
+                                      review_day_start=failures.review_day_start,
+                                      review_day_end=failures.review_day_end)
 
+    assert failures.review_day_start == "2026-07-06"
+    assert failures.review_day_end == "2026-07-07"
     assert received == [("2026-07-06", "2026-07-07")]
 
 
@@ -240,28 +248,35 @@ def test_pipeline_notice_keeps_review_end_day_when_later_stages_cross_midnight(
     monkeypatch.setattr(run_module, "today_jst", lambda: day["value"])
 
     def analyze_spy(*args, **kwargs):
-        run_module._review_stage(
-            conn, config, {}, "# 関心", logger, kwargs["run_id"],
-            lambda: object(), "2026-07-06",
-        )
+        review_day_end = day["value"]
         day["value"] = "2026-07-07"
-        return {"analyzed": 0, "review_missing": 0}
+        return {
+            "analyzed": 0, "review_missing": 0,
+            "review_day_start": kwargs["review_day_start"], "review_day_end": review_day_end,
+        }
 
     monkeypatch.setattr(run_module, "analyze_stage", analyze_spy)
-    run_pipeline(conn, config, {}, {}, make_http(), lambda: ScriptedEngine(conn),
-                 logger, "01RUNID")
+    failures = run_pipeline(conn, config, {}, {}, make_http(), lambda: ScriptedEngine(conn),
+                            logger, "01RUNID")
     received = []
     monkeypatch.setattr(
         review_module, "run_review_notice",
         lambda *args, **kwargs: received.append((args[4], kwargs["end_day"])) or None,
     )
-    run_module.notify_analysis_review(conn, config, {}, "01RUNID", logger)
+    run_module.notify_analysis_review(conn, config, {}, "01RUNID", logger,
+                                      review_day_start=failures.review_day_start,
+                                      review_day_end=failures.review_day_end)
 
     assert received == [("2026-07-06", "2026-07-06")]
 
 
-@pytest.mark.parametrize("missing", [0, 2])
-def test_cli_run_passes_review_missing_to_notice(tmp_path, monkeypatch, missing) -> None:
+@pytest.mark.parametrize(
+    ("missing", "review_days"),
+    [(0, (None, None)), (2, ("2026-07-06", "2026-07-07"))],
+)
+def test_cli_run_passes_review_result_to_notice(
+    tmp_path, monkeypatch, missing, review_days
+) -> None:
     from typer.testing import CliRunner
 
     from app import logs
@@ -274,19 +289,24 @@ def test_cli_run_passes_review_missing_to_notice(tmp_path, monkeypatch, missing)
     monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     failures = run_module.RunFailures()
     failures.review_missing = missing
+    failures.review_day_start, failures.review_day_end = review_days
     monkeypatch.setattr(run_module, "run_pipeline", lambda *args, **kwargs: failures)
     monkeypatch.setattr(run_module, "notify_llm_fallback", lambda *args: None)
     monkeypatch.setattr(run_module, "notify_poller_liveness", lambda *args: None)
     passed = []
     monkeypatch.setattr(
         run_module, "notify_analysis_review",
-        lambda *args, missing: passed.append(missing),
+        lambda *args, **kwargs: passed.append(kwargs),
     )
 
     result = CliRunner().invoke(app, ["run", "--config-dir", str(tmp_path)])
 
     assert result.exit_code == 0, result.output
-    assert passed == [missing]
+    assert passed == [{
+        "missing": missing,
+        "review_day_start": review_days[0],
+        "review_day_end": review_days[1],
+    }]
 
 
 def test_rerun_is_idempotent(conn, tmp_path) -> None:
@@ -915,7 +935,8 @@ def test_pipeline_runs_same_stages_as_cli(conn, tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(
         run_module, "analyze_stage",
-        spy("analyze", {"analyzed": 0, "degraded": 0, "review_missing": 0}),
+        spy("analyze", {"analyzed": 0, "degraded": 0, "review_missing": 0,
+                        "review_day_start": None, "review_day_end": None}),
     )
     monkeypatch.setattr(run_module, "digest_stage", spy("digest", None))
     monkeypatch.setattr(run_module, "dig_stage", spy("dig", True))
@@ -1487,8 +1508,10 @@ def test_overlapping_analyze_waits_and_keeps_daily_limit(tmp_path, caplog) -> No
     assert not llm_while_held.is_set()
     assert lock_wait.is_set()
     assert results == {
-        "first": {"analyzed": 2, "degraded": 0, "review_missing": 0},
-        "second": {"analyzed": 1, "degraded": 0, "review_missing": 0},  # 上限 3 − 先の 2 = 残り 1
+        "first": {"analyzed": 2, "degraded": 0, "review_missing": 0,
+                  "review_day_start": None, "review_day_end": None},
+        "second": {"analyzed": 1, "degraded": 0, "review_missing": 0,
+                   "review_day_start": None, "review_day_end": None},  # 上限 3 − 先の 2 = 残り 1
     }
     assert sent["first"] == first_items
     assert len(sent["second"]) == 1 and sent["second"][0] in later_items
