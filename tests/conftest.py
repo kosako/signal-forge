@@ -1,3 +1,5 @@
+import ipaddress
+
 import httpx
 import pytest
 
@@ -22,15 +24,24 @@ def _no_real_codex(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm.CodexCliEngine, "complete_structured", guarded)
 
 
+def _is_loopback_host(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 @pytest.fixture(autouse=True)
-def _no_real_anthropic_http(monkeypatch: pytest.MonkeyPatch) -> None:
-    # AnthropicApiEngine に模型の transport が無い場合、既定の HTTPTransport が送信する。
+def _no_real_external_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 偽の transport を渡し忘れた test から、外部へ実 HTTP を送信しない。
     original = httpx.HTTPTransport.handle_request
 
     def guarded(self: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
-        if request.url.host == "api.anthropic.com":
+        if not _is_loopback_host(request.url.host):
             raise AssertionError(
-                "テストから Anthropic API へ実 HTTP を送信しない(MockTransport を渡す)"
+                f"テストから外部へ実 HTTP を送信しない(MockTransport を渡す): {request.url.host}"
             )
         return original(self, request)
 

@@ -781,7 +781,7 @@ def test_create_anthropic_engine_reads_alias_key_only() -> None:
 
 def test_anthropic_without_mock_transport_cannot_send_http() -> None:
     engine = create_anthropic_engine(AnthropicApiConfig(), {ANTHROPIC_API_KEY_ENV: FAKE_KEY})
-    with pytest.raises(AssertionError, match="Anthropic API へ実 HTTP を送信しない"):
+    with pytest.raises(AssertionError, match="外部へ実 HTTP を送信しない.*api.anthropic.com"):
         engine.complete_structured("p", Verdict)
 
 
