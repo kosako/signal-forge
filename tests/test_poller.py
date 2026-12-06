@@ -805,14 +805,44 @@ def test_get_updates_api_payload_and_response() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(dict(httpx.QueryParams(request.content.decode())))
         return httpx.Response(
-            200, json={"ok": True, "result": [{"update_id": 1}, "garbage", {"update_id": 2}]}
+            200, json={"ok": True, "result": [{"update_id": 1}, {"update_id": 2}]}
         )
 
     api = TelegramApi("tok", transport=httpx.MockTransport(handler), sleep=lambda _s: None)
     updates = api.get_updates(42)
     assert seen[0]["timeout"] == str(LONG_POLL_S)
     assert seen[0]["offset"] == "42"
-    assert updates == [{"update_id": 1}, {"update_id": 2}]  # dict 以外は落とす
+    assert updates == [{"update_id": 1}, {"update_id": 2}]
+
+
+def test_invalid_get_updates_does_not_advance_offset_or_success_time(
+    conn, tmp_path, monkeypatch, caplog
+) -> None:
+    from app.delivery import poller
+    from app.delivery.state import get_state
+
+    calls = 0
+    sleeps: list[float] = []
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"ok": True, "result": [{"update_id": True}]})
+
+    api = TelegramApi("tok", transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(poller, "_run_timers", lambda *args: True)
+
+    with caplog.at_level(logging.ERROR, logger=logger.name):
+        run_poller(
+            conn, make_config(tmp_path), api, logger,
+            sleep=sleeps.append, should_stop=lambda: calls == 2,
+            answer_worker=FakeWorker(), dig_now_worker=FakeWorker(),
+        )
+
+    assert sleeps == [RECONNECT_BACKOFF_S, RECONNECT_BACKOFF_S]
+    assert get_state(conn, OFFSET_KEY) is None
+    assert get_state(conn, poller.POLLER_LAST_OK_KEY) is None
+    assert "getUpdates の応答に不正な update がある" in caplog.text
 
 
 def test_answer_and_edit_accept_bool_result() -> None:

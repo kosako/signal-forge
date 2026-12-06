@@ -135,6 +135,8 @@ plist は `ops/launchd/` に置き、`~/Library/LaunchAgents/` に symlink せ�
 | 内蔵タイマー(夜アンケート・watchdog・ソースの健康診断・処理できなかった操作の通知。GH#224・#516) | Telegram 送信と同じ | 送信の失敗・DB のロック競合なら、受信の周期とは別に数えて 300s 後に試し直す(送れない通知で Telegram を毎周期叩かない)。通知系は送れるまで試し直す。夜アンケートは送る前に送信済みを記録するので送り直さない(部分送信の再送で同じ質問を連打しない) | 失敗しても同じ周期の getUpdates は止めない(送信だけが失敗し続けても、ボタン操作・URL 投入は受け取る)。恒久的な DB エラーは握らずプロセスを落とす(KeepAlive が再起動) |
 | 受信した update の処理(GH#181・#516) | DB の busy_timeout 5s | DB の一時的な失敗(ロック競合)で保存できなかった update は offset を進めず、30s 後に再配達された同じ update をやり直す。同じ update で 3 回まで(初回 + 3 回。Telegram 送信と揃える)。callback の書き込みの失敗は対象外で、やり直さない(設計 04 §3 の警告 answer で本人に知らせて処理を終える) | 上限を超えたら poller.log に WARN を残して隔離する。それ以外の失敗もログに残す。どちらも本文を含めず `failed_updates` に記録して offset を進め、未通知分を内蔵タイマーが知らせる(設計 04 §1、§4)。記録が失敗しても WARN を残して進める |
 
+getUpdates の update と sendMessage の message_id が不正な場合は、応答値を含めず DeliveryError にする。
+
 - **SSRF ガード(外部 URL を fetch する全経路の共通 HTTP クライアント規約)**: 本文抽出・短縮 URL 展開・RSS 取得を含むすべての外向き HTTP は、**DNS 解決後の接続先 IP が global でなければ接続を拒否する(`is_global` を基本にした allowlist 方式。private / loopback / link-local に加え shared address space 100.64.0.0/10 等のブラックリスト漏れも遮断)**。**リダイレクト追跡の各ホップで再検査**し(悪意ある RSS entry・短縮 URL のリダイレクト先から、常時稼働機の LAN 内・localhost へのプローブを遮断)、接続は**検証済み IP にピン留め**する(URL ホストを IP に書き換え、Host ヘッダ+SNI で元ホスト名を維持。検証と接続で DNS を別々に引くと、1回目 public・2回目 private を返す DNS rebinding で検査を回避できるため)。
 - 原則: **リトライはステージ内で完結**させ、ステージをまたぐ再実行は冪等な `intel run` 全体の手動再走に一本化する(部分再開の状態管理を持たない)。
 - 個別ソースの失敗はそのソースをスキップして続行し、sources の成否時刻・consecutive_failures に記録(1本の死んだ RSS で朝が全滅しないため)。

@@ -170,7 +170,10 @@ class TelegramApi:
         result = self._post("sendMessage", payload)
         if not isinstance(result, dict):
             raise DeliveryError(f"sendMessage の応答形が不正: {type(result).__name__}")
-        return int(result["message_id"])
+        message_id = result.get("message_id")
+        if not isinstance(message_id, int) or isinstance(message_id, bool) or message_id < 1:
+            raise DeliveryError("sendMessage の応答の message_id が不正")
+        return message_id
 
     def get_me(self) -> dict:
         """getMe(token 有効性検査。doctor #4)。bot 情報 dict を返す。"""
@@ -188,7 +191,13 @@ class TelegramApi:
         result = self._post("getUpdates", payload, timeout=LONG_POLL_S + 10)
         if not isinstance(result, list):
             raise DeliveryError(f"getUpdates の応答形が不正: {type(result).__name__}")
-        return [u for u in result if isinstance(u, dict)]
+        for index, update in enumerate(result):
+            if not isinstance(update, dict):
+                raise DeliveryError(f"getUpdates の応答に不正な update がある: index={index}")
+            update_id = update.get("update_id")
+            if not isinstance(update_id, int) or isinstance(update_id, bool):
+                raise DeliveryError(f"getUpdates の応答に不正な update がある: index={index}")
+        return result
 
     def answer_callback_query(self, callback_query_id: str, *, text: str | None = None) -> None:
         """answerCallbackQuery(10秒失効対策の即時応答。設計 04 §3)。"""
