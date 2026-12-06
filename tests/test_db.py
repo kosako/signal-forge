@@ -173,6 +173,7 @@ def test_processed_callbacks_migration_preserves_existing_rows(tmp_path: Path) -
 
     assert apply_migrations(conn, db_path) == ["056_processed_callbacks.sql"]
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
+    assert conn.execute("PRAGMA table_list('processed_callbacks')").fetchone()["strict"] == 1
     conn.execute(
         "INSERT INTO processed_callbacks (callback_id, kind) VALUES ('cb1', 'dig_read')"
     )
