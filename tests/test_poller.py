@@ -10,6 +10,7 @@ import pytest
 
 from app.config import Config, DigConfig, ObsidianConfig, TelegramConfig
 from app.db import apply_migrations, connect
+from app.delivery import poller_messages
 from app.delivery.poller import (
     NO_URL_GUIDE,
     OFFSET_KEY,
@@ -1421,18 +1422,16 @@ def test_daily_cap_counts_by_jst_day(conn, tmp_path, earlier_created_at, accepte
 def test_note_and_question_are_recorded_together(conn, tmp_path, monkeypatch) -> None:
     # 台帳に積めなかったら感想も残さない(再配達で感想だけ二重にならない)。積めなかったのが
     # ロック競合なら offset を進めず、Telegram が再配達した同じ update で両方を記帳する(GH#181)
-    from app.delivery import poller
-
     _item_id, _dig_id = add_dig_card(conn)
     api, worker = RedeliveringApi([card_reply("質問", 700)]), FakeWorker()
     config = answer_config(tmp_path)
-    real_enqueue_question = poller.enqueue_question
+    real_enqueue_question = poller_messages.enqueue_question
 
     def locked_once(*args, **kwargs):
-        monkeypatch.setattr(poller, "enqueue_question", real_enqueue_question)
+        monkeypatch.setattr(poller_messages, "enqueue_question", real_enqueue_question)
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(poller, "enqueue_question", locked_once)
+    monkeypatch.setattr(poller_messages, "enqueue_question", locked_once)
 
     with pytest.raises(sqlite3.OperationalError, match="locked"):  # run_poller が待って再開する
         poll_once(conn, config, api, logger, answer_worker=worker)
@@ -1878,21 +1877,19 @@ def test_dig_reply_failed_midway_applies_nothing_until_redelivered(
     # (反映済みの 1 件目をやり直して requested_at を動かすと、生成中の深掘りの
     # compare-and-set が外れて同じ依頼を翌朝も掘ってしまう)。リプライの記帳も一緒に戻し、
     # 再配達を反映済みとして捨てない(GH#335)
-    from app.delivery import poller
-
     first = add_dig_candidate(conn, "https://a/1")
     second = add_dig_candidate(conn, "https://a/2")
     update = make_reply_update(f"{first} を観点Aで、{second} も", BACKLOG_MSG_ID)
     update["message"]["message_id"] = 31
     api = RedeliveringApi([update])
-    real_apply_instructions = poller.apply_instructions
+    real_apply_instructions = poller_messages.apply_instructions
 
     def locked_at_second(conn, instructions):
-        monkeypatch.setattr(poller, "apply_instructions", real_apply_instructions)
+        monkeypatch.setattr(poller_messages, "apply_instructions", real_apply_instructions)
         real_apply_instructions(conn, instructions[:1])
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(poller, "apply_instructions", locked_at_second)
+    monkeypatch.setattr(poller_messages, "apply_instructions", locked_at_second)
 
     with pytest.raises(sqlite3.OperationalError, match="locked"):
         poll_once(conn, make_config(tmp_path), api, logger)

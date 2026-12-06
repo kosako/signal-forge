@@ -11,6 +11,7 @@ import pytest
 
 from app.config import Config, DigConfig, TelegramConfig, WeeklyConfig, XConfig
 from app.db import apply_migrations, connect
+from app.delivery import poller_backlog
 from app.delivery import surveys as surveys_module
 from app.delivery.poller import TIMER_RETRY_S, poll_once, run_poller
 from app.delivery.state import get_state, set_state
@@ -2447,8 +2448,6 @@ def test_redelivered_skip_press_is_safe(conn, tmp_path, monkeypatch) -> None:
 
 
 def test_skip_button_db_failure_answers_warning(conn, tmp_path, monkeypatch) -> None:
-    from app.delivery import poller
-
     silence_watchdog(conn)
     item = add_queued_bookmark(conn, "https://a/1", enqueued_at="2026-07-01T00:00:00Z")
     config = config_with_cap(tmp_path, 2)
@@ -2457,7 +2456,7 @@ def test_skip_button_db_failure_answers_warning(conn, tmp_path, monkeypatch) -> 
     def locked(conn, instructions):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(poller, "apply_instructions", locked)
+    monkeypatch.setattr(poller_backlog, "apply_instructions", locked)
     api = FakeApi([[skip_press(item, message_id, markup)]])
     poll_once(conn, config, api, logger)
 
@@ -2701,8 +2700,6 @@ def test_now_button_refused_when_dig_is_off(conn, tmp_path) -> None:
 
 
 def test_now_button_db_failure_answers_warning(conn, tmp_path, monkeypatch) -> None:
-    from app.delivery import poller
-
     silence_watchdog(conn)
     item = add_queued_bookmark(conn, "https://a/1", enqueued_at="2026-07-01T00:00:00Z")
     config = config_with_cap(tmp_path, 2)
@@ -2711,7 +2708,7 @@ def test_now_button_db_failure_answers_warning(conn, tmp_path, monkeypatch) -> N
     def locked(*args, **kwargs):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(poller, "request_dig_now", locked)
+    monkeypatch.setattr(poller_backlog, "request_dig_now", locked)
     worker = FakeWorker()
     api = FakeApi([[now_press(item, message_id, markup)]])
     poll_once(conn, config, api, logger, dig_now_worker=worker)
