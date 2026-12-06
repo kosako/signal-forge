@@ -21,7 +21,7 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from typing import NamedTuple
@@ -366,6 +366,7 @@ def run_due_timers(
     logger: logging.Logger,
     now: datetime,
     *,
+    now_fn: Callable[[], datetime] | None = None,
     unrecorded_read_confirms: list[SentReadConfirm] | None = None,
     unrecorded_backlog_messages: list[SentBacklogMessage] | None = None,
 ) -> None:
@@ -381,6 +382,8 @@ def run_due_timers(
     unrecorded_backlog_messages も同様に、夜の一覧の記録だけを試し直す(GH#471)。
     """
     today = now.strftime("%Y-%m-%d")
+    # poller は実時計を渡す。直接呼ぶ場合は渡された周期時刻を使う。
+    current_time = now_fn if now_fn is not None else lambda: now
     if unrecorded_read_confirms is None:
         unrecorded_read_confirms = []
     if unrecorded_backlog_messages is None:
@@ -430,11 +433,12 @@ def run_due_timers(
             and get_state(conn, STATE_SOURCE_REPORT_SENT) != today
         ):
             report = source_health.source_health_report(conn, config, today)
-            api.send_message(
-                _require_chat_id(config), escape_and_truncate(report, SOURCE_REPORT_MAX_CHARS)
-            )
-            set_state(conn, STATE_SOURCE_REPORT_SENT, today)
-            logger.info("ソースの健康診断を送った", extra={"stage": "poll"})
+            if current_time().strftime("%Y-%m-%d") == today:
+                api.send_message(
+                    _require_chat_id(config), escape_and_truncate(report, SOURCE_REPORT_MAX_CHARS)
+                )
+                set_state(conn, STATE_SOURCE_REPORT_SENT, today)
+                logger.info("ソースの健康診断を送った", extra={"stage": "poll"})
     # 週 1 回の読んだのまとめ確認(GH#399)。日曜の夜アンケート(未消化一覧)の後。日曜を逃したら
     # その週は送らない。送れた後に state を立てる(健康診断と同じ。対象が無い週も立てる)。
     # 送れたのに記録できなかった分は、曜日を問わず先に記録する(日付を跨いでも 1 通のボタンを生かす)
@@ -445,6 +449,7 @@ def run_due_timers(
             now.weekday() == READ_CONFIRM_WEEKDAY
             and _is_due(now, config.telegram.survey_time)
             and get_state(conn, STATE_READ_CONFIRM_SENT) != today
+            and current_time().strftime("%Y-%m-%d") == today
         ):
             send_read_confirm(conn, config, api, logger, today, unrecorded_read_confirms)
             set_state(conn, STATE_READ_CONFIRM_SENT, today)
@@ -456,6 +461,7 @@ def run_due_timers(
             and now.weekday() == WEEKLY_WEEKDAY
             and _is_due(now, config.telegram.survey_time)
             and get_state(conn, STATE_WEEKLY_SENT) != today
+            and current_time().strftime("%Y-%m-%d") == today
             and send_weekly_questions(conn, config, api, logger, today)
         ):
             set_state(conn, STATE_WEEKLY_SENT, today)
@@ -1185,6 +1191,7 @@ def notify_run_failure(
     logger: logging.Logger,
     *,
     digest_held: bool = False,
+    digest_held_date: str | None = None,
     deliver_date: str | None = None,
 ) -> bool:
     """朝バッチ失敗通知(設計 05 §4)。その日初めて失敗した段を知らせる。
@@ -1192,12 +1199,14 @@ def notify_run_failure(
     この呼び出しで送れたときだけ True(同じ段の再失敗・送信の失敗は False)。材料不足の
     リプライ指定は、送れたときだけ外す(GH#337)。
 
-    digest_held: 分析の障害で当日の digest を確定しなかった(GH#191)。同じ 1 通で、
-    復旧したら同じ日の再走で届くことを知らせる。
+    digest_held: 分析の障害で digest を確定しなかった(GH#191)。
+    digest_held_date: 保留した digest の日付。同じ日の再走ができるか、この日付で判断する。
     deliver_date: deliver 段が送ろうとした digest の日付。その配信が失敗したら、日をまたいだ
     ときに日付を指定して送り直せることを添える。翌日の再走は当日分しか送らないため(GH#247)。
     """
     today = today_jst()
+    if digest_held and digest_held_date is None:
+        raise ValueError("digest_held_date が必要")
     notified = get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES)
     if notified is None and get_state(conn, STATE_RUN_FAILURE_NOTIFIED) == today:
         # 旧キーだけでは通知済みの段が分からない。配備日は従来の抑止を保つ。
@@ -1213,12 +1222,19 @@ def notify_run_failure(
     if notified_stages:
         new_in_run = [stage for stage in failures if stage in new_stages]
         stages_text += f" (新しく失敗: {', '.join(new_in_run)})"
-    guide = (
-        "分析の障害で今日のダイジェストを作れませんでした。"
-        "復旧したら今日のうちに `intel run` で再走すれば届きます"
-        if digest_held
-        else "`intel run` で再走してください"
-    )
+    if digest_held and digest_held_date != today:
+        guide = (
+            f"{digest_held_date} のダイジェストは保留したままで、"
+            "日をまたいだので再走では作れません。"
+            "今日の分は今日の `intel run` で届きます"
+        )
+    elif digest_held:
+        guide = (
+            "分析の障害で今日のダイジェストを作れませんでした。"
+            "復旧したら今日のうちに `intel run` で再走すれば届きます"
+        )
+    else:
+        guide = "`intel run` で再走してください"
     if deliver_date is not None and "deliver" in failures:
         guide += f"。日をまたいだら `intel deliver --date {deliver_date}` で送れます"
     try:

@@ -62,6 +62,7 @@ class RunFailures(list[str]):
     (GH#191・GH#340)。
     digest 段が DigestHeldError を受けたときだけ立てる。当日の行の有無からは推し量らない
     (実行の途中で JST の日付が変わると、作った digest を保留と取り違えるため)。
+    digest_held_date: 保留した digest の対象日。通知の時点の日付からは推し量らない。
     deliver_date: deliver 段が送ろうとした digest の日付(GH#247)。失敗通知が、日をまたいだ
     ときの送り直し方(`intel deliver --date`)をこの日付で添える。通知は全段の後なので、
     その時点の日付からは推し量らない。deliver 段が digest を引けなかった実行は None。
@@ -72,6 +73,7 @@ class RunFailures(list[str]):
     """
 
     digest_held: bool = False
+    digest_held_date: str | None = None
     deliver_date: str | None = None
     material_requests: tuple[DigCandidate, ...] = ()
     review_missing: int = 0
@@ -177,6 +179,7 @@ def run_pipeline(
         except DigestHeldError as e:
             # 障害の空。段の失敗にはしない(原因の analyze・extract 段の失敗として通知する。GH#191)
             failures.digest_held = True
+            failures.digest_held_date = target_date
             logger.warning(
                 f"{e}(復旧後に同じ日の intel run で作る)",
                 extra={"run_id": run_id, "stage": "digest"},
