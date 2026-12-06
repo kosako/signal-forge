@@ -670,6 +670,25 @@ def test_notify_run_failure_tells_same_day_rerun_when_digest_held(conn, tmp_path
     )
 
 
+def test_notify_run_failure_uses_today_when_held_date_missing(
+    conn, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr("app.delivery.surveys.today_jst", lambda: "2026-10-26")
+    api = FakeApi()
+
+    assert notify_run_failure(
+        conn, make_config(tmp_path), api, ["analyze"], "01RUN", logger,
+        digest_held=True,
+    )
+
+    ((_, text),) = api.sent
+    assert text == (
+        "⚠️ 朝バッチ失敗(段: analyze / run_id=01RUN)。"
+        "分析の障害で今日のダイジェストを作れませんでした。"
+        "復旧したら今日のうちに `intel run` で再走すれば届きます"
+    )
+
+
 def test_notify_run_failure_explains_held_digest_after_midnight(
     conn, tmp_path, monkeypatch
 ) -> None:

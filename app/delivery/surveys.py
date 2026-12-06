@@ -1200,13 +1200,14 @@ def notify_run_failure(
     リプライ指定は、送れたときだけ外す(GH#337)。
 
     digest_held: 分析の障害で digest を確定しなかった(GH#191)。
-    digest_held_date: 保留した digest の日付。同じ日の再走ができるか、この日付で判断する。
+    digest_held_date: 保留した digest の日付。省略時は今日として案内する。
+    同じ日の再走ができるか、この日付で判断する。
     deliver_date: deliver 段が送ろうとした digest の日付。その配信が失敗したら、日をまたいだ
     ときに日付を指定して送り直せることを添える。翌日の再走は当日分しか送らないため(GH#247)。
     """
     today = today_jst()
     if digest_held and digest_held_date is None:
-        raise ValueError("digest_held_date が必要")
+        digest_held_date = today
     notified = get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES)
     if notified is None and get_state(conn, STATE_RUN_FAILURE_NOTIFIED) == today:
         # 旧キーだけでは通知済みの段が分からない。配備日は従来の抑止を保つ。
