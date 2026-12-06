@@ -351,6 +351,91 @@ def test_engine_missing_output_raises(tmp_path: Path) -> None:
         CodexCliEngine(codex_bin=codex).complete_structured("p", Verdict)
 
 
+def test_engine_rejects_oversized_output_before_read(tmp_path: Path, monkeypatch) -> None:
+    codex = fake_codex(
+        tmp_path,
+        OUT_FILE_SNIPPET + 'dd if=/dev/zero of="$out" bs=1048576 count=5 2>/dev/null\n',
+    )
+    original_open = Path.open
+
+    class GuardedFile:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+
+        def fileno(self):
+            return self.stream.fileno()
+
+        def read(self, size=-1):
+            pytest.fail("上限を超えた最終応答を読んだ")
+
+    def guard_output_open(path: Path, *args, **kwargs):
+        stream = original_open(path, *args, **kwargs)
+        return GuardedFile(stream) if path.name == "last-message.txt" else stream
+
+    monkeypatch.setattr(Path, "open", guard_output_open)
+    with pytest.raises(LLMError, match="最終応答.*上限") as excinfo:
+        CodexCliEngine(codex_bin=codex).complete_structured("p", Verdict)
+    assert type(excinfo.value) is LLMError
+    assert excinfo.value.__cause__ is None
+
+
+def test_engine_discards_stdout_and_bounds_stderr(tmp_path: Path, monkeypatch) -> None:
+    codex = fake_codex(
+        tmp_path,
+        "echo 'Error: Unknown feature flag: x' >&2\n"
+        "head -c 8388608 /dev/zero | tr '\\0' x >&2\n"
+        "head -c 8388608 /dev/zero\n"
+        "exit 1\n",
+    )
+    original_popen = subprocess.Popen
+    original_open = Path.open
+    streams = []
+    read_sizes = []
+
+    class GuardedStderr:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+
+        def fileno(self):
+            return self.stream.fileno()
+
+        def seek(self, *args):
+            return self.stream.seek(*args)
+
+        def read(self, size=-1):
+            read_sizes.append(size)
+            assert 0 <= size <= 4096
+            return self.stream.read(size)
+
+    def guard_stderr_open(path: Path, *args, **kwargs):
+        stream = original_open(path, *args, **kwargs)
+        return GuardedStderr(stream) if path.name == "stderr.txt" else stream
+
+    def record_streams(*args, **kwargs):
+        streams.append((kwargs["stdout"], kwargs["stderr"]))
+        return original_popen(*args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guard_stderr_open)
+    monkeypatch.setattr(subprocess, "Popen", record_streams)
+    with pytest.raises(LLMUnavailableError, match="起動設定エラー"):
+        CodexCliEngine(codex_bin=codex).complete_structured("p", Verdict)
+    assert streams[0][0] == subprocess.DEVNULL
+    assert streams[0][1] != subprocess.PIPE
+    assert read_sizes == [4096]
+
+
 # (偽の codex の本文, 例外の型, 例外の文言, 予備の側が読む主の失敗の種類)
 _CODEX_LEAK_CASES = {
     "nonzero_exit": (
