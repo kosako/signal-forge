@@ -464,6 +464,7 @@ def test_empty_digest_after_analyze_failure_is_delivered_on_same_day_rerun(
     assert conn.execute("SELECT count(*) FROM digests").fetchone()[0] == 0
     assert sent == []  # 空のダイジェストを送らない
     assert failures.digest_held  # 失敗通知は同じ日の再走を案内する
+    assert failures.digest_held_date == today_jst()
 
     assert run_pipeline(*args, lambda: ScriptedEngine(conn), logger, "01RUN2") == []
     digest = conn.execute("SELECT run_id, item_count, delivery_status FROM digests").fetchone()

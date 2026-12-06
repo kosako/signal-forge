@@ -231,6 +231,7 @@ def run_poller(
                 timer_ok = _run_timers(
                     conn, config, api, logger, now_fn(), unrecorded_read_confirms,
                     unrecorded_backlog_messages,
+                    now_fn=now_fn,
                 )
                 timer_failed_at = None if timer_ok else clock()
             poll_once(
@@ -263,6 +264,8 @@ def _run_timers(
     now: datetime,
     unrecorded_read_confirms: list[SentReadConfirm] | None = None,
     unrecorded_backlog_messages: list[SentBacklogMessage] | None = None,
+    *,
+    now_fn: Callable[[], datetime] | None = None,
 ) -> bool:
     """内蔵タイマーを実行し、成功したかを返す(GH#224)。
 
@@ -275,6 +278,7 @@ def _run_timers(
         run_due_timers(
             conn, config, api, logger, now, unrecorded_read_confirms=unrecorded_read_confirms,
             unrecorded_backlog_messages=unrecorded_backlog_messages,
+            now_fn=now_fn,
         )
     except DeliveryError:
         logger.error(

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app.config import Config, DigConfig, TelegramConfig, XConfig
+from app.config import Config, DigConfig, TelegramConfig, WeeklyConfig, XConfig
 from app.db import apply_migrations, connect
 from app.delivery.poller import TIMER_RETRY_S, poll_once, run_poller
 from app.delivery.state import get_state, set_state
@@ -24,6 +24,7 @@ from app.delivery.surveys import (
     STATE_SURVEY_SENT,
     STATE_WATCHDOG_CHECKED,
     STATE_WATCHDOG_NOTIFIED,
+    STATE_WEEKLY_SENT,
     BacklogButtons,
     backlog_keyboard,
     notify_run_failure,
@@ -566,7 +567,7 @@ def test_notify_run_failure_sends_only_for_new_stages_that_day(conn, tmp_path) -
     assert not notify_run_failure(conn, config, api, ["collect"], "01RUN2", logger)
     assert notify_run_failure(
         conn, config, api, ["collect", "deliver"], "01RUN3", logger,
-        deliver_date="2026-10-23", digest_held=True,
+        deliver_date="2026-10-23", digest_held=True, digest_held_date=today_jst(),
     )
     assert not notify_run_failure(conn, config, api, ["deliver"], "01RUN4", logger)
 
@@ -651,13 +652,60 @@ def test_notify_run_failure_tells_same_day_rerun_when_digest_held(conn, tmp_path
     # (GH#191)。別の通知は足さず、同一種別 1 日 1 通の枠も同じ
     api = FakeApi()
     config = make_config(tmp_path)
-    notify_run_failure(conn, config, api, ["analyze"], "01RUN", logger, digest_held=True)
-    notify_run_failure(conn, config, api, ["analyze"], "01RUN2", logger, digest_held=True)
+    today = today_jst()
+    notify_run_failure(
+        conn, config, api, ["analyze"], "01RUN", logger,
+        digest_held=True, digest_held_date=today,
+    )
+    notify_run_failure(
+        conn, config, api, ["analyze"], "01RUN2", logger,
+        digest_held=True, digest_held_date=today,
+    )
 
     ((_, text),) = api.sent
-    assert "段: analyze / run_id=01RUN" in text
-    assert "分析の障害で今日のダイジェストを作れませんでした" in text
-    assert "今日のうちに `intel run` で再走すれば届きます" in text
+    assert text == (
+        "⚠️ 朝バッチ失敗(段: analyze / run_id=01RUN)。"
+        "分析の障害で今日のダイジェストを作れませんでした。"
+        "復旧したら今日のうちに `intel run` で再走すれば届きます"
+    )
+
+
+def test_notify_run_failure_uses_today_when_held_date_missing(
+    conn, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr("app.delivery.surveys.today_jst", lambda: "2026-10-26")
+    api = FakeApi()
+
+    assert notify_run_failure(
+        conn, make_config(tmp_path), api, ["analyze"], "01RUN", logger,
+        digest_held=True,
+    )
+
+    ((_, text),) = api.sent
+    assert text == (
+        "⚠️ 朝バッチ失敗(段: analyze / run_id=01RUN)。"
+        "分析の障害で今日のダイジェストを作れませんでした。"
+        "復旧したら今日のうちに `intel run` で再走すれば届きます"
+    )
+
+
+def test_notify_run_failure_explains_held_digest_after_midnight(
+    conn, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr("app.delivery.surveys.today_jst", lambda: "2026-10-26")
+    api = FakeApi()
+
+    notify_run_failure(
+        conn, make_config(tmp_path), api, ["analyze", "deliver"], "01RUN", logger,
+        digest_held=True, digest_held_date="2026-10-25", deliver_date="2026-10-25",
+    )
+
+    ((_, text),) = api.sent
+    assert "2026-10-25 のダイジェストは保留したままで" in text
+    assert "日をまたいだので再走では作れません" in text
+    assert "今日の分は今日の `intel run` で届きます" in text
+    assert "今日のうちに `intel run` で再走すれば届きます" not in text
+    assert "`intel deliver --date 2026-10-25`" in text
 
 
 def test_notify_run_failure_swallows_send_error(conn, tmp_path) -> None:
@@ -965,6 +1013,40 @@ def test_source_report_sent_once_on_sunday_evening(conn, tmp_path, monkeypatch) 
     assert get_state(conn, STATE_SOURCE_REPORT_SENT) == "2026-10-25"
 
 
+@pytest.mark.parametrize("sunday_checks", [0, 1, 2, 3])
+def test_weekly_timers_recheck_day_before_each_send(
+    conn, tmp_path, monkeypatch, sunday_checks
+) -> None:
+    only_source_report_due(conn, monkeypatch, SUNDAY)
+    add_note(conn, add_bookmarked(conn, "https://c/weekly", "2026-10-24T00:00:00Z"))
+    config = replace(make_config(tmp_path), weekly=WeeklyConfig(enabled=True))
+    api = FakeApi()
+
+    def send_weekly(*args):
+        api.send_message(CHAT_ID, "週の仮説の問い")
+        return True
+
+    monkeypatch.setattr("app.delivery.surveys.send_weekly_questions", send_weekly)
+    checks = 0
+
+    def now_fn():
+        nonlocal checks
+        checks += 1
+        return SUNDAY if checks <= sunday_checks else SUNDAY + timedelta(hours=3)
+
+    run_due_timers(conn, config, api, logger, SUNDAY, now_fn=now_fn)
+
+    assert checks == 3
+    assert len(api.sent) == sunday_checks
+    assert get_state(conn, STATE_SOURCE_REPORT_SENT) == (
+        "2026-10-25" if sunday_checks >= 1 else None
+    )
+    assert get_state(conn, STATE_READ_CONFIRM_SENT) == (
+        "2026-10-25" if sunday_checks >= 2 else None
+    )
+    assert get_state(conn, STATE_WEEKLY_SENT) == ("2026-10-25" if sunday_checks >= 3 else None)
+
+
 @pytest.mark.parametrize(
     "now",
     [SUNDAY - timedelta(minutes=1), SUNDAY - timedelta(days=1), SUNDAY + timedelta(days=1)],
@@ -1218,6 +1300,33 @@ def test_run_poller_fires_timers_each_cycle(conn, tmp_path) -> None:
     assert get_state(conn, STATE_SURVEY_SENT) == jst_now("21:30").strftime("%Y-%m-%d")
     assert [t for _, t in api.sent if "watchdog" in t]
     assert api.sent[0][0] == CHAT_ID
+
+
+def test_run_poller_passes_clock_to_weekly_timers(conn, tmp_path, monkeypatch) -> None:
+    only_source_report_due(conn, monkeypatch, SUNDAY)
+    api = FakeApi([[]])
+    reads = 0
+
+    def now_fn():
+        nonlocal reads
+        reads += 1
+        return SUNDAY if reads == 1 else SUNDAY + timedelta(hours=3)
+
+    stops = 0
+
+    def should_stop():
+        nonlocal stops
+        stops += 1
+        return stops > 1
+
+    run_poller(
+        conn, make_config(tmp_path), api, logger,
+        should_stop=should_stop, now_fn=now_fn,
+    )
+
+    assert reads >= 2
+    assert not any("ソースの健康診断" in text for _, text in api.sent)
+    assert get_state(conn, STATE_SOURCE_REPORT_SENT) is None
 
 
 class SendFailingApi(FakeApi):

@@ -705,7 +705,7 @@ def test_run_failure_notice_gets_date_of_failed_delivery(tmp_path, monkeypatch) 
     monkeypatch.setattr(
         surveys,
         "notify_run_failure",
-        lambda *args, digest_held, deliver_date: passed.append(deliver_date),
+        lambda *args, digest_held, deliver_date, **kwargs: passed.append(deliver_date),
     )
     result = runner.invoke(app, ["run", "--config-dir", str(tmp_path)])
     assert result.exit_code == 1
@@ -724,17 +724,20 @@ def test_run_failure_notice_tells_whether_digest_was_held(
     _answer_config(tmp_path, telegram=True)
     failures = run.RunFailures(["analyze"])
     failures.digest_held = digest_held
-    passed: list[bool] = []
+    failures.digest_held_date = "2026-10-25" if digest_held else None
+    passed: list[tuple[bool, str | None]] = []
     monkeypatch.setattr(run, "run_pipeline", lambda *args, **kwargs: failures)
     monkeypatch.setattr(run, "notify_llm_fallback", lambda *args: None)
     monkeypatch.setattr(
         surveys,
         "notify_run_failure",
-        lambda *args, digest_held, **kwargs: passed.append(digest_held),
+        lambda *args, digest_held, digest_held_date, **kwargs: passed.append(
+            (digest_held, digest_held_date)
+        ),
     )
     result = runner.invoke(app, ["run", "--config-dir", str(tmp_path)])
     assert result.exit_code == 1
-    assert passed == [digest_held]
+    assert passed == [(digest_held, failures.digest_held_date)]
 
 
 def _material_request(tmp_path):
