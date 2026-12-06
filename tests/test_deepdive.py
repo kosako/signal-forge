@@ -16,7 +16,7 @@ import httpx
 import pytest
 import yaml
 
-from app import deepdive
+from app import deepdive, dig_publish
 from app.analysis.fallback import fallback_engine_factory
 from app.analysis.llm import (
     ANTHROPIC_API_KEY_ENV,
@@ -742,13 +742,12 @@ def test_second_note_failure_resumes_after_reconnect_without_llm(
     # 2 枚目のノート(対訳)の公開が失敗したら、両方の本文を台帳に持ったまま未公開にし、カードは
     # 送らない。接続を開き直した次の実行は、LLM を呼ばずに台帳の本文から続きを公開し、両方の
     # ノートがそろってからカードを送る。公開済みの 1 枚目(take が書かれうる)は置き換えない(GH#255)
-    from app import deepdive as deepdive_module
 
     # 公開のロックが残っていたら、上限の時間を待たずに分かるようにする(GH#234)
-    monkeypatch.setattr(deepdive_module, "_PUBLISH_LOCK_WAIT_S", 0.05)
+    monkeypatch.setattr(dig_publish, "_PUBLISH_LOCK_WAIT_S", 0.05)
     item = add_item(conn, "https://blog.example/post", language="en")
     enqueue(conn, item)
-    original = deepdive_module.atomic_write
+    original = dig_publish.atomic_write
     failed: list[str] = []
 
     def fail_source_note(dir_fd, name, content, *, precondition=None):
@@ -769,7 +768,7 @@ def test_second_note_failure_resumes_after_reconnect_without_llm(
     api = NoteCheckingApi()
     first_engines: dict[str, ScriptedEngine] = {}
     with monkeypatch.context() as m:
-        m.setattr(deepdive_module, "atomic_write", fail_source_note)
+        m.setattr(dig_publish, "atomic_write", fail_source_note)
         with pytest.raises(DigError, match=f"item {item}: ノート公開 PermissionError"):
             run_dig_stage(
                 conn, config, make_factory(first_engines), api, logger, today="2026-07-22"
@@ -817,12 +816,11 @@ def block_first_note_write(monkeypatch, *, after_check: bool = False) -> SimpleN
     after_check なら、置き換えの直前の存在確認を通った後で止める。止まった位置に着いたら
     reached が立つ。解除(release)を忘れたときは 30 秒で進め、timed_out に残す(テストの誤り)。
     """
-    from app import deepdive as deepdive_module
 
     blocker = SimpleNamespace(
         reached=threading.Event(), release=threading.Event(), calls=[], timed_out=[]
     )
-    original = deepdive_module.atomic_write
+    original = dig_publish.atomic_write
 
     def hold() -> None:
         blocker.reached.set()
@@ -844,7 +842,7 @@ def block_first_note_write(monkeypatch, *, after_check: bool = False) -> SimpleN
 
         return original(dir_fd, name, content, precondition=check_then_hold)
 
-    monkeypatch.setattr(deepdive_module, "atomic_write", blocking)
+    monkeypatch.setattr(dig_publish, "atomic_write", blocking)
     return blocker
 
 
@@ -908,9 +906,8 @@ def test_publish_stall_keeps_body_in_ledger_and_moves_on(conn, config, monkeypat
 def test_next_run_does_not_publish_while_late_write_pending(conn, config, monkeypatch) -> None:
     # 存在の確認を通った後で止まったスレッドは、後からノートを置き換えうる。それが終わるまで
     # 別の実行は公開しない(公開して本人が take を足したノートを置き換えさせない。GH#234)
-    from app import deepdive as deepdive_module
 
-    monkeypatch.setattr(deepdive_module, "_PUBLISH_LOCK_WAIT_S", 0.05)
+    monkeypatch.setattr(dig_publish, "_PUBLISH_LOCK_WAIT_S", 0.05)
     item = add_item(conn, "https://blog.example/post")
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, note_markdown)"
@@ -982,10 +979,9 @@ def test_publish_lock_released_when_write_ends_at_timeout_boundary(
     # 上限の判定(is_alive)で生きていると見た直後、stalled が立つ前に書き出しが終わっても、
     # 公開のロックを放す(書き出しの終わりと見切りのうち、後になった側が放す。GH#234)。
     # 順序は時間に頼らず、Event とスレッドの join で決める
-    from app import deepdive as deepdive_module
     from app import vault_guard as vault_guard_module
 
-    monkeypatch.setattr(deepdive_module, "_PUBLISH_LOCK_WAIT_S", 0.05)
+    monkeypatch.setattr(dig_publish, "_PUBLISH_LOCK_WAIT_S", 0.05)
     item = add_item(conn, "https://blog.example/post")
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, note_markdown)"
@@ -1038,7 +1034,7 @@ def test_write_started_after_timeout_is_skipped(conn, config, monkeypatch) -> No
     from app import deepdive as deepdive_module
     from app import vault_guard as vault_guard_module
 
-    monkeypatch.setattr(deepdive_module, "_PUBLISH_LOCK_WAIT_S", 0.05)
+    monkeypatch.setattr(dig_publish, "_PUBLISH_LOCK_WAIT_S", 0.05)
     item = add_item(conn, "https://blog.example/post")
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, note_markdown)"

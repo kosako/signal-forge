@@ -99,7 +99,9 @@ app/
                   #   surveys.py(夜アンケート・watchdog・失敗通知)、state.py(telegram_state KV)、
                   #   answer_worker.py(poller から intel answer を起動する。GH#126)
   dig.py          # 深掘りキュー(夜の入口。GH#104。poller から import — 軽量に保つ)
-  deepdive.py     # 朝の調査段(GH#105。DeepDive ノート生成 + 概要カード。設計 06 §4〜5)
+  deepdive.py     # 朝の調査段(GH#105。選定・生成・記帳と再開の順序。設計 06 §4〜5)
+  dig_prompt.py   # 深掘りの LLM 入力の組み立てとドラフトの型
+  dig_publish.py  # 台帳からの vault 公開と概要カードの送信
   investigate.py  # 出来事の調査(GH#415。今日の IT ニュースの出来事を、報じた記事をまとめて調べる。
                   #   設計 06 §9)。生成は deepdive.py の dig-now の実行から呼ばれる
   investigate_ledger.py  # 出来事の調査の依頼の台帳の受け付け(poller と起動係が使う。DB と models だけ)
