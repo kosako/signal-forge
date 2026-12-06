@@ -100,7 +100,8 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
    vault_path = "~/<vault へのパス>"   # 出力は <vault>/SignalForge/ の下
    ```
 
-   - `owner_user_id` は受け付ける相手(これ以外からの update は破棄)、`owner_chat_id` は配信・通知の送り先(bot との DM)。未設定だと doctor #4 が FAIL になる。
+   - `owner_user_id` は受け付ける相手で、1 以上の整数を指定する。これ以外からの update は破棄する。
+     `owner_chat_id` は配信・通知の送り先(bot との DM)で、ゼロ以外の整数を指定する。グループの chat_id は負数も有効。未設定だと doctor #4 が FAIL になる。
    - 朝バッチの配信前の通算期限は `[run].pre_delivery_budget_s`(既定 1680 秒)。予備が有効なときは 1 束の最悪の待ちが 480 秒なので、新しい束を始められるのは期限の 480 秒前まで。06:30 起動なら 06:50 まで始められ、7:00 までの digest・export・deliver に約 2 分を見込む。手動の `intel run` でも開始から数える。足りない記事は次の実行へ回し、単独の collect・extract・analyze には適用しない。
    - focus・今日の IT ニュース・重点に当たる記事の選択には、別に `[run].optional_llm_budget_s`(既定 300 秒)を設ける。1 回の `intel run` で 3 件の LLM 呼び出しに実際にかかった時間を合算する。残りが足りなければ 1 回の上限を短くし、30 秒未満ならその機能を省く。手動の `intel run` にも適用し、単独の `intel focus --update` と `intel digest` には適用しない。
    - ID を調べるには、BotFather で発行した bot token(手順 3 で `.env` に置くもの)を使う。poller を起動する前に bot へ DM を 1 通送り、ブラウザか curl で `https://api.telegram.org/bot<token>/getUpdates` を開いて、応答の `message.from.id`(user_id)と `message.chat.id`(chat_id)を見る。token を含む URL はブラウザやシェルの履歴に残るので、確かめ終えたら履歴から消す(気になる場合は runbook §8 の手順で token を再発行する)。
