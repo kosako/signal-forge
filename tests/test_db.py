@@ -153,10 +153,19 @@ def test_dig_date_migration_backfills_existing_jst_date(tmp_path: Path) -> None:
     conn.close()
 
 
-def test_dig_review_calls_migration_preserves_monthly_cost(tmp_path: Path) -> None:
+def test_dig_review_calls_migration_preserves_monthly_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from datetime import UTC, datetime
 
     from app.deepdive import _review_cost_this_month
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 7, 15, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr("app.deepdive.datetime", FixedDatetime)
 
     before = tmp_path / "before"
     before.mkdir()
@@ -166,7 +175,7 @@ def test_dig_review_calls_migration_preserves_monthly_cost(tmp_path: Path) -> No
     db_path = tmp_path / "intel.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path, before)
-    month = datetime.now(UTC).strftime("%Y-%m")
+    month = "2026-07"
     conn.execute(
         "INSERT INTO items (source_id, url, canonical_url, content_hash) "
         "VALUES (1, 'https://example.test/1', 'https://example.test/1', 'hash1')"
