@@ -53,6 +53,24 @@ def test_expired_documents_deleted(conn, tmp_path) -> None:
     assert remaining == [live]
 
 
+def test_processed_callbacks_older_than_thirty_days_are_purged(conn, tmp_path) -> None:
+    conn.executemany(
+        "INSERT INTO processed_callbacks (callback_id, kind, processed_at) "
+        "VALUES (?, 'dig_read', ?)",
+        [
+            ("old", utc_iso(timedelta(days=-31))),
+            ("recent", utc_iso(timedelta(days=-29))),
+        ],
+    )
+
+    counts = purge_expired(conn, Config(config_dir=tmp_path), logger)
+
+    assert counts["processed_callbacks_deleted"] == 1
+    assert [row["callback_id"] for row in conn.execute(
+        "SELECT callback_id FROM processed_callbacks"
+    )] == ["recent"]
+
+
 def test_raw_payload_nullified_by_source_ttl(conn, tmp_path) -> None:
     rss_fresh = add_item(conn, "https://a/1", source_id=2, fetched_days_ago=10)  # 30日未満
     rss_old = add_item(conn, "https://a/2", source_id=2, fetched_days_ago=31)
@@ -204,6 +222,7 @@ def test_purge_is_idempotent(conn, tmp_path) -> None:
         "raw_payload_nullified": 0,
         "x_signal_excerpts_nullified": 0,
         "short_url_resolutions_deleted": 0,
+        "processed_callbacks_deleted": 0,
     }
 
 

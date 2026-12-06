@@ -2283,6 +2283,45 @@ def test_read_button_twice_or_undo_first_writes_nothing_new(conn, tmp_path) -> N
                                                   with_requests=False, read=True)
 
 
+def test_read_callback_redelivery_after_undo_does_not_write(conn, tmp_path) -> None:
+    _item_id, dig_id = add_dig_card(conn)
+    api = FakeApi([[
+        dig_button(dig_id, "r"),
+        dig_button(dig_id, "u", update_id=2),
+        dig_button(dig_id, "r"),
+        dig_button(dig_id, "r", update_id=3),
+    ]])
+    poll_once(conn, answer_config(tmp_path), api, logger)
+
+    assert [value for _, value, _ in followups(conn)] == ["yes", "no", "yes"]
+    assert api.edited[2][2] == dig_card_keyboard(
+        dig_id, "https://a/dig/700", with_requests=True, read=False
+    )
+    assert [tuple(row) for row in conn.execute(
+        "SELECT callback_id, kind FROM processed_callbacks ORDER BY callback_id"
+    )] == [("cb1", "dig_read"), ("cb2", "dig_read"), ("cb3", "dig_read")]
+
+
+def test_read_callback_ledger_failure_rolls_back_read(conn, tmp_path) -> None:
+    _item_id, dig_id = add_dig_card(conn)
+    conn.execute(
+        "CREATE TRIGGER reject_processed_callback BEFORE INSERT ON processed_callbacks "
+        "BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END"
+    )
+    api = FakeApi([[dig_button(dig_id, "r")]])
+    poll_once(conn, answer_config(tmp_path), api, logger)
+
+    assert followups(conn) == []
+    assert api.answered == [("cb1", "⚠️ 記録失敗、もう一度")]
+    conn.execute("DROP TRIGGER reject_processed_callback")
+    conn.commit()
+    poll_once(conn, answer_config(tmp_path), FakeApi([[dig_button(dig_id, "r")]]), logger)
+    assert [value for _, value, _ in followups(conn)] == ["yes"]
+    assert conn.execute(
+        "SELECT kind FROM processed_callbacks WHERE callback_id = 'cb1'"
+    ).fetchone()[0] == "dig_read"
+
+
 def test_read_button_uses_the_bookmark_reaction_day(conn, tmp_path) -> None:
     # 🔖 の付いた item は 🔖 の reaction と同じ配信日(KPI 06 の帰属。take と同じ)
     item_id, dig_id = add_dig_card(conn)
@@ -2383,6 +2422,25 @@ def test_dismiss_button_twice_or_undo_first_writes_nothing_new(conn, tmp_path) -
     ]
     assert api.edited[-1][2] == dig_card_keyboard(dig_id, "https://a/dig/700",
                                                   with_requests=False, dismissed=True)
+
+
+def test_dismiss_callback_redelivery_after_undo_does_not_write(conn, tmp_path) -> None:
+    item_id, dig_id = add_dig_card(conn)
+    api = FakeApi([[
+        dig_button(dig_id, "x"),
+        dig_button(dig_id, "y", update_id=2),
+        dig_button(dig_id, "x"),
+        dig_button(dig_id, "x", update_id=3),
+    ]])
+    poll_once(conn, answer_config(tmp_path), api, logger)
+
+    assert dismissals(conn) == [(item_id, dig_id)]
+    assert api.edited[2][2] == dig_card_keyboard(
+        dig_id, "https://a/dig/700", with_requests=True, dismissed=False
+    )
+    assert [row["callback_id"] for row in conn.execute(
+        "SELECT callback_id FROM processed_callbacks ORDER BY callback_id"
+    )] == ["cb1", "cb2", "cb3"]
 
 
 def test_read_and_dismiss_buttons_keep_each_others_state(conn, tmp_path) -> None:

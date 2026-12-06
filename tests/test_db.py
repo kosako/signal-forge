@@ -146,6 +146,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (53, "053_signal_callback_id.sql"),
         (54, "054_focus_dismiss_seq.sql"),
         (55, "055_investigation_generation.sql"),
+        (56, "056_processed_callbacks.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -154,6 +155,33 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
 def test_apply_migrations_is_idempotent(conn: sqlite3.Connection, tmp_path: Path) -> None:
     assert apply_migrations(conn, tmp_path / "intel.db") == []
     assert conn.execute("SELECT count(*) FROM sources").fetchone()[0] == 1
+
+
+def test_processed_callbacks_migration_preserves_existing_rows(tmp_path: Path) -> None:
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in MIGRATIONS_DIR.glob("*.sql"):
+        if int(path.name[:3]) <= 55:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path, before)
+    conn.execute(
+        "INSERT INTO signals (kind, value, signal_date) "
+        "VALUES ('survey_patrol', 'yes', '2026-11-20')"
+    )
+
+    assert apply_migrations(conn, db_path) == ["056_processed_callbacks.sql"]
+    assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
+    assert conn.execute("PRAGMA table_list('processed_callbacks')").fetchone()["strict"] == 1
+    conn.execute(
+        "INSERT INTO processed_callbacks (callback_id, kind) VALUES ('cb1', 'dig_read')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO processed_callbacks (callback_id, kind) VALUES ('cb1', 'dig_read')"
+        )
+    conn.close()
 
 
 def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> None:
@@ -173,6 +201,7 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
     assert apply_migrations(conn, db_path) == [
         "053_signal_callback_id.sql", "054_focus_dismiss_seq.sql",
         "055_investigation_generation.sql",
+        "056_processed_callbacks.sql",
     ]
     rows = conn.execute(
         "SELECT kind, value, signal_date, callback_id FROM signals"
@@ -218,6 +247,7 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
         "053_signal_callback_id.sql",
         "054_focus_dismiss_seq.sql",
         "055_investigation_generation.sql",
+        "056_processed_callbacks.sql",
     ]
     assert [tuple(row) for row in conn.execute(
         "SELECT id, created_at, run_id, kind, deferred FROM budget_cuts"
@@ -263,7 +293,9 @@ def test_investigation_generation_migration_preserves_children(tmp_path: Path) -
             (investigation_id,),
         )
 
-    assert apply_migrations(conn, db_path) == ["055_investigation_generation.sql"]
+    assert apply_migrations(conn, db_path) == [
+        "055_investigation_generation.sql", "056_processed_callbacks.sql"
+    ]
     rows = conn.execute(
         "SELECT id, generation_key, event_index, request_callback_id "
         "FROM news_investigations ORDER BY id"

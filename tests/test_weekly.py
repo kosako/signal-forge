@@ -788,6 +788,23 @@ def test_answer_button_records_and_marks_choice(conn, tmp_path) -> None:
     assert "❌ ちがう" in render_week(conn)
 
 
+def test_answer_callback_redelivery_after_correction_does_not_write(conn, tmp_path) -> None:
+    a, _ = sent_week(conn, tmp_path)
+    api = FakeApi([[
+        answer_button(f"w:{a}:y", message_id=901),
+        answer_button(f"w:{a}:n", message_id=901, update_id=2),
+        answer_button(f"w:{a}:y", message_id=901),
+        answer_button(f"w:{a}:y", message_id=901, update_id=3),
+    ]])
+    poll_once(conn, weekly_config(tmp_path), api, logger)
+
+    assert answers(conn) == [(a, "yes"), (a, "no"), (a, "yes")]
+    assert api.edited[2] == (CHAT_ID, 901, weekly_keyboard(a, selected="no"))
+    assert [row["callback_id"] for row in conn.execute(
+        "SELECT callback_id FROM processed_callbacks ORDER BY callback_id"
+    )] == ["cb1", "cb2", "cb3"]
+
+
 @pytest.mark.parametrize(
     ("data", "message_id", "chat_id"),
     [
