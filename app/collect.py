@@ -18,13 +18,17 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from app.config import CollectConfig
@@ -41,6 +45,35 @@ from app.normalize import (
 )
 
 _NOW_UTC = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+
+
+@contextlib.contextmanager
+def collection_lock(
+    conn: sqlite3.Connection, logger: logging.Logger, *, run_id: str | None, stage: str
+) -> Iterator[bool]:
+    """DB と同じ置き場の collect.lock を段の間だけ取る。競合時は待たずに省く。"""
+    db_file = next(
+        (row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), ""
+    )
+    if not db_file:  # in-memory DB はプロセス間で共有しない
+        yield True
+        return
+    lock_path = Path(db_file).with_name("collect.lock")
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            logger.info(
+                "別の実行が収集中のため段を省略",
+                extra={"run_id": run_id, "stage": stage},
+            )
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
 
 
 @dataclass(frozen=True)
@@ -62,7 +95,7 @@ class _Resolved:
 
 def collect_all(
     conn: sqlite3.Connection,
-    connectors: dict[str, Connector],
+    connectors: dict[str, Connector] | Callable[[], dict[str, Connector]],
     logger: logging.Logger,
     *,
     run_id: str | None = None,
@@ -72,6 +105,27 @@ def collect_all(
     pre_delivery_deadline: float | None = None,
 ) -> None:
     """有効なソースを順に取り込む。limits は件数と時間の上限(None = 既定の [collect])。"""
+    with collection_lock(conn, logger, run_id=run_id, stage="collect") as acquired:
+        if not acquired:
+            return
+        _collect_all_locked(
+            conn, connectors() if callable(connectors) else connectors, logger,
+            run_id=run_id, resolve_short=resolve_short, limits=limits,
+            clock=clock, pre_delivery_deadline=pre_delivery_deadline,
+        )
+
+
+def _collect_all_locked(
+    conn: sqlite3.Connection,
+    connectors: dict[str, Connector],
+    logger: logging.Logger,
+    *,
+    run_id: str | None,
+    resolve_short: Callable[[str], str] | None,
+    limits: CollectConfig | None,
+    clock: Callable[[], float],
+    pre_delivery_deadline: float | None,
+) -> None:
     limits = limits or CollectConfig()
     # 前回の取得(collect_runs の最後の行)が古い順。取得したことの無いソースが先、同じなら id 順。
     # 時間の上限で回れなかったソースが次の実行で先になる(毎回 id 順だと後ろのソースが飢える)

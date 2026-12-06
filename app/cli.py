@@ -75,7 +75,7 @@ def collect(
     http = HttpClient()
     collect_all(
         conn,
-        _build_connectors(config, env, http, conn, logger),
+        lambda: _build_connectors(config, env, http, conn, logger),
         logger,
         resolve_short=http.resolve_short_url,
         limits=config.collect,
@@ -493,6 +493,9 @@ def x_signals(
             backfill_limit=limit if backfill else None,
             kinds=tuple(kind) or None,
         )
+    if totals is None:
+        typer.echo("別の実行が収集中のため、x-signals は何もしなかった")
+        return
     typer.echo(f"reads={totals['api_reads']} new_signals={totals['new_signals']}")
 
 
@@ -704,7 +707,7 @@ def run(
         conn,
         config,
         env,
-        _build_connectors(config, env, http, conn, logger),
+        lambda: _build_connectors(config, env, http, conn, logger),
         http,
         lambda: create_engine(config.llm.engine),
         logger,

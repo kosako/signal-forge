@@ -161,7 +161,11 @@ class XConnector:
     def fetch(self, source_row: Source, cursor: dict) -> FetchResult:
         started = time.monotonic()
         me_id = self._get_me_id()
-        tweets, reads, http_status, error = self._fetch_timeline(me_id, cursor.get("since_id"))
+        try:
+            tweets, reads, http_status, error = self._fetch_timeline(me_id, cursor.get("since_id"))
+        except FatalError as e:
+            self._read_budget = max(0, self._read_budget - e.api_reads)
+            raise
         items = _merge_same_original([
             item for tweet in tweets if (item := _to_raw_item(tweet, me_id)) is not None
         ])
@@ -174,6 +178,9 @@ class XConnector:
             else cursor.get("since_id")
         )
         next_cursor = {"since_id": next_since} if next_since else {}
+        budget_exhausted = self._read_budget == 0
+        # 同じ mode の次のソースには今回読んだぶんを差し引いた枠を渡す。
+        self._read_budget = max(0, self._read_budget - reads)
         return FetchResult(
             items=items,
             next_cursor=next_cursor,
@@ -187,7 +194,7 @@ class XConnector:
             partial_error=error,
             # 当日の枠が残っておらずタイムラインを読まなかった(GH#178)。復旧を確かめていないので
             # collect にソースの成否の状態を変えさせない(失敗の続きを成功で消さない)
-            budget_exhausted=self._read_budget == 0,
+            budget_exhausted=budget_exhausted,
         )
 
     def _get_me_id(self) -> str:

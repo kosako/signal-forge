@@ -54,7 +54,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from app.config import X_SEARCH_MIN_PAGE, x_search_query
-from app.connectors.base import FetchResult, FetchStats, RawItem, RetryableError
+from app.connectors.base import FatalError, FetchResult, FetchStats, RawItem, RetryableError
 from app.connectors.x import (
     API_BASE,
     MAX_RESULTS,
@@ -142,9 +142,13 @@ class XSearchConnector:
         stopped = False
         error: Exception | None = None
         for query, budget in zip(self._slots, budgets, strict=True):
-            tweets, status, stopped, error = self._fetch_slot(
-                query, budget, start_time, end_time, prior_reads=reads
-            )
+            try:
+                tweets, status, stopped, error = self._fetch_slot(
+                    query, budget, start_time, end_time, prior_reads=reads
+                )
+            except FatalError as e:
+                self._read_budget = max(0, self._read_budget - e.api_reads)
+                raise
             fetched.append((query, tweets))
             reads += len(tweets)
             if status is not None:
@@ -163,6 +167,8 @@ class XSearchConnector:
         # 残り枠が足りず要求しなかったスロットがある実行も完走でない(GH#178)
         advance = bool(all_ids) and not stopped and not unrun_slot
         next_since = str(max(all_ids)) if advance else stored_since
+        # 同じ mode の次のソースには今回読んだぶんを差し引いた枠を渡す。
+        self._read_budget = max(0, self._read_budget - reads)
         return FetchResult(
             items=items,
             next_cursor={"since_id": next_since} if next_since else {},

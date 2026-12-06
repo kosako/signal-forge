@@ -51,6 +51,7 @@ import sqlite3
 from datetime import datetime
 from urllib.parse import urlsplit
 
+from app.collect import collection_lock
 from app.config import X_SIGNALS_MIN_PAGE, Config, XConfig
 from app.connectors.base import FatalError
 from app.connectors.x import raise_for_auth, rate_limit_exhausted, tweet_full_text
@@ -107,7 +108,7 @@ def collect_x_signals(
     run_id: str | None = None,
     backfill_limit: int | None = None,
     kinds: tuple[str, ...] | None = None,
-) -> dict[str, int]:
+) -> dict[str, int] | None:
     """3 種のシグナルを cap 内で取込み、x_signal_runs に 1 行記録して集計を返す。
 
     backfill_limit を渡すと cold start モード: 既知到達で打ち切らず、日次 cap の
@@ -120,6 +121,25 @@ def collect_x_signals(
     通常の取込の日次 cap は同じ日(JST)の実行で共有する(GH#178)。backfill は台帳を見ず、
     その行は backfill = 1 で記録して通常の取込の使用量に数えない(別枠)。
     """
+    with collection_lock(conn, logger, run_id=run_id, stage="x_signals") as acquired:
+        if not acquired:
+            return None
+        return _collect_x_signals_locked(
+            conn, config, session, logger, run_id=run_id,
+            backfill_limit=backfill_limit, kinds=kinds,
+        )
+
+
+def _collect_x_signals_locked(
+    conn: sqlite3.Connection,
+    config: Config,
+    session: XOAuth2Session,
+    logger: logging.Logger,
+    *,
+    run_id: str | None,
+    backfill_limit: int | None,
+    kinds: tuple[str, ...] | None,
+) -> dict[str, int]:
     backfill = backfill_limit is not None
     # 同じ日の実行がすでに読んだぶん(GH#178)。backfill は日次 cap の外なので数えない
     used_today = 0 if backfill else signal_reads_on(conn, today_jst())

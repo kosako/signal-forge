@@ -81,7 +81,7 @@ def run_pipeline(
     conn: sqlite3.Connection,
     config: Config,
     env: dict[str, str],
-    connectors: dict[str, Connector],
+    connectors: dict[str, Connector] | Callable[[], dict[str, Connector]],
     http: HttpClient,
     engine_factory: Callable[[], LLMEngine],
     logger: logging.Logger,
