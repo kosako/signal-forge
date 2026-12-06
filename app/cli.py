@@ -649,7 +649,9 @@ def poll(
     from app.db import apply_migrations, connect
     from app.delivery.poller import run_poller
     from app.delivery.telegram import create_api
-    from app.logs import DEFAULT_LOG_DIR, setup_logging
+    from app.logs import DEFAULT_LOG_DIR, rotate_launchd_log, setup_logging
+
+    rotate_launchd_log(DEFAULT_LOG_DIR, "poller-launchd.log")
 
     config = load_config(config_dir)
     env = load_env(config_dir)
@@ -687,13 +689,15 @@ def run(
     from app.config import load_config, load_env
     from app.db import apply_migrations, connect
     from app.http import HttpClient
-    from app.logs import DEFAULT_LOG_DIR, setup_logging
+    from app.logs import DEFAULT_LOG_DIR, rotate_launchd_log, setup_logging
     from app.run import (
         notify_analysis_review,
         notify_llm_fallback,
         notify_poller_liveness,
         run_pipeline,
     )
+
+    rotate_launchd_log(DEFAULT_LOG_DIR, "morning-launchd.log")
 
     config = load_config(config_dir)
     env = load_env(config_dir)

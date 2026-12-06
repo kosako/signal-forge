@@ -28,6 +28,27 @@ def test_help_lists_all_subcommands() -> None:
         assert command in result.output
 
 
+@pytest.mark.parametrize(
+    ("command", "filename"),
+    [("run", "morning-launchd.log"), ("poll", "poller-launchd.log")],
+)
+def test_launchd_log_is_rotated_before_config_load(
+    tmp_path, monkeypatch, command, filename
+) -> None:
+    from app import logs
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    (log_dir / filename).write_bytes(b"oversized")
+    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", log_dir)
+    monkeypatch.setattr(logs, "MAX_LAUNCHD_LOG_BYTES", 8)
+
+    result = runner.invoke(app, [command, "--config-dir", str(tmp_path)])
+
+    assert result.exit_code != 0  # config が無いので後続処理は失敗する
+    assert (log_dir / f"{filename}.1").read_bytes() == b"oversized"
+
+
 def test_focus_composes_x_state_before_signal_count(tmp_path, monkeypatch) -> None:
     from app import config as config_module
     from app.config import Config, StorageConfig, XConfig, XSearchConfig

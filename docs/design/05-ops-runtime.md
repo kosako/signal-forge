@@ -76,11 +76,11 @@ plist は `ops/launchd/` に置き、`~/Library/LaunchAgents/` に symlink せ�
 
 ## 3. ログ設計
 
-- 出力先: `~/.local/state/intel/logs/`。`morning.log` / `poller.log`(launchd の stdout/stderr もここへ向ける)/ `answer.log`(深掘りカードへの質問に返事する `intel answer`。GH#126。poller とはプロセスが別なので、日次ローテーションが競合しないようファイルを分ける)/ `dig-now.log`(今すぐの深掘りの `intel dig-now`。GH#388。同じ理由で分ける)。
-- ログの置き場は 0700、ログファイルは 0600 にする。既存ファイルとローテーション後に開く新しいファイルにも適用する。
+- 出力先: `~/.local/state/intel/logs/`。アプリの JSON ログは `morning.log` / `poller.log` / `answer.log`(深掘りカードへの質問に返事する `intel answer`。GH#126。poller とはプロセスが別なので、日次ローテーションが競合しないようファイルを分ける)/ `dig-now.log`(今すぐの深掘りの `intel dig-now`。GH#388。同じ理由で分ける)。launchd の stdout/stderr は別の `morning-launchd.log` / `poller-launchd.log` に向ける。
+- ログの置き場は 0700、JSON ログと切り替えた launchd ログの `.1` は 0600 にする。既存の JSON ログと日次ローテーション後の新しいファイルにも適用する。launchd が次に作るファイルは 0700 の置き場の下に収める。
 - 形式: **JSON Lines**(ts, level, run_id, stage, source_id, item_id, msg, extra)。理由: KPI 週次レビューや障害調査を `jq` の一発クエリで済ませるため。
 - `run_id` は朝バッチ1回ごとの ULID。digests・analyses にも記録し、ログ⇔DB を突合可能にする。
-- ローテーション: Python `logging.handlers.TimedRotatingFileHandler`(日次・14世代)。newsyslog 等の外部設定は持たない(依存最小)。
+- ローテーション: JSON ログは Python `logging.handlers.TimedRotatingFileHandler`(日次・14世代)。launchd の stdout/stderr は `intel run` / `intel poll` の起動時に対応するファイルが 10 MiB を超えていれば `.1` へ置き換え、1 世代だけ残す。切り替えた時点の出力は `.1` に続き、次の launchd 起動から新しいファイルに書かれる。`.1` は 0600 にする。newsyslog 等の外部設定は持たない(依存最小)。
 - レベル方針: 正常系は stage 境界の INFO 1行(件数・所要・推定コスト)。外部本文・プロンプト全文は**ログに書かない**(untrusted data の拡散と肥大化を防ぐ)。LLM の失敗の例外も同じ扱いにする: 各段はその文言をログ(traceback を含む)と DB(返事の失敗の `dig_questions.error`)に書くので、エンジンは失敗の種類・合わない場所・終了コードだけを載せ、応答の本文・codex の stderr の中身・本文を持つ原因の例外は載せない(GH#156・GH#202。設計 00 §5)。詳細ログの切り替え(`setup_logging` の `verbose` 引数)は CLI からはまだ渡せない(`--verbose` オプションは未実装)。
 
 ## 4. 失敗時の Telegram 通知

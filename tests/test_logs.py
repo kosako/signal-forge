@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from app import logs
 from app.logs import BACKUP_DAYS, setup_logging, stage_logger
 
 
@@ -92,3 +93,58 @@ def test_logging_continues_when_chmod_fails(
     logger.info("still works")
     logging.shutdown()
     assert read_lines(log_file)[-1]["msg"] == "still works"
+
+
+def test_oversized_launchd_log_replaces_previous_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logs, "MAX_LAUNCHD_LOG_BYTES", 8)
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_dir.chmod(0o755)
+    current = log_dir / "poller-launchd.log"
+    previous = log_dir / "poller-launchd.log.1"
+    current.write_text("new output", encoding="utf-8")
+    current.chmod(0o644)
+    previous.write_text("old output", encoding="utf-8")
+
+    logs.rotate_launchd_log(log_dir, "poller-launchd.log")
+
+    assert not current.exists()
+    assert previous.read_text(encoding="utf-8") == "new output"
+    assert previous.stat().st_mode & 0o777 == 0o600
+    assert log_dir.stat().st_mode & 0o777 == 0o700
+
+
+def test_launchd_log_at_limit_is_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logs, "MAX_LAUNCHD_LOG_BYTES", 8)
+    current = tmp_path / "morning-launchd.log"
+    previous = tmp_path / "morning-launchd.log.1"
+    current.write_bytes(b"12345678")
+    previous.write_bytes(b"previous")
+
+    logs.rotate_launchd_log(tmp_path, "morning-launchd.log")
+
+    assert current.read_bytes() == b"12345678"
+    assert previous.read_bytes() == b"previous"
+
+
+def test_launchd_log_rotation_failure_does_not_stop_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logs, "MAX_LAUNCHD_LOG_BYTES", 8)
+    current = tmp_path / "poller-launchd.log"
+    previous = tmp_path / "poller-launchd.log.1"
+    current.write_text("new output", encoding="utf-8")
+    previous.write_text("old output", encoding="utf-8")
+
+    def deny_replace(self: Path, target: Path) -> None:
+        raise PermissionError("rename denied")
+
+    monkeypatch.setattr(Path, "replace", deny_replace)
+    logs.rotate_launchd_log(tmp_path, "poller-launchd.log")
+
+    assert current.read_text(encoding="utf-8") == "new output"
+    assert previous.read_text(encoding="utf-8") == "old output"

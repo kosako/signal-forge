@@ -879,6 +879,10 @@ rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
 通知には最後の getUpdates 成功時刻(JST)が載る。配備直後などは「記録なし」となる。
 受信が止まると、ボタン、URL、夜の一覧、watchdog も止まる。
 
+`poller-launchd.log` は 10 MiB を超えると `intel poll` の起動時に `.1` へ切り替わる。
+1 世代だけ残る。朝バッチの `morning-launchd.log` も同じ上限で `intel run` が切り替える。
+切り替え直後の出力は `.1` に続くため、調査時は両方を見る。
+
 1. `launchctl print` で poller の状態と最後の終了コードを見る。ジョブのロードだけでは受信の成功は分からない。
 2. `poller-launchd.log` と `poller.log` を見て、起動直後のクラッシュ、Telegram への接続失敗、DB エラーを調べる。
 3. 原因を直し、`launchctl kickstart -k` で poller を起動し直す。朝バッチのジョブは触らない。
