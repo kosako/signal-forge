@@ -2799,7 +2799,7 @@ def test_investigate_button_requests_the_event_and_starts_dig_now(conn, tmp_path
     # 押した出来事のボタンに ✓ を付ける
     assert api.edited == [
         (CHAT_ID, HEADER_MESSAGE_ID,
-         investigate_keyboard(digest_id, entries_of(conn, digest_id), marked={"人事"}))
+         investigate_keyboard(digest_id, entries_of(conn, digest_id), marked={2}))
     ]
     assert api.edited[0][2]["inline_keyboard"][0][1]["text"] == "🔎 2 ✓"
 
@@ -2818,6 +2818,53 @@ def test_investigate_button_pressed_again_is_answered_without_a_second_request(
     assert investigations(conn) == [(1, "障害", "requested", "cb2")]
     assert api.answered[1] == ("cb2", "🔎 1 件目は受け付け済みです。順番に調べます")
     assert worker.kicks == 1
+
+
+def test_investigate_buttons_with_same_label_are_separate(conn, tmp_path) -> None:
+    digest_id = add_header_with_buttons(conn, labels=("同じ見出し", "同じ見出し"))
+    config = make_config(tmp_path)
+    first = FakeApi([[investigate_press(digest_id, 1, update_id=1)]])
+    second = FakeApi([[investigate_press(digest_id, 2, update_id=2)]])
+    poll_once(conn, config, first, logger, dig_now_worker=FakeWorker())
+    poll_once(conn, config, second, logger, dig_now_worker=FakeWorker())
+
+    rows = conn.execute(
+        "SELECT generation_key, event_index, label FROM news_investigations ORDER BY id"
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [
+        ("header:1", 1, "同じ見出し"), ("header:1", 2, "同じ見出し")
+    ]
+    assert [button["text"] for button in first.edited[0][2]["inline_keyboard"][0]] == [
+        "🔎 1 ✓", "🔎 2"
+    ]
+    assert [button["text"] for button in second.edited[0][2]["inline_keyboard"][0]] == [
+        "🔎 1 ✓", "🔎 2 ✓"
+    ]
+
+
+def test_investigation_after_replacement_uses_new_header_generation(conn, tmp_path) -> None:
+    digest_id = add_header_with_buttons(conn, labels=("同じ見出し",))
+    config = make_config(tmp_path)
+    poll_once(conn, config, FakeApi([[investigate_press(digest_id, 1, update_id=1)]]),
+              logger, dig_now_worker=FakeWorker())
+    conn.execute(
+        "UPDATE digest_messages SET superseded_at = '2026-11-14T00:00:00Z' "
+        "WHERE digest_id = ?", (digest_id,),
+    )
+    old = conn.execute(
+        "SELECT news_json FROM digest_messages WHERE digest_id = ?", (digest_id,)
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO digest_messages (digest_id, message_id, news_json) "
+        "VALUES (?, 55, ?)", (digest_id, old),
+    )
+    api = FakeApi([[investigate_press(digest_id, 1, update_id=2, message_id=55)]])
+    poll_once(conn, config, api, logger, dig_now_worker=FakeWorker())
+
+    assert [(row[0], row[1]) for row in conn.execute(
+        "SELECT generation_key, event_index FROM news_investigations ORDER BY id"
+    )] == [("header:1", 1), ("header:2", 1)]
+    assert api.answered == [("cb2", "🔎 1 件目を調べます。数分でカードが届きます")]
 
 
 def test_investigate_button_redelivery_does_not_reopen_a_failed_request(conn, tmp_path) -> None:

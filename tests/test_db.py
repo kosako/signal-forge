@@ -145,6 +145,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (52, "052_budget_cuts_deadline.sql"),
         (53, "053_signal_callback_id.sql"),
         (54, "054_focus_dismiss_seq.sql"),
+        (55, "055_investigation_generation.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -170,7 +171,8 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
     )
 
     assert apply_migrations(conn, db_path) == [
-        "053_signal_callback_id.sql", "054_focus_dismiss_seq.sql"
+        "053_signal_callback_id.sql", "054_focus_dismiss_seq.sql",
+        "055_investigation_generation.sql",
     ]
     rows = conn.execute(
         "SELECT kind, value, signal_date, callback_id FROM signals"
@@ -215,6 +217,7 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
         "052_budget_cuts_deadline.sql",
         "053_signal_callback_id.sql",
         "054_focus_dismiss_seq.sql",
+        "055_investigation_generation.sql",
     ]
     assert [tuple(row) for row in conn.execute(
         "SELECT id, created_at, run_id, kind, deferred FROM budget_cuts"
@@ -224,6 +227,56 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
     )
     assert conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name = 'ix_budget_cuts_created'"
+    ).fetchone()
+    conn.close()
+
+
+def test_investigation_generation_migration_preserves_children(tmp_path: Path) -> None:
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in MIGRATIONS_DIR.glob("*.sql"):
+        if int(path.name[:3]) <= 54:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path, before)
+    digest_id = conn.execute(
+        "INSERT INTO digests (digest_date, markdown, item_ids, item_count) "
+        "VALUES ('2026-11-14', '# md', '[]', 0)"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO digest_messages (digest_id, message_id, news_json) "
+        "VALUES (?, 54, '{\"events\":[{\"label\":\"A\",\"summary\":\"a\",\"source_ids\":[1]}]}')",
+        (digest_id,),
+    )
+    for investigation_id, index, label in [(7, 1, "A"), (8, 2, "B")]:
+        conn.execute(
+            "INSERT INTO news_investigations "
+            "(id, digest_id, event_index, label, summary, item_ids, request_callback_id) "
+            "VALUES (?, ?, ?, ?, ?, '[1]', ?)",
+            (investigation_id, digest_id, index, label, label.lower(), f"cb{index}"),
+        )
+        conn.execute(
+            "INSERT INTO investigation_x_reads "
+            "(investigation_id, searched_at, query, status, api_reads, estimated_cost_usd) "
+            "VALUES (?, '2026-11-14T00:00:00Z', 'q', 'ok', 1, 0.004)",
+            (investigation_id,),
+        )
+
+    assert apply_migrations(conn, db_path) == ["055_investigation_generation.sql"]
+    rows = conn.execute(
+        "SELECT id, generation_key, event_index, request_callback_id "
+        "FROM news_investigations ORDER BY id"
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [
+        (7, "header:1", 1, "cb1"), (8, None, 2, "cb2")
+    ]
+    assert [row[0] for row in conn.execute(
+        "SELECT investigation_id FROM investigation_x_reads ORDER BY investigation_id"
+    )] == [7, 8]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'ix_news_investigations_status'"
     ).fetchone()
     conn.close()
 

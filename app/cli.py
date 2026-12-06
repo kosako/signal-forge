@@ -264,8 +264,7 @@ def investigate(
     from app.config import load_config, load_env
     from app.db import apply_migrations, connect
     from app.deepdive import DigError
-    from app.investigate import event_of_digest
-    from app.investigate_ledger import request_investigation
+    from app.investigate_ledger import cli_investigation_event, request_investigation
     from app.jst import today_jst
     from app.logs import DEFAULT_LOG_DIR, setup_logging
     from app.run import dig_now_stage
@@ -285,12 +284,12 @@ def investigate(
         typer.echo("[dig].daily_cap = 0(調査段は無効)")
         raise typer.Exit(code=0)
     day = digest_date or today_jst()
-    found = event_of_digest(conn, day, event)
+    found = cli_investigation_event(conn, day, event)
     if found is None:
         typer.echo(f"{day} の digest に {event} 件目の出来事が無い", err=True)
         raise typer.Exit(code=1)
-    digest_id, entry = found
-    outcome = request_investigation(conn, digest_id, event, entry)
+    digest_id, generation_key, entry = found
+    outcome = request_investigation(conn, digest_id, generation_key, event, entry)
     if outcome == "no_sources":
         typer.echo("出来事に材料の記事が無いため、調べられない", err=True)
         raise typer.Exit(code=1)

@@ -97,7 +97,7 @@ from app.dig_take import (
     read_items,
 )
 from app.export.obsidian import note_projection_date
-from app.investigate_ledger import RequestOutcome, investigated_labels, request_investigation
+from app.investigate_ledger import RequestOutcome, investigated_indexes, request_investigation
 from app.jst import JST
 from app.models import FOCUS_MAX_TOPICS, NEWS_MAX_EVENTS, parse_focus_json, parse_news_json
 from app.normalize import (
@@ -1645,7 +1645,7 @@ def _record_investigation(
     chat_id = chat.get("id") if isinstance(chat, dict) else None
     row = (
         conn.execute(
-            "SELECT news_json, focus_json FROM digest_messages WHERE message_id = ? "
+            "SELECT id, news_json, focus_json FROM digest_messages WHERE message_id = ? "
             "AND digest_id = ? AND item_id IS NULL AND news_json IS NOT NULL",
             (message_id, digest_id),
         ).fetchone()
@@ -1664,13 +1664,15 @@ def _record_investigation(
         api.answer_callback_query(callback_id, text="深掘りをしない設定です")
         return
     log_extra = {"stage": "poll", "extra": {"digest_id": digest_id, "event": number}}
+    generation_key = f"header:{row['id']}"
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
             outcome = request_investigation(
-                conn, digest_id, number, entries[number - 1], callback_id=callback_id
+                conn, digest_id, generation_key, number, entries[number - 1],
+                callback_id=callback_id,
             )
-            marked = investigated_labels(conn, digest_id)
+            marked = investigated_indexes(conn, digest_id, generation_key)
             focus_entries = parse_focus_json(row["focus_json"]) or []
             dismissed = dismissed_topic_ids(conn, focus_entries)
             conn.execute("COMMIT")
@@ -1733,7 +1735,7 @@ def _record_focus_toggle(
     chat_id = chat.get("id") if isinstance(chat, dict) else None
     row = (
         conn.execute(
-            "SELECT news_json, focus_json FROM digest_messages WHERE message_id = ? "
+            "SELECT id, news_json, focus_json FROM digest_messages WHERE message_id = ? "
             "AND digest_id = ? AND item_id IS NULL AND focus_json IS NOT NULL",
             (message_id, digest_id),
         ).fetchone()
@@ -1758,7 +1760,10 @@ def _record_focus_toggle(
             )
             dismissed = dismissed_topic_ids(conn, entries)
             news_entries = parse_news_json(row["news_json"]) or []
-            marked = investigated_labels(conn, digest_id) if news_entries else set()
+            marked = (
+                investigated_indexes(conn, digest_id, f"header:{row['id']}")
+                if news_entries else set()
+            )
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
