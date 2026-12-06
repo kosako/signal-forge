@@ -28,14 +28,28 @@ class VaultStalled(Exception):
 
 
 class VaultGuard:
-    def __init__(self, timeout_s: float = VAULT_TIMEOUT_S) -> None:
+    def __init__(
+        self, timeout_s: float = VAULT_TIMEOUT_S, *, deadline_s: float | None = None
+    ) -> None:
         self._timeout_s = timeout_s
+        self._deadline_s = deadline_s
         self.stalled = False
+
+    def remaining_s(self) -> float:
+        """次の vault 操作に使える秒数。通算期限も各操作の上限に含める。"""
+        if self.stalled:
+            raise VaultStalled("この実行の前のアクセスが止まったまま")
+        if self._deadline_s is None:
+            return self._timeout_s
+        remaining = self._deadline_s - time.monotonic()
+        if remaining <= 0:
+            self.stalled = True
+            raise VaultStalled("export の通算期限を過ぎた")
+        return min(self._timeout_s, remaining)
 
     def call[T](self, fn: Callable[[], T]) -> T:
         """fn を上限の時間つきで実行し、その戻り値を返す(fn の例外はそのまま上げる)。"""
-        if self.stalled:
-            raise VaultStalled("この実行の前のアクセスが止まったまま")
+        timeout_s = self.remaining_s()
         outcome: dict[str, object] = {}
 
         def run() -> None:
@@ -46,11 +60,11 @@ class VaultGuard:
 
         thread = threading.Thread(target=run, name="vault-io", daemon=True)
         thread.start()
-        thread.join(self._timeout_s)
+        thread.join(timeout_s)
         if thread.is_alive():
             self.stalled = True
             raise VaultStalled(
-                f"{self._timeout_s:g} 秒で終わらなかった(macOS のプライバシーの確認待ちなど)"
+                f"{timeout_s:g} 秒で終わらなかった(macOS のプライバシーの確認待ちなど)"
             )
         if "error" in outcome:
             raise outcome["error"]  # type: ignore[misc]
