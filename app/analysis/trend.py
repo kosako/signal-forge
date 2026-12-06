@@ -51,8 +51,8 @@ MIN_ITEMS = 5  # これ未満は全体の出来事として意味が出ないの
 MAX_INPUT_ITEMS = 200
 MAX_EVENTS = NEWS_MAX_EVENTS
 MAX_LABEL = 40
-# 出来事の要約の切り詰め上限。prompt(v004)が 120 字以内を指示するため、遵守時は発動しない
-# 安全網(指示を無視した超過だけ切る)。6 件満載でもヘッダ 1 通は Telegram 4096 字に収まる
+# prompt(v004) の 120 字は目標で、code では強制しない。160 字は Telegram の
+# ヘッダ 1 通を 4096 字に収める安全網。超過時は上限内の文末を優先する。
 MAX_SUMMARY = 160
 MAX_LINKS = NEWS_MAX_LINKS
 # 個人の投稿の host。報道の記事・公式の発表より後ろに回す(リンクの順だけで、外しはしない)
@@ -198,7 +198,12 @@ def _section(result: TrendSummary, rows_by_id: dict[int, sqlite3.Row]) -> NewsSe
         if not label or not summary or not links:  # 幻の id だけの出来事を排除
             continue
         if len(summary) > MAX_SUMMARY:
-            summary = summary[: MAX_SUMMARY - 1].rstrip() + "…"
+            sentence_end = max(summary.rfind(mark, 0, MAX_SUMMARY) for mark in "。｡．.!！?？")
+            summary = (
+                summary[: sentence_end + 1]
+                if sentence_end >= 0
+                else summary[: MAX_SUMMARY - 1].rstrip() + "…"
+            )
         # 出来事を報じた記事は、リンクにしない分も材料として残す(出来事の調査。GH#415)
         sources = tuple(i for i in dict.fromkeys(theme.item_ids) if i in rows_by_id)
         events.append(

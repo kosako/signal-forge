@@ -175,8 +175,21 @@ def test_summary_truncated_to_bound(conn) -> None:
         themes=[TrendTheme(label="長文", summary=long_summary, item_ids=[ids[0]])]
     )
     summary = synthesize_trend(conn, FakeEngine(result), logger).events[0].summary
-    assert summary.endswith("…")  # 切り詰められた
+    assert summary == "あ" * (MAX_SUMMARY - 1) + "…"
     assert len(summary) == MAX_SUMMARY  # ヘッダ 1 通が肥大しない
+
+
+@pytest.mark.parametrize("ending", ["。", "｡", ".", "．", "！", "!", "？", "?"])
+def test_summary_over_bound_ends_at_last_sentence(conn, ending: str) -> None:
+    ids = seed_six(conn)
+    sentence = "先。" + "あ" * (MAX_SUMMARY - len("先。終") - 1) + "終" + ending
+    result = TrendSummary(
+        themes=[TrendTheme(label="長文", summary=sentence + "後続" * 20, item_ids=[ids[0]])]
+    )
+
+    summary = synthesize_trend(conn, FakeEngine(result), logger).events[0].summary
+    assert summary == sentence
+    assert len(summary) == MAX_SUMMARY
 
 
 def test_prompt_compliant_summary_not_truncated(conn) -> None:
