@@ -340,7 +340,11 @@ def _export_vault(conn: sqlite3.Connection, vault: VaultGuard) -> Iterator[_Expo
     """
     if vault.stalled:  # この実行の前のアクセスが止まったまま(自分が残したロックを待たない)
         raise ExportError(_stalled_message("この実行の前の vault へのアクセスが止まったまま"))
-    lock = VaultWriteLock.acquire(_export_lock_path(conn), _EXPORT_LOCK_WAIT_S)
+    try:
+        wait_s = min(_EXPORT_LOCK_WAIT_S, vault.remaining_s())
+    except VaultStalled as e:
+        raise ExportError(_stalled_message(str(e))) from e
+    lock = VaultWriteLock.acquire(_export_lock_path(conn), wait_s)
     if lock is None:
         raise ExportError(
             "別の実行の export が終わっていない(vault が応答しないまま止まっている可能性)ので、"
@@ -358,7 +362,7 @@ def _export_vault(conn: sqlite3.Connection, vault: VaultGuard) -> Iterator[_Expo
 
 def _stalled_message(reason: str) -> str:
     return (
-        "vault が応答しないので、この実行では export を止める(書けなかったノートは同じ日の"
+        "vault が応答しないか通算期限を過ぎたので、この実行では export を止める(書けなかったノートは同じ日の"
         f"再走で、感想の投影は次の実行で書く。runbook §11): {reason}"
     )
 
@@ -531,7 +535,8 @@ def _load_items(conn: sqlite3.Connection, item_ids: list[int]) -> list[sqlite3.R
                analyses.title_ja, analyses.summary, analyses.recommendation_reason,
                analyses.implication,
                analyses.total_score, analyses.degraded, analyses.extraction_failed,
-               analyses.source_language, documents.extracted_text
+               analyses.source_language,
+               substr(documents.extracted_text, 1, ?) AS extracted_text
         FROM items
         JOIN sources ON sources.id = items.source_id
         JOIN analyses ON analyses.id = (
@@ -541,7 +546,7 @@ def _load_items(conn: sqlite3.Connection, item_ids: list[int]) -> list[sqlite3.R
         LEFT JOIN documents ON documents.item_id = items.id
         WHERE items.id IN ({placeholders})
         """,
-        item_ids,
+        [EXCERPT_MAX_CHARS, *item_ids],
     ).fetchall()
     by_id = {row["item_id"]: row for row in rows}
     return [by_id[i] for i in item_ids if i in by_id]  # 配信順を維持
@@ -596,6 +601,14 @@ def _write_note(
                 if content is None:
                     return _write_conflict(dir_fd, name, fresh)
             unchanged = partial(_unchanged, dir_fd, name, snapshot)
+            if snapshot is not None and content.encode("utf-8") == snapshot:
+                if unchanged():
+                    logger.debug(
+                        f"同じ内容のため書き込みを省略: {name}",
+                        extra={"run_id": run_id, "stage": "export"},
+                    )
+                    return True
+                continue
             if atomic_write(dir_fd, name, content, precondition=unchanged):
                 return True
         logger.warning(

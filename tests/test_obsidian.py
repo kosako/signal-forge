@@ -12,6 +12,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from app import run as run_module
+from app import vault_guard as vault_guard_module
 from app.config import Config, ObsidianConfig
 from app.db import apply_migrations, connect
 from app.export import ExportError, export_digest, export_pending_notes
@@ -43,6 +45,125 @@ def make_config(tmp_path: Path) -> Config:
     return Config(
         config_dir=tmp_path, obsidian=ObsidianConfig(vault_path=str(tmp_path / "vault"))
     )
+
+
+def test_load_items_fetches_only_excerpt(conn) -> None:
+    item = add_digested(conn, "https://a/long", body="長" * 100_000)
+    statements = []
+    conn.set_trace_callback(statements.append)
+    try:
+        rows = obsidian_module._load_items(conn, [item])
+    finally:
+        conn.set_trace_callback(None)
+    assert rows[0]["extracted_text"] == "長" * obsidian_module.EXCERPT_MAX_CHARS
+    assert any("substr(documents.extracted_text, 1," in sql for sql in statements)
+
+
+def test_unchanged_notes_skip_atomic_write_but_changed_notes_write(
+    conn, tmp_path, monkeypatch, caplog
+) -> None:
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    calls = []
+    original = obsidian_module.atomic_write
+
+    def counting(*args, **kwargs):
+        calls.append(args[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(obsidian_module, "atomic_write", counting)
+    with caplog.at_level(logging.DEBUG, logger="test-obsidian"):
+        export_digest(conn, config, digest_id, logger)
+    assert calls == []
+    assert "書き込みを省略" in caplog.text
+
+    conn.execute("UPDATE analyses SET summary = '新しい要約' WHERE item_id = ?", (item,))
+    export_digest(conn, config, digest_id, logger)
+    assert calls == [f"20260706-{item}-記事タイトル.md"]
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    assert "新しい要約" in note.read_text()
+
+
+def test_unchanged_note_changed_after_read_is_reread(conn, tmp_path, monkeypatch) -> None:
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    original = obsidian_module._unchanged
+    checked = False
+
+    def save_before_check(dir_fd, name, snapshot):
+        nonlocal checked
+        if name == note.name and not checked:
+            checked = True
+            note.write_text(note.read_text() + "\n読み取り後の手書き\n")
+        return original(dir_fd, name, snapshot)
+
+    monkeypatch.setattr(obsidian_module, "_unchanged", save_before_check)
+    export_digest(conn, config, digest_id, logger)
+    assert checked
+    assert "読み取り後の手書き" in note.read_text()
+    assert not note.with_suffix(".conflict.md").exists()
+
+
+def test_export_stage_deadline_stops_remaining_notes(conn, tmp_path, monkeypatch) -> None:
+    items = [add_digested(conn, f"https://a/{n}", title=f"記事{n}") for n in range(2)]
+    digest_id = add_digest(conn, items)
+    clock = [0.0]
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _seconds: None)
+    monkeypatch.setattr(run_module, "time", fake_time)
+    monkeypatch.setattr(vault_guard_module, "time", fake_time)
+    original = obsidian_module._write_note
+    written = []
+
+    def advancing(*args, **kwargs):
+        result = original(*args, **kwargs)
+        written.append(args[1])
+        clock[0] = run_module.EXPORT_STAGE_TIMEOUT_S + 1
+        return result
+
+    monkeypatch.setattr(obsidian_module, "_write_note", advancing)
+    with pytest.raises(ExportError, match="期限"):
+        run_module._export_today(
+            conn, make_config(tmp_path), logger, "test-run", digest_date="2026-07-06"
+        )
+    assert written == [f"20260706-{items[0]}-記事0.md"]
+    assert not (tmp_path / "vault" / "SignalForge" / "Daily" / "2026-07-06.md").exists()
+
+
+def test_export_stage_deadline_is_shared_with_pending_notes(conn, tmp_path, monkeypatch) -> None:
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    conn.execute(
+        "INSERT INTO digest_messages (digest_id, item_id, message_id) VALUES (?, ?, 500)",
+        (digest_id, item),
+    )
+    add_note(conn, item, "後で読む")
+    clock = [0.0]
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _seconds: None)
+    monkeypatch.setattr(run_module, "time", fake_time)
+    monkeypatch.setattr(vault_guard_module, "time", fake_time)
+    original = obsidian_module._write_note
+
+    def advancing(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if args[1] == "2026-07-06.md":
+            clock[0] = run_module.EXPORT_STAGE_TIMEOUT_S + 1
+        return result
+
+    monkeypatch.setattr(obsidian_module, "_write_note", advancing)
+    config = make_config(tmp_path)
+    with pytest.raises(ExportError, match="期限"):
+        run_module._export_today(conn, config, logger, "test-run", digest_date="2026-07-06")
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    assert pending_item_notes(conn) == 1
+
+    export_pending_notes(conn, config, logger)
+    assert "後で読む" in note.read_text()
+    assert pending_item_notes(conn) == 0
 
 
 def add_digested(
