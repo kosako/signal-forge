@@ -506,8 +506,9 @@ def investigate_keyboard(
 ) -> dict | None:
     """ヘッダの「🔎 N」のボタン(GH#415 の 4 本目)。材料の記事のある出来事にだけ付ける。
 
-    marked(このヘッダで調査を受け付けた・作った出来事の番号)のボタンには ✓ を付ける。付けるボタンが無ければ
-    None。N はヘッダの番号(_news_html)と同じで、ヘッダに出す件数(NEWS_MAX_EVENTS)まで。
+    marked(このヘッダで調査を受け付けた・作った出来事の番号)のボタンには ✓ を付ける。
+    付けるボタンが無ければ None。N はヘッダの番号(_news_html)と同じで、
+    ヘッダに出す件数(NEWS_MAX_EVENTS)まで。
     """
     buttons = [
         {

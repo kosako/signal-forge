@@ -171,7 +171,8 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
     )
 
     assert apply_migrations(conn, db_path) == [
-        "053_signal_callback_id.sql", "054_focus_dismiss_seq.sql"
+        "053_signal_callback_id.sql", "054_focus_dismiss_seq.sql",
+        "055_investigation_generation.sql",
     ]
     rows = conn.execute(
         "SELECT kind, value, signal_date, callback_id FROM signals"
@@ -216,6 +217,7 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
         "052_budget_cuts_deadline.sql",
         "053_signal_callback_id.sql",
         "054_focus_dismiss_seq.sql",
+        "055_investigation_generation.sql",
     ]
     assert [tuple(row) for row in conn.execute(
         "SELECT id, created_at, run_id, kind, deferred FROM budget_cuts"
