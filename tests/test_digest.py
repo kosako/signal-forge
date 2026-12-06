@@ -8,6 +8,7 @@ import pytest
 from app.config import Config, DigestConfig
 from app.db import apply_migrations, connect
 from app.digest import generate_digest
+from app.digest.builder import _pending_bookmark_items
 from tests.test_ranking import add_analyzed
 
 logger = logging.getLogger("test-digest")
@@ -519,6 +520,63 @@ def link_bookmark(conn, item_id: int, tweet_id: str, observed_at: str) -> None:
         "VALUES ('bookmark', ?, ?, ?)",
         (tweet_id, item_id, observed_at),
     )
+
+
+def test_pending_bookmarks_match_previous_query_with_excluded_digest(conn) -> None:
+    listed = add_analyzed(conn, "https://b/listed", title_ja="掲載済み")
+    unlisted = add_analyzed(conn, "https://b/unlisted", title_ja="未掲載")
+    excluded_only = add_analyzed(conn, "https://b/excluded", title_ja="置換対象")
+    for item_id, day in ((listed, "01"), (unlisted, "02"), (excluded_only, "03")):
+        link_bookmark(conn, item_id, f"t{item_id}", f"2026-07-{day}T00:00:00Z")
+    conn.execute("UPDATE items SET status = 'digested' WHERE id = ?", (listed,))
+    conn.execute(
+        "INSERT INTO digests (digest_date, markdown, item_ids, item_count, bookmark_item_ids) "
+        "VALUES ('2026-07-01', '# md', '[]', 0, NULL)"
+    )
+    conn.execute(
+        "INSERT INTO digests (digest_date, markdown, item_ids, item_count, bookmark_item_ids) "
+        "VALUES ('2026-07-02', '# md', '[]', 0, ?)",
+        (json.dumps([listed]),),
+    )
+    excluded_digest = conn.execute(
+        "INSERT INTO digests (digest_date, markdown, item_ids, item_count, bookmark_item_ids) "
+        "VALUES ('2026-07-03', '# md', '[]', 0, ?)",
+        (json.dumps([excluded_only, None]),),
+    ).lastrowid
+
+    old_sql = """
+        SELECT items.id AS item_id, items.title, items.canonical_url,
+               (SELECT a.title_ja FROM analyses AS a WHERE a.item_id = items.id
+                ORDER BY a.analyzed_at DESC, a.id DESC LIMIT 1) AS title_ja,
+               (SELECT MAX(observed_at) FROM x_signals
+                WHERE x_signals.kind = 'bookmark' AND x_signals.item_id = items.id
+               ) AS marked_at
+        FROM items
+        WHERE items.status IN ('analyzed', 'digested')
+          AND EXISTS (
+            SELECT 1 FROM x_signals
+            WHERE x_signals.kind = 'bookmark' AND x_signals.item_id = items.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM digests, json_each(digests.bookmark_item_ids) AS listed
+            WHERE digests.bookmark_item_ids IS NOT NULL
+              AND digests.id <> COALESCE(?, -1)
+              AND listed.value = items.id
+          )
+        ORDER BY marked_at DESC, items.id DESC
+    """
+    for exclude_id, expected in ((None, [unlisted]), (excluded_digest, [excluded_only, unlisted])):
+        previous = conn.execute(old_sql, (exclude_id,)).fetchall()
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            current = _pending_bookmark_items(conn, exclude_digest_id=exclude_id)
+        finally:
+            conn.set_trace_callback(None)
+        assert [tuple(row) for row in current] == [tuple(row) for row in previous]
+        assert [row["item_id"] for row in current] == expected
+        assert any("NOT IN" in statement and "listed.value IS NOT NULL" in statement
+                   for statement in statements)
 
 
 def test_bookmark_section_rendered_and_marked_digested(conn, tmp_path) -> None:

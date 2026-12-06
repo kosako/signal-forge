@@ -293,16 +293,16 @@ def _pending_bookmark_items(
                ) AS marked_at
         FROM items
         WHERE items.status IN ('analyzed', 'digested')
-          AND EXISTS (
-            SELECT 1 FROM x_signals
-            WHERE x_signals.kind = 'bookmark' AND x_signals.item_id = items.id
+          AND items.id IN (
+            SELECT item_id FROM x_signals
+            WHERE kind = 'bookmark' AND item_id IS NOT NULL
           )
-          AND NOT EXISTS (
-            SELECT 1
+          AND items.id NOT IN (
+            SELECT listed.value
             FROM digests, json_each(digests.bookmark_item_ids) AS listed
             WHERE digests.bookmark_item_ids IS NOT NULL
               AND digests.id <> COALESCE(?, -1)
-              AND listed.value = items.id
+              AND listed.value IS NOT NULL
           )
         ORDER BY marked_at DESC, items.id DESC
         """,
