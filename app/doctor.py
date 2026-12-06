@@ -968,8 +968,3 @@ def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
         ).fetchone()
         is not None
     )
-
-
-def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
-    # doctor は migration を当てないので、後から足した列は有無を確かめてから読む
-    return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({table})"))
