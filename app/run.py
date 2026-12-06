@@ -69,12 +69,15 @@ class RunFailures(list[str]):
     送れた後に、CLI が指定を外す(app.deepdive.release_material_request)。
     review_missing: この実行の分析の確かめで、応答に結果が無かった件数。
     朝の知らせに渡すため、台帳から後で推測しない。
+    review_day_start / review_day_end: 確かめで扱った日付範囲。確かめが動かなければ None。
     """
 
     digest_held: bool = False
     deliver_date: str | None = None
     material_requests: tuple[DigCandidate, ...] = ()
     review_missing: int = 0
+    review_day_start: str | None = None
+    review_day_end: str | None = None
 
 
 def run_pipeline(
@@ -151,11 +154,15 @@ def run_pipeline(
         pre_delivery_deadline=pre_delivery_deadline,
     ))
     def analyze() -> None:
+        review_day_start = today_jst()
         counts = analyze_stage(
             conn, config, env, logger, run_id=run_id, primary=primary,
             clock=clock, pre_delivery_deadline=pre_delivery_deadline,
+            review_day_start=review_day_start,
         )
         failures.review_missing = counts["review_missing"]
+        failures.review_day_start = counts["review_day_start"]
+        failures.review_day_end = counts["review_day_end"]
 
     stage("analyze", analyze)
 
@@ -484,13 +491,14 @@ def analyze_stage(
     review_engine: Callable[[], AnthropicApiEngine] | None = None,
     clock: Callable[[], float] = time.monotonic,
     pre_delivery_deadline: float | None = None,
-) -> dict[str, int]:
+    review_day_start: str | None = None,
+) -> dict[str, int | str | None]:
     """analyze 段: 関心プロファイル → 予備つきのエンジン → 事前選別 → 本分析 → 確かめ。件数を返す。
 
     朝バッチと `intel analyze` が呼ぶ(GH#206)。primary は主のエンジンの作り方
     (None = config の `[llm].engine`)。事前選別から保存までは同じ DB の分析どうしで直列化し、
     後の実行は先の実行を待ってから残りの枠を選ぶ(GH#334)。`[analysis_review].enabled` なら、
-    同じロックの中で、その日の確かめていない分析を Claude API が確かめる(GH#423)。review_engine は
+    同じロックの中で、対象の日付範囲の未確認分析を Claude API が確かめる(GH#423)。review_engine は
     確かめのエンジンの作り方(None = config と .env から作る)。確かめが動かなくても、分析は Codex の
     値のまま使えるので、段の失敗にしない(ログに残す)。
     """
@@ -501,6 +509,8 @@ def analyze_stage(
     from app.analysis.profile import load_interest_profile
     from app.analysis.stage1 import preselect
 
+    if review_day_start is None:
+        review_day_start = today_jst()
     profile = load_interest_profile(config.profile_path)  # 欠落・不正は本分析前に fail fast
     # 主が失敗したら予備でやり直す(GH#156。予備が無効なら主のまま)
     engine = fallback_engine_factory(
@@ -519,7 +529,10 @@ def analyze_stage(
             # 確かめの側の想定外の失敗で、本分析の失敗を隠さない
             if config.analysis_review.enabled:
                 try:
-                    _review_stage(conn, config, env, profile.body, logger, run_id, review_engine)
+                    _review_stage(
+                        conn, config, env, profile.body, logger, run_id, review_engine,
+                        review_day_start,
+                    )
                 except Exception as review_error:  # 種類だけを書く(例外の文に外部の文が混ざりうる)
                     logger.warning(
                         f"本分析の失敗の後の分析の確かめも失敗した({type(review_error).__name__})",
@@ -527,10 +540,17 @@ def analyze_stage(
                     )
             raise
         counts["review_missing"] = 0
+        counts["review_day_start"] = None
+        counts["review_day_end"] = None
         if config.analysis_review.enabled:
-            counts["review_missing"] = _review_stage(
-                conn, config, env, profile.body, logger, run_id, review_engine
+            missing, review_day_end = _review_stage(
+                conn, config, env, profile.body, logger, run_id, review_engine,
+                review_day_start,
             )
+            counts["review_missing"] = missing
+            if review_day_end is not None:
+                counts["review_day_start"] = review_day_start
+                counts["review_day_end"] = review_day_end
         return counts
 
 
@@ -542,7 +562,8 @@ def _review_stage(
     logger: logging.Logger,
     run_id: str | None,
     review_engine: Callable[[], AnthropicApiEngine] | None,
-) -> int:
+    review_day_start: str,
+) -> tuple[int, str | None]:
     """分析の確かめ(GH#423)。エンジンを作れない(キーが無いなど)ときは確かめずにログに残す。"""
     from app.analysis.llm import LLMUnavailableError, create_anthropic_engine
     from app.analysis.review import review_analyses
@@ -567,8 +588,13 @@ def _review_stage(
             f"分析の確かめのエンジンを作れないので、確かめない: {e}",
             extra={"run_id": run_id, "stage": "analyze"},
         )
-        return 0
-    return review_analyses(conn, config, engine, profile_body, logger, run_id=run_id).missing
+        return 0, None
+    review_day_end = today_jst()
+    missing = review_analyses(
+        conn, config, engine, profile_body, logger, run_id=run_id,
+        day=review_day_start, end_day=review_day_end,
+    ).missing
+    return missing, review_day_end
 
 
 def dig_stage(
@@ -746,8 +772,10 @@ def notify_analysis_review(
     logger: logging.Logger,
     *,
     missing: int = 0,
+    review_day_start: str | None = None,
+    review_day_end: str | None = None,
 ) -> None:
-    """朝バッチの後、その日の分析に確かめていないものが残ったら 1 通知らせる(GH#423)。
+    """朝バッチの後、対象の日付範囲に未確認の分析が残ったら 1 通知らせる(GH#423)。
 
     知らせを作る・送る失敗はログだけにする(朝バッチの終了コードを汚さない)。
     """
@@ -756,7 +784,12 @@ def notify_analysis_review(
     try:
         from app.analysis.review import run_review_notice
 
-        notice = run_review_notice(conn, config, env, run_id, today_jst(), missing=missing)
+        notice_day = today_jst()
+        start_day = review_day_start or notice_day
+        end_day = review_day_end or notice_day
+        notice = run_review_notice(
+            conn, config, env, run_id, start_day, missing=missing, end_day=end_day
+        )
     except Exception as e:  # 種類だけを書く
         logger.error(
             f"分析の確かめの知らせを作れない({type(e).__name__})",

@@ -722,7 +722,9 @@ def run(
     notify_llm_fallback(conn, config, env, run_id, logger)
     # 分析の確かめ(GH#423)を経ないまま使った分析が残ったら知らせる。段の失敗にはしないため
     notify_analysis_review(conn, config, env, run_id, logger,
-                           missing=getattr(failures, "review_missing", 0))
+                           missing=failures.review_missing,
+                           review_day_start=failures.review_day_start,
+                           review_day_end=failures.review_day_end)
     notify_poller_liveness(conn, config, env, run_id, logger)
     if failures:
         # 朝バッチ失敗通知(設計 05 §4)。通知の失敗は notify 側でログのみに握る

@@ -169,6 +169,41 @@ def test_analysis_just_before_jst_midnight_is_reviewed(conn, tmp_path) -> None:
     assert counts.reviewed == 1
 
 
+def test_review_range_includes_both_jst_days_and_retry(conn, tmp_path, monkeypatch) -> None:
+    from app.analysis import review as review_module
+
+    next_day = (date.fromisoformat(REVIEW_DAY) + timedelta(days=1)).isoformat()
+    previous = add_item(conn, 1)
+    current = add_item(conn, 2)
+    previous_analysis = add_analysis(conn, previous)
+    current_analysis = add_analysis(conn, current, analyzed_at=f"{REVIEW_DAY}T15:00:00Z")
+    monkeypatch.setattr(review_module, "today_jst", lambda: next_day)
+
+    assert [r["id"] for r in pending_reviews(conn, REVIEW_DAY, next_day)] == [
+        previous_analysis, current_analysis,
+    ]
+    engine = FakeClaude([{"results": [ok(current)]}, {"results": [ok(previous)]}])
+    counts = review_analyses(
+        conn, make_config(tmp_path), engine, "# 関心", logger,
+        day=REVIEW_DAY, end_day=next_day,
+    )
+    assert (counts.reviewed, counts.retried, counts.missing) == (2, 1, 0)
+    assert pending_reviews(conn, REVIEW_DAY, next_day) == []
+
+
+def test_review_same_day_range_keeps_single_day_target(conn, tmp_path) -> None:
+    item = add_item(conn, 1)
+    analysis_id = add_analysis(conn, item)
+    add_analysis(conn, add_item(conn, 2), analyzed_at="2026-07-05T14:59:59Z")
+
+    assert [r["id"] for r in pending_reviews(conn, REVIEW_DAY, REVIEW_DAY)] == [analysis_id]
+    counts = review_analyses(
+        conn, make_config(tmp_path), FakeClaude([{"results": [ok(item)]}]),
+        "# 関心", logger, day=REVIEW_DAY, end_day=REVIEW_DAY,
+    )
+    assert counts.reviewed == 1
+
+
 def test_fixed_analysis_becomes_latest_and_codex_row_is_kept(conn, tmp_path) -> None:
     a, b = add_item(conn, 1), add_item(conn, 2)
     codex_a, codex_b = add_analysis(conn, a), add_analysis(conn, b)
@@ -645,7 +680,37 @@ def test_analyze_stage_reviews_after_analysis(conn, tmp_path) -> None:
     )
 
     assert counts["analyzed"] == 1
+    assert counts["review_day_start"] == counts["review_day_end"]
     assert digest_candidates(conn)[0]["relevance_score"] == 88
+
+
+def test_analyze_stage_reviews_analysis_saved_before_midnight(
+    conn, tmp_path, monkeypatch
+) -> None:
+    from app import run as run_module
+
+    next_day = (date.fromisoformat(REVIEW_DAY) + timedelta(days=1)).isoformat()
+    day = {"value": REVIEW_DAY}
+    monkeypatch.setattr(run_module, "today_jst", lambda: day["value"])
+    item = add_item(conn, 1, status="new")
+
+    class MidnightCodex(ScriptedCodex):
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            result = super().complete_structured(prompt, schema, timeout_s)
+            day["value"] = next_day
+            return result
+
+    engine = FakeClaude([{"results": [ok(item)]}])
+    counts = run_module.analyze_stage(
+        conn, make_config(tmp_path), {}, logger,
+        primary=lambda _effort: MidnightCodex(conn), review_engine=lambda: engine,
+    )
+
+    assert counts["analyzed"] == 1
+    assert counts["review_day_start"] == REVIEW_DAY
+    assert counts["review_day_end"] == next_day
+    assert len(engine.prompts) == 1
+    assert conn.execute("SELECT count(*) FROM analysis_reviews").fetchone()[0] == 1
 
 
 def test_analyze_stage_reviews_saved_items_before_raising(conn, tmp_path) -> None:
@@ -725,6 +790,8 @@ def test_analyze_stage_without_key_keeps_codex_values(conn, tmp_path, caplog) ->
         )
 
     assert counts["analyzed"] == 1
+    assert counts["review_day_start"] is None
+    assert counts["review_day_end"] is None
     assert "確かめない" in caplog.text
     assert conn.execute("SELECT count(*) FROM analysis_review_calls").fetchone()[0] == 0
 
@@ -780,6 +847,22 @@ def test_unreviewed_count_includes_delivered_and_skips_reviewed(conn, tmp_path) 
 
     assert unreviewed_count(conn, REVIEW_DAY) == 2
     assert unreviewed_count(conn, "2000-01-01") == 1
+
+
+def test_notice_counts_prior_day_after_midnight(conn, tmp_path) -> None:
+    from app.analysis.review import run_review_notice, unreviewed_count
+
+    next_day = (date.fromisoformat(REVIEW_DAY) + timedelta(days=1)).isoformat()
+    add_analysis(conn, add_item(conn, 1))
+    add_analysis(conn, add_item(conn, 2), analyzed_at=f"{REVIEW_DAY}T15:00:00Z")
+
+    assert unreviewed_count(conn, REVIEW_DAY, next_day) == 2
+    assert unreviewed_count(conn, next_day, next_day) == 1
+    notice = run_review_notice(
+        conn, make_config(tmp_path), {}, "R", REVIEW_DAY, end_day=next_day
+    )
+    assert notice is not None
+    assert notice.startswith("⚠️ 今日の分析のうち 2 件は")
 
 
 def test_review_notice_lists_count_and_reasons_of_this_run(conn, tmp_path) -> None:
