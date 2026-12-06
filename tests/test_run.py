@@ -197,6 +197,69 @@ def test_run_pipeline_returns_review_missing_for_notice(conn, tmp_path, monkeypa
     assert failures.review_missing == 2
 
 
+def test_pipeline_notice_uses_analyze_start_day_after_midnight(
+    conn, tmp_path, monkeypatch
+) -> None:
+    from app import run as run_module
+    from app.analysis import review as review_module
+    from app.config import AnalysisReviewConfig
+
+    config = replace(make_config(tmp_path), analysis_review=AnalysisReviewConfig(enabled=True))
+    day = {"value": "2026-07-06"}
+    monkeypatch.setattr(run_module, "today_jst", lambda: day["value"])
+
+    def analyze_spy(*args, **kwargs):
+        day["value"] = "2026-07-07"
+        return {"analyzed": 0, "review_missing": 0}
+
+    monkeypatch.setattr(run_module, "analyze_stage", analyze_spy)
+    failures = run_pipeline(
+        conn, config, {}, {}, make_http(), lambda: ScriptedEngine(conn),
+        logger, "01RUNID",
+    )
+    received = []
+    monkeypatch.setattr(
+        review_module, "run_review_notice",
+        lambda *args, **kwargs: received.append((args[4], kwargs["end_day"])) or None,
+    )
+    run_module.notify_analysis_review(conn, config, {}, "01RUNID", logger,
+                                      missing=failures.review_missing)
+
+    assert received == [("2026-07-06", "2026-07-07")]
+
+
+def test_pipeline_notice_keeps_review_end_day_when_later_stages_cross_midnight(
+    conn, tmp_path, monkeypatch
+) -> None:
+    from app import run as run_module
+    from app.analysis import review as review_module
+    from app.config import AnalysisReviewConfig
+
+    config = replace(make_config(tmp_path), analysis_review=AnalysisReviewConfig(enabled=True))
+    day = {"value": "2026-07-06"}
+    monkeypatch.setattr(run_module, "today_jst", lambda: day["value"])
+
+    def analyze_spy(*args, **kwargs):
+        run_module._review_stage(
+            conn, config, {}, "# 関心", logger, kwargs["run_id"],
+            lambda: object(), "2026-07-06",
+        )
+        day["value"] = "2026-07-07"
+        return {"analyzed": 0, "review_missing": 0}
+
+    monkeypatch.setattr(run_module, "analyze_stage", analyze_spy)
+    run_pipeline(conn, config, {}, {}, make_http(), lambda: ScriptedEngine(conn),
+                 logger, "01RUNID")
+    received = []
+    monkeypatch.setattr(
+        review_module, "run_review_notice",
+        lambda *args, **kwargs: received.append((args[4], kwargs["end_day"])) or None,
+    )
+    run_module.notify_analysis_review(conn, config, {}, "01RUNID", logger)
+
+    assert received == [("2026-07-06", "2026-07-06")]
+
+
 @pytest.mark.parametrize("missing", [0, 2])
 def test_cli_run_passes_review_missing_to_notice(tmp_path, monkeypatch, missing) -> None:
     from typer.testing import CliRunner

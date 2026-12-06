@@ -6,8 +6,8 @@ digest・トレンド・書き出しは今までどおり最新の行を読む�
 書き換えずに残し、確かめた結果(ok / fixed・変わった項目・理由)は analysis_reviews に、
 呼び出しごとの費用は analysis_review_calls に残す(migration 038)。
 
-- 対象: その日(JST の暦日)に Codex が書き、まだ確かめていない、item の最新の分析(degraded と、予備の
-  Claude が書いた分析は除く。予備と確かめが同じ系統になるため。GH#180 と同じ考え)。items が
+- 対象: 指定した JST の暦日の範囲に Codex が書き、まだ確かめていない、item の最新の分析。
+  degraded と、予備の Claude が書いた分析は除く(予備と確かめが同じ系統になるため。GH#180)。items が
   analyzed(digest 前)のものだけ。
 - 束は分析と同じ大きさ(`[analysis].batch_size`)。応答で欠けた分析だけは、全束の後に同じ回で
   1 回頼み直す。呼び出しが失敗した束は試し直さず、同じ日の次の実行で確かめ直す。
@@ -123,7 +123,7 @@ def review_cost_this_month(conn: sqlite3.Connection) -> float:
     ).fetchone()["cost"]
 
 
-# その日(analyzed_at の範囲)に Codex が書き、まだ確かめていない、item の最新の分析。
+# 指定した日付範囲(analyzed_at の範囲)に Codex が書き、まだ確かめていない、item の最新の分析。
 # 確かめの対象(pending_reviews)と、確かめずに残った件数の知らせ(unreviewed_count)が共有する
 _UNREVIEWED_WHERE = """
     a.analyzed_at >= ? AND a.analyzed_at < ?
@@ -137,9 +137,12 @@ _UNREVIEWED_WHERE = """
 """
 
 
-def pending_reviews(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row]:
-    """JST の暦日 day に Codex が書き、まだ確かめていない分析(item の最新のもの)を id 順に。"""
-    start, end = jst_day_bounds_utc(day)
+def pending_reviews(
+    conn: sqlite3.Connection, day: str, end_day: str | None = None
+) -> list[sqlite3.Row]:
+    """JST の暦日 day から end_day までの未確認の最新分析を id 順に。"""
+    start = jst_day_bounds_utc(day)[0]
+    end = jst_day_bounds_utc(end_day or day)[1]
     return conn.execute(
         "SELECT a.* FROM analyses AS a JOIN items ON items.id = a.item_id"
         f" WHERE {_UNREVIEWED_WHERE} AND items.status = 'analyzed' ORDER BY a.id",
@@ -147,13 +150,14 @@ def pending_reviews(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def unreviewed_count(conn: sqlite3.Connection, day: str) -> int:
-    """JST の暦日 day に Codex が書き、確かめないまま item の最新の分析になっている件数。
+def unreviewed_count(conn: sqlite3.Connection, day: str, end_day: str | None = None) -> int:
+    """JST の暦日 day から end_day までに書かれた未確認の最新分析の件数。
 
     digest に載った後の item も、digest の選外の分析も数える(確かめを経ずに digest に載った分を
     数え落とさないため)。digest に載った数や、配信できたかは表さない。
     """
-    start, end = jst_day_bounds_utc(day)
+    start = jst_day_bounds_utc(day)[0]
+    end = jst_day_bounds_utc(end_day or day)[1]
     return conn.execute(
         f"SELECT count(*) AS n FROM analyses AS a WHERE {_UNREVIEWED_WHERE}", (start, end)
     ).fetchone()["n"]
@@ -167,6 +171,7 @@ def run_review_notice(
     day: str,
     *,
     missing: int = 0,
+    end_day: str | None = None,
 ) -> str | None:
     """朝バッチ 1 回の後の、確かめなかった分析の知らせ(無効か、全件を確かめたなら None)。
 
@@ -177,7 +182,7 @@ def run_review_notice(
     settings = config.analysis_review
     if not settings.enabled:
         return None
-    left = unreviewed_count(conn, day)
+    left = unreviewed_count(conn, day, end_day)
     if left == 0:
         return None
     lines = [f"⚠️ 今日の分析のうち {left} 件は、Claude が確かめていません(Codex の値のまま)"]
@@ -211,12 +216,13 @@ def review_analyses(
     *,
     run_id: str | None = None,
     day: str | None = None,
+    end_day: str | None = None,
 ) -> ReviewCounts:
-    """その日の確かめていない分析を確かめ、直したものを analyses に足す。件数を返す。"""
+    """指定した日の範囲の未確認分析を確かめ、直したものを analyses に足す。件数を返す。"""
     settings = config.analysis_review
     counts = ReviewCounts()
     review_day = day or today_jst()
-    rows = pending_reviews(conn, review_day)
+    rows = pending_reviews(conn, review_day, end_day)
     if not rows:
         return counts
     recent = _recent_titles(conn)
@@ -275,7 +281,7 @@ def review_analyses(
 
     retry_rows = [] if unavailable else missing_rows
     for start in range(0, len(retry_rows), batch_size):
-        pending_ids = {row["id"] for row in pending_reviews(conn, review_day)}
+        pending_ids = {row["id"] for row in pending_reviews(conn, review_day, end_day)}
         batch = [row for row in retry_rows[start : start + batch_size]
                  if row["id"] in pending_ids]
         if not batch:
@@ -312,7 +318,7 @@ def review_analyses(
                     extra=extra,
                 )
         except LLMUnavailableError as e:
-            pending_ids = {row["id"] for row in pending_reviews(conn, review_day)}
+            pending_ids = {row["id"] for row in pending_reviews(conn, review_day, end_day)}
             retry_failed = sum(row["id"] in pending_ids for row in retry_rows[start:])
             counts.failed += retry_failed
             logger.warning(
