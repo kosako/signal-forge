@@ -18,6 +18,7 @@ from app.db import MigrationError, apply_migrations, connect
 from app.doctor import (
     CanaryProbe,
     CheckResult,
+    _check_ttl_leftovers,
     _users_me_username,
     has_failure,
     month_cost_summary,
@@ -1069,6 +1070,54 @@ def test_ttl_leftover_warn(config_dir, tmp_path) -> None:
     result = by_number(doctor(config_dir, tmp_path), 11)
     assert result.status == "WARN"
     assert "documents 1 件" in result.detail
+
+
+def test_ttl_leftover_grace_applies_to_all_cached_text(config_dir, tmp_path) -> None:
+    from app.config import load_config
+
+    config = load_config(config_dir)
+    now = datetime.now(UTC).replace(microsecond=0)
+    within_grace = now - timedelta(hours=29)
+    beyond_grace = now - timedelta(hours=31)
+    conn = connect(tmp_path / "intel.db")
+    conn.execute("INSERT INTO sources (type, name) VALUES ('x', 'home')")
+
+    def add_expired_text(label: str, expired_at: datetime) -> None:
+        cached_at = expired_at - timedelta(days=config.retention.x_cache_ttl_days)
+        cached_at_text = cached_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+        item = conn.execute(
+            "INSERT INTO items (source_id, url, canonical_url, content_hash, "
+            "raw_payload, fetched_at) VALUES (2, ?, ?, 'h', ?, ?)",
+            (
+                f"https://x/{label}",
+                f"https://x/{label}",
+                json.dumps({"raw_content": "x", "cached_at": cached_at_text}),
+                "2020-01-01T00:00:00Z",
+            ),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO documents (item_id, extraction_status, expires_at) "
+            "VALUES (?, 'ok', ?)",
+            (item, expired_at.strftime("%Y-%m-%dT%H:%M:%SZ")),
+        )
+        conn.execute(
+            "INSERT INTO x_signals (kind, tweet_id, text_excerpt, observed_at) "
+            "VALUES ('like', ?, '本文', ?)",
+            (label, cached_at_text),
+        )
+
+    add_expired_text("recent", within_grace)
+    result = _check_ttl_leftovers(conn, config)
+    assert result.status == "PASS"
+
+    add_expired_text("old", beyond_grace)
+    result = _check_ttl_leftovers(conn, config)
+    conn.close()
+    assert result.status == "WARN"
+    assert "documents 1 件" in result.detail
+    assert "raw_payload 1 件" in result.detail
+    assert "text_excerpt 1 件" in result.detail
+    assert "TTL 超過から 30 時間" in result.detail
 
 
 def test_ttl_leftover_counts_raw_payload_from_cached_at(config_dir, tmp_path) -> None:
