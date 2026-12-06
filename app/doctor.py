@@ -133,7 +133,10 @@ def run_doctor(
                     detail = (
                         f"DB がファイルではない: {config.db_path}。設定を確認してください"
                         if config.db_path.exists()
-                        else f"DB が無い: {config.db_path}。intel doctor --cost または intel run で作成してください"
+                        else (
+                            f"DB が無い: {config.db_path}。"
+                            "intel doctor --cost または intel run で作成してください"
+                        )
                     )
                     results.append(
                         CheckResult(3, "SQLite/migrations", "FAIL", detail)
