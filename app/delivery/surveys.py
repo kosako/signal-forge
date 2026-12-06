@@ -1023,117 +1023,166 @@ def _dig_backlog_text(
     行に入らない未読の数)。枠の行には ⚡ 今すぐ(掘れる行)・✅ 読んだ・👎 不要を付け、枠の最後の行を
     載せた 1 通に「👎 古い記事 N 件をまとめて不要」(DIG_BACKLOG_OLD_BULK)を足す。
     """
-    states = states or {}
-    lines = [f"{DIG_BACKLOG_TITLE}({len(plan_rows) + len(rows)}件)"]
-    lines += [
-        f"{row['item_id']}. {DIG_STATE_MARKS['planned']} "
-        f"{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}"
-        for row in plan_rows
-    ]
-    for row in rows[:DIG_BACKLOG_MAX_ITEMS]:
-        state = states.get(row["item_id"])
-        label = DIG_STATE_MARKS.get(state) if state is not None else None
-        mark = f"{label} " if label is not None else ""
-        lines.append(
-            f"{row['item_id']}. {mark}{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}"
-        )
-    if len(rows) > DIG_BACKLOG_MAX_ITEMS:
-        lines.append(f"(他 {len(rows) - DIG_BACKLOG_MAX_ITEMS} 件)")
-    # 古い記事の枠(GH#449)。見出しは空行で区切る
-    old_start = len(lines) + 1
-    if old_rows:
-        lines.append(
-            f"\n🗂 古い記事(🔖 から {old_min_days} 日を過ぎた {old_total} 件のうち、古い順に "
-            f"{len(old_rows)} 件。毎晩入れ替わります)"
-        )
-        for row in old_rows:
-            state = states.get(row["item_id"])
-            label = DIG_STATE_MARKS.get(state) if state is not None else None
-            mark = f"{label} " if label is not None else ""
-            lines.append(
-                f"{row['item_id']}. {mark}{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}"
-                f"(🔖 {_jst_month_day(row['marked_at'])})"
-            )
-    # 夜の予定は確約ではない(GH#349。設計 06 §2)。② は新しい順なので、朝の x_signals 段が
-    # 取り込む新しい 🔖 が押し出しうる。③ は朝の digest で決まるので件数だけ示す
-    notes = []
-    if plan_rows:
-        notes.append("🗓 明朝 = キューからの予定。朝に新しい 🔖 が入ると入れ替わることがあります")
-    if digest_fill > 0:
-        notes.append(f"残り {digest_fill} 件は明朝のダイジェストの上位から選びます")
+    planned, shown, old = _backlog_entries(
+        rows, plan_rows, old_rows, states or {}, with_buttons, dug_today, carded, refetchable
+    )
+    lines = _format_backlog_lines(
+        planned, shown, old, len(rows), digest_fill, with_buttons, old_total, old_min_days
+    )
+    return _pack_backlog_lines(lines, read_marked, dismissed)
+
+
+class BacklogEntry(NamedTuple):
+    """表示する記事と、その行に付ける操作。"""
+
+    row: Mapping
+    state: DigState | None
+    buttons: BacklogButtons | None
+
+
+class BacklogLine(NamedTuple):
+    """整形済みの 1 行。古い記事の ID と一括操作は分割後の通に引き継ぐ。"""
+
+    text: str
+    buttons: BacklogButtons | None = None
+    old_item_id: int | None = None
+    bulk: bool = False
+
+
+def _backlog_entries(
+    rows: Sequence[Mapping],
+    plan_rows: Sequence[Mapping],
+    old_rows: Sequence[Mapping],
+    states: Mapping[int, DigState | None],
+    with_buttons: bool,
+    dug_today: Collection[int],
+    carded: Collection[int],
+    refetchable: Collection[int],
+) -> tuple[list[BacklogEntry], list[BacklogEntry], list[BacklogEntry]]:
     def now_ok(item_id: int) -> bool:
         state = states.get(item_id)
         return item_id not in dug_today and (
             state in DIG_NOW_STATES or (state == "no_body" and item_id in refetchable)
         )
 
-    shown = rows[:DIG_BACKLOG_MAX_ITEMS]
+    planned = [
+        BacklogEntry(
+            row, "planned",
+            BacklogButtons(
+                row["item_id"], now=row["item_id"] not in dug_today, skip=True,
+                read=row["item_id"] in carded, dismiss=True,
+            ) if with_buttons else None,
+        )
+        for row in plan_rows
+    ]
+    shown = []
+    for position, row in enumerate(rows[:DIG_BACKLOG_MAX_ITEMS]):
+        item_id = row["item_id"]
+        buttons = None
+        if with_buttons:
+            if position < DIG_BACKLOG_BUTTON_ROWS:
+                buttons = BacklogButtons(
+                    item_id, now=now_ok(item_id), skip=False,
+                    read=item_id in carded, dismiss=True,
+                )
+            elif now_ok(item_id):
+                buttons = BacklogButtons(item_id, now=True, skip=False)
+        shown.append(BacklogEntry(row, states.get(item_id), buttons))
+    old = []
+    for row in old_rows:
+        item_id = row["item_id"]
+        buttons = (
+            BacklogButtons(
+                item_id, now=now_ok(item_id), skip=False,
+                read=item_id in carded, dismiss=True,
+            ) if with_buttons else None
+        )
+        old.append(BacklogEntry(row, states.get(item_id), buttons))
+    return planned, shown, old
+
+
+def _format_backlog_lines(
+    planned: Sequence[BacklogEntry],
+    shown: Sequence[BacklogEntry],
+    old: Sequence[BacklogEntry],
+    total_rows: int,
+    digest_fill: int,
+    with_buttons: bool,
+    old_total: int,
+    old_min_days: int,
+) -> list[BacklogLine]:
+    lines = [BacklogLine(f"{DIG_BACKLOG_TITLE}({len(planned) + total_rows}件)")]
+    for entry in planned:
+        row = entry.row
+        lines.append(BacklogLine(
+            f"{row['item_id']}. {DIG_STATE_MARKS['planned']} "
+            f"{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}", entry.buttons,
+        ))
+    for entry in shown:
+        row = entry.row
+        label = DIG_STATE_MARKS.get(entry.state) if entry.state is not None else None
+        mark = f"{label} " if label is not None else ""
+        lines.append(BacklogLine(
+            f"{row['item_id']}. {mark}{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}",
+            entry.buttons,
+        ))
+    if total_rows > DIG_BACKLOG_MAX_ITEMS:
+        lines.append(BacklogLine(f"(他 {total_rows - DIG_BACKLOG_MAX_ITEMS} 件)"))
+    if old:
+        lines.append(BacklogLine(
+            f"\n🗂 古い記事(🔖 から {old_min_days} 日を過ぎた {old_total} 件のうち、古い順に "
+            f"{len(old)} 件。毎晩入れ替わります)"
+        ))
+        for position, entry in enumerate(old):
+            row = entry.row
+            label = DIG_STATE_MARKS.get(entry.state) if entry.state is not None else None
+            mark = f"{label} " if label is not None else ""
+            lines.append(BacklogLine(
+                f"{row['item_id']}. {mark}{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}"
+                f"(🔖 {_jst_month_day(row['marked_at'])})",
+                entry.buttons,
+                row["item_id"] if with_buttons else None,
+                with_buttons and position == len(old) - 1,
+            ))
+    # 夜の予定は確約ではない(GH#349。設計 06 §2)。② は新しい順なので、朝の x_signals 段が
+    # 取り込む新しい 🔖 が押し出しうる。③ は朝の digest で決まるので件数だけ示す
+    notes = []
+    if planned:
+        notes.append("🗓 明朝 = キューからの予定。朝に新しい 🔖 が入ると入れ替わることがあります")
+    if digest_fill > 0:
+        notes.append(f"残り {digest_fill} 件は明朝のダイジェストの上位から選びます")
     if with_buttons and len(shown) > DIG_BACKLOG_BUTTON_ROWS:
-        # ✅・👎 の無い行がある(GH#411)。予定の行は先頭に並ぶので、上から数えた行の数で言える
-        rows_at = f"上の {len(plan_rows) + DIG_BACKLOG_BUTTON_ROWS} 行"
-        if old_rows:
-            rows_at += "と古い記事の行"  # 古い記事の枠の行にも ✅・👎 を付ける(GH#449)
+        rows_at = f"上の {len(planned) + DIG_BACKLOG_BUTTON_ROWS} 行"
+        if old:
+            rows_at += "と古い記事の行"
         notes.append(f"✅・👎 のボタンは{rows_at}にだけ付けます(⚡ は今すぐ掘れる行に付けます)")
     if with_buttons and any(
-        states.get(row["item_id"]) == "no_body" and now_ok(row["item_id"]) for row in shown
+        entry.state == "no_body" and entry.buttons is not None and entry.buttons.now
+        for entry in shown
     ):
         notes.append("⚠️ 本文なしの行でも ⚡ があれば、リンク先から本文を取り直して掘ります")
     if with_buttons:
-        # 何をすると一覧から消えるか(GH#398・GH#409)。カードが届いただけでは消えない
         notes.append(DIG_BACKLOG_READ_NOTE)
-    example_id = (plan_rows or rows)[0]["item_id"]
+    example_id = (planned or shown)[0].row["item_id"]
     hint = (
         f"↩️ このメッセージへのリプライで指定: 「{example_id} を◯◯の観点で」= "
         f"朝の深掘りに登録 / 「{example_id} はパス」= 深掘り対象から外す"
     )
-    # 注記とリプライの案内は、空行で区切った 1 つの塊として最後の 1 通に置く
-    lines.append("\n".join(["", *(notes + [""] if notes else []), hint]))
-    # 行の添字(見出しの次から)→ その行のボタン。ボタンはその行を載せた 1 通に付ける
-    buttons_at: dict[int, BacklogButtons] = {}
-    if with_buttons:
-        buttons_at = {
-            index: BacklogButtons(
-                row["item_id"],
-                now=row["item_id"] not in dug_today,
-                skip=True,
-                read=row["item_id"] in carded,
-                dismiss=True,
-            )
-            for index, row in enumerate(plan_rows, start=1)
-        }
-        for index, row in enumerate(rows[:DIG_BACKLOG_BUTTON_ROWS], start=len(plan_rows) + 1):
-            item_id = row["item_id"]
-            buttons_at[index] = BacklogButtons(
-                item_id,
-                now=now_ok(item_id),
-                skip=False,
-                read=item_id in carded,
-                dismiss=True,
-            )
-        # 上の行より下は、今すぐ掘れる行の ⚡ だけ(GH#446)
-        lower = rows[DIG_BACKLOG_BUTTON_ROWS:DIG_BACKLOG_MAX_ITEMS]
-        for index, row in enumerate(
-            lower, start=len(plan_rows) + DIG_BACKLOG_BUTTON_ROWS + 1
-        ):
-            if now_ok(row["item_id"]):
-                buttons_at[index] = BacklogButtons(row["item_id"], now=True, skip=False)
-        # 古い記事の枠の行(GH#449)
-        for index, row in enumerate(old_rows, start=old_start):
-            item_id = row["item_id"]
-            buttons_at[index] = BacklogButtons(
-                item_id,
-                now=now_ok(item_id),
-                skip=False,
-                read=item_id in carded,
-                dismiss=True,
-            )
-    old_indexes = set(range(old_start, old_start + len(old_rows))) if with_buttons else set()
-    bulk_at = old_start + len(old_rows) - 1 if old_indexes else None
-    counted = {index: buttons.count for index, buttons in buttons_at.items()}
-    if bulk_at is not None:
-        counted[bulk_at] += 1  # まとめて不要のボタンも、その 1 通のボタンの数に入れる
+    lines.append(BacklogLine("\n".join(["", *(notes + [""] if notes else []), hint])))
+    return lines
+
+
+def _pack_backlog_lines(
+    lines: Sequence[BacklogLine],
+    read_marked: Collection[int],
+    dismissed: Collection[int],
+) -> list[BacklogMessage]:
+    counted = {
+        index: (line.buttons.count if line.buttons else 0) + int(line.bulk)
+        for index, line in enumerate(lines) if line.buttons is not None or line.bulk
+    }
     groups = pack_line_groups(
-        lines,
+        [line.text for line in lines],
         DIG_BACKLOG_TEXT_MAX_CHARS - visible_length(DIG_BACKLOG_CONTINUED) - 1,
         measure=visible_length,
         counted=counted,
@@ -1141,26 +1190,24 @@ def _dig_backlog_text(
     )
     messages: list[BacklogMessage] = []
     for position, group in enumerate(groups):
-        text = "\n".join(lines[index] for index in group)
+        text = "\n".join(lines[index].text for index in group)
         if position > 0:
-            # 注記の塊が 2 通目以降の頭に来たときは、先頭の空行を続きの見出しで置き換える
             text = DIG_BACKLOG_CONTINUED + "\n" + text.removeprefix("\n")
-        buttons = [buttons_at[index] for index in group if index in buttons_at]
+        buttons = [lines[index].buttons for index in group if lines[index].buttons is not None]
         keyboard = (
             backlog_keyboard(buttons, read=read_marked, dismissed=dismissed) if buttons else None
         )
         old_ids = tuple(
-            row["item_id"]
-            for index, row in enumerate(old_rows, start=old_start)
-            if index in group and index in old_indexes
+            lines[index].old_item_id for index in group if lines[index].old_item_id is not None
         )
-        if keyboard is not None and bulk_at in group and old_ids:
+        bulk = any(lines[index].bulk for index in group)
+        if keyboard is not None and bulk and old_ids:
             keyboard["inline_keyboard"].append(
                 [old_bulk_button(len(old_ids), done=all(
                     i in dismissed or i in read_marked for i in old_ids
                 ))]
             )
-        messages.append(BacklogMessage(text, keyboard, old_ids if bulk_at in group else ()))
+        messages.append(BacklogMessage(text, keyboard, old_ids if bulk else ()))
     return messages
 
 
