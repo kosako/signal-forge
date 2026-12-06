@@ -113,6 +113,41 @@ def test_answer_exits_quietly_while_another_runs(tmp_path) -> None:
     assert not (tmp_path / "intel.db").exists()
 
 
+def test_poll_runs_only_while_holding_poller_lock(tmp_path, monkeypatch) -> None:
+    import fcntl
+
+    from app import logs
+    from app.delivery import poller, telegram
+
+    _answer_config(tmp_path, telegram=False)
+    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(telegram, "create_api", lambda _env: object())
+    calls = []
+
+    def fake_run_poller(*_args) -> None:
+        calls.append(True)
+        with (tmp_path / "poller.lock").open("r") as other, pytest.raises(BlockingIOError):
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    monkeypatch.setattr(poller, "run_poller", fake_run_poller)
+    lock_path = tmp_path / "poller.lock"
+    with lock_path.open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        blocked = runner.invoke(app, ["poll", "--config-dir", str(tmp_path)])
+
+    assert blocked.exit_code != 0
+    assert "別の poller が実行中" in blocked.stderr
+    assert calls == []
+    assert not (tmp_path / "intel.db").exists()
+
+    lock_path.unlink()
+    started = runner.invoke(app, ["poll", "--config-dir", str(tmp_path)])
+
+    assert started.exit_code == 0, started.output
+    assert calls == [True]
+    assert lock_path.stat().st_mode & 0o777 == 0o600
+
+
 def test_dig_exits_quietly_while_another_digs(tmp_path, monkeypatch) -> None:
     # 朝バッチの dig 段が進めている間の intel dig は、同じ候補を 2 度掘らずに理由を出して終わる
     # (GH#196)
