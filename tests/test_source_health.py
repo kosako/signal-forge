@@ -8,8 +8,8 @@ import pytest
 
 from app.config import Config, XConfig
 from app.db import apply_migrations, connect
-from app.delivery.telegram import escape_and_truncate, escape_text
 from app.delivery.surveys import SOURCE_REPORT_MAX_CHARS
+from app.delivery.telegram import escape_and_truncate, escape_text
 from app.source_health import source_health_report
 
 TODAY = "2026-10-25"  # 日曜(JST)
@@ -125,9 +125,14 @@ def test_long_report_keeps_headings_guidance_and_omission_counts(conn, tmp_path)
     assert escape_and_truncate(report, SOURCE_REPORT_MAX_CHARS) == escaped
     assert report.startswith("🩺 ソースの健康診断(週 1 回)\n")
     assert "📊 👍・🔖 の率が低いソース" in report
-    assert report.endswith("止める・URL を直すかはあなたが決めます(自動では変えません。手順は runbook §12)")
+    assert report.endswith(
+        "止める・URL を直すかはあなたが決めます(自動では変えません。手順は runbook §12)"
+    )
     assert shown_findings < 100 and shown_rates < 3
-    assert f"…ほか {100 - shown_findings} 件(省いた。DB の sources と collect_runs で確かめる)" in report
+    assert (
+        f"…ほか {100 - shown_findings} 件(省いた。DB の sources と collect_runs で確かめる)"
+        in report
+    )
     assert f"…ほか {3 - shown_rates} 件(省いた。DB の sources と collect_runs で確かめる)" in report
     assert report.count("…ほか ") == 2
     assert "feed-000" in report

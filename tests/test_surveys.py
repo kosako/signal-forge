@@ -1022,7 +1022,7 @@ def test_source_report_escapes_external_strings(conn, tmp_path, monkeypatch) -> 
 
 
 def test_source_report_stays_within_telegram_limit(conn, tmp_path, monkeypatch) -> None:
-    # 4096 字を超えると送信が毎周期失敗するので 1 通に切り詰める(entity は分断しない)
+    # 長い週も 1 通に収め、省略件数と判断の案内を残す
     only_source_report_due(conn, monkeypatch, SUNDAY)
     for i in range(40):
         add_source(conn, "rss", f"r{i}<" + "n" * 100, 1, error="E: <b>&" + "e" * 300)
@@ -1032,8 +1032,16 @@ def test_source_report_stays_within_telegram_limit(conn, tmp_path, monkeypatch) 
 
     assert len(api.sent) == 1
     text = api.sent[0][1]
-    assert len(text) <= 4000 and text.endswith("…")
-    assert not re.search(r"&[#a-z0-9]*…$", text)
+    assert len(text.encode("utf-16-le")) // 2 <= 4000
+    assert text.startswith("🩺 ソースの健康診断(週 1 回)")
+    assert re.search(
+        r"^…ほか \d+ 件\(省いた。DB の sources と collect_runs で確かめる\)$",
+        text,
+        re.MULTILINE,
+    )
+    assert text.endswith(
+        "止める・URL を直すかはあなたが決めます(自動では変えません。手順は runbook §12)"
+    )
 
 
 def test_q1_answer_recorded_with_date_attribution(conn, tmp_path) -> None:
