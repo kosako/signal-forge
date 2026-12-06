@@ -727,7 +727,7 @@ def test_run_poller_records_success_at_most_every_five_minutes(
         real_set_state(conn, key, value)
 
     monkeypatch.setattr(poller, "set_state", set_state)
-    monkeypatch.setattr(poller, "_run_timers", lambda *args: True)
+    monkeypatch.setattr(poller, "_run_timers", lambda *args, **kwargs: True)
     run_poller(
         conn, make_config(tmp_path), api, logger,
         should_stop=lambda: received == 3,
@@ -770,7 +770,7 @@ def test_run_poller_retries_transient_heartbeat_write_without_stopping_receive(
         real_set_state(conn, key, value)
 
     monkeypatch.setattr(poller, "set_state", set_state)
-    monkeypatch.setattr(poller, "_run_timers", lambda *args: True)
+    monkeypatch.setattr(poller, "_run_timers", lambda *args, **kwargs: True)
     with caplog.at_level(logging.WARNING, logger=logger.name):
         run_poller(
             conn, make_config(tmp_path), api, logger,
@@ -790,7 +790,7 @@ def test_run_poller_heartbeat_permanent_db_error_still_crashes(conn, tmp_path, m
         raise sqlite3.OperationalError("no such table: telegram_state")
 
     monkeypatch.setattr(poller, "set_state", set_state)
-    monkeypatch.setattr(poller, "_run_timers", lambda *args: True)
+    monkeypatch.setattr(poller, "_run_timers", lambda *args, **kwargs: True)
     with pytest.raises(sqlite3.OperationalError, match="no such table"):
         run_poller(
             conn, make_config(tmp_path), FakeApi(), logger,
@@ -830,7 +830,7 @@ def test_invalid_get_updates_does_not_advance_offset_or_success_time(
         return httpx.Response(200, json={"ok": True, "result": [{"update_id": True}]})
 
     api = TelegramApi("tok", transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(poller, "_run_timers", lambda *args: True)
+    monkeypatch.setattr(poller, "_run_timers", lambda *args, **kwargs: True)
 
     with caplog.at_level(logging.ERROR, logger=logger.name):
         run_poller(
@@ -1062,7 +1062,7 @@ def test_run_poller_timer_db_error_boundary(conn, tmp_path, monkeypatch, error, 
 
     def run_due_timers(
         conn, config, api, logger, now, *, unrecorded_read_confirms=None,
-        unrecorded_backlog_messages=None,
+        unrecorded_backlog_messages=None, now_fn=None,
     ):
         timer_calls.append(now)
         raise sqlite3.OperationalError(error)
