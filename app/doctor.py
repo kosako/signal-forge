@@ -33,6 +33,8 @@ from app.vault_dir import VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VaultGuard, VaultStalled
 
 BACKUP_STALE_HOURS = 48
+# purge は朝に 1 日 1 回なので、次の実行までの 24 時間と実行時刻のずれに 6 時間を見込む。
+TTL_LEFTOVER_GRACE_HOURS = 30
 LAUNCHD_JOBS = ("com.intel.morning", "com.intel.poller")  # 設計 05 §1
 
 # X コネクタ(plan #15)が要求する .env キー(scripts/day0_x_probe.py と同一)
@@ -744,7 +746,8 @@ def _launchctl_loaded(job: str) -> bool:
 
 def month_cost_summary(conn: sqlite3.Connection, config: Config) -> dict[str, float]:
     """当月のコスト実績と着地見込み(doctor #9 / --cost で共用。月次レポート plan #25 は未実装)。"""
-    month_prefix = datetime.now(UTC).strftime("%Y-%m")
+    now = datetime.now(UTC)
+    month_prefix = now.strftime("%Y-%m")
     llm_cost = conn.execute(
         "SELECT coalesce(sum(estimated_cost_usd), 0) FROM analyses "
         "WHERE analyzed_at LIKE ? || '%'",
@@ -798,7 +801,6 @@ def month_cost_summary(conn: sqlite3.Connection, config: Config) -> dict[str, fl
             (month_prefix,),
         ).fetchone()[0]
         x_cost += investigate_x
-    now = datetime.now(UTC)
     days_in_month = calendar.monthrange(now.year, now.month)[1]
     spent = llm_cost + x_cost
     projected = spent / now.day * days_in_month
@@ -910,18 +912,24 @@ def _check_ttl_leftovers(
         return CheckResult(11, "TTL 残存", "WARN", "config/DB 未初期化のため算出不可")
     expired_docs = conn.execute(
         "SELECT count(*) FROM documents "
-        "WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+        "WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)",
+        (f"-{TTL_LEFTOVER_GRACE_HOURS} hours",),
     ).fetchone()[0]
+    # purge の共通条件は変えず、doctor だけ TTL に猶予を加える。
+    grace_days = TTL_LEFTOVER_GRACE_HOURS / 24
     stale_payloads = conn.execute(
         f"SELECT count(*) FROM items WHERE {RAW_PAYLOAD_EXPIRED}",
-        (config.retention.x_cache_ttl_days, config.retention.cache_ttl_days),
+        (
+            config.retention.x_cache_ttl_days + grace_days,
+            config.retention.cache_ttl_days + grace_days,
+        ),
     ).fetchone()[0]
     # x_signals の本文抜粋も purge の対象(記事行を持たないシグナルの分は上の 2 つに出ない。GH#250)
     stale_excerpts = 0
     if _table_exists(conn, "x_signals"):
         stale_excerpts = conn.execute(
             f"SELECT count(*) FROM x_signals WHERE {X_SIGNAL_EXCERPT_EXPIRED}",
-            (config.retention.x_cache_ttl_days,),
+            (config.retention.x_cache_ttl_days + grace_days,),
         ).fetchone()[0]
     if expired_docs or stale_payloads or stale_excerpts:
         return CheckResult(
@@ -929,10 +937,11 @@ def _check_ttl_leftovers(
             "TTL 残存",
             "WARN",
             f"documents {expired_docs} 件 / raw_payload {stale_payloads} 件 / "
-            f"text_excerpt {stale_excerpts} 件が TTL 超過"
+            f"text_excerpt {stale_excerpts} 件が TTL 超過から "
+            f"{TTL_LEFTOVER_GRACE_HOURS} 時間を過ぎて残存"
             "(purge 経路の故障疑い。intel doctor --purge で削除可)",
         )
-    return CheckResult(11, "TTL 残存", "PASS", "TTL 超過の残存なし")
+    return CheckResult(11, "TTL 残存", "PASS", "猶予を過ぎた TTL 残存なし")
 
 
 def _check_source_health(
