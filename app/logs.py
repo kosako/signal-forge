@@ -21,6 +21,10 @@ DEFAULT_LOG_DIR = Path.home() / ".local" / "state" / "intel" / "logs"
 
 BACKUP_DAYS = 14
 
+# launchd の stdout/stderr は日次ローテーションの対象外。子の出力や連続クラッシュでも
+# 無制限に増えないよう、通常の障害調査には十分な 10 MiB で 1 世代へ切り替える。
+MAX_LAUNCHD_LOG_BYTES = 10 * 1024 * 1024
+
 # JSON 行に含める、logging 標準属性以外のフィールド(無ければ null)
 _CONTEXT_FIELDS = ("run_id", "stage", "source_id", "item_id", "extra")
 
@@ -55,6 +59,20 @@ class PrivateTimedRotatingFileHandler(TimedRotatingFileHandler):
         with contextlib.suppress(OSError):
             os.chmod(self.baseFilename, 0o600)
         return stream
+
+
+def rotate_launchd_log(log_dir: Path, filename: str) -> None:
+    """起動時にサイズ超過した launchd のログを 1 世代だけ残す。"""
+    log_path = log_dir / filename
+    try:
+        if log_path.stat().st_size <= MAX_LAUNCHD_LOG_BYTES:
+            return
+        log_dir.chmod(0o700)
+        log_path.chmod(0o600)
+        log_path.replace(log_dir / f"{filename}.1")
+    except OSError:
+        # stdout/stderr の整理に失敗しても、朝バッチや受信を止めない。
+        pass
 
 
 def setup_logging(log_dir: Path, filename: str, *, verbose: bool = False) -> logging.Logger:
