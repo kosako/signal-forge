@@ -1,5 +1,6 @@
 import fcntl
 import os
+import shutil
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -153,10 +154,19 @@ def test_dig_date_migration_backfills_existing_jst_date(tmp_path: Path) -> None:
     conn.close()
 
 
-def test_dig_review_calls_migration_preserves_monthly_cost(tmp_path: Path) -> None:
+def test_dig_review_calls_migration_preserves_monthly_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from datetime import UTC, datetime
 
     from app.deepdive import _review_cost_this_month
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 7, 15, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr("app.deepdive.datetime", FixedDatetime)
 
     before = tmp_path / "before"
     before.mkdir()
@@ -166,7 +176,7 @@ def test_dig_review_calls_migration_preserves_monthly_cost(tmp_path: Path) -> No
     db_path = tmp_path / "intel.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path, before)
-    month = datetime.now(UTC).strftime("%Y-%m")
+    month = "2026-07"
     conn.execute(
         "INSERT INTO items (source_id, url, canonical_url, content_hash) "
         "VALUES (1, 'https://example.test/1', 'https://example.test/1', 'hash1')"
@@ -253,6 +263,55 @@ def test_backup_is_consistent_snapshot_of_pre_apply_state(tmp_path: Path) -> Non
     tables = {row[0] for row in bak.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "extra" not in tables  # 適用「前」のスナップショット
     bak.close()
+
+
+def test_failed_migration_restores_backup_and_can_apply_again(tmp_path: Path) -> None:
+    db_path = tmp_path / "intel.db"
+    bak_path = tmp_path / "intel.db.bak"
+    marker_path = tmp_path / "intel.db.migrate.incomplete"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path)
+    conn.execute(
+        "INSERT INTO items (source_id, url, canonical_url, content_hash) "
+        "VALUES (1, 'https://restore.test/item', 'https://restore.test/item', 'restore-hash')"
+    )
+    conn.commit()
+    other = tmp_path / "migrations"
+    other.mkdir()
+    applied = _copy_real_migrations(other)
+    first = other / f"{applied + 1:03d}_first.sql"
+    second = other / f"{applied + 2:03d}_second.sql"
+    first.write_text("CREATE TABLE first_extra (id INTEGER PRIMARY KEY) STRICT;")
+    second.write_text("INVALID SQL;")
+
+    with pytest.raises(MigrationError, match=second.name):
+        apply_migrations(conn, db_path, other)
+    assert "first_extra" in _table_names(db_path)
+    assert marker_path.exists()
+    conn.close()
+
+    old_files = tmp_path / "pre-restore"
+    old_files.mkdir()
+    for suffix in ("", "-wal", "-shm"):
+        path = db_path.with_name(db_path.name + suffix)
+        if path.exists():
+            shutil.move(path, old_files / path.name)
+    shutil.copy2(bak_path, db_path)
+    marker_path.unlink()
+
+    restored = connect(db_path)
+    assert restored.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert "first_extra" not in _table_names(db_path)
+    assert restored.execute(
+        "SELECT count(*) FROM items WHERE canonical_url = 'https://restore.test/item'"
+    ).fetchone()[0] == 1
+    second.write_text("CREATE TABLE second_extra (id INTEGER PRIMARY KEY) STRICT;")
+    assert apply_migrations(restored, db_path, other) == [first.name, second.name]
+    assert "second_extra" in _table_names(db_path)
+    assert restored.execute(
+        "SELECT count(*) FROM items WHERE canonical_url = 'https://restore.test/item'"
+    ).fetchone()[0] == 1
+    restored.close()
 
 
 def test_failed_batch_keeps_original_backup_across_retry(tmp_path: Path) -> None:

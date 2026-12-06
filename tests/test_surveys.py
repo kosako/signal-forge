@@ -2988,6 +2988,73 @@ def test_backlog_record_failure_retries_after_midnight_with_buttons(conn, tmp_pa
     )
 
 
+def test_run_poller_carries_unrecorded_backlog_into_next_cycle(conn, tmp_path) -> None:
+    class BacklogLockAfterSendApi(LockAfterSendApi):
+        def __init__(self, db_path):
+            super().__init__(db_path)
+            self.released = False
+            self.first_cycle_rows = None
+
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            message_id = FakeApi.send_message(self, chat_id, text, reply_markup=reply_markup)
+            if "まだ読んでいない記事" in text:
+                self.other.execute("BEGIN IMMEDIATE")
+            return message_id
+
+        def get_updates(self, offset):
+            updates = super().get_updates(offset)
+            if len(self.offsets) == 1:
+                self.first_cycle_rows = conn.execute(
+                    "SELECT count(*) FROM dig_backlog_messages"
+                ).fetchone()[0]
+                self.release()
+                self.released = True
+            return updates
+
+    now = datetime(2026, 11, 30, 21, 30, tzinfo=JST)
+    silence_watchdog(conn)
+    set_state(conn, STATE_WATCHDOG_NOTIFIED, "2026-11-30")
+    item = old_backlog(conn, 1)[0]
+    conn.execute("PRAGMA busy_timeout=0")
+    config = make_config(tmp_path)
+    api = BacklogLockAfterSendApi(tmp_path / "intel.db")
+    cycles = 0
+
+    def should_stop() -> bool:
+        nonlocal cycles
+        cycles += 1
+        return cycles > 2
+
+    try:
+        run_poller(
+            conn, config, api, logger,
+            should_stop=should_stop,
+            now_fn=lambda: now if cycles == 1 else now + timedelta(hours=3),
+            clock=lambda: cycles * TIMER_RETRY_S,
+            answer_worker=FakeWorker(), dig_now_worker=FakeWorker(),
+        )
+    finally:
+        if not api.released:
+            api.release()
+
+    assert len(api.offsets) == 2
+    assert api.first_cycle_rows == 0
+    assert sum("まだ読んでいない記事" in text for _, text in api.sent) == 1
+    backlog_index = next(
+        i for i, (_, text) in enumerate(api.sent) if "まだ読んでいない記事" in text
+    )
+    message_id = 901 + backlog_index
+    row = conn.execute(
+        "SELECT sent_date FROM dig_backlog_messages WHERE message_id = ?", (message_id,)
+    ).fetchone()
+    assert row["sent_date"] == "2026-11-30"
+
+    press = FakeApi([[backlog_press(f"b:{item}:x", message_id, api.markups[backlog_index])]])
+    poll_once(conn, config, press, logger)
+    assert press.answered == [("cb1", f"👎 {item} を不要にしました(夜の一覧から外れます)")]
+    assert conn.execute("SELECT item_id FROM dig_dismissals").fetchone()[0] == item
+
+
 def test_read_confirm_not_resent_when_only_state_failed(conn, tmp_path, monkeypatch) -> None:
     # 台帳に記録した後、送信済みの state だけを立てられなかった。次の周期は、その日の台帳を見て
     # 送らない
