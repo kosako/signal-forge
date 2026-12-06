@@ -160,6 +160,7 @@ def test_baseline_has_no_failure(config_dir, tmp_path) -> None:
     assert not has_failure(results)
     statuses = {r.number: r.status for r in results}
     assert statuses[1] == "PASS"
+    assert statuses[3] == "PASS"
     assert statuses[4] == "PASS"
     assert statuses[5] == "SKIP"  # X 無効(縮退運用が恒久 FAIL にならない)
     assert statuses[6] == "PASS"
@@ -287,8 +288,53 @@ def test_undecodable_env_is_fail_without_its_content(config_dir, tmp_path) -> No
     assert by_number(results, 3).status == "PASS"
 
 
-def test_db_dir_prepare_failure_is_fail_but_all_checks_run(config_dir, tmp_path) -> None:
-    # DB の置き場を作れない(親がファイル)mkdir の OSError も #3 の FAIL に留める(GH#201)
+def test_missing_db_does_not_create_parent_or_file(config_dir, tmp_path) -> None:
+    db_path = tmp_path / "missing" / "intel.db"
+    config_path = config_dir / "config.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            f"{tmp_path}/intel.db", str(db_path)
+        ),
+        encoding="utf-8",
+    )
+    results = doctor(config_dir, tmp_path)
+    assert not db_path.parent.exists()
+    assert not db_path.exists()
+    assert len(results) == 14
+    result = by_number(results, 3)
+    assert result.status == "FAIL"
+    assert f"DB が無い: {db_path}" in result.detail
+    assert "intel doctor --cost" in result.detail
+    assert by_number(results, 4).status == "PASS"
+    assert by_number(results, 5).status == "SKIP"
+    assert by_number(results, 8).status == "WARN"
+    assert by_number(results, 9).status == "WARN"
+    assert by_number(results, 11).status == "WARN"
+    assert by_number(results, 12).status == "PASS"
+    assert by_number(results, 14).status == "WARN"
+
+
+def test_non_file_db_path_fails_without_creation(config_dir, tmp_path) -> None:
+    db_path = tmp_path / "db-directory"
+    db_path.mkdir()
+    config_path = config_dir / "config.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            f"{tmp_path}/intel.db", str(db_path)
+        ),
+        encoding="utf-8",
+    )
+    results = doctor(config_dir, tmp_path)
+    assert len(results) == 14
+    result = by_number(results, 3)
+    assert result.status == "FAIL"
+    assert f"DB がファイルではない: {db_path}" in result.detail
+    assert db_path.is_dir()
+    assert list(db_path.iterdir()) == []
+
+
+def test_db_parent_is_file_fails_but_all_checks_run(config_dir, tmp_path) -> None:
+    # 親がファイルのときも、DB を作らず #3 の FAIL に留める(GH#201)
     (tmp_path / "blocker").write_text("", encoding="utf-8")
     config_path = config_dir / "config.toml"
     config_path.write_text(
@@ -301,7 +347,7 @@ def test_db_dir_prepare_failure_is_fail_but_all_checks_run(config_dir, tmp_path)
     assert len(results) == 14
     result = by_number(results, 3)
     assert result.status == "FAIL"
-    assert "接続失敗" in result.detail
+    assert "DB が無い" in result.detail
     assert by_number(results, 1).status == "PASS"
     assert by_number(results, 4).status == "PASS"
 

@@ -119,7 +119,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 
    中身を自分の関心に書き換える(形式は [設計 03 §4](docs/design/03-analysis-ranking.md))。
 
-5. DB を作る。migration は collect・run・poll などのコマンドが起動時に当てる。`doctor`(フラグなし)・`x-auth`・`x-insights`・`focus`(`--update` なし)は当てない。副作用の少ない次のコマンドを 1 回走らせると、DB(既定 `~/.local/share/intel/intel.db`)と表ができる。
+5. DB を作る。migration は collect・run・poll などのコマンドが起動時に当てる。`doctor`(フラグなし)・`x-auth`・`x-insights`・`focus`(`--update` なし)は当てない。フラグなしの doctor は DB も作らず、無ければ #3 が FAIL になる。副作用の少ない次のコマンドを 1 回走らせると、DB(既定 `~/.local/share/intel/intel.db`)と表ができる。
 
    ```sh
    uv run intel doctor --cost   # migration を当て、当月コストを表示するだけ
@@ -168,7 +168,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 | `focus` | 今の重点(興味シグナルから見つけた話題と重み)を表示する。`--update` で朝バッチの focus 段を走らせてから表示する([設計 03 §4.1](docs/design/03-analysis-ranking.md)) | 既定は読み取り専用(migration も当てない)。`--update` は LLM を呼び、台帳に書く |
 | `poll` | 受信デーモン(long polling で常駐、内蔵タイマー付き) | 通常は launchd が起動する |
 | `run` | 朝バッチの全段を順に実行する | `--force` 当日のダイジェストを作り直し、Telegram にも送り直す |
-| `doctor` | 14 項目を検査する。FAIL があれば exit 1 | `--purge` 期限切れの削除だけを行う / `--cost` 当月コストだけを表示する |
+| `doctor` | 14 項目を検査する。フラグなしでは DB を作らず、無ければ #3 が FAIL。FAIL があれば exit 1 | `--purge` 期限切れの削除だけを行う / `--cost` 当月コストだけを表示する |
 
 doctor の各項目は [設計 05 §2](docs/design/05-ops-runtime.md)。
 
