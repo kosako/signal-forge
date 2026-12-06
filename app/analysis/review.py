@@ -9,8 +9,8 @@ digest・トレンド・書き出しは今までどおり最新の行を読む�
 - 対象: その日(JST の暦日)に Codex が書き、まだ確かめていない、item の最新の分析(degraded と、予備の
   Claude が書いた分析は除く。予備と確かめが同じ系統になるため。GH#180 と同じ考え)。items が
   analyzed(digest 前)のものだけ。
-- 束は分析と同じ大きさ(`[analysis].batch_size`)。1 束 1 回の呼び出しで、試し直さない(費用を有界に
-  保つ。失敗した束の分析は Codex の値のまま配信し、同じ日の次の実行で確かめ直す)。
+- 束は分析と同じ大きさ(`[analysis].batch_size`)。応答で欠けた分析だけは、全束の後に同じ回で
+  1 回頼み直す。呼び出しが失敗した束は試し直さず、同じ日の次の実行で確かめ直す。
 - 月の上限(`[analysis_review].monthly_cap_usd`。UTC の暦月)に達したら、その月は確かめない。
 - 外部由来の入力は分析と同じくサニタイズして nonce で囲む。最初の分析も外部の記事に由来する LLM の
   出力なので、同じく囲む。出力は Pydantic で検証し、入力の item_id にだけ写す。
@@ -96,7 +96,8 @@ class ReviewCounts:
     reviewed: int = 0  # 確かめた(ok + fixed)
     fixed: int = 0
     failed: int = 0  # 呼び出しが失敗した束の件数(Codex の値のまま)
-    missing: int = 0  # 呼び出しは成功したが結果が無かった件数(Codex の値のまま)
+    missing: int = 0  # 頼み直した後も結果が無かった件数(Codex の値のまま)
+    retried: int = 0  # 欠けた結果を同じ回で頼み直した分析の件数
     skipped: int = 0  # 月の上限で確かめなかった件数
     fields: dict[str, int] = field(default_factory=dict)  # 直した項目ごとの件数
 
@@ -106,6 +107,7 @@ class ReviewCounts:
             "fixed": self.fixed,
             "failed": self.failed,
             "missing": self.missing,
+            "retried": self.retried,
             "skipped": self.skipped,
             "fields": self.fields,
         }
@@ -163,6 +165,8 @@ def run_review_notice(
     env: Mapping[str, str],
     run_id: str,
     day: str,
+    *,
+    missing: int = 0,
 ) -> str | None:
     """朝バッチ 1 回の後の、確かめなかった分析の知らせ(無効か、全件を確かめたなら None)。
 
@@ -185,6 +189,8 @@ def run_review_notice(
     if failures:
         kinds = "・".join(f"{row['error_kind']} {row['calls']} 回" for row in failures)
         lines.append(f"・確かめの呼び出しの失敗: {kinds}")
+    if missing:
+        lines.append(f"・確かめの応答に結果が無かった: {missing} 件 (1 回頼み直した後)")
     spent = review_cost_this_month(conn)
     if spent >= settings.monthly_cap_usd:
         lines.append(
@@ -209,12 +215,15 @@ def review_analyses(
     """その日の確かめていない分析を確かめ、直したものを analyses に足す。件数を返す。"""
     settings = config.analysis_review
     counts = ReviewCounts()
-    rows = pending_reviews(conn, day or today_jst())
+    review_day = day or today_jst()
+    rows = pending_reviews(conn, review_day)
     if not rows:
         return counts
     recent = _recent_titles(conn)
     batch_size = config.analysis.batch_size
     extra = {"run_id": run_id, "stage": "analyze"}
+    missing_rows: list[sqlite3.Row] = []
+    unavailable = False
     for start in range(0, len(rows), batch_size):
         batch = rows[start : start + batch_size]
         if review_cost_this_month(conn) >= settings.monthly_cap_usd:
@@ -226,10 +235,21 @@ def review_analyses(
             )
             break
         try:
-            duplicates = _review_batch(
+            missing, duplicates = _review_batch(
                 conn, config, engine, profile_body, recent, batch, counts, run_id
             )
-            if duplicates:
+            missing_rows.extend(missing)
+            if missing:
+                duplicate_note = (
+                    f"。item_id が {duplicates} 件重複した。該当する結果は使わない"
+                    if duplicates else ""
+                )
+                logger.warning(
+                    f"分析の確かめの 1 束で、応答に結果が無かった: {len(missing)} 件 "
+                    f"({len(batch)} 件のうち){duplicate_note}",
+                    extra=extra,
+                )
+            elif duplicates:
                 logger.warning(
                     f"分析の確かめの応答で item_id が {duplicates} 件重複した。"
                     "該当する結果は使わない",
@@ -238,8 +258,65 @@ def review_analyses(
         except LLMUnavailableError as e:
             # 環境障害(キーの不正・認証の失敗など)は続けても同じなので、残りを確かめない
             counts.failed += len(rows) - start
+            unavailable = True
             logger.warning(
                 f"分析の確かめを止めた({_failure_kind(e)})。残り {len(rows) - start} 件は "
+                "Codex の分析のまま",
+                extra=extra,
+            )
+            break
+        except LLMError as e:
+            counts.failed += len(batch)
+            logger.warning(
+                f"分析の確かめの 1 束が失敗({_failure_kind(e)})。"
+                f"{len(batch)} 件は Codex の分析のまま",
+                extra=extra,
+            )
+
+    retry_rows = [] if unavailable else missing_rows
+    for start in range(0, len(retry_rows), batch_size):
+        pending_ids = {row["id"] for row in pending_reviews(conn, review_day)}
+        batch = [row for row in retry_rows[start : start + batch_size]
+                 if row["id"] in pending_ids]
+        if not batch:
+            continue
+        if review_cost_this_month(conn) >= settings.monthly_cap_usd:
+            retry_skipped = sum(row["id"] in pending_ids for row in retry_rows[start:])
+            counts.skipped += retry_skipped
+            logger.warning(
+                f"分析の確かめの月の上限(${settings.monthly_cap_usd:.2f})に達したので、"
+                f"残り {retry_skipped} 件は確かめない",
+                extra=extra,
+            )
+            break
+        counts.retried += len(batch)
+        try:
+            missing, duplicates = _review_batch(
+                conn, config, engine, profile_body, recent, batch, counts, run_id
+            )
+            counts.missing += len(missing)
+            if missing:
+                duplicate_note = (
+                    f"。item_id が {duplicates} 件重複した。該当する結果は使わない"
+                    if duplicates else ""
+                )
+                logger.warning(
+                    f"分析の確かめの 1 束で、応答に結果が無かった: {len(missing)} 件 "
+                    f"({len(batch)} 件のうち){duplicate_note}",
+                    extra=extra,
+                )
+            elif duplicates:
+                logger.warning(
+                    f"分析の確かめの応答で item_id が {duplicates} 件重複した。"
+                    "該当する結果は使わない",
+                    extra=extra,
+                )
+        except LLMUnavailableError as e:
+            pending_ids = {row["id"] for row in pending_reviews(conn, review_day)}
+            retry_failed = sum(row["id"] in pending_ids for row in retry_rows[start:])
+            counts.failed += retry_failed
+            logger.warning(
+                f"分析の確かめを止めた({_failure_kind(e)})。残り {retry_failed} 件は "
                 "Codex の分析のまま",
                 extra=extra,
             )
@@ -264,8 +341,8 @@ def _review_batch(
     batch: list[sqlite3.Row],
     counts: ReviewCounts,
     run_id: str | None,
-) -> int:
-    """1 束を確かめて結果を残し、重複した ID の件数を返す。失敗は台帳に残して送出する。"""
+) -> tuple[list[sqlite3.Row], int]:
+    """1 束を確かめ、欠けた分析と重複 ID の件数を返す。失敗は台帳に残して送出する。"""
     item_rows = {row["id"]: row for row in _load_rows(conn, [a["item_id"] for a in batch])}
     prompt = build_review_prompt(config, profile_body, recent_titles, batch, item_rows)
     try:
@@ -287,6 +364,7 @@ def _review_batch(
     for item_id in duplicate_ids:
         del by_item[item_id]
     prompt_hash = "sha256:" + hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    missing_rows: list[sqlite3.Row] = []
     conn.execute("BEGIN IMMEDIATE")
     try:
         for analysis_row in batch:
@@ -294,8 +372,8 @@ def _review_batch(
             reviewed = by_item.get(item_id)
             if reviewed is None or (reviewed.verdict == "fixed" and reviewed.analysis is None):
                 # 結果が無い・直すと答えたのに直した分析が無い = 確かめた記録を残さない(直すべきと
-                # いう判断を ok として失わない。同じ日の次の実行で確かめ直す)
-                counts.missing += 1
+                # いう判断を ok として失わない)
+                missing_rows.append(analysis_row)
                 continue
             if not _still_latest(conn, analysis_row):
                 # 待つ間に別の分析が足された・digest 済み = その分析はもう配信に使わない
@@ -319,7 +397,7 @@ def _review_batch(
     except BaseException:
         conn.execute("ROLLBACK")
         raise
-    return len(duplicate_ids)
+    return missing_rows, len(duplicate_ids)
 
 
 def build_review_prompt(
