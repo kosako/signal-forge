@@ -964,6 +964,7 @@ def export_after_locked_update(conn, tmp_path, monkeypatch, export, update) -> N
     assert lock is not None
     original_acquire = obsidian_module.VaultWriteLock.acquire
     waiting = threading.Event()
+    update_finished = threading.Event()
     errors = []
     transactions = []
     worker_conn = None
@@ -971,10 +972,12 @@ def export_after_locked_update(conn, tmp_path, monkeypatch, export, update) -> N
     def acquire(cls, path, wait_s):
         transactions.append(worker_conn.in_transaction)
         waiting.set()
-        return original_acquire(path, wait_s)
+        acquired = original_acquire(path, wait_s)
+        assert update_finished.is_set()
+        return acquired
 
     monkeypatch.setattr(obsidian_module.VaultWriteLock, "acquire", classmethod(acquire))
-    monkeypatch.setattr(obsidian_module, "_EXPORT_LOCK_WAIT_S", 2)
+    monkeypatch.setattr(obsidian_module, "_EXPORT_LOCK_WAIT_S", 30)
 
     def run() -> None:
         nonlocal worker_conn
@@ -989,12 +992,13 @@ def export_after_locked_update(conn, tmp_path, monkeypatch, export, update) -> N
     thread = threading.Thread(target=run, daemon=True)
     try:
         thread.start()
-        assert waiting.wait(2)
+        assert waiting.wait(10)
         assert thread.is_alive()
         update()
+        update_finished.set()
     finally:
         lock.leave()
-        thread.join(5)
+        thread.join(35)
     assert not thread.is_alive()
     assert transactions == [False]  # ロック待ち中に SQLite の書き込み transaction はない
     assert errors == []
