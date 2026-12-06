@@ -78,18 +78,6 @@ def extract_pending(
     pre_delivery_deadline: float | None = None,
 ) -> dict[str, int]:
     """未抽出の items を新しい記事から処理し、status 別件数を返す。アイテム単位でエラー隔離する。"""
-    # 新しい記事 = 公開日時(無ければ取得日時)の新しい順。時間の上限で打ち切ったとき、鮮度の
-    # 規則(設計 03 §2 規則2)で落ちにくい記事の本文を先に読む
-    rows = conn.execute(
-        """
-        SELECT items.*, sources.type AS source_type FROM items
-        JOIN sources ON sources.id = items.source_id
-        WHERE items.status = 'new'
-          AND NOT EXISTS (SELECT 1 FROM documents WHERE documents.item_id = items.id)
-        ORDER BY coalesce(items.published_at, items.fetched_at) DESC, items.id DESC
-        """
-    ).fetchall()
-
     counts = {"ok": 0, "partial": 0, "failed": 0}
     stage_deadline = clock() + config.extract.time_budget_s
     deadline = (
@@ -105,9 +93,21 @@ def extract_pending(
         "通算期限" if cut_kind == "extract_deadline"
         else f"時間の上限({config.extract.time_budget_s} 秒)"
     )
-    for index, row in enumerate(rows):
+    # 新しい記事 = 公開日時(無ければ取得日時)の新しい順。時間の上限で打ち切ったとき、鮮度の
+    # 規則(設計 03 §2 規則2)で落ちにくい記事の本文を先に読む
+    item_ids = conn.execute(
+        """
+        SELECT items.id FROM items
+        JOIN sources ON sources.id = items.source_id
+        WHERE items.status = 'new'
+          AND NOT EXISTS (SELECT 1 FROM documents WHERE documents.item_id = items.id)
+        ORDER BY coalesce(items.published_at, items.fetched_at) DESC, items.id DESC
+        """
+    ).fetchall()
+
+    for index, item_id in enumerate(item_ids):
         if clock() >= deadline:
-            deferred = len(rows) - index
+            deferred = len(item_ids) - index
             logger.warning(
                 f"extract の段が{limit_label}に達した。"
                 f"残りの {deferred} 件は次の実行へ回す",
@@ -115,13 +115,26 @@ def extract_pending(
             )
             record_budget_cut(conn, cut_kind, deferred=deferred, run_id=run_id)
             break
+        row = conn.execute(
+            """
+            SELECT items.*, sources.type AS source_type FROM items
+            JOIN sources ON sources.id = items.source_id
+            WHERE items.id = ? AND items.status = 'new'
+              AND NOT EXISTS (SELECT 1 FROM documents WHERE documents.item_id = items.id)
+            """,
+            (item_id[0],),
+        ).fetchone()
+        if row is None:
+            continue
         try:
             status = _extract_item(conn, config, http, row)
         except Exception as e:  # 予期しない例外(壊れた raw_payload 等)も隔離して続行
-            _insert_document(
+            inserted = _insert_document(
                 conn, config, row, text=None, status="failed", error=f"{type(e).__name__}: {e}"
             )
-            status = "failed"
+            status = "failed" if inserted else None
+        if status is None:
+            continue
         counts[status] += 1
         if status == "failed":
             logger.warning(
@@ -137,7 +150,7 @@ def extract_pending(
 
 def _extract_item(
     conn: sqlite3.Connection, config: Config, http: HttpClient, row: sqlite3.Row
-) -> str:
+) -> str | None:
     text: str | None = None
     error: str | None = None
 
@@ -160,8 +173,8 @@ def _extract_item(
     status = ("ok" if len(text) >= MIN_OK_CHARS else "partial") if text else "failed"
     # partial でも HTTP 失敗の経緯は記録する(「短い記事」と「取得失敗して raw_content に
     # 劣化」を DB 上で区別できるようにする)
-    _insert_document(conn, config, row, text=text, status=status, error=error)
-    return status
+    inserted = _insert_document(conn, config, row, text=text, status=status, error=error)
+    return status if inserted else None
 
 
 def _insert_document(
@@ -172,20 +185,22 @@ def _insert_document(
     text: str | None,
     status: str,
     error: str | None,
-) -> None:
+) -> bool:
     ttl_days = (
         config.retention.x_cache_ttl_days
         if row["source_type"] == "x"
         else config.retention.cache_ttl_days
     )
-    conn.execute(
+    cursor = conn.execute(
         """
         INSERT INTO documents (item_id, extracted_text, extraction_status, extraction_error,
                                expires_at)
         VALUES (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))
+        ON CONFLICT(item_id) DO NOTHING
         """,
         (row["id"], text, status, error, f"+{ttl_days} days"),
     )
+    return cursor.rowcount == 1
 
 
 def _raw_content(row: sqlite3.Row) -> str | None:

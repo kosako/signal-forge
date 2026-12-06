@@ -10,7 +10,7 @@ import pytest
 
 from app.config import Config
 from app.db import apply_migrations, connect
-from app.extraction import extract_pending
+from app.extraction import extract_pending, extractor
 from app.http import MAX_RESPONSE_BYTES, HttpClient
 
 logger = logging.getLogger("test-extract")
@@ -85,6 +85,25 @@ def make_http(handler, calls=None):
 
 def config(tmp_path: Path) -> Config:
     return Config(config_dir=tmp_path)
+
+
+class AfterCandidatesConnection:
+    def __init__(self, conn: sqlite3.Connection, after_fetch):
+        self.conn = conn
+        self.after_fetch = after_fetch
+
+    def execute(self, sql, parameters=()):
+        cursor = self.conn.execute(sql, parameters)
+        if "ORDER BY coalesce(items.published_at, items.fetched_at)" not in sql:
+            return cursor
+
+        class CandidateCursor:
+            def fetchall(inner_self):
+                rows = cursor.fetchall()
+                self.after_fetch()
+                return rows
+
+        return CandidateCursor()
 
 
 def test_raw_content_sufficient_skips_http(conn, tmp_path) -> None:
@@ -405,6 +424,142 @@ def test_time_budget_processes_newest_first_and_defers_rest(conn, tmp_path) -> N
     counts = extract_pending(conn, config(tmp_path), http, logger)
     assert counts == {"ok": 1, "partial": 0, "failed": 0}
     assert conn.execute("SELECT count(*) FROM documents").fetchone()[0] == 3
+
+
+def test_document_added_after_candidate_query_is_skipped(conn, tmp_path) -> None:
+    first = add_item(conn, url="https://example.com/first", raw_content=ARTICLE_HTML)
+    second = add_item(conn, url="https://example.com/second", raw_content=ARTICLE_HTML)
+
+    def add_competing_document() -> None:
+        conn.execute(
+            "INSERT INTO documents (item_id, extraction_status, expires_at) "
+            "VALUES (?, 'ok', '2027-01-01')",
+            (second,),
+        )
+
+    counts = extract_pending(
+        AfterCandidatesConnection(conn, add_competing_document),
+        config(tmp_path), make_http(lambda request: httpx.Response(404)), logger,
+    )
+
+    assert counts == {"ok": 1, "partial": 0, "failed": 0}
+    assert [tuple(row) for row in conn.execute(
+        "SELECT item_id, extraction_status FROM documents ORDER BY item_id"
+    )] == [(first, "ok"), (second, "ok")]
+
+
+def test_item_no_longer_new_after_candidate_query_is_skipped(conn, tmp_path) -> None:
+    first = add_item(conn, url="https://example.com/first", raw_content=ARTICLE_HTML)
+    second = add_item(conn, url="https://example.com/second", raw_content=ARTICLE_HTML)
+
+    def skip_competing_item() -> None:
+        conn.execute("UPDATE items SET status = 'skipped' WHERE id = ?", (second,))
+
+    counts = extract_pending(
+        AfterCandidatesConnection(conn, skip_competing_item),
+        config(tmp_path), make_http(lambda request: httpx.Response(404)), logger,
+    )
+
+    assert counts == {"ok": 1, "partial": 0, "failed": 0}
+    assert [row[0] for row in conn.execute("SELECT item_id FROM documents")] == [first]
+    status = conn.execute("SELECT status FROM items WHERE id = ?", (second,)).fetchone()[0]
+    assert status == "skipped"
+
+
+def test_document_added_during_extraction_is_not_counted(conn, tmp_path, monkeypatch) -> None:
+    first = add_item(conn, url="https://example.com/first", raw_content=ARTICLE_HTML)
+    second = add_item(conn, url="https://example.com/second", raw_content=ARTICLE_HTML)
+    original_extract_text = extractor._extract_text
+
+    def extract_with_race(html):
+        existing = conn.execute(
+            "SELECT count(*) FROM documents WHERE item_id = ?", (second,)
+        ).fetchone()[0]
+        if existing == 0:
+            conn.execute(
+                "INSERT INTO documents (item_id, extraction_status, expires_at) "
+                "VALUES (?, 'ok', '2027-01-01')",
+                (second,),
+            )
+        return original_extract_text(html)
+
+    monkeypatch.setattr(extractor, "_extract_text", extract_with_race)
+    counts = extract_pending(
+        conn, config(tmp_path), make_http(lambda request: httpx.Response(404)), logger
+    )
+
+    assert counts == {"ok": 1, "partial": 0, "failed": 0}
+    assert [row[0] for row in conn.execute("SELECT item_id FROM documents ORDER BY item_id")] == [
+        first, second
+    ]
+
+
+def test_exception_after_competing_document_does_not_stop_loop(conn, tmp_path, monkeypatch) -> None:
+    first = add_item(conn, url="https://example.com/first", raw_content=ARTICLE_HTML)
+    second = add_item(conn, url="https://example.com/second", raw_content=ARTICLE_HTML)
+    original_extract = extractor._extract_item
+
+    def extract_with_race(connection, cfg, http, row):
+        if row["id"] == second:
+            conn.execute(
+                "INSERT INTO documents (item_id, extraction_status, expires_at) "
+                "VALUES (?, 'ok', '2027-01-01')",
+                (second,),
+            )
+            raise ValueError("late extraction failure")
+        return original_extract(connection, cfg, http, row)
+
+    monkeypatch.setattr(extractor, "_extract_item", extract_with_race)
+    counts = extract_pending(
+        conn, config(tmp_path), make_http(lambda request: httpx.Response(404)), logger
+    )
+
+    assert counts == {"ok": 1, "partial": 0, "failed": 0}
+    assert [row[0] for row in conn.execute("SELECT item_id FROM documents ORDER BY item_id")] == [
+        first, second
+    ]
+
+
+def test_candidate_query_is_inside_stage_budget(conn, tmp_path) -> None:
+    add_item(conn, raw_content=ARTICLE_HTML)
+    now = 0.0
+
+    def advance_clock() -> None:
+        nonlocal now
+        now = 601.0
+
+    counts = extract_pending(
+        AfterCandidatesConnection(conn, advance_clock),
+        config(tmp_path), make_http(lambda request: httpx.Response(404)), logger,
+        clock=lambda: now,
+    )
+
+    assert counts == {"ok": 0, "partial": 0, "failed": 0}
+    assert conn.execute("SELECT count(*) FROM documents").fetchone()[0] == 0
+    assert [tuple(row) for row in conn.execute("SELECT kind, deferred FROM budget_cuts")] == [
+        ("extract_time", 1)
+    ]
+
+
+def test_many_candidates_fetch_full_rows_one_at_a_time(conn, tmp_path) -> None:
+    for index in range(30):
+        add_item(conn, url=f"https://example.com/{index}", raw_content=ARTICLE_HTML * 10)
+    queries = []
+    conn.set_trace_callback(queries.append)
+    try:
+        counts = extract_pending(
+            conn, config(tmp_path), make_http(lambda request: httpx.Response(404)), logger
+        )
+    finally:
+        conn.set_trace_callback(None)
+
+    assert counts == {"ok": 30, "partial": 0, "failed": 0}
+    candidates = [sql for sql in queries if "ORDER BY coalesce(items.published_at" in sql]
+    assert len(candidates) == 1
+    assert "SELECT items.id FROM items" in candidates[0]
+    full_rows = [sql for sql in queries if "SELECT items.*" in sql]
+    assert len(full_rows) == 30
+    assert all("WHERE items.id = " in sql for sql in full_rows)
 
 
 def test_run_deadline_cuts_extract_before_stage_budget(conn, tmp_path) -> None:
