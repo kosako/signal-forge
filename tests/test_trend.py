@@ -184,12 +184,49 @@ def test_summary_over_bound_ends_at_last_sentence(conn, ending: str) -> None:
     ids = seed_six(conn)
     sentence = "先。" + "あ" * (MAX_SUMMARY - len("先。終") - 1) + "終" + ending
     result = TrendSummary(
-        themes=[TrendTheme(label="長文", summary=sentence + "後続" * 20, item_ids=[ids[0]])]
+        themes=[
+            TrendTheme(
+                label="長文",
+                summary=sentence + (" " if ending in ".!?" else "") + "後続" * 20,
+                item_ids=[ids[0]],
+            )
+        ]
     )
 
     summary = synthesize_trend(conn, FakeEngine(result), logger).events[0].summary
     assert summary == sentence
     assert len(summary) == MAX_SUMMARY
+
+
+@pytest.mark.parametrize("identifier", ["GPT-5.5", "3.5%", "Node.js", "速報!続報", "疑問?続報"])
+def test_summary_does_not_end_at_ascii_punctuation_inside_word(conn, identifier: str) -> None:
+    ids = seed_six(conn)
+    long_summary = "あ" * 100 + identifier + "い" * 100
+    result = TrendSummary(
+        themes=[TrendTheme(label="長文", summary=long_summary, item_ids=[ids[0]])]
+    )
+
+    summary = synthesize_trend(conn, FakeEngine(result), logger).events[0].summary
+    assert summary == long_summary[: MAX_SUMMARY - 1] + "…"
+
+
+@pytest.mark.parametrize(
+    ("sentence_length", "uses_sentence_end"),
+    [(MAX_SUMMARY // 2 - 1, False), (MAX_SUMMARY // 2, True)],
+)
+def test_summary_keeps_enough_text_before_sentence_end(
+    conn, sentence_length: int, uses_sentence_end: bool
+) -> None:
+    ids = seed_six(conn)
+    sentence = "あ" * (sentence_length - 1) + "。"
+    long_summary = sentence + "い" * MAX_SUMMARY
+    result = TrendSummary(
+        themes=[TrendTheme(label="長文", summary=long_summary, item_ids=[ids[0]])]
+    )
+
+    summary = synthesize_trend(conn, FakeEngine(result), logger).events[0].summary
+    expected = sentence if uses_sentence_end else long_summary[: MAX_SUMMARY - 1] + "…"
+    assert summary == expected
 
 
 def test_prompt_compliant_summary_not_truncated(conn) -> None:

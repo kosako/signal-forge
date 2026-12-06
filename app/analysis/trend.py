@@ -52,8 +52,10 @@ MAX_INPUT_ITEMS = 200
 MAX_EVENTS = NEWS_MAX_EVENTS
 MAX_LABEL = 40
 # prompt(v004) の 120 字は目標で、code では強制しない。160 字は Telegram の
-# ヘッダ 1 通を 4096 字に収める安全網。超過時は上限内の文末を優先する。
+# ヘッダ 1 通を 4096 字に収める安全網。超過時は十分な長さの文末を優先する。
 MAX_SUMMARY = 160
+# 文末が前半にしかない場合は大半の内容を捨てず、上限近くまで残す。
+MIN_SUMMARY_SENTENCE_LENGTH = MAX_SUMMARY // 2
 MAX_LINKS = NEWS_MAX_LINKS
 # 個人の投稿の host。報道の記事・公式の発表より後ろに回す(リンクの順だけで、外しはしない)
 _SOCIAL_HOSTS = frozenset({"x.com", "twitter.com", "mobile.twitter.com"})
@@ -198,10 +200,16 @@ def _section(result: TrendSummary, rows_by_id: dict[int, sqlite3.Row]) -> NewsSe
         if not label or not summary or not links:  # 幻の id だけの出来事を排除
             continue
         if len(summary) > MAX_SUMMARY:
-            sentence_end = max(summary.rfind(mark, 0, MAX_SUMMARY) for mark in "。｡．.!！?？")
+            sentence_end = 0
+            for index, char in enumerate(summary[:MAX_SUMMARY]):
+                if char in "。｡．！？" or (
+                    char in ".!?"
+                    and (index + 1 == len(summary) or summary[index + 1].isspace())
+                ):
+                    sentence_end = index + 1
             summary = (
-                summary[: sentence_end + 1]
-                if sentence_end >= 0
+                summary[:sentence_end]
+                if sentence_end >= MIN_SUMMARY_SENTENCE_LENGTH
                 else summary[: MAX_SUMMARY - 1].rstrip() + "…"
             )
         # 出来事を報じた記事は、リンクにしない分も材料として残す(出来事の調査。GH#415)
