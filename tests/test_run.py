@@ -201,7 +201,8 @@ def test_run_pipeline_returns_review_missing_for_notice(conn, tmp_path, monkeypa
 def test_cli_run_passes_review_missing_to_notice(tmp_path, monkeypatch, missing) -> None:
     from typer.testing import CliRunner
 
-    from app import logs, run as run_module
+    from app import logs
+    from app import run as run_module
     from app.cli import app
 
     (tmp_path / "config.toml").write_text(
@@ -849,7 +850,8 @@ def test_pipeline_runs_same_stages_as_cli(conn, tmp_path, monkeypatch) -> None:
         return stage
 
     monkeypatch.setattr(
-        run_module, "analyze_stage", spy("analyze", {"analyzed": 0, "degraded": 0})
+        run_module, "analyze_stage",
+        spy("analyze", {"analyzed": 0, "degraded": 0, "review_missing": 0}),
     )
     monkeypatch.setattr(run_module, "digest_stage", spy("digest", None))
     monkeypatch.setattr(run_module, "dig_stage", spy("dig", True))
@@ -1421,8 +1423,8 @@ def test_overlapping_analyze_waits_and_keeps_daily_limit(tmp_path, caplog) -> No
     assert not llm_while_held.is_set()
     assert lock_wait.is_set()
     assert results == {
-        "first": {"analyzed": 2, "degraded": 0},
-        "second": {"analyzed": 1, "degraded": 0},  # 上限 3 − 先の 2 = 残り 1
+        "first": {"analyzed": 2, "degraded": 0, "review_missing": 0},
+        "second": {"analyzed": 1, "degraded": 0, "review_missing": 0},  # 上限 3 − 先の 2 = 残り 1
     }
     assert sent["first"] == first_items
     assert len(sent["second"]) == 1 and sent["second"][0] in later_items

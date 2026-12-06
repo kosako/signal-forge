@@ -276,17 +276,29 @@ def test_reviewed_analysis_is_not_reviewed_again(conn, tmp_path) -> None:
     assert (counts.reviewed, engine.prompts) == (0, [])
 
 
-def test_missing_result_and_unknown_ids_leave_codex_values(conn, tmp_path) -> None:
-    # 結果の無い分析は確かめた記録を残さない(次の実行で確かめ直す)。束の外の id は使わない
+def test_missing_result_is_retried_and_recorded(conn, tmp_path, caplog) -> None:
+    # 束の外の id は使わず、欠けた分析だけを同じ実行で確かめ直す
     a, b = add_item(conn, 1), add_item(conn, 2)
-    add_analysis(conn, a)
-    add_analysis(conn, b)
-    engine = FakeClaude([{"results": [ok(a), fixed(999, relevance=99)]}])
+    codex_a, codex_b = add_analysis(conn, a), add_analysis(conn, b)
+    engine = FakeClaude([
+        {"results": [ok(a), fixed(999, relevance=99)]},
+        {"results": [ok(b)]},
+    ])
 
-    counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
+    with caplog.at_level(logging.WARNING, logger="test-review"):
+        counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
 
-    assert (counts.reviewed, counts.missing) == (1, 1)
-    assert [r["item_id"] for r in pending_reviews(conn, REVIEW_DAY)] == [b]
+    assert (counts.reviewed, counts.retried, counts.missing) == (2, 1, 0)
+    assert f'<first_analysis id="{b}">' in engine.prompts[1]
+    assert f'<first_analysis id="{a}">' not in engine.prompts[1]
+    assert "応答に結果が無かった: 1 件 (2 件のうち)" in caplog.text
+    assert [r["item_id"] for r in pending_reviews(conn, REVIEW_DAY)] == []
+    assert [tuple(r) for r in conn.execute(
+        "SELECT analysis_id, call_id FROM analysis_reviews ORDER BY analysis_id"
+    )] == [(codex_a, 1), (codex_b, 2)]
+    assert [tuple(r) for r in conn.execute(
+        "SELECT item_count, ok FROM analysis_review_calls ORDER BY id"
+    )] == [(2, 1), (1, 1)]
     assert conn.execute("SELECT count(*) FROM analyses").fetchone()[0] == 2
 
 
@@ -295,12 +307,13 @@ def test_duplicate_results_leave_item_for_next_run(conn, tmp_path, caplog, dupli
     a, b = add_item(conn, 1), add_item(conn, 2)
     codex_a, codex_b = add_analysis(conn, a), add_analysis(conn, b)
     repeated = [fixed(a, relevance=90), ok(a)] if duplicate == "fixed_then_ok" else [ok(a), ok(a)]
-    engine = FakeClaude([{"results": [*repeated, ok(b)]}])
+    engine = FakeClaude([{"results": [*repeated, ok(b)]}, {"results": []}])
 
     with caplog.at_level(logging.WARNING, logger="test-review"):
         counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
 
-    assert (counts.reviewed, counts.fixed, counts.missing) == (1, 0, 1)
+    assert (counts.reviewed, counts.fixed, counts.retried, counts.missing) == (1, 0, 1, 1)
+    assert len(engine.prompts) == 2
     assert [tuple(row) for row in conn.execute(
         "SELECT analysis_id, verdict FROM analysis_reviews"
     )] == [(codex_b, "ok")]
@@ -316,12 +329,96 @@ def test_fixed_without_analysis_is_left_for_next_run(conn, tmp_path) -> None:
     add_analysis(conn, a)
     add_analysis(conn, b)
     broken = {"item_id": a, "verdict": "fixed", "analysis": None, "note": "直す"}
-    engine = FakeClaude([{"results": [broken, ok(b)]}])
+    engine = FakeClaude([{"results": [broken, ok(b)]}, {"results": []}])
 
     counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
 
-    assert (counts.reviewed, counts.fixed, counts.missing) == (1, 0, 1)
+    assert (counts.reviewed, counts.fixed, counts.retried, counts.missing) == (1, 0, 1, 1)
     assert [r["item_id"] for r in pending_reviews(conn, REVIEW_DAY)] == [a]
+
+
+def test_retry_missing_is_batched_once_and_left_as_codex(conn, tmp_path, caplog) -> None:
+    ids = [add_item(conn, n) for n in range(1, 6)]
+    for item_id in ids:
+        add_analysis(conn, item_id)
+    engine = FakeClaude([
+        {"results": []}, {"results": []}, {"results": [ok(ids[4])]},
+        {"results": [ok(ids[0])]}, {"results": []},
+    ])
+
+    with caplog.at_level(logging.INFO, logger="test-review"):
+        counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
+
+    assert (counts.reviewed, counts.retried, counts.missing) == (2, 4, 3)
+    assert len(engine.prompts) == 5  # 初回 3 束、欠けた分の再試行 2 束
+    assert [tuple(r) for r in conn.execute(
+        "SELECT item_count, ok FROM analysis_review_calls ORDER BY id"
+    )] == [(2, 1), (2, 1), (1, 1), (2, 1), (2, 1)]
+    assert [r["item_id"] for r in pending_reviews(conn, REVIEW_DAY)] == ids[1:4]
+    assert "応答に結果が無かった: 2 件 (2 件のうち)" in caplog.text
+    assert caplog.records[-1].extra["retried"] == 4
+
+
+def test_retry_respects_monthly_cap(conn, tmp_path) -> None:
+    ids = [add_item(conn, n) for n in range(1, 3)]
+    for item_id in ids:
+        add_analysis(conn, item_id)
+    config = make_config(tmp_path, monthly_cap_usd=0.05)
+    engine = FakeClaude([{"results": [ok(ids[0])]}])
+
+    counts = review_analyses(conn, config, engine, "# 関心", logger)
+
+    assert (counts.reviewed, counts.retried, counts.missing, counts.skipped) == (1, 0, 0, 1)
+    assert len(engine.prompts) == 1
+    assert conn.execute("SELECT count(*) FROM analysis_review_calls").fetchone()[0] == 1
+
+
+def test_retry_failure_counts_failed_and_records_call(conn, tmp_path) -> None:
+    item = add_item(conn, 1)
+    add_analysis(conn, item)
+    engine = FakeClaude([{"results": []}, LLMError("タイムアウト(300s)")])
+
+    counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
+
+    assert (counts.reviewed, counts.retried, counts.missing, counts.failed) == (0, 1, 0, 1)
+    assert [tuple(r) for r in conn.execute(
+        "SELECT ok, error_kind, item_count FROM analysis_review_calls ORDER BY id"
+    )] == [(1, None, 1), (0, "タイムアウト", 1)]
+    assert [r["item_id"] for r in pending_reviews(conn, REVIEW_DAY)] == [item]
+
+
+def test_unavailable_retry_stops_remaining_missing(conn, tmp_path) -> None:
+    ids = [add_item(conn, n) for n in range(1, 4)]
+    for item_id in ids:
+        add_analysis(conn, item_id)
+    engine = FakeClaude([
+        {"results": []}, {"results": [ok(ids[2])]},
+        LLMUnavailableError("Anthropic API 401(authentication_error)"),
+    ])
+
+    counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
+
+    assert (counts.reviewed, counts.retried, counts.missing, counts.failed) == (1, 2, 0, 2)
+    assert len(engine.prompts) == 3
+    assert [tuple(r) for r in conn.execute(
+        "SELECT ok, item_count FROM analysis_review_calls ORDER BY id"
+    )] == [(1, 2), (1, 1), (0, 2)]
+
+
+def test_retry_skips_analysis_that_is_no_longer_pending(conn, tmp_path) -> None:
+    item = add_item(conn, 1)
+    add_analysis(conn, item)
+
+    class ChangingClaude(FakeClaude):
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            result = super().complete_structured(prompt, schema, timeout_s)
+            add_analysis(conn, item, prompt="analyze-v003")
+            return result
+
+    engine = ChangingClaude([{"results": []}])
+    counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
+
+    assert (counts.retried, counts.missing, len(engine.prompts)) == (0, 0, 1)
 
 
 def test_fixed_analysis_is_written_to_the_item_it_answered_for(conn, tmp_path) -> None:
@@ -735,7 +832,7 @@ def test_review_notice_uses_missing_count_from_this_run(conn, tmp_path) -> None:
     assert without_missing is not None
     assert "確かめの応答に結果が無かった" not in without_missing
     assert with_missing is not None
-    assert "・確かめの応答に結果が無かった: 1 件" in with_missing
+    assert "・確かめの応答に結果が無かった: 1 件 (1 回頼み直した後)" in with_missing
 
 
 class SentMessages:
