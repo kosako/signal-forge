@@ -8,6 +8,8 @@ import pytest
 
 from app.config import Config, XConfig
 from app.db import apply_migrations, connect
+from app.delivery.telegram import escape_and_truncate, escape_text
+from app.delivery.surveys import SOURCE_REPORT_MAX_CHARS
 from app.source_health import source_health_report
 
 TODAY = "2026-10-25"  # 日曜(JST)
@@ -85,6 +87,62 @@ def test_report_is_sent_even_when_all_healthy(conn, tmp_path) -> None:
     assert "✅ 失敗・移転・新着なしのソースはありません" in report
     assert "(対象のソースなし)" in report
     assert "runbook §12" in report
+
+
+def test_short_report_keeps_exact_existing_text(conn, tmp_path) -> None:
+    report = source_health_report(conn, config(tmp_path), TODAY)
+    assert report == (
+        "🩺 ソースの健康診断(週 1 回)\n\n"
+        "✅ 失敗・移転・新着なしのソースはありません\n\n"
+        "📊 👍・🔖 の率が低いソース(直近 4 週・配信 10 件以上)\n"
+        "(対象のソースなし)\n\n"
+        "止める・URL を直すかはあなたが決めます(自動では変えません。手順は runbook §12)"
+    )
+
+
+def test_long_report_keeps_headings_guidance_and_omission_counts(conn, tmp_path) -> None:
+    source_ids = []
+    for n in range(100):
+        source_ids.append(
+            add_source(
+                conn, f"feed-{n:03d}<&", failures=1, error="HTTP 500 & retry",
+                created="2026-10-24T00:00:00Z",
+            )
+        )
+    item_ids = [
+        add_item(conn, source_id, f"https://example.test/{n}/{i}", "2026-10-24T00:00:00Z")
+        for n, source_id in enumerate(source_ids[:3])
+        for i in range(10)
+    ]
+    deliver(conn, "2026-10-24", item_ids)
+
+    report = source_health_report(conn, config(tmp_path), TODAY)
+    escaped = escape_text(report)
+    shown_findings = sum(line.startswith("⚠️ ") for line in report.splitlines())
+    shown_rates = sum(line.startswith("・") for line in report.splitlines())
+
+    assert len(escaped.encode("utf-16-le")) // 2 <= SOURCE_REPORT_MAX_CHARS
+    assert escape_and_truncate(report, SOURCE_REPORT_MAX_CHARS) == escaped
+    assert report.startswith("🩺 ソースの健康診断(週 1 回)\n")
+    assert "📊 👍・🔖 の率が低いソース" in report
+    assert report.endswith("止める・URL を直すかはあなたが決めます(自動では変えません。手順は runbook §12)")
+    assert shown_findings < 100 and shown_rates < 3
+    assert f"…ほか {100 - shown_findings} 件(省いた。DB の sources と collect_runs で確かめる)" in report
+    assert f"…ほか {3 - shown_rates} 件(省いた。DB の sources と collect_runs で確かめる)" in report
+    assert report.count("…ほか ") == 2
+    assert "feed-000" in report
+    assert "feed-099" not in report
+
+
+def test_long_moved_url_truncates_only_that_line(conn, tmp_path) -> None:
+    add_source(conn, "moved", moved="https://example.test/" + "<&" * 3000)
+    report = source_health_report(conn, config(tmp_path), TODAY)
+
+    assert len(escape_text(report).encode("utf-16-le")) // 2 <= SOURCE_REPORT_MAX_CHARS
+    assert "↪️ 「moved」のフィードが移転している(移転先: https://example.test/" in report
+    assert "…\n" in report
+    assert "📊 👍・🔖 の率が低いソース" in report
+    assert report.endswith("runbook §12)")
 
 
 def deliver(conn, digest_date: str, item_ids: list[int]) -> None:
