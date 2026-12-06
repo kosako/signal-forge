@@ -2671,9 +2671,15 @@ def test_failed_digest_pick_leaves_no_queue_row(conn, config) -> None:
 
 NOTICE_NONE = (
     "🔎 今朝の深掘りはありません。キューにも今日のダイジェストにも、掘れる候補がありませんでした。"
-    "\n今夜の一覧が届いたら、そのリプライで指定できます"
+    "\nX で記事を 🔖 するか、Telegram に記事の URL を送ると明朝の候補になります。"
+    "朝のダイジェストの ⚡ からは今すぐ深掘りできます"
 )
 NOTICE_NO_DIGEST = (
+    "🔎 今朝の深掘りはありません。今日のダイジェストが配信されていないため、"
+    "上位から選べませんでした。\nX で記事を 🔖 するか、Telegram に記事の URL を送ると"
+    "明朝の候補になります。朝のダイジェストの ⚡ からは今すぐ深掘りできます"
+)
+NOTICE_WITH_BACKLOG = (
     "🔎 今朝の深掘りはありません。今日のダイジェストが配信されていないため、"
     "上位から選べませんでした。\n今夜の一覧が届いたら、そのリプライで指定できます"
 )
@@ -2717,6 +2723,22 @@ def test_no_candidate_notice_tells_the_reason(conn, config, digest, expected) ->
 
     assert api.sent == [(10, expected)]
     assert api.markups == [None]
+    assert get_state(conn, STATE_NO_CANDIDATE_NOTIFIED) == "2026-07-22"
+
+
+def test_no_candidate_notice_uses_backlog_reply_when_backlog_exists(conn, config) -> None:
+    no_body = add_item(conn, "https://a.example/bookmarked", body=None)
+    conn.execute(
+        "INSERT INTO signals (kind, item_id, value, signal_date, created_at) "
+        "VALUES ('reaction', ?, 'dig', '2026-07-21', '2026-07-21T03:00:00Z')",
+        (no_body,),
+    )
+    conn.commit()
+    api = FakeApi()
+
+    assert run_dig_stage(conn, config, make_factory({}), api, logger, today="2026-07-22") is True
+
+    assert api.sent == [(10, NOTICE_WITH_BACKLOG)]
     assert get_state(conn, STATE_NO_CANDIDATE_NOTIFIED) == "2026-07-22"
 
 

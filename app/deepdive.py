@@ -63,7 +63,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Literal
@@ -81,6 +81,7 @@ from app.analysis.llm import (
 from app.analysis.profile import load_interest_profile
 from app.config import Config
 from app.delivery.state import get_state, set_state
+from app.delivery.surveys import has_dig_backlog_message, pending_dig_items
 from app.delivery.telegram import (
     TelegramApi,
     dig_card_keyboard,
@@ -96,6 +97,7 @@ from app.dig import (
     has_now_requests,
     has_unsent_cards,
     interrupted_now_requests,
+    next_morning_plan,
     refetchable,
     save_refetched_document,
     select_from_queue,
@@ -172,6 +174,10 @@ _NO_CANDIDATE_NO_DIGEST = (
     "上位から選べませんでした"
 )
 _NO_CANDIDATE_GUIDE = "今夜の一覧が届いたら、そのリプライで指定できます"
+_NO_CANDIDATE_NO_LIST_GUIDE = (
+    "X で記事を 🔖 するか、Telegram に記事の URL を送ると明朝の候補になります。"
+    "朝のダイジェストの ⚡ からは今すぐ深掘りできます"
+)
 
 # 対訳は 1 チャンクずつ生成する(1 呼び出しの出力を有界に保つ。段落境界で分割)。
 # 出力は原文の再掲(callout の引用記法つき)と訳文の両方を含み、入力のチャンクに訳文の分が
@@ -908,7 +914,15 @@ def _notify_no_candidates(
         if sent_today:
             return
         reason = _NO_CANDIDATE_NONE if _digest_delivered(conn, day) else _NO_CANDIDATE_NO_DIGEST
-        api.send_message(config.telegram.owner_chat_id, f"{reason}。\n{_NO_CANDIDATE_GUIDE}")
+        tomorrow = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+        backlog = pending_dig_items(conn)
+        plan = next_morning_plan(conn, config, tomorrow)
+        guide = (
+            _NO_CANDIDATE_GUIDE
+            if has_dig_backlog_message(backlog, plan)
+            else _NO_CANDIDATE_NO_LIST_GUIDE
+        )
+        api.send_message(config.telegram.owner_chat_id, f"{reason}。\n{guide}")
         # 印は送れた時点の暦日にする。段の初めの day のままだと、23:59 に始めた実行が選定・
         # 公開・送信の間に 0 時を越えたとき、前の日の印になり、その朝の実行がもう 1 通送る。
         # day は注入できる(テスト)ので、段の初め(started_on)から送れるまでに実時計が進んだ
