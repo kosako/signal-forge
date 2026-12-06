@@ -19,9 +19,11 @@ from app.connectors.x_oauth2 import (
     XOAuth2Token,
 )
 from app.connectors.x_signals import (
+    BOOKMARK_SOURCE_NAME,
     EXPANSIONS,
     XSignalsError,
     collect_x_signals,
+    ensure_bookmark_source,
     signal_reads_on,
 )
 from app.db import apply_migrations, connect
@@ -875,6 +877,64 @@ def item_for(conn, tweet_id: str) -> sqlite3.Row | None:
         """,
         (tweet_id,),
     ).fetchone()
+
+
+@pytest.mark.parametrize(
+    ("source_type", "config", "enabled"),
+    [
+        ("rss", '{"mode": "bookmark"}', 0),
+        ("x", '{"mode": "search"}', 0),
+        ("x", '{"mode": "bookmark"}', 1),
+    ],
+)
+def test_bookmark_source_mismatch_stops_itemization(
+    conn, tmp_path, caplog, source_type, config, enabled
+) -> None:
+    conn.execute(
+        "INSERT INTO sources (type, name, config, enabled) VALUES (?, ?, ?, ?)",
+        (source_type, BOOKMARK_SOURCE_NAME, config, enabled),
+    )
+    session = session_with([page(tw("b1"))], [])
+    with caplog.at_level(logging.ERROR), pytest.raises(
+        XSignalsError, match="sources の x:bookmark の行が X のブックマーク用でない"
+    ):
+        collect_x_signals(
+            conn, make_config(tmp_path), session, logger, kinds=("bookmark",)
+        )
+
+    assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 0
+    assert rows(conn, "bookmark") == []
+    assert calls_to(session, "/bookmarks") == []
+    source = conn.execute(
+        "SELECT type, config, enabled FROM sources WHERE name = ?", (BOOKMARK_SOURCE_NAME,)
+    ).fetchone()
+    assert (source["type"], source["config"], source["enabled"]) == (
+        source_type, config, enabled,
+    )
+    run = conn.execute("SELECT status, error FROM x_signal_runs").fetchone()
+    assert run["status"] == "failed"
+    assert "type・mode・enabled を確かめる" in run["error"]
+    assert "type・mode・enabled を確かめる" in caplog.text
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_bookmark_source_returns_id_for_valid_row(conn, existing) -> None:
+    if existing:
+        conn.execute(
+            "INSERT INTO sources (type, name, config, enabled) VALUES ('x', ?, ?, 0)",
+            (BOOKMARK_SOURCE_NAME, '{"mode": "bookmark"}'),
+        )
+    source_id = ensure_bookmark_source(conn)
+    row = conn.execute(
+        "SELECT id, type, config, enabled FROM sources WHERE name = ?", (BOOKMARK_SOURCE_NAME,)
+    ).fetchone()
+    assert source_id == row["id"]
+    assert (row["type"], json.loads(row["config"])["mode"], row["enabled"]) == (
+        "x", "bookmark", 0,
+    )
+    assert conn.execute(
+        "SELECT count(*) FROM sources WHERE name = ?", (BOOKMARK_SOURCE_NAME,)
+    ).fetchone()[0] == 1
 
 
 def test_bookmark_with_link_itemized_as_article(conn, tmp_path) -> None:

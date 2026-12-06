@@ -525,9 +525,17 @@ def ensure_bookmark_source(conn: sqlite3.Connection) -> int:
         """VALUES ('x', ?, '{"mode": "bookmark"}', 0)""",
         (BOOKMARK_SOURCE_NAME,),
     )
-    return conn.execute(
-        "SELECT id FROM sources WHERE name = ?", (BOOKMARK_SOURCE_NAME,)
-    ).fetchone()["id"]
+    source = conn.execute(
+        "SELECT id, type, config, enabled FROM sources WHERE name = ?", (BOOKMARK_SOURCE_NAME,)
+    ).fetchone()
+    config = json.loads(source["config"]) if source["config"] is not None else None
+    mode = config.get("mode") if isinstance(config, dict) else None
+    if source["type"] != "x" or source["enabled"] != 0 or mode != "bookmark":
+        raise XSignalsError(
+            f"sources の {BOOKMARK_SOURCE_NAME} の行が X のブックマーク用でない "
+            "(type・mode・enabled を確かめる)"
+        )
+    return source["id"]
 
 
 def _link_bookmark_item(
