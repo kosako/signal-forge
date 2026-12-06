@@ -47,6 +47,8 @@ from app.http import FatalError, FetchDeadlineError, request_bounded
 
 DEFAULT_TIMEOUT_S = 120
 MIN_OPTIONAL_TIMEOUT_S = 30
+_CODEX_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+_CODEX_STDERR_PREFIX_BYTES = 4096
 
 
 def worst_case_llm_wait_s(timeout_s: int, *, fallback_enabled: bool) -> int:
@@ -204,49 +206,59 @@ class CodexCliEngine:
                 str(out_file),
                 "-",  # プロンプトは stdin から
             ]
-            stderr_tail = ""
-            try:
-                process = subprocess.Popen(
-                    command,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    encoding="utf-8",  # locale 非依存(launchd 環境で UTF-8 保証がない)
-                    env=self._isolated_env(workdir, codex_home),
-                    cwd=workdir,  # -C と二重だが、プロセス自体も隔離 dir で走らせる
-                    start_new_session=True,  # timeout 時に孫プロセスごと落とすための別セッション
-                )
-            except OSError as e:
-                # バイナリ不在(FileNotFoundError = #72)・権限等の環境障害
-                raise LLMUnavailableError(f"codex 起動失敗: {e}") from e
-            try:
-                _, stderr_tail = process.communicate(input=prompt, timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                _kill_process_group(process)
-                # TimeoutExpired は読み取り済みの stdout・stderr(外部本文が混入しうる)を
-                # 属性に持つので、原因の例外としてつながない(GH#202)
-                raise LLMError(f"タイムアウト({timeout_s}s)") from None
-            except BaseException:
-                # 手動実行の中断(Ctrl-C の KeyboardInterrupt)や想定外の例外でも子を残さない
-                # (GH#244)。子は別セッションなので端末の SIGINT が届かず、放っておくと推論を
-                # 続ける。with を抜けて作業ディレクトリを消す前に止めて回収し、例外はそのまま返す
-                _kill_process_group(process)
-                raise
-            if process.returncode != 0:
-                # stderr は外部本文(プロンプト経由)が混入しうる untrusted data。分類に読む
-                # だけで、例外(= ログ・DB)には載せない。載せるのは終了コードと、当たった
-                # 決まった書き出し(この module の定数)だけ(GH#202)
-                head = stderr_tail.lstrip()
-                config_error = next((p for p in _CODEX_CONFIG_ERRORS if head.startswith(p)), None)
-                if config_error is not None:
-                    # 起動引数(無効化する feature 名・profile キー)を codex が受け付けない
-                    # = 版の不一致。リトライでも回復しない環境障害として扱う(GH#129)
-                    raise LLMUnavailableError(f"codex の起動設定エラー({config_error})")
-                raise LLMError(f"codex 非0終了({process.returncode})")
+            with (Path(tmp) / "stderr.txt").open("w+b") as stderr_file:
+                try:
+                    process = subprocess.Popen(
+                        command,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL,  # stdout は結果に使わない
+                        stderr=stderr_file,
+                        encoding="utf-8",  # locale 非依存(launchd 環境で UTF-8 保証がない)
+                        env=self._isolated_env(workdir, codex_home),
+                        cwd=workdir,  # -C と二重だが、プロセス自体も隔離 dir で走らせる
+                        start_new_session=True,  # timeout 時に孫も止めるための別セッション
+                    )
+                except OSError as e:
+                    # バイナリ不在(FileNotFoundError = #72)・権限等の環境障害
+                    raise LLMUnavailableError(f"codex 起動失敗: {e}") from e
+                try:
+                    process.communicate(input=prompt, timeout=timeout_s)
+                except subprocess.TimeoutExpired:
+                    _kill_process_group(process)
+                    # 原因の例外としてつながない(GH#202)
+                    raise LLMError(f"タイムアウト({timeout_s}s)") from None
+                except BaseException:
+                    # 手動実行の中断(Ctrl-C の KeyboardInterrupt)や想定外の例外でも子を残さない
+                    # (GH#244)。子は別セッションなので端末の SIGINT が届かず、放っておくと推論を
+                    # 続ける。作業ディレクトリを消す前に止めて回収し、例外はそのまま返す
+                    _kill_process_group(process)
+                    raise
+                if process.returncode != 0:
+                    # 分類に必要なのは stderr の書き出しだけ。末尾にある外部本文では
+                    # 分類を変えず、例外(= ログ・DB)にも載せない(GH#202)。
+                    stderr_file.seek(0)
+                    head = stderr_file.read(_CODEX_STDERR_PREFIX_BYTES).decode(
+                        "utf-8", errors="replace"
+                    ).lstrip()
+                    config_error = next(
+                        (p for p in _CODEX_CONFIG_ERRORS if head.startswith(p)), None
+                    )
+                    if config_error is not None:
+                        # 起動引数(無効化する feature 名・profile キー)を codex が受け付けない
+                        # = 版の不一致。リトライでも回復しない環境障害として扱う(GH#129)
+                        raise LLMUnavailableError(f"codex の起動設定エラー({config_error})")
+                    raise LLMError(f"codex 非0終了({process.returncode})")
             if not out_file.exists():
                 raise LLMError("codex が最終応答ファイルを書かなかった")
+            with out_file.open("rb") as response_file:
+                if os.fstat(response_file.fileno()).st_size > _CODEX_MAX_OUTPUT_BYTES:
+                    raise LLMError("codex 最終応答の大きさが上限(4 MiB)を超えた")
+                # 子の終了後にも孫が追記しうるため、実際の読取量も上限で止める。
+                response = response_file.read(_CODEX_MAX_OUTPUT_BYTES + 1)
+            if len(response) > _CODEX_MAX_OUTPUT_BYTES:
+                raise LLMError("codex 最終応答の大きさが上限(4 MiB)を超えた")
             try:
-                return parse_structured(out_file.read_text(encoding="utf-8"), schema)
+                return parse_structured(response.decode("utf-8"), schema)
             except LLMError as e:
                 # 応答の本文(外部の記事の文・本人の質問を含みうる)を例外 = ログ・DB に載せない。
                 # 種類と合わない場所だけにし、本文を持つ原因の例外もつながない(GH#202。
