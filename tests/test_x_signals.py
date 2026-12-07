@@ -27,7 +27,7 @@ from app.connectors.x_signals import (
     signal_reads_on,
 )
 from app.db import apply_migrations, connect
-from app.jst import today_jst
+from app.jst import JST, today_jst
 from app.normalize import normalize_url
 
 logger = logging.getLogger("test-x-signals")
@@ -218,13 +218,28 @@ def test_cap_limits_reads_and_skips_later_kinds(conn, tmp_path) -> None:
 DAY = "2026-10-24"  # 日次 cap の判定に使う当日(JST)。実時計に依存させない(GH#178)
 
 
-def run_on(conn, monkeypatch, day: str, utc_time: str, run) -> dict[str, int]:
-    """当日を day に固定して取込を 1 回走らせ、その台帳の行の時刻を utc_time に揃える。"""
-    monkeypatch.setattr("app.connectors.x_signals.today_jst", lambda: day)
-    before = conn.execute("SELECT coalesce(max(id), 0) AS id FROM x_signal_runs").fetchone()["id"]
-    totals = run()
-    conn.execute("UPDATE x_signal_runs SET started_at = ? WHERE id > ?", (utc_time, before))
-    return totals
+def set_x_signals_clock(monkeypatch, utc_time: str) -> dict:
+    """取込開始時刻を UTC で固定し、取得中の時刻変更も扱う。"""
+    clock = {"now": datetime.fromisoformat(utc_time.replace("Z", "+00:00")), "calls": 0}
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz is UTC
+            clock["calls"] += 1
+            return clock["now"]
+
+    monkeypatch.setattr("app.connectors.x_signals.datetime", Clock)
+    return clock
+
+
+def run_on(monkeypatch, day: str, utc_time: str, run) -> dict[str, int]:
+    """UTC の開始時刻を固定して取込を 1 回走らせる。"""
+    assert datetime.fromisoformat(utc_time.replace("Z", "+00:00")).astimezone(JST).strftime(
+        "%Y-%m-%d"
+    ) == day
+    set_x_signals_clock(monkeypatch, utc_time)
+    return run()
 
 
 def test_second_run_same_day_reads_only_remaining_budget(conn, tmp_path, monkeypatch) -> None:
@@ -238,23 +253,23 @@ def test_second_run_same_day_reads_only_remaining_budget(conn, tmp_path, monkeyp
     first = session_with(
         [page(*[tw(f"b{i}") for i in range(5)])], [page(*[tw(f"l{i}") for i in range(5)])]
     )
-    totals = run_on(conn, monkeypatch, DAY, "2026-10-23T21:30:00Z", collect(first))  # JST 6:30
+    totals = run_on(monkeypatch, DAY, "2026-10-23T21:30:00Z", collect(first))  # JST 6:30
     assert totals["api_reads"] == 10
     second = session_with(
         [page(*[tw(f"b{i}") for i in range(5, 10)], next_token="more")],
         [page(*[tw(f"l{i}") for i in range(5, 10)])],
     )
-    totals = run_on(conn, monkeypatch, DAY, "2026-10-24T14:59:59Z", collect(second))
+    totals = run_on(monkeypatch, DAY, "2026-10-24T14:59:59Z", collect(second))
     assert totals["api_reads"] == 5  # 残り 5 = bookmark の最小ページ 1 枚ぶん
     assert [c["max_results"] for c in calls_to(second, "/bookmarks")] == [5]
     assert calls_to(second, "/liked_tweets") == []  # 残 0 < 5 で skip
     third = session_with([page(tw("b_x"))], [page(tw("l_x"))])
-    totals = run_on(conn, monkeypatch, DAY, "2026-10-24T14:59:59Z", collect(third))
+    totals = run_on(monkeypatch, DAY, "2026-10-24T14:59:59Z", collect(third))
     assert totals["api_reads"] == 0
     assert calls_to(third, "/bookmarks") == [] and calls_to(third, "/liked_tweets") == []
     # 翌日(JST 0:00 以降)は日次 cap が丸ごと戻る
     next_day = session_with([page(tw("b_y"))], [page(tw("l_y"))])
-    totals = run_on(conn, monkeypatch, "2026-10-25", "2026-10-24T15:00:00Z", collect(next_day))
+    totals = run_on(monkeypatch, "2026-10-25", "2026-10-24T15:00:00Z", collect(next_day))
     assert totals["api_reads"] == 2
     reads = [r["api_reads"] for r in conn.execute("SELECT api_reads FROM x_signal_runs")]
     assert reads == [10, 5, 0, 2]  # 当日の合計は cap(15)ちょうど
@@ -279,6 +294,45 @@ def test_signal_reads_on_sums_jst_calendar_day(conn) -> None:
     assert signal_reads_on(conn, "2026-10-24") == 33
     assert signal_reads_on(conn, "2026-10-23") == 7
     assert signal_reads_on(conn, "2026-10-26") == 0
+
+
+@pytest.mark.parametrize("mode", ["normal", "failed", "backfill"])
+def test_midnight_crossing_records_reads_on_start_day(conn, tmp_path, monkeypatch, mode) -> None:
+    started_at = "2026-10-24T14:59:30Z"  # JST 10/24 23:59:30
+    finished_at = "2026-10-24T15:00:30Z"  # JST 10/25 0:00:30
+    clock = set_x_signals_clock(monkeypatch, started_at)
+    if mode == "failed":
+        fail_signal_insert(conn, "b0")
+    session = session_with([page(*[tw(f"b{i}") for i in range(5)])], [])
+    get = session.get
+
+    def get_after_midnight(url, params=None):
+        response = get(url, params)
+        if "/bookmarks" in url:
+            clock["now"] = datetime.fromisoformat(finished_at.replace("Z", "+00:00"))
+        return response
+
+    monkeypatch.setattr(session, "get", get_after_midnight)
+    config = make_config(tmp_path, cap=0 if mode == "backfill" else 5)
+    if mode == "failed":
+        with pytest.raises(sqlite3.IntegrityError, match="boom"):
+            collect_x_signals(conn, config, session, logger, kinds=("bookmark",))
+    else:
+        collect_x_signals(
+            conn, config, session, logger, kinds=("bookmark",),
+            backfill_limit=5 if mode == "backfill" else None,
+        )
+
+    run = conn.execute("SELECT * FROM x_signal_runs").fetchone()
+    assert clock["calls"] == 1
+    assert clock["now"].isoformat() == "2026-10-24T15:00:30+00:00"
+    assert run["started_at"] == started_at
+    assert run["status"] == ("failed" if mode == "failed" else "ok")
+    assert run["api_reads"] == 5
+    assert run["backfill"] == (1 if mode == "backfill" else 0)
+    expected_reads = 0 if mode == "backfill" else 5
+    assert signal_reads_on(conn, "2026-10-24") == expected_reads
+    assert signal_reads_on(conn, "2026-10-25") == 0
 
 
 def test_known_bookmarks_leave_budget_for_later_kinds(conn, tmp_path) -> None:
@@ -330,7 +384,7 @@ def test_signals_request_keeps_expansions(conn, tmp_path) -> None:
 def test_includes_cost_by_type_and_reads_count_posts_only(conn, tmp_path, monkeypatch) -> None:
     # GH#386: includes の物は種類ごとの単価で費用に足す(media・polls・places と知らない種類は
     # その他の単価)。日次の上限の使用量(api_reads)はポストの件数だけで、includes は数えない
-    monkeypatch.setattr("app.connectors.x_signals.today_jst", lambda: DAY)
+    set_x_signals_clock(monkeypatch, "2026-10-24T01:00:00Z")
     body = page(tw("b1"), tw("b2"))
     body["includes"] = {
         "users": [{"id": "u1", "username": "alice"}, {"id": "u2", "username": "bob"}],
@@ -355,7 +409,6 @@ def test_includes_cost_by_type_and_reads_count_posts_only(conn, tmp_path, monkey
     run = conn.execute("SELECT * FROM x_signal_runs").fetchone()
     assert run["api_reads"] == 2
     assert run["estimated_cost_usd"] == pytest.approx(2 * 0.004 + 2 * 0.1 + 1 * 0.01 + 5 * 0.001)
-    conn.execute("UPDATE x_signal_runs SET started_at = ?", ("2026-10-24T01:00:00Z",))
     assert signal_reads_on(conn, DAY) == 2
 
 
@@ -394,7 +447,7 @@ def test_includes_counted_per_response_across_pages(conn, tmp_path) -> None:
 def test_backfill_records_includes_cost(conn, tmp_path, monkeypatch) -> None:
     # GH#386: backfill(日次の上限の外の別枠)の行にも includes の費用が入る。backfill の行は
     # 通常の取込の当日の使用量に数えない(GH#178)ままで、api_reads はポストの件数
-    monkeypatch.setattr("app.connectors.x_signals.today_jst", lambda: DAY)
+    set_x_signals_clock(monkeypatch, "2026-10-24T01:00:00Z")
     alice = {"id": "u1", "username": "alice"}
     session = session_with(
         [
@@ -411,7 +464,6 @@ def test_backfill_records_includes_cost(conn, tmp_path, monkeypatch) -> None:
     run = conn.execute("SELECT * FROM x_signal_runs").fetchone()
     assert (run["backfill"], run["api_reads"]) == (1, 3)
     assert run["estimated_cost_usd"] == pytest.approx(3 * 0.004 + 3 * 0.010 + 1 * 0.005)
-    conn.execute("UPDATE x_signal_runs SET started_at = ?", ("2026-10-24T01:00:00Z",))
     assert signal_reads_on(conn, DAY) == 0
 
 
@@ -490,13 +542,13 @@ def test_backfill_does_not_use_daily_budget(conn, tmp_path, monkeypatch) -> None
     # like / self_rt が止まらない)
     config = make_config(tmp_path, cap=10)
     backfill = session_with([page(*[tw(f"old_b{i}") for i in range(10)], next_token="more")], [])
-    totals = run_on(conn, monkeypatch, DAY, "2026-10-24T01:00:00Z", lambda: collect_x_signals(
+    totals = run_on(monkeypatch, DAY, "2026-10-24T01:00:00Z", lambda: collect_x_signals(
         conn, config, backfill, logger, backfill_limit=10, kinds=("bookmark",)
     ))
     assert totals["api_reads"] == 10
     assert signal_reads_on(conn, DAY) == 0  # 通常の取込の使用量に数えない
     normal = session_with([page(tw("b_new"))], [page(*[tw(f"l{i}") for i in range(5)])])
-    totals = run_on(conn, monkeypatch, DAY, "2026-10-24T02:00:00Z", lambda: collect_x_signals(
+    totals = run_on(monkeypatch, DAY, "2026-10-24T02:00:00Z", lambda: collect_x_signals(
         conn, config, normal, logger
     ))
     assert totals["api_reads"] == 6  # bookmark 1 + like 5(残り 4 < 5 で self_rt は skip)
@@ -516,7 +568,7 @@ def test_backfill_keeps_own_limit_after_daily_budget_is_used(conn, tmp_path, mon
         ],
         [],
     )
-    run_on(conn, monkeypatch, DAY, "2026-10-24T01:00:00Z", lambda: collect_x_signals(
+    run_on(monkeypatch, DAY, "2026-10-24T01:00:00Z", lambda: collect_x_signals(
         conn, config, used_up, logger
     ))
     assert signal_reads_on(conn, DAY) == 10  # 当日の枠は使い切った
@@ -524,7 +576,7 @@ def test_backfill_keeps_own_limit_after_daily_budget_is_used(conn, tmp_path, mon
         [page(*[tw(f"old_b{i}") for i in range(5)], next_token="more")],
         [page(*[tw(f"old_l{i}") for i in range(5)], next_token="more")],
     )
-    totals = run_on(conn, monkeypatch, DAY, "2026-10-24T02:00:00Z", lambda: collect_x_signals(
+    totals = run_on(monkeypatch, DAY, "2026-10-24T02:00:00Z", lambda: collect_x_signals(
         conn, config, backfill, logger, backfill_limit=5
     ))
     assert totals["api_reads"] == 10  # bookmark 5 + like 5(日次 cap の残り 0 に縛られない)

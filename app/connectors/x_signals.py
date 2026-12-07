@@ -48,7 +48,7 @@ import contextlib
 import json
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from app.collect import collection_lock
@@ -58,7 +58,7 @@ from app.connectors.x import raise_for_auth, rate_limit_exhausted, tweet_full_te
 from app.connectors.x_oauth2 import USERS_ME_URL, XOAuth2Error, XOAuth2Session
 from app.db import insert_item_with_dedup
 from app.dig import enqueue_bookmark
-from app.jst import jst_day_bounds_utc, today_jst
+from app.jst import JST, jst_day_bounds_utc
 from app.models import RAW_CONTENT_MAX_CHARS
 from app.normalize import (
     X_HOSTS,
@@ -140,9 +140,13 @@ def _collect_x_signals_locked(
     backfill_limit: int | None,
     kinds: tuple[str, ...] | None,
 ) -> dict[str, int]:
+    started = datetime.now(UTC)
+    started_at = started.strftime("%Y-%m-%dT%H:%M:%SZ")
     backfill = backfill_limit is not None
     # 同じ日の実行がすでに読んだぶん(GH#178)。backfill は日次 cap の外なので数えない
-    used_today = 0 if backfill else signal_reads_on(conn, today_jst())
+    used_today = 0 if backfill else signal_reads_on(
+        conn, started.astimezone(JST).strftime("%Y-%m-%d")
+    )
     me_id = _get_me_id(session)
     totals = {"api_reads": 0, "new_signals": 0}
     # 応答の includes の物の数(費用の見積もりだけに使う。GH#386)
@@ -207,6 +211,7 @@ def _collect_x_signals_locked(
                 failed=True,
                 run_id=run_id,
                 backfill=backfill,
+                started_at=started_at,
             )
         except Exception:
             logger.exception(
@@ -216,7 +221,8 @@ def _collect_x_signals_locked(
         raise
     all_failed = bool(outcomes) and all(v == "failed" for v in outcomes.values())
     cost = _record_run(
-        conn, config, totals, includes, errors, failed=all_failed, run_id=run_id, backfill=backfill
+        conn, config, totals, includes, errors, failed=all_failed, run_id=run_id, backfill=backfill,
+        started_at=started_at,
     )
     logger.info(
         "x_signals 取込完了",
@@ -241,6 +247,7 @@ def _record_run(
     failed: bool,
     run_id: str | None,
     backfill: bool,
+    started_at: str,
 ) -> float:
     """取込 1 回の読取数・費用を x_signal_runs へ 1 行記録し、費用を返す。
 
@@ -249,9 +256,10 @@ def _record_run(
     """
     cost = totals["api_reads"] * config.x.unit_price_usd + includes_cost_usd(includes, config.x)
     conn.execute(
-        "INSERT INTO x_signal_runs (status, api_reads, estimated_cost_usd, new_signals, "
-        "error, run_id, backfill) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO x_signal_runs (started_at, status, api_reads, estimated_cost_usd, "
+        "new_signals, error, run_id, backfill) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
+            started_at,
             "failed" if failed else "ok",
             totals["api_reads"],
             cost,
@@ -295,7 +303,7 @@ def _error_text(error: BaseException) -> str:
 def signal_reads_on(conn: sqlite3.Connection, day: str) -> int:
     """JST の暦日 day に通常の取込が x_signal_runs へ記録した読取数の合計(GH#178)。
 
-    日付は started_at(UTC)を JST の暦日に直して決める(collect の X の日次上限と同じ暦日)。
+    取込開始時の started_at(UTC)を JST の暦日に直して決める(collect の X の日次上限と同じ暦日)。
     失敗の行も数える(途中ページ失敗でも取得済みぶんは計上済み。費用は掛かっている)。
     backfill の行(backfill = 1)は日次 cap の別枠なので数えない(費用の集計には入る)。
     """
