@@ -2017,11 +2017,14 @@ def test_review_findings_revised_once_and_recorded(conn, config) -> None:
     # ノート: frontmatter と take 領域の上の記録 / カード: 1 行
     frontmatter = yaml.safe_load(note.split("---")[1])
     assert frontmatter["review"] == "revised"
-    callout = note.index("> [!note]- 別 AI のレビュー(claude-opus-5-5): 指摘 2 件")
+    callout = note.index(
+        "> [!note]- 別 AI のレビュー(claude-opus-5-5): 指摘 2 件 → "
+        "書き手が 1 回直した(直した版は再確認していない)"
+    )
     assert callout < note.index("take 領域")
     assert "> 1. 🔴 元記事に無い — ## 骨子 の 2: 数字が無い(直し方: 削る)" in note
     assert "> 2. 🟡 抜け" in note
-    assert "🧪 別 AI のレビュー: 指摘 2 件 → 直した版です" in card
+    assert "🧪 別 AI のレビュー: 指摘 2 件 → 書き手が 1 回直した版(直しは再確認していません)" in card
 
 
 def test_review_without_findings_keeps_draft(conn, config) -> None:
@@ -2390,8 +2393,11 @@ def test_draft_by_codex_is_reviewed_as_before(
     assert len(writer.prompts) == (1 if revise_by_fallback else 0)
     assert row["review_status"] == "revised"
     assert row["review_cost_usd"] == pytest.approx(0.12)
-    assert "> [!note]- 別 AI のレビュー(claude-opus-5-5): 指摘 1 件 → 書き手が確かめて" in note
-    assert "🧪 別 AI のレビュー: 指摘 1 件 → 直した版です" in card
+    assert (
+        "> [!note]- 別 AI のレビュー(claude-opus-5-5): 指摘 1 件 → "
+        "書き手が 1 回直した(直した版は再確認していない)"
+    ) in note
+    assert "🧪 別 AI のレビュー: 指摘 1 件 → 書き手が 1 回直した版(直しは再確認していません)" in card
     assert "直した見出し" in card
     assert "下書きが予備" not in note and "下書きが予備" not in card
 
