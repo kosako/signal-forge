@@ -542,13 +542,13 @@ def test_backfill_does_not_use_daily_budget(conn, tmp_path, monkeypatch) -> None
     # like / self_rt が止まらない)
     config = make_config(tmp_path, cap=10)
     backfill = session_with([page(*[tw(f"old_b{i}") for i in range(10)], next_token="more")], [])
-    totals = run_on(conn, monkeypatch, DAY, "2026-10-24T01:00:00Z", lambda: collect_x_signals(
+    totals = run_on(monkeypatch, DAY, "2026-10-24T01:00:00Z", lambda: collect_x_signals(
         conn, config, backfill, logger, backfill_limit=10, kinds=("bookmark",)
     ))
     assert totals["api_reads"] == 10
     assert signal_reads_on(conn, DAY) == 0  # 通常の取込の使用量に数えない
     normal = session_with([page(tw("b_new"))], [page(*[tw(f"l{i}") for i in range(5)])])
-    totals = run_on(conn, monkeypatch, DAY, "2026-10-24T02:00:00Z", lambda: collect_x_signals(
+    totals = run_on(monkeypatch, DAY, "2026-10-24T02:00:00Z", lambda: collect_x_signals(
         conn, config, normal, logger
     ))
     assert totals["api_reads"] == 6  # bookmark 1 + like 5(残り 4 < 5 で self_rt は skip)
@@ -568,7 +568,7 @@ def test_backfill_keeps_own_limit_after_daily_budget_is_used(conn, tmp_path, mon
         ],
         [],
     )
-    run_on(conn, monkeypatch, DAY, "2026-10-24T01:00:00Z", lambda: collect_x_signals(
+    run_on(monkeypatch, DAY, "2026-10-24T01:00:00Z", lambda: collect_x_signals(
         conn, config, used_up, logger
     ))
     assert signal_reads_on(conn, DAY) == 10  # 当日の枠は使い切った
@@ -576,7 +576,7 @@ def test_backfill_keeps_own_limit_after_daily_budget_is_used(conn, tmp_path, mon
         [page(*[tw(f"old_b{i}") for i in range(5)], next_token="more")],
         [page(*[tw(f"old_l{i}") for i in range(5)], next_token="more")],
     )
-    totals = run_on(conn, monkeypatch, DAY, "2026-10-24T02:00:00Z", lambda: collect_x_signals(
+    totals = run_on(monkeypatch, DAY, "2026-10-24T02:00:00Z", lambda: collect_x_signals(
         conn, config, backfill, logger, backfill_limit=5
     ))
     assert totals["api_reads"] == 10  # bookmark 5 + like 5(日次 cap の残り 0 に縛られない)
