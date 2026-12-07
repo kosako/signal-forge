@@ -1726,7 +1726,10 @@ def _review_callout(review: ReviewOutcome) -> str:
             return f"> [!warning] {_SAME_FAMILY_NOTICE}\n"
         return "> [!info] 今月のレビュー費用が上限に達したため、レビューなし\n"
     if review.status == "revised":
-        head = f"> [!note]- {who}: 指摘 {count} 件 → 書き手が 1 回直した(直した版は再確認していない)"
+        head = (
+            f"> [!note]- {who}: 指摘 {count} 件 → "
+            "書き手が 1 回直した(直した版は再確認していない)"
+        )
     else:  # revise_failed
         head = f"> [!warning]- {who}: 指摘 {count} 件(直すのに失敗。本文は直す前のまま)"
     lines = [head]
@@ -1746,7 +1749,10 @@ def _review_card_line(review: ReviewOutcome) -> str:
     if review.status == "clean":
         return "🧪 別 AI のレビュー: 指摘なし"
     if review.status == "revised":
-        return f"🧪 別 AI のレビュー: 指摘 {count} 件 → 書き手が 1 回直した版(直しは再確認していません)"
+        return (
+            f"🧪 別 AI のレビュー: 指摘 {count} 件 → "
+            "書き手が 1 回直した版(直しは再確認していません)"
+        )
     if review.status == "revise_failed":
         return f"⚠️ 別 AI のレビュー: 指摘 {count} 件(直せていません。ノート末尾を参照)"
     if review.status == "failed":
