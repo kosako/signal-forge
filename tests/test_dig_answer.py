@@ -1157,7 +1157,7 @@ def test_retry_of_failed_button_request_uses_the_article_body(conn, config) -> N
 
 # --- 返事の形と書き方の手引き(GH#381) ---
 
-# 形ごとの見分けの印(prompts/dig-answer-v007-<形>.md の見出し)と、質問の答え方の規則
+# 形ごとの見分けの印(prompts/dig-answer-v008-<形>.md の見出し)と、質問の答え方の規則
 FORM_HEADINGS = {
     "question": "# 返事の形(質問・感想へのリプライ)",
     "summary": "# 返事の形(📝 要約のボタン)",
@@ -1252,7 +1252,7 @@ def test_retry_of_failed_button_request_keeps_the_button_form(conn, config) -> N
 
 
 def test_prompt_versions_and_form_files() -> None:
-    assert dig_answer.PROMPT_VERSION == "dig-answer-v007"
+    assert dig_answer.PROMPT_VERSION == "dig-answer-v008"
     assert WRITING_GUIDE_VERSION == "writing-guide-ja-v002"
     prompts_dir = Path(dig_answer.__file__).resolve().parent.parent / "prompts"
     frame = (prompts_dir / f"{dig_answer.PROMPT_VERSION}.md").read_text(encoding="utf-8")
@@ -1290,6 +1290,17 @@ def test_v007_adds_discussion_forms_only() -> None:
             prompts_dir / f"dig-answer-v006{suffix}.md"
         ).read_bytes()
     assert dig_answer._DISCUSSION_FORMS == {False: "discussion", True: "wrap"}
+
+
+def test_v008_changes_only_the_more_form() -> None:
+    prompts_dir = Path(dig_answer.__file__).resolve().parent.parent / "prompts"
+    for suffix in ("", "-question", "-summary", "-discussion", "-wrap"):
+        assert (prompts_dir / f"dig-answer-v008{suffix}.md").read_bytes() == (
+            prompts_dir / f"dig-answer-v007{suffix}.md"
+        ).read_bytes()
+    assert (prompts_dir / "dig-answer-v008-more.md").read_bytes() != (
+        prompts_dir / "dig-answer-v007-more.md"
+    ).read_bytes()
 
 
 # --- 議論のモード(GH#407。設計 06 §6) ---

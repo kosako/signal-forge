@@ -323,7 +323,7 @@ def answer(
     from app.delivery.telegram import (
         ANSWER_TEXT_MAX_CHARS,
         create_api,
-        escape_and_truncate,
+        format_answer_text,
         is_telegram_configured,
     )
     from app.dig_answer import answer_pending
@@ -361,7 +361,7 @@ def answer(
             config,
             fallback_engine_factory(conn, config, env, logger, stage="answer"),  # GH#156
             lambda reply_to, text: api.send_message(
-                chat_id, escape_and_truncate(text, ANSWER_TEXT_MAX_CHARS),
+                chat_id, format_answer_text(text, ANSWER_TEXT_MAX_CHARS),
                 reply_to_message_id=reply_to,
             ),
             logger,
