@@ -1220,8 +1220,9 @@ def test_summary_and_more_forms_carry_their_shape(conn, config) -> None:
     assert "要点を 3〜5 個" in summary
     assert "但し書きは書かない" in summary
     more = prompt_for(conn, config, "more", url="https://a.example/2")
-    assert "まとめを 2〜3 行" in more
-    assert "【何をしたか】【結果】【限界】" in more
+    assert "最初の 1〜2 文で、何の記事で、何が言えるか" in more
+    assert "記事に無い当てはめ" in more
+    assert "「・」の箇条で並べる" in more
     assert "最後の行は「つまり」で始め" in more
 
 
