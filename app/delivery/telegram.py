@@ -695,6 +695,21 @@ def escape_and_truncate(raw: str, budget: int) -> str:
     return "".join(parts) + "…"
 
 
+def format_answer_text(raw: str, budget: int) -> str:
+    """返事を escape・切り詰めし、独立した【】ラベル行だけを太字にする。"""
+    escaped = escape_and_truncate(raw, budget)
+    lines = escaped.split("\n")
+    for index, line in enumerate(lines):
+        if not (line.startswith("【") and line.endswith("】")):
+            continue
+        label = line[1:-1]
+        if "【" in label or "】" in label or "\r" in label:
+            continue
+        if 1 <= len(html.unescape(label)) <= 40:
+            lines[index] = f"<b>{line}</b>"
+    return "\n".join(lines)
+
+
 def _utf16_len(text: str) -> int:
     """Telegram が数える長さ(UTF-16 の code unit 数)。"""
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
