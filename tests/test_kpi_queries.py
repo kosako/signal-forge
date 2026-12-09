@@ -273,21 +273,21 @@ def test_retap_uses_latest_reaction(conn) -> None:
 
 
 def test_weekly_window_boundary_is_jst(conn) -> None:
-    # 08 の直近7日窓は JST 暦日基準: ちょうど7日前は含み、8日前は含まない
+    # 08 は JST の今日を含む 7 暦日: 6 日前は含み、7 日前は含まない
     inside = add_delivered_item(conn, "https://a/inside")
     conn.execute(
         "INSERT INTO digests (digest_date, markdown, item_ids, item_count, delivery_status) "
-        "VALUES (date('now','+9 hours','-7 days'), '# md', ?, 1, 'sent')",
+        "VALUES (date('now','+9 hours','-6 days'), '# md', ?, 1, 'sent')",
         (json.dumps([inside]),),
     )
     outside = add_delivered_item(conn, "https://a/outside")
     conn.execute(
         "INSERT INTO digests (digest_date, markdown, item_ids, item_count, delivery_status) "
-        "VALUES (date('now','+9 hours','-8 days'), '# md', ?, 1, 'sent')",
+        "VALUES (date('now','+9 hours','-7 days'), '# md', ?, 1, 'sent')",
         (json.dumps([outside]),),
     )
 
     row = conn.execute(
         (KPI_DIR / "08-weekly-summary.sql").read_text(encoding="utf-8")
     ).fetchone()
-    assert row["delivered_days"] == 2  # seed の当日分 + 7日前(8日前は窓外)
+    assert row["delivered_days"] == 2  # seed の当日分 + 6 日前(7 日前は窓外)
