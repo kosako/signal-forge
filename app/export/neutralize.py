@@ -239,10 +239,11 @@ _LINK = re.compile(
     r"(?:\s+[^)\n]*)?\s*\)"
 )
 _WIKILINK = re.compile(r"!?\[\[[^\[\]\n]*\]\]")
-_REFERENCE = re.compile(r"^(?P<prefix> {0,3})\[(?P<label>[^\]\n]+)\]:\s*"
-                        r"(?P<url><[^>\n]+>|\S+)(?P<suffix>.*)$")
-_LINK_AUTOLINK = re.compile(r"<(?P<url>[A-Za-z][A-Za-z0-9+.-]*:[^<>\s]+)>")
-_BARE_URL = re.compile(r"(?<![\w/])[A-Za-z][A-Za-z0-9+.-]*://[^\s<>`]+")
+_REFERENCE = re.compile(
+    r"^(?P<prefix> {0,3}(?:(?:> ?|[-+*] |\d+[.)] ) {0,3})*)"
+    r"\[(?P<label>[^\]\n]+)\]:\s*(?P<url><[^>\n]+>|\S+)(?P<suffix>.*)$"
+)
+_BARE_URL = re.compile(r"(?<![\w/])[A-Za-z][A-Za-z0-9+.-]*://[^\s<>\"'`]+")
 _URL_END_PUNCT = ".,;:!?)}]。、」』】"
 _LINK_FENCE = re.compile(r"^ {0,3}(?P<marks>`{3,}|~{3,})(?P<info>.*)$")
 
@@ -349,15 +350,20 @@ def _filter_links(text: str, keys: set[tuple[str, str, str, str, str, str]]) -> 
             )
             pos = link.end()
             continue
-        auto = _LINK_AUTOLINK.match(text, pos)
+        auto = _AUTOLINK.match(text, pos)
         if auto is not None:
-            out.append(auto[0] if _allowed(auto["url"], keys) else _as_code(auto["url"]))
+            url = auto[0][1:-1]
+            out.append(auto[0] if _allowed(url, keys) else _as_code(url))
             pos = auto.end()
             continue
         bare = _BARE_URL.match(text, pos)
         if bare is not None:
             url = _trim_url(bare[0])
-            out.append(url if _allowed(url, keys) else _as_code(url))
+            already_wrapped = (
+                pos > 0 and text[pos - 1] == "`"
+                and bare.end() < len(text) and text[bare.end()] == "`"
+            )
+            out.append(url if already_wrapped or _allowed(url, keys) else _as_code(url))
             pos += len(url)
             continue
         out.append(text[pos])

@@ -57,6 +57,35 @@ def test_untrusted_links_require_exact_path_and_http_scheme() -> None:
     assert "![local](" not in result
 
 
+def test_untrusted_bare_url_stops_before_quote() -> None:
+    source = '<img src="https://bad.example/p.png">'
+    result = neutralize_untrusted_links(source, set())
+    assert result == '<img src="`https://bad.example/p.png`">'
+    assert neutralize_untrusted_links(result, set()) == result
+
+
+def test_untrusted_email_autolink_is_not_clickable() -> None:
+    source = "Contact <me@bad.example>"
+    result = neutralize_untrusted_links(source, set())
+    assert result == "Contact `me@bad.example`"
+    assert neutralize_untrusted_links(result, set()) == result
+
+
+@pytest.mark.parametrize("prefix", ["> ", "> > ", "- ", "> - ", "1. "])
+def test_untrusted_reference_in_quote_or_list_loses_definition(prefix: str) -> None:
+    source = f"{prefix}[r]: https://bad.example/ref"
+    result = neutralize_untrusted_links(source, set())
+    assert result == f"{prefix}[r] `https://bad.example/ref`"
+    assert neutralize_untrusted_links(result, set()) == result
+
+
+def test_untrusted_url_with_ambiguous_code_delimiters_is_idempotent() -> None:
+    source = "``a` https://bad.example/amb"
+    result = neutralize_untrusted_links(source, set())
+    assert result == "``a` `https://bad.example/amb`"
+    assert neutralize_untrusted_links(result, set()) == result
+
+
 def test_source_urls_trim_sentence_punctuation() -> None:
     assert source_urls(
         "See (https://example.com/a). And [b](https://example.com/b) "

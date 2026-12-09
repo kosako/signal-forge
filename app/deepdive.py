@@ -1939,7 +1939,9 @@ def _explainer_note(
     # 部分は直す対象の形を含まないので変わらない)
     allowed = source_urls(candidate.body or "") | {candidate.canonical_url}
     return render_frontmatter(frontmatter) + neutralize_untrusted_links(
-        neutralize_markdown("\n" + body + review_block + "\n---\n\n(この下は手書きメモ・take 領域)\n"),
+        neutralize_markdown(
+            "\n" + body + review_block + "\n---\n\n(この下は手書きメモ・take 領域)\n"
+        ),
         allowed,
     )
 
