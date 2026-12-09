@@ -2,7 +2,68 @@
 
 import pytest
 
-from app.export.neutralize import neutralize_markdown, neutralize_note
+from app.export.neutralize import (
+    neutralize_markdown,
+    neutralize_note,
+    neutralize_untrusted_links,
+    source_urls,
+)
+
+
+def test_untrusted_links_only_keep_source_urls_and_are_idempotent() -> None:
+    allowed = {"https://Example.com/path/", "https://source.example/article"}
+    source = (
+        "[残る](HTTPS://EXAMPLE.COM/path) [外す](https://other.example/) "
+        "![画像](https://other.example/p.png) \\![画像2](https://other.example/q.png)\n"
+        "https://other.example/raw <https://other.example/auto> "
+        "<https://source.example/article>\n"
+        "[bad]: https://other.example/ref\n"
+        "[good]: https://source.example/article\n"
+        "[unsafe](javascript:alert) [empty]() <obsidian://open> file://private/note\n"
+        "[[Vault Note]] `https://other.example/code`\n"
+        "```md\n[code](https://other.example/code)\n```"
+    )
+    result = neutralize_untrusted_links(source, allowed)
+    assert "[残る](HTTPS://EXAMPLE.COM/path)" in result
+    assert "<https://source.example/article>" in result
+    assert "[外す](" not in result and "外す" in result
+    assert "![画像](" not in result and "\\![画像2](" not in result
+    assert "`https://other.example/raw`" in result
+    assert "`https://other.example/auto`" in result
+    assert "[bad]:" not in result and "`https://other.example/ref`" in result
+    assert "[good]: https://source.example/article" in result
+    assert "[unsafe](" not in result and "<obsidian://open>" not in result
+    assert "[empty](" not in result and "empty" in result
+    assert "`file://private/note`" in result
+    assert "[[Vault Note]]" in result and "`https://other.example/code`" in result
+    assert "[code](https://other.example/code)" in result
+    assert neutralize_untrusted_links(result, allowed) == result
+    assert neutralize_untrusted_links(
+        neutralize_markdown(result), allowed
+    ) == neutralize_markdown(result)
+    combined = neutralize_untrusted_links(neutralize_markdown(source), allowed)
+    assert neutralize_untrusted_links(neutralize_markdown(combined), allowed) == combined
+
+
+def test_untrusted_links_require_exact_path_and_http_scheme() -> None:
+    allowed = {"https://example.com/Path", "file://private/note"}
+    source = (
+        "[same](https://EXAMPLE.com/Path/) [different](https://example.com/path) "
+        "[file](file://private/note) ![local](attachments/a.png)"
+    )
+    result = neutralize_untrusted_links(source, allowed)
+    assert "[same](https://EXAMPLE.com/Path/)" in result
+    assert "[different](" not in result and "[file](" not in result
+    assert "![local](" not in result
+
+
+def test_source_urls_trim_sentence_punctuation() -> None:
+    assert source_urls(
+        "See (https://example.com/a). And [b](https://example.com/b) "
+        "plus https://example.com/a_(b)."
+    ) == {
+        "https://example.com/a", "https://example.com/b", "https://example.com/a_(b)"
+    }
 
 # --- 画像の埋め込み ---
 

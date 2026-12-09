@@ -121,7 +121,7 @@ from app.dig_publish import (
 from app.dig_publish import (
     _PublishLock as _PublishLock,
 )
-from app.export.neutralize import neutralize_markdown
+from app.export.neutralize import neutralize_markdown, neutralize_untrusted_links, source_urls
 from app.export.obsidian import FORBIDDEN_IN_SLUG, render_frontmatter
 from app.http import HttpClient
 from app.investigate import FAILED_NOTICE as _INVESTIGATE_FAILED
@@ -1937,8 +1937,10 @@ def _explainer_note(
     review_block = f"\n\n{_review_callout(review)}" if review is not None else "\n"
     # LLM の本文とレビューの指摘は untrusted。本文の側をまとめて直す(GH#377。テンプレートの
     # 部分は直す対象の形を含まないので変わらない)
-    return render_frontmatter(frontmatter) + neutralize_markdown(
-        "\n" + body + review_block + "\n---\n\n(この下は手書きメモ・take 領域)\n"
+    allowed = source_urls(candidate.body or "") | {candidate.canonical_url}
+    return render_frontmatter(frontmatter) + neutralize_untrusted_links(
+        neutralize_markdown("\n" + body + review_block + "\n---\n\n(この下は手書きメモ・take 領域)\n"),
+        allowed,
     )
 
 
@@ -2013,11 +2015,15 @@ def _source_note_translated(
         "note": "私的利用のための全訳。日本語が地の文、原文は節ごとの折りたたみ内",
     }
     # 対訳は LLM の出力で、原文の節も含む(GH#377)
-    return render_frontmatter(frontmatter) + neutralize_markdown(
-        f"\n> [!info] 全訳(私的利用)。解説と検証は [[{explainer_note_name}]] へ。"
-        "原文は各節の折りたたみを開くと読めます。\n\n"
-        + translation
-        + "\n"
+    allowed = source_urls(candidate.body or "") | {candidate.canonical_url}
+    return render_frontmatter(frontmatter) + neutralize_untrusted_links(
+        neutralize_markdown(
+            f"\n> [!info] 全訳(私的利用)。解説と検証は [[{explainer_note_name}]] へ。"
+            "原文は各節の折りたたみを開くと読めます。\n\n"
+            + translation
+            + "\n"
+        ),
+        allowed,
     )
 
 

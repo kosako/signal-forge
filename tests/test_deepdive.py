@@ -3096,14 +3096,38 @@ def test_explainer_and_translation_notes_have_no_remote_embed(conn, config) -> N
     translation = next(deepdive_dir(config).glob("*対訳*.md")).read_text()
     for note in (explainer, translation):
         assert_no_remote_embed(note)
-        assert "\\![図](https://img.example/a.png)" in note  # 押せば開けるリンクに
+        assert "図" in note and "(https://img.example/a.png)" not in note
         assert "&lt;iframe" in note  # 生のタグは文字として見える
-        assert "[リンク](https://blog.example/)" in note  # ふつうのリンクはそのまま
+        assert "リンク" in note and "[リンク](https://blog.example/)" not in note
         assert '```html\n<video src="https://img.example/v.mp4"></video>\n```' in note
         assert "`<audio>`" in note  # コードの中は描画されないので触らない
     # frontmatter はテンプレートのまま(YAML シリアライザの出力)
     assert frontmatter_of(explainer)["title"] == "日本語見出し"
     assert "(この下は手書きメモ・take 領域)" in explainer
+
+
+def test_explainer_and_translation_keep_only_source_links(conn, config, monkeypatch) -> None:
+    candidate = candidate_for(
+        conn, config, "https://blog.example/post",
+        "本文 https://source.example/context\n" + BODY, "en",
+    )
+    markdown = (
+        "[元記事](https://blog.example/post) [本文](https://source.example/context) "
+        "[追加](https://invented.example/link)"
+    )
+    draft = DigDraft.model_validate({
+        "title_ja": "題", "writer_stance": "立場", "for_you": "関係", "for_world": "影響",
+        "note_markdown": markdown,
+    })
+    monkeypatch.setattr(deepdive, "_translate_body", lambda *_: markdown)
+    notes = (
+        deepdive._explainer_note(candidate, draft, None),
+        deepdive._source_note_translated(config, lambda _: None, candidate, "解説"),
+    )
+    for note in notes:
+        assert "[元記事](https://blog.example/post)" in note
+        assert "[本文](https://source.example/context)" in note
+        assert "追加" in note and "(https://invented.example/link)" not in note
 
 
 def test_source_copy_of_extracted_body_has_no_remote_embed(conn, config) -> None:
@@ -3127,8 +3151,8 @@ def test_review_callout_findings_have_no_remote_embed(conn, config) -> None:
     findings = [finding(problem='<img src="https://img.example/p.png"> と ![x](https://img.example/q.png)')]
     _row, note, _card, _engines = run_with_review(conn, config, ReviewEngine(findings))
     assert_no_remote_embed(note)
-    assert '&lt;img src="https://img.example/p.png">' in note
-    assert "\\![x](https://img.example/q.png)" in note
+    assert '&lt;img src="`https://img.example/p.png`">' in note
+    assert "x" in note and "(https://img.example/q.png)" not in note
 
 
 def test_unpublished_ledger_note_is_neutralized_on_publish(conn, config) -> None:
