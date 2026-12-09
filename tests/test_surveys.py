@@ -936,6 +936,75 @@ def test_watchdog_combines_digest_and_source_problems(conn, tmp_path) -> None:
     assert "「x:search」が 5 回" in lines[2]
 
 
+def test_watchdog_combines_zero_yield_with_digest_and_x_failure(conn, tmp_path) -> None:
+    now = WATCHDOG_DUE
+    source_id = conn.execute(
+        "INSERT INTO sources (type, name) VALUES ('rss', 'daily<&')"
+    ).lastrowid
+    for offset in range(3, 31):
+        day = now - timedelta(days=offset)
+        at = day.replace(hour=0, minute=0).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        conn.execute(
+            "INSERT INTO collect_runs (source_id, started_at, status) VALUES (?, ?, 'ok')",
+            (source_id, at),
+        )
+        conn.execute(
+            "INSERT INTO items (source_id, url, canonical_url, content_hash, fetched_at) "
+            "VALUES (?, ?, ?, 'hash', ?)",
+            (source_id, f"https://example.test/{offset}", f"https://example.test/{offset}", at),
+        )
+    for offset in range(3):
+        day = now - timedelta(days=offset)
+        at = day.replace(hour=0, minute=0).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        conn.execute(
+            "INSERT INTO collect_runs (source_id, started_at, status) VALUES (?, ?, 'ok')",
+            (source_id, at),
+        )
+    add_source(conn, "x", "x:search", 3)
+    set_state(conn, STATE_WATCHDOG_CHECKED, (now - timedelta(days=2)).strftime("%Y-%m-%d"))
+    add_undelivered_digest(conn, [], now - timedelta(days=1))
+    api = FakeApi()
+
+    run_due_timers(conn, x_config(tmp_path), api, logger, now)
+    run_due_timers(conn, x_config(tmp_path), api, logger, now)
+
+    assert len(api.sent) == 1
+    text = api.sent[0][1]
+    assert "のダイジェストが未配信" in text
+    assert "今朝のダイジェストが未生成" in text
+    assert "「x:search」が 3 回連続で失敗" in text
+    assert "「daily&lt;&amp;」に 3 日続けて新しい記事が入っていない" in text
+    assert "sources.enabled=0" in text and "runbook §12" in text
+
+
+def test_watchdog_skips_zero_yield_x_when_x_disabled(conn, tmp_path) -> None:
+    now = WATCHDOG_DUE
+    source_id = conn.execute(
+        "INSERT INTO sources (type, name) VALUES ('x', 'x:daily')"
+    ).lastrowid
+    for offset in range(24):
+        day = now - timedelta(days=offset)
+        at = day.replace(hour=0, minute=0).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        conn.execute(
+            "INSERT INTO collect_runs (source_id, started_at, status, api_reads) "
+            "VALUES (?, ?, 'ok', 1)",
+            (source_id, at),
+        )
+        if offset >= 3:
+            conn.execute(
+                "INSERT INTO items (source_id, url, canonical_url, content_hash, fetched_at) "
+                "VALUES (?, ?, ?, 'hash', ?)",
+                (source_id, f"https://example.test/x/{offset}",
+                 f"https://example.test/x/{offset}", at),
+            )
+    add_sent_watchdog_digest(conn, now)
+    api = FakeApi()
+
+    run_due_timers(conn, x_config(tmp_path, enabled=False), api, logger, now)
+
+    assert api.sent == []
+
+
 def test_watchdog_escapes_and_truncates_source_error(conn, tmp_path) -> None:
     silence_watchdog(conn)
     add_source(conn, "x", "x:<home>", 3, error="E: <b>" + "x" * 500)

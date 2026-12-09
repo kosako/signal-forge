@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,8 @@ from app.config import Config, XConfig
 from app.db import apply_migrations, connect
 from app.delivery.surveys import SOURCE_REPORT_MAX_CHARS
 from app.delivery.telegram import escape_and_truncate, escape_text
-from app.source_health import source_health_report
+from app.jst import JST
+from app.source_health import source_health_report, zero_yield_alerts
 
 TODAY = "2026-10-25"  # 日曜(JST)
 OLD = "2026-01-01T00:00:00Z"
@@ -45,6 +47,165 @@ def add_item(conn, source_id: int, url: str, fetched_at: str) -> int:
         "VALUES (?, ?, ?, 'sha256:x', ?)",
         (source_id, url, url, fetched_at),
     ).lastrowid
+
+
+def _at(day: date) -> str:
+    return datetime.combine(day, datetime.min.time(), JST).astimezone(UTC).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
+def _read(conn, source_id: int, day: date, *, status: str = "ok", reads: int = 1) -> None:
+    conn.execute(
+        "INSERT INTO collect_runs (source_id, started_at, status, api_reads) VALUES (?, ?, ?, ?)",
+        (source_id, _at(day), status, reads),
+    )
+
+
+def _baseline(conn, source_id: int, first_zero: date, *, read_days: int = 28,
+              zero_offsets: tuple[int, ...] = (), reads: int = 1) -> None:
+    for offset in range(1, read_days + 1):
+        day = first_zero - timedelta(days=offset)
+        _read(conn, source_id, day, reads=reads)
+        if offset not in zero_offsets:
+            add_item(conn, source_id, f"https://example.test/{source_id}/{day}", _at(day))
+
+
+def test_zero_yield_alerts_require_three_days_and_daily_baseline(conn) -> None:
+    today = date.fromisoformat(TODAY)
+    expected = add_source(conn, "daily\nfeed")
+    short = add_source(conn, "two-days")
+    _baseline(conn, expected, today - timedelta(days=2))
+    _baseline(conn, short, today - timedelta(days=1))
+    for offset in range(3):
+        _read(conn, expected, today - timedelta(days=offset))
+        if offset < 2:
+            _read(conn, short, today - timedelta(days=offset))
+
+    assert zero_yield_alerts(conn, ["rss"], TODAY) == [
+        "「daily feed」に 3 日続けて新しい記事が入っていない"
+        "(取得は成功。ふだんはほぼ毎日入る)"
+    ]
+
+
+def test_zero_yield_keeps_baseline_before_streak(conn) -> None:
+    today = date.fromisoformat(TODAY)
+    source_id = add_source(conn, "daily")
+    _baseline(conn, source_id, today - timedelta(days=3))
+    for offset in range(4):
+        _read(conn, source_id, today - timedelta(days=offset))
+
+    assert "4 日続けて" in zero_yield_alerts(conn, ["rss"], TODAY)[0]
+
+
+def test_zero_yield_alerts_exclude_sparse_and_new_sources(conn) -> None:
+    today = date.fromisoformat(TODAY)
+    sparse = add_source(conn, "sparse")
+    new = add_source(conn, "new", created=_at(today - timedelta(days=22)))
+    first_zero = today - timedelta(days=2)
+    _baseline(conn, sparse, first_zero, zero_offsets=(2, 4, 6, 8))
+    _baseline(conn, new, first_zero, read_days=20)
+    for offset in range(3):
+        for source_id in (sparse, new):
+            _read(conn, source_id, today - timedelta(days=offset))
+
+    assert zero_yield_alerts(conn, ["rss"], TODAY) == []
+
+
+def test_zero_yield_baseline_zeros_extend_streak_when_adjacent(conn) -> None:
+    today = date.fromisoformat(TODAY)
+    source_id = add_source(conn, "adjacent")
+    first_zero = today - timedelta(days=2)
+    _baseline(conn, source_id, first_zero, zero_offsets=(1, 2, 3, 4))
+    for offset in range(3):
+        _read(conn, source_id, today - timedelta(days=offset))
+
+    assert "7 日続けて" in zero_yield_alerts(conn, ["rss"], TODAY)[0]
+
+
+@pytest.mark.parametrize("gap", ["error", "missing"])
+def test_zero_yield_streak_stops_on_unread_day(conn, gap) -> None:
+    today = date.fromisoformat(TODAY)
+    source_id = add_source(conn, "gap")
+    _baseline(conn, source_id, today - timedelta(days=4))
+    for offset in (0, 1, 3, 4):
+        _read(conn, source_id, today - timedelta(days=offset))
+    if gap == "error":
+        _read(conn, source_id, today - timedelta(days=2), status="error")
+
+    assert zero_yield_alerts(conn, ["rss"], TODAY) == []
+
+
+def test_zero_yield_x_requires_api_reads_and_enabled_type(conn) -> None:
+    today = date.fromisoformat(TODAY)
+    source_id = add_source(conn, "x:daily", type_="x")
+    _baseline(conn, source_id, today - timedelta(days=2))
+    for offset in range(3):
+        _read(conn, source_id, today - timedelta(days=offset), reads=0 if offset == 1 else 1)
+    assert zero_yield_alerts(conn, ["rss", "x"], TODAY) == []
+    _read(conn, source_id, today - timedelta(days=1))
+    assert len(zero_yield_alerts(conn, ["rss", "x"], TODAY)) == 1
+    assert zero_yield_alerts(conn, ["rss"], TODAY) == []
+
+
+def test_zero_yield_starts_yesterday_before_todays_read(conn) -> None:
+    today = date.fromisoformat(TODAY)
+    source_id = add_source(conn, "daily")
+    _baseline(conn, source_id, today - timedelta(days=3))
+    for offset in (1, 2, 3):
+        _read(conn, source_id, today - timedelta(days=offset))
+    assert "3 日続けて" in zero_yield_alerts(conn, ["rss"], TODAY)[0]
+
+
+def test_zero_yield_excludes_disabled_and_manual(conn) -> None:
+    today = date.fromisoformat(TODAY)
+    disabled = add_source(conn, "disabled", enabled=0)
+    manual = conn.execute("SELECT id FROM sources WHERE type = 'manual'").fetchone()[0]
+    first_zero = today - timedelta(days=2)
+    for source_id in (disabled, manual):
+        _baseline(conn, source_id, first_zero)
+        for offset in range(3):
+            _read(conn, source_id, today - timedelta(days=offset))
+    assert zero_yield_alerts(conn, ["rss", "manual"], TODAY) == []
+
+
+def test_zero_yield_uses_jst_boundary_for_runs_and_items(conn) -> None:
+    today = date.fromisoformat(TODAY)
+    source_id = add_source(conn, "boundary")
+    _baseline(conn, source_id, today - timedelta(days=2))
+    for offset in range(3):
+        day = today - timedelta(days=offset)
+        previous_utc = day - timedelta(days=1)
+        conn.execute(
+            "INSERT INTO collect_runs (source_id, started_at, status) VALUES (?, ?, 'ok')",
+            (source_id, f"{previous_utc}T15:00:00Z"),
+        )
+    assert len(zero_yield_alerts(conn, ["rss"], TODAY)) == 1
+    add_item(
+        conn, source_id, "https://example.test/before",
+        f"{today - timedelta(days=3)}T14:59:59Z",
+    )
+    assert len(zero_yield_alerts(conn, ["rss"], TODAY)) == 1
+    add_item(conn, source_id, "https://example.test/at", f"{today - timedelta(days=3)}T15:00:00Z")
+    assert zero_yield_alerts(conn, ["rss"], TODAY) == []
+
+
+def test_zero_yield_run_before_jst_midnight_stays_on_previous_day(conn) -> None:
+    today = date.fromisoformat(TODAY)
+    source_id = add_source(conn, "run-boundary")
+    _baseline(conn, source_id, today - timedelta(days=2))
+    for offset in (0, 1):
+        _read(conn, source_id, today - timedelta(days=offset))
+    conn.execute(
+        "INSERT INTO collect_runs (source_id, started_at, status) VALUES (?, ?, 'ok')",
+        (source_id, f"{today - timedelta(days=1)}T14:59:59Z"),
+    )
+    assert zero_yield_alerts(conn, ["rss"], TODAY) == []
+    conn.execute(
+        "INSERT INTO collect_runs (source_id, started_at, status) VALUES (?, ?, 'ok')",
+        (source_id, f"{today - timedelta(days=2)}T14:59:59Z"),
+    )
+    assert "3 日続けて" in zero_yield_alerts(conn, ["rss"], TODAY)[0]
 
 
 def test_report_lists_failing_moved_and_quiet_sources(conn, tmp_path) -> None:
