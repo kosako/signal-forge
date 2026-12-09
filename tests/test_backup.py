@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from app.analysis.profile import load_interest_profile
-from app.backup import GENERATIONS, _rotate, backup_daily
+from app.backup import GENERATIONS, BackupVerificationError, _rotate, backup_daily
 from app.config import AnalysisConfig, Config, StorageConfig, load_config
 from app.connectors.x_oauth2 import XOAuth2Token, load_token, save_token
 from app.db import apply_migrations, connect
@@ -63,6 +63,119 @@ def test_backup_creates_600_archive_with_expected_members(conn, tmp_path) -> Non
     assert "config/config.toml" in names
     assert "config/.env" in names
     assert "prompts/analyze-v001.md" in names
+
+
+def test_successful_backup_removes_completed_migration_copies(conn, tmp_path, caplog) -> None:
+    db_path = tmp_path / "intel.db"
+    copies = [db_path.with_name(db_path.name + suffix) for suffix in (".bak", ".bak.retry")]
+    for path in copies:
+        path.write_bytes(b"old migration copy")
+        os.utime(path, ns=(1, 1))
+
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        archive = backup_daily(
+            conn, make_config(tmp_path), logger, prompts_dir=make_prompts(tmp_path)
+        )
+
+    assert archive.exists()
+    assert all(not path.exists() for path in copies)
+    created = next(record for record in caplog.records if record.getMessage() == "バックアップ作成")
+    assert created.extra["removed_copies"] == [path.name for path in copies]
+
+
+def test_incomplete_migration_preserves_copies(conn, tmp_path) -> None:
+    db_path = tmp_path / "intel.db"
+    copies = [db_path.with_name(db_path.name + suffix) for suffix in (".bak", ".bak.retry")]
+    for path in copies:
+        path.write_bytes(b"old migration copy")
+        os.utime(path, ns=(1, 1))
+    db_path.with_name(db_path.name + ".migrate.incomplete").touch()
+
+    backup_daily(conn, make_config(tmp_path), logger, prompts_dir=make_prompts(tmp_path))
+
+    assert all(path.exists() for path in copies)
+
+
+def test_copy_updated_after_snapshot_start_is_preserved(conn, tmp_path, monkeypatch) -> None:
+    db_path = tmp_path / "intel.db"
+    old = db_path.with_name(db_path.name + ".bak")
+    recent = db_path.with_name(db_path.name + ".bak.retry")
+    old.write_bytes(b"old")
+    recent.write_bytes(b"recent")
+    os.utime(old, ns=(1, 1))
+    snapshot_start = 1_800_000_000_000_000_000
+    os.utime(recent, ns=(snapshot_start + 1, snapshot_start + 1))
+    monkeypatch.setattr("app.backup.time.time_ns", lambda: snapshot_start)
+
+    backup_daily(conn, make_config(tmp_path), logger, prompts_dir=make_prompts(tmp_path))
+
+    assert not old.exists()
+    assert recent.exists()
+
+
+def test_backup_without_migration_copies_succeeds(conn, tmp_path) -> None:
+    db_path = tmp_path / "intel.db"
+    db_path.with_name(db_path.name + ".bak").unlink(missing_ok=True)
+
+    archive = backup_daily(conn, make_config(tmp_path), logger, prompts_dir=make_prompts(tmp_path))
+
+    assert archive.exists()
+
+
+@pytest.mark.parametrize("failure", ["verify", "replace"])
+def test_failed_backup_preserves_migration_copies(conn, tmp_path, monkeypatch, failure) -> None:
+    db_path = tmp_path / "intel.db"
+    copies = [db_path.with_name(db_path.name + suffix) for suffix in (".bak", ".bak.retry")]
+    for path in copies:
+        path.write_bytes(b"migration copy")
+        os.utime(path, ns=(1, 1))
+    config = make_config(tmp_path)
+    prompts = make_prompts(tmp_path)
+    injected = BackupVerificationError("injected") if failure == "verify" else OSError("injected")
+
+    def fail(*args, **kwargs):
+        raise injected
+
+    with monkeypatch.context() as patch:
+        if failure == "verify":
+            patch.setattr("app.backup.verify_backup_archive", fail)
+        else:
+            patch.setattr("app.backup.os.replace", fail)
+        with pytest.raises(type(injected)) as excinfo:
+            backup_daily(conn, config, logger, prompts_dir=prompts)
+
+    assert excinfo.value is injected
+    assert all(path.read_bytes() == b"migration copy" for path in copies)
+    assert not list(config.backup_dir.glob("intel-*.tar.gz"))
+
+
+def test_copy_deletion_failure_does_not_fail_backup(conn, tmp_path, monkeypatch, caplog) -> None:
+    db_path = tmp_path / "intel.db"
+    old = db_path.with_name(db_path.name + ".bak")
+    retry = db_path.with_name(db_path.name + ".bak.retry")
+    retry.write_bytes(b"retry")
+    for path in (old, retry):
+        os.utime(path, ns=(1, 1))
+    original_unlink = Path.unlink
+
+    def fail_old_copy(path, *args, **kwargs):
+        if path == old:
+            raise PermissionError(errno.EACCES, "injected")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_old_copy)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        archive = backup_daily(
+            conn, make_config(tmp_path), logger, prompts_dir=make_prompts(tmp_path)
+        )
+
+    assert archive.exists()
+    assert old.exists()
+    assert not retry.exists()
+    assert any(
+        record.getMessage() == "マイグレーション退避コピーを削除できない"
+        for record in caplog.records
+    )
 
 
 def test_backup_restores_readable_x_oauth2_token(conn, tmp_path) -> None:
@@ -511,6 +624,9 @@ def test_same_day_rerun_failure_keeps_previous_archive(conn, tmp_path, monkeypat
     conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'before')")
     archive = backup_daily(conn, config, logger, prompts_dir=prompts)
     previous = archive.read_bytes()
+    copy = tmp_path / "intel.db.bak"
+    copy.write_bytes(b"migration copy")
+    os.utime(copy, ns=(1, 1))
     # 世代の削除まで進めば最古の 06-03 が消える数(当日と合わせて GENERATIONS + 1)にしておく
     for day in range(17 - GENERATIONS, 17):
         (config.backup_dir / f"intel-202606{day:02d}.tar.gz").write_bytes(b"")
@@ -539,6 +655,7 @@ def test_same_day_rerun_failure_keeps_previous_archive(conn, tmp_path, monkeypat
     # 一時ファイルは残らず、世代も消えない
     assert sorted(p.name for p in config.backup_dir.iterdir()) == before
     assert archive.read_bytes() == previous  # 当日の旧世代はそのまま
+    assert copy.read_bytes() == b"migration copy"
     names, config_text = _restore(archive, tmp_path / "restore")
     assert names == {"before"}
     assert config_text == "# config\n"
@@ -550,6 +667,9 @@ def test_invalid_backup_keeps_all_existing_generations(conn, tmp_path, monkeypat
     config = make_config(tmp_path)
     prompts = make_prompts(tmp_path)
     archive = backup_daily(conn, config, logger, prompts_dir=prompts)
+    copy = tmp_path / "intel.db.bak"
+    copy.write_bytes(b"migration copy")
+    os.utime(copy, ns=(1, 1))
     for day in range(17 - GENERATIONS, 17):
         (config.backup_dir / f"intel-202606{day:02d}.tar.gz").write_bytes(
             f"older-{day}".encode()
@@ -577,6 +697,7 @@ def test_invalid_backup_keeps_all_existing_generations(conn, tmp_path, monkeypat
     assert {path.name: path.read_bytes() for path in config.backup_dir.iterdir()} == before
     assert not list(config.backup_dir.glob(".*partial*"))
     assert archive.read_bytes() == before[archive.name]
+    assert copy.read_bytes() == b"migration copy"
 
 
 def test_each_backup_uses_a_distinct_private_partial(conn, tmp_path, monkeypatch) -> None:

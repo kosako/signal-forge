@@ -120,7 +120,7 @@ def apply_migrations(
     # GH#200: 朝バッチと answer などが同時に起動すると、両方が同じ未適用分を読み、後の方が
     # 適用済みの migration を流し直して起動に失敗する。後から来た方は先の適用が終わるまで待ち、
     # 台帳を読み直す(適用済みなら退避・適用しない。.bak は先の方の適用前の 1 回だけになる)
-    with _migration_lock(db_path):
+    with migration_lock(db_path):
         return _apply_pending(conn, db_path, migrations)
 
 
@@ -269,7 +269,7 @@ def record_budget_cut(
 
 
 @contextlib.contextmanager
-def _migration_lock(db_path: Path) -> Iterator[None]:
+def migration_lock(db_path: Path) -> Iterator[None]:
     """migration のプロセス間直列化(GH#200)。SQLite のロックは 1 トランザクションの間しか
     続かず、台帳の読み取り・.bak・ファイルごとの適用をまたげないため、DB の隣の専用ファイルに
     flock を取る(DB ファイル自体を開いて閉じると SQLite の POSIX ロックが外れるので使わない)。"""

@@ -23,11 +23,13 @@ import shutil
 import sqlite3
 import tarfile
 import tempfile
+import time
 import zlib
 from collections.abc import Iterator
 from pathlib import Path
 
 from app.config import Config
+from app.db import migration_lock
 from app.jst import today_jst
 
 GENERATIONS = 14
@@ -91,7 +93,9 @@ def backup_daily(
     stamp = today_jst().replace("-", "")
     archive_path = backup_dir / f"intel-{stamp}.tar.gz"
 
-    with _backup_lock(conn):
+    with _backup_lock(conn) as db_path, (
+        migration_lock(db_path) if db_path is not None else contextlib.nullcontext()
+    ):
         # 前回クラッシュの残骸は、ほかの実行が作業中でない状態で片付ける。
         for path in backup_dir.glob(".intel-*.tar.gz.partial*"):
             if BACKUP_PARTIAL_NAME.fullmatch(path.name):
@@ -101,6 +105,7 @@ def backup_daily(
             snapshot = Path(tmp) / "intel.db"
             target = sqlite3.connect(snapshot)
             try:
+                snapshot_started_ns = time.time_ns()
                 conn.backup(target)  # オンラインバックアップ API(一貫スナップショット)
             finally:
                 target.close()
@@ -134,32 +139,80 @@ def backup_daily(
                 raise
 
         removed = _rotate(backup_dir)
+        removed_copies = _remove_migration_copies(db_path, snapshot_started_ns, logger, run_id)
     logger.info(
         "バックアップ作成",
         extra={
             "run_id": run_id,
             "stage": "backup",
-            "extra": {"archive": archive_path.name, "rotated_out": removed},
+            "extra": {
+                "archive": archive_path.name,
+                "rotated_out": removed,
+                "removed_copies": removed_copies,
+            },
         },
     )
     return archive_path
 
 
 @contextlib.contextmanager
-def _backup_lock(conn: sqlite3.Connection) -> Iterator[None]:
+def _backup_lock(conn: sqlite3.Connection) -> Iterator[Path | None]:
     """同じ DB のバックアップを、世代整理の完了まで直列化する。"""
     db_file = next((row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), "")
     if not db_file:  # メモリ DB は別プロセスと共有されない
-        yield
+        yield None
         return
     db_path = Path(db_file)
     lock_path = db_path.with_name(db_path.name + ".backup.lock")
     fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        yield db_path
     finally:
         os.close(fd)  # close で flock は解放される
+
+
+def _remove_migration_copies(
+    db_path: Path | None, snapshot_started_ns: int, logger: logging.Logger, run_id: str | None
+) -> list[str]:
+    if db_path is None:
+        return []
+    marker = db_path.with_name(db_path.name + ".migrate.incomplete")
+    try:
+        marker_present = marker.exists()
+    except OSError as exc:
+        logger.warning(
+            "マイグレーション完了印を読み取れない",
+            extra={
+                "run_id": run_id,
+                "stage": "backup",
+                "extra": {"marker": marker.name, "error_type": type(exc).__name__},
+            },
+        )
+        return []
+    if marker_present:
+        return []
+    removed = []
+    for suffix in (".bak", ".bak.retry"):
+        path = db_path.with_name(db_path.name + suffix)
+        try:
+            if path.stat().st_mtime_ns >= snapshot_started_ns:
+                continue
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.warning(
+                "マイグレーション退避コピーを削除できない",
+                extra={
+                    "run_id": run_id,
+                    "stage": "backup",
+                    "extra": {"copy": path.name, "error_type": type(exc).__name__},
+                },
+            )
+        else:
+            removed.append(path.name)
+    return removed
 
 
 def _add_dir_if_exists(
