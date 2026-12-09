@@ -427,11 +427,13 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
    daily_read_cap = 15
    ```
    (内訳合計 > combined_daily_read_cap は起動時 ConfigError)
-2. **cold start(任意・初回のみ)**: kind ごと直近 N 件(既定 100)を種にする:
+2. **cold start(任意・初回のみ)**: kind ごと直近 N 件(既定 100、指定範囲 5〜200)を種にする:
    ```sh
    uv run intel x-signals --backfill --limit 100
    ```
-   最悪コスト = 3 kind × N × $0.004(既定 100 なら ≤ $1.2。GH#84)。
+   `--backfill` なしの `--limit` はエラーで止まる。最悪コスト = 3 kind × N × 1 件の上限。
+   1 件の上限は既定の単価で $0.044(ポストと expansions の includes。GH#386)。
+   既定 100 で $13.2、上限 200 で $26.4(GH#608)。
    backfill は日次の取込の枠(`[x_signals].daily_read_cap`)と別枠で、同じ日の朝バッチも
    通常どおり日次の枠まで取り込む。その日の読取は backfill のぶんだけ増える(GH#178)
 3. 以降は**朝バッチが毎日差分を自動取込**(x_signals 段)。確認は
