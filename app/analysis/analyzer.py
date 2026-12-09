@@ -1,6 +1,6 @@
 """分析 Stage 2: LLM 本分析(設計 03 §3)。
 
-- プロンプトは prompts/analyze-v003.md(全文は設計 03 §3.1 の正本)。
+- プロンプトは prompts/analyze-v004.md(全文は設計 03 §3.1 の正本)。
   プレースホルダ: interest_profile / recent_titles / items / schema / nonce
 - 外部由来フィールドは全て(メタデータ含む)サニタイズしてから注入し、body と
   recent_titles は実行ごとの乱数 nonce でフェンスする
@@ -44,7 +44,7 @@ from app.db import record_budget_cut
 from app.language import detect_language, has_language_text
 from app.prompting import fill_template, sanitize, sanitize_body
 
-PROMPT_VERSION = "analyze-v003"
+PROMPT_VERSION = "analyze-v004"
 PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
 
 RECENT_DAYS = 14
