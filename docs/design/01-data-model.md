@@ -325,7 +325,9 @@ collect と extraction は DB 経由でのみ受け渡す(設計 00 §3)ため�
 ### 本文キャッシュ TTL と削除ジョブ
 
 - `documents.expires_at` は**挿入時に確定**する: RSS/manual は `extracted_at + cache_ttl_days`(config、既定 30 日)、X 由来は `x_cache_ttl_days`(**7 日で確定。Day 0 の Developer Agreement 確認(2026-07-06、Issue #2)より: 規約に一律の保存期間上限は存在せず、義務は「X 側の削除・変更との同期」。TTL 7日は削除・非公開化が最長7日で自動的にキャッシュから消える同期実装として妥当**)。理由: purge 側が `expires_at <= now` の比較だけで済み、ソース種別の分岐を持たない。
+- X の本文は DB から 7 日で消える。日次バックアップは 14 世代を保つため、バックアップには最長で約 3 週間(7 日 + 14 世代)残る(GH#598、2026-12-09 の判断)。
 - **削除リクエストの即時対応(Developer Agreement IV.B)**: X または投稿者から特定コンテンツの削除要求を受けたら **24時間以内**に消す義務がある(TTL では代替できない)。MVP は手動対応で、手順は本節に完結させる: 該当 item の `documents` 行 DELETE + `raw_payload` NULL 化 + Obsidian ノートの削除(X 由来は本文を置かないためメタのみ)+ `x_signals` の本文抜粋 `text_excerpt` の NULL 化(投稿 ID が `tweet_id` に一致する行を kind を問わず。like / self_rt は item を持たないので item からは辿れない。self_rt の `tweet_id` は RT 元の投稿の id。§7)。個人用途で発生確率は低く、専用コマンドは作らない。
+- 削除リクエストでは、バックアップが実行中でないことを確認する。DB から消した後、既存の日次バックアップの全世代(`intel-YYYYMMDD.tar.gz`)と DB の隣の `<DB>.bak`・`<DB>.bak.retry` も消す。削除前の本文を含む世代を残さないため。新しい日次世代は次の朝の backup 段で作られる(GH#598、2026-12-09 の判断)。
 - 削除ジョブは `intel run` の backup の直前の段(段の順序の正本は設計 00 §2。単独実行は `intel doctor --purge`):
   1. `DELETE FROM documents WHERE expires_at <= now`
   2. `raw_payload` の NULL 化は **documents から独立して**行う: 本文キャッシュの取得時刻 + TTL <= now の**全行**(documents の有無・status を問わない。duplicate・skipped・抽出未実行の行も対象)の `raw_payload` を NULL 化。TTL はソース別(X: `x_cache_ttl_days` / RSS・manual: `cache_ttl_days`)。理由: documents.expires_at 起点にすると documents 行を持たない items が purge から漏れる。特に X は full_text の無期限残存が本文非保持ポリシー違反になる(恒久保存は `analyses.summary` + メタ + URL のみ)。TTL 超過残存は doctor #11 が同じ条件で検査する(設計 05 §2)。取得時刻は payload の `cached_at` があればそれ、無ければ `items.fetched_at`。`cached_at` が異常な値(文字列でない・`%Y-%m-%dT%H:%M:%SZ` の形の実在する日時でない・未来)なら、`fetched_at` が新しくても期限切れとして扱い NULL 化する(X の本文を長く残す向きに外さない)。実在する日時かは、SQLite の日時の関数で正規化を強いた値(修飾子 `'+0 days'`)との一致で見る(時の 24・2/30・平年の 2/29 は繰り上がり、時の 25・分や秒の 60・月日の 00 は NULL になって一致しない)。`cached_at` は TTL 切れの skip 済みの X の投稿をブックマークで戻し、今回の全文を書き戻したときだけ付く(書き戻した本文を古い時刻で直ちに消さないため。設計 02 §2。GH#332)。`fetched_at` は初回の取込の時刻として動かさない(週次の健康診断の新着の判定と 24h dedup が使う)
@@ -449,6 +451,7 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 - CLI 起動時(collect/run 等)に自動適用、`intel doctor` は未適用の有無と台帳の不整合(ファイルに無い適用済み番号・filename の不一致。自動適用は起動を拒否する)を表示。理由: 単一ユーザー・単一ホストでは適用忘れによる稼働停止の方が怖い。
 - 台帳の読み取りから退避・印の管理・適用までを、DB の隣の `<DB>.migrate.lock`(既定 `intel.db.migrate.lock`)の flock で直列化する(GH#200)。朝バッチと `intel answer` などの起動が重なっても、後から来た方は先の適用が終わるまで待ってから台帳を読むので、同じ migration を流し直して起動に失敗しない(適用済みなら退避・適用せず、`.bak` も取り直さない)。SQLite のロックは 1 トランザクションの間しか続かず、ファイルごとの適用をまたげないため専用のファイルを使う。
 - **forward-only(down なし)**。未適用があり、DB の隣に `<DB>.migrate.incomplete`(既定 `intel.db.migrate.incomplete`)が無いときは、backup API で `<DB>.bak`(既定 `intel.db.bak`)へ一貫したスナップショットを取る。その後に印を作って適用を始める。途中で失敗したら印を残し、次の起動では `.bak` を上書きせず、再試行前の DB を `<DB>.bak.retry`(既定 `intel.db.bak.retry`)に取る。新しい群を始めるときは前の群の `.bak.retry` を消すため、`.bak.retry` があるのはその群を再試行したときだけ。群の未適用分が無くなれば印を消す。単純なファイルコピーでは WAL に未反映の分を取りこぼしうるため、退避には backup API を使う。理由: 個人運用ではロールバック SQL の保守より単一ファイルコピー復元が確実。
+- 群が完了した後、最初に成功した日次バックアップで `.bak` と `.bak.retry` を消す。今回の snapshot 開始前に更新されたコピーだけを対象とする。`<DB>.migrate.incomplete` があれば残す。判断と削除は `<DB>.migrate.lock` を持つ間に行い、新しい群のコピーを誤って消さない(GH#598、2026-12-09 の判断)。
 - 適用済みファイルは編集禁止。修正・変更は必ず新番号のファイルで行う。
 
 ## 11. 拡張点(実装しない。必要時にマイグレーション追加)
