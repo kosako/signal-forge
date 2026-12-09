@@ -551,6 +551,9 @@ sqlite3 -readonly -header -column "$db" \
   ```sh
   sqlite3 "$db" "UPDATE sources SET enabled = 0 WHERE id = <id>;"
   ```
+- **watchdog が新着 0 件の連続を知らせたとき(GH#574)**: フィードを開いて新しい記事があるか調べる。
+  `collect_runs` の該当ソースの `status` と `items_fetched` の件数、`items` の `fetched_at` を JST の日付で比べ、取得は成功しても保存が 0 件になった原因を調べる。
+  直せない場合は上の `sources.enabled=0` で止める。X は読取枠がなく `api_reads=0` の日を 0 件の日に数えない。
 - **段の上限で打ち切った(⏱️・📦。GH#340)**: 残りは次の実行へ回るので、毎日でなければ何もしなくてよい。
   ⏱️ が毎日続くなら、`morning.log` の WARN で遅いソースを探して止めるか、`config.toml` の
   `[collect].time_budget_s` / `[extract].time_budget_s`(秒。既定 600)を上げる。📦 が続くフィードは、

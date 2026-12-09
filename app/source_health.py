@@ -1,6 +1,7 @@
 """情報ソースの健康(設計 02 §1〜3: 機械が見つけ、人が判断する。GH#124 / GH#150)。
 
 - source_failure_alerts: 連続で失敗しているソース(doctor #14・watchdog・週次の健康診断が使う)
+- zero_yield_alerts: 取得が成功しても新着 0 件が続くソース(watchdog が使う)
 - source_health_report: 週 1 回の健康診断の本文(poller の内蔵タイマーが日曜の夜に送る)。
   週次レビュー(plan §6)の「ソースの棚卸し」を、人が思い出さなくても始められるようにする。
   collect・extract の段の上限で打ち切った日(budget_cuts。GH#340)もここで知らせる
@@ -11,7 +12,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from app.config import Config
 from app.delivery.telegram import escape_text
@@ -25,6 +26,11 @@ ALERT_ERROR_MAX_CHARS = 200  # 知らせる文に載せる直近エラーの上�
 
 REPORT_WEEKDAY = 6  # 健康診断を送る曜日(datetime.weekday() の日曜)。週次レビューの週末に合わせる
 QUIET_DAYS = 14  # これだけ新しい記事が入らないソースを知らせる(週刊のフィードも 2 回分は待つ)
+ZERO_YIELD_ALERT_DAYS = 3  # 普段の新着が 3 日途絶えたら週次を待たずに知らせる
+ZERO_YIELD_BASELINE_DAYS = 28  # 直前 4 週で普段の頻度を判定する
+ZERO_YIELD_MIN_READ_DAYS = 21  # 4 週のうち少なくとも 3 週分は読んだソースに限る
+ZERO_YIELD_MAX_BASELINE_ZERO_DAYS = 3  # 週に数本のソースを除く
+ZERO_YIELD_LOOKBACK_DAYS = 60  # 長期の停止を追い、無制限の履歴走査を避ける
 RATE_DAYS = 28  # 👍・🔖 の率を見る配信の期間(直近 4 週)
 RATE_MIN_DELIVERED = 10  # 率を出す最低の配信件数(少ないと率がぶれる)
 RATE_SHOW = 3  # 率の低い方から並べるソースの数
@@ -56,6 +62,75 @@ def source_failure_alerts(
             f"「{_one_line(row['name'])}」が {row['consecutive_failures']} 回連続で失敗"
             f"(直近: {error})"
         )
+    return alerts
+
+
+def zero_yield_alerts(conn: sqlite3.Connection, types: list[str], today: str) -> list[str]:
+    """普段は毎日新着があるのに、読めていても 0 件が続くソースを返す。日は JST。"""
+    if not types:
+        return []
+    marks = ",".join("?" * len(types))
+    sources = conn.execute(
+        f"SELECT id, name FROM sources WHERE enabled = 1 AND type != 'manual' "
+        f"AND type IN ({marks}) ORDER BY id",
+        types,
+    ).fetchall()
+    if not sources:
+        return []
+
+    today_date = date.fromisoformat(today)
+    since = _utc_since(today, ZERO_YIELD_LOOKBACK_DAYS - 1 + ZERO_YIELD_BASELINE_DAYS)
+    until = _utc_since(today, -1)
+    read_days: dict[int, set[str]] = {row["id"]: set() for row in sources}
+    item_days: dict[int, set[str]] = {row["id"]: set() for row in sources}
+    for row in conn.execute(
+        f"""SELECT r.source_id, date(r.started_at, '+9 hours') AS day
+            FROM collect_runs r JOIN sources s ON s.id = r.source_id
+            WHERE s.enabled = 1 AND s.type != 'manual' AND s.type IN ({marks})
+              AND r.status = 'ok' AND (s.type != 'x' OR r.api_reads > 0)
+              AND r.started_at >= ? AND r.started_at < ?
+            GROUP BY r.source_id, day""",
+        (*types, since, until),
+    ):
+        read_days[row["source_id"]].add(row["day"])
+    for row in conn.execute(
+        f"""SELECT i.source_id, date(i.fetched_at, '+9 hours') AS day
+            FROM items i JOIN sources s ON s.id = i.source_id
+            WHERE s.enabled = 1 AND s.type != 'manual' AND s.type IN ({marks})
+              AND i.fetched_at >= ? AND i.fetched_at < ?
+            GROUP BY i.source_id, day""",
+        (*types, since, until),
+    ):
+        item_days[row["source_id"]].add(row["day"])
+
+    alerts = []
+    for source in sources:
+        read = read_days[source["id"]]
+        items = item_days[source["id"]]
+        first_offset = 0 if today in read else 1  # 朝バッチ前なら昨日から数える
+        streak = 0
+        for offset in range(first_offset, ZERO_YIELD_LOOKBACK_DAYS):
+            day = (today_date - timedelta(days=offset)).isoformat()
+            if day not in read or day in items:
+                break
+            streak += 1
+        if streak < ZERO_YIELD_ALERT_DAYS:
+            continue
+        baseline_end = today_date - timedelta(days=first_offset + streak)
+        baseline = [
+            (baseline_end - timedelta(days=offset)).isoformat()
+            for offset in range(ZERO_YIELD_BASELINE_DAYS)
+        ]
+        read_count = sum(day in read for day in baseline)
+        zero_count = sum(day in read and day not in items for day in baseline)
+        if (
+            read_count >= ZERO_YIELD_MIN_READ_DAYS
+            and zero_count <= ZERO_YIELD_MAX_BASELINE_ZERO_DAYS
+        ):
+            alerts.append(
+                f"「{_one_line(source['name'])}」に {streak} 日続けて新しい記事が入っていない"
+                "(取得は成功。ふだんはほぼ毎日入る)"
+            )
     return alerts
 
 

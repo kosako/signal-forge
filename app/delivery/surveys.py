@@ -1461,6 +1461,12 @@ def _watchdog_problems(
             f"X ソース{alert}。直すか sources.enabled=0 で止めるまで毎朝通知します"
             for alert in source_failure_alerts(conn, "x", X_FAILURE_ALERT)
         )
+    types = ["rss", "x"] if config.x.enabled else ["rss"]
+    problems.extend(
+        f"{alert}。直すか sources.enabled=0 で止めるまで毎朝通知します。"
+        "調べ方は runbook §12"
+        for alert in source_health.zero_yield_alerts(conn, types, today)
+    )
     return problems
 
 
