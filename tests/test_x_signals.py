@@ -596,23 +596,79 @@ def test_backfill_limit_stops_at_page_min_boundary_across_pages(conn, tmp_path) 
     assert bookmark_calls[0]["max_results"] == 100  # min(PAGE_MAX, remaining)
 
 
-def test_cli_limit_validation_and_independence(tmp_path) -> None:
+def test_cli_limit_validation_and_independence(tmp_path, monkeypatch) -> None:
     from typer.testing import CliRunner
 
+    from app import config as config_module
+    from app import db
     from app.cli import app
+    from app.connectors import x_signals
 
     conf = tmp_path / "conf"
     conf.mkdir()
     (conf / "config.toml").write_text("", encoding="utf-8")
     runner = CliRunner()
+    help_result = runner.invoke(app, ["x-signals", "--help"])
+    assert help_result.exit_code == 0
+    assert "5〜200" in help_result.output
+    assert "$26.4" in help_result.output
     result = runner.invoke(
         app, ["x-signals", "--config-dir", str(conf), "--backfill", "--limit", "4"]
     )
     assert result.exit_code == 2  # 下限 5 未満は typer が拒否
-    # --backfill なしの --limit は通常経路に影響しない(client_id 未設定の fail fast が先)
-    result = runner.invoke(app, ["x-signals", "--config-dir", str(conf), "--limit", "50"])
-    assert result.exit_code == 1
-    assert "client_id" in result.output
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("入力エラーで取込と DB 操作に進んだ")
+
+    monkeypatch.setattr(config_module, "load_config", unexpected)
+    monkeypatch.setattr(db, "connect", unexpected)
+    monkeypatch.setattr(x_signals, "collect_x_signals", unexpected)
+    result = runner.invoke(
+        app, ["x-signals", "--config-dir", str(conf), "--backfill", "--limit", "201"]
+    )
+    assert result.exit_code == 2
+    assert "200" in result.stderr
+    for limit in ("50", "100"):
+        result = runner.invoke(app, ["x-signals", "--config-dir", str(conf), "--limit", limit])
+        assert result.exit_code == 1
+        assert "--backfill --limit N" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_limit"),
+    [(["--backfill", "--limit", "200"], 200), (["--backfill"], 100), ([], None)],
+)
+def test_cli_backfill_limit_reaches_collection(tmp_path, monkeypatch, args, expected_limit) -> None:
+    from typer.testing import CliRunner
+
+    from app import config as config_module
+    from app import db, logs
+    from app.cli import app
+    from app.config import XOAuth2Config
+    from app.connectors import x_signals
+
+    config = Config(
+        config_dir=tmp_path,
+        x_oauth2=XOAuth2Config(client_id="test-client"),
+        x_signals=XSignalsConfig(daily_read_cap=5),
+    )
+    conn = object()
+    calls = []
+    monkeypatch.setattr(config_module, "load_config", lambda _: config)
+    monkeypatch.setattr(config_module, "load_env", lambda _: {})
+    monkeypatch.setattr(db, "connect", lambda _: conn)
+    monkeypatch.setattr(db, "apply_migrations", lambda *args: None)
+    monkeypatch.setattr(logs, "setup_logging", lambda *args: logger)
+    monkeypatch.setattr(XOAuth2Session, "load", lambda **kwargs: object())
+
+    def collect(actual_conn, actual_config, session, actual_logger, *, backfill_limit, kinds):
+        calls.append((actual_conn, actual_config, backfill_limit, kinds))
+        return {"api_reads": 0, "new_signals": 0}
+
+    monkeypatch.setattr(x_signals, "collect_x_signals", collect)
+    result = CliRunner().invoke(app, ["x-signals", "--config-dir", str(tmp_path), *args])
+    assert result.exit_code == 0, result.output
+    assert calls == [(conn, config, expected_limit, None)]
 
 
 def test_self_rt_cursor_persisted_and_used_as_since_id(conn, tmp_path) -> None:

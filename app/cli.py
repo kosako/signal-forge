@@ -14,6 +14,10 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
+# 手動 backfill は日次予算の別枠なので、CLI で費用に直結する件数を制限する(GH#608)。
+X_SIGNALS_BACKFILL_MAX_LIMIT = 200
+X_SIGNALS_BACKFILL_DEFAULT_LIMIT = 100
+
 
 def _build_connectors(config, env: dict[str, str], http, conn, logger=None) -> dict:
     """有効なソース種別のコネクタを組み立てる(合成点)。X は config で有効なときだけ配線。
@@ -429,13 +433,15 @@ def x_signals(
     backfill: bool = typer.Option(
         False, "--backfill", help="cold start: kind ごと直近 --limit 件を種に取り込む"
     ),
-    limit: int = typer.Option(
-        100,
+    limit: int | None = typer.Option(
+        None,
         "--limit",
         min=5,
-        help="--backfill 時の kind ごと読取上限(GH#84)。最悪コスト = 3 × limit ×"
+        max=X_SIGNALS_BACKFILL_MAX_LIMIT,
+        help="--backfill 時の kind ごと読取上限(5〜200、既定 100。GH#84・GH#608)。"
+        "最悪コスト = 3 × limit ×"
         "(単価 + 3 × ユーザーの単価 + 2 × ポストの単価)。expansions の includes を含む"
-        "(GH#386。既定の単価で 1 件 $0.044、limit 100 で $13.2)",
+        "(GH#386。既定の単価で 1 件 $0.044、limit 100 で $13.2、上限 200 で $26.4)",
     ),
     kind: list[str] = typer.Option(
         [],
@@ -445,6 +451,10 @@ def x_signals(
     ),
 ) -> None:
     """X 興味シグナル(🔖ブックマーク・❤️いいね・🔁自RT)を取り込む(S1b = GH#58)。"""
+    if not backfill and limit is not None:
+        typer.echo("--limit は --backfill と一緒に指定する(--backfill --limit N)", err=True)
+        raise typer.Exit(code=1)
+
     import httpx
 
     from app.config import load_config, load_env
@@ -489,7 +499,9 @@ def x_signals(
             config,
             session,
             logger,
-            backfill_limit=limit if backfill else None,
+            backfill_limit=(
+                limit if limit is not None else X_SIGNALS_BACKFILL_DEFAULT_LIMIT
+            ) if backfill else None,
             kinds=tuple(kind) or None,
         )
     if totals is None:
