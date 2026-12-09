@@ -1,4 +1,4 @@
--- 週次サマリ(直近7日・JST。週次レビュー §6 の 1〜3 をまとめて出す)
+-- 週次サマリ(JST の今日を含む 7 暦日。週次レビュー §6 の 1〜3 をまとめて出す)
 -- 母集団は配信済み digest(sent)。反応ゼロの配信日は反応率 0% の無効日として
 -- SQL 内で判定される(fail-closed。手動補正は不要)。
 -- 残る手作業は夜アンケート未回答日の突合のみ(kpi-queries.md 参照)
@@ -20,7 +20,7 @@ daily AS (
   LEFT JOIN latest
          ON latest.signal_date = digests.digest_date AND latest.rn = 1
   WHERE digests.delivery_status = 'sent'
-    AND digests.digest_date >= date('now', '+9 hours', '-7 days')  -- JST 暦日
+    AND digests.digest_date >= date('now', '+9 hours', '-6 days')  -- JST 暦日
   GROUP BY digests.digest_date, digests.item_count
 )
 SELECT count(*)                                 AS delivered_days,
