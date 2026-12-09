@@ -27,6 +27,7 @@ Obsidian はノートを開くだけで、それらの参照先(外部のホス�
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
 _ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
@@ -228,3 +229,150 @@ def _neutralize_image(text: str, i: int) -> tuple[str, int]:
     # それ以外は `!` を escape して、ふつうのリンク(と文字)として見せる。続く `[…](…)` は
     # 呼び出し側がそのまま読み進める
     return "\\!", i + 1
+
+
+# LLM の本文に足されたリンクを、材料に実在する URL だけに制限する(GH#635)。
+_SOURCE_URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
+_LINK = re.compile(
+    r"(?P<image>\\?!)?\[(?P<label>(?:\\.|[^\\\]\n])*)\]"
+    r"\(\s*(?P<url><[^>\n]+>|(?:\\.|\([^()]*\)|[^)\s])*)"
+    r"(?:\s+[^)\n]*)?\s*\)"
+)
+_WIKILINK = re.compile(r"!?\[\[[^\[\]\n]*\]\]")
+_REFERENCE = re.compile(
+    r"^(?P<prefix> {0,3}(?:(?:> ?|[-+*] |\d+[.)] ) {0,3})*)"
+    r"\[(?P<label>[^\]\n]+)\]:\s*(?P<url><[^>\n]+>|\S+)(?P<suffix>.*)$"
+)
+_BARE_URL = re.compile(r"(?<![\w/])[A-Za-z][A-Za-z0-9+.-]*://[^\s<>\"'`]+")
+_URL_END_PUNCT = ".,;:!?)}]。、」』】"
+_LINK_FENCE = re.compile(r"^ {0,3}(?P<marks>`{3,}|~{3,})(?P<info>.*)$")
+
+
+def source_urls(text: str) -> set[str]:
+    """抽出本文に書かれた http(s) URL を集める。末尾の句読点は本文の字として扱う。"""
+    return {_trim_url(match[0]) for match in _SOURCE_URL.finditer(text)}
+
+
+def _trim_url(url: str) -> str:
+    while url and url[-1] in _URL_END_PUNCT:
+        closing = url[-1]
+        opening = {')': '(', ']': '[', '}': '{'}.get(closing)
+        if opening and url.count(opening) >= url.count(closing):
+            break
+        url = url[:-1]
+    return url
+
+
+def _url_key(url: str) -> tuple[str, str, str, str, str, str] | None:
+    """scheme と host の大小、末尾の slash だけを無視した照合キー。"""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:  # 壊れた IPv6 host など、外部由来の URL は許さない
+        return None
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return None
+    userinfo, sep, hostport = parsed.netloc.rpartition("@")
+    return (
+        parsed.scheme.lower(),
+        userinfo + sep if sep else "",
+        hostport.lower(),
+        parsed.path.removesuffix("/"),
+        parsed.query,
+        parsed.fragment,
+    )
+
+
+def _allowed(url: str, keys: set[tuple[str, str, str, str, str, str]]) -> bool:
+    return _url_key(url.removeprefix("<").removesuffix(">")) in keys
+
+
+def neutralize_untrusted_links(text: str, allowed_urls: set[str]) -> str:
+    """許した URL 以外の Markdown リンクと自動リンクをクリックできない文字にする。"""
+    keys = {key for url in allowed_urls if (key := _url_key(url)) is not None}
+    lines = text.split("\n")
+    fenced = _link_fenced_lines(lines)
+    result: list[str] = []
+    for line, in_fence in zip(lines, fenced, strict=True):
+        if in_fence:
+            result.append(line)
+            continue
+        spans = _code_spans(line) or []
+        parts: list[str] = []
+        pos = 0
+        for start, end in spans:
+            parts.append(_filter_links(line[pos:start], keys))
+            parts.append(line[start:end])
+            pos = end
+        parts.append(_filter_links(line[pos:], keys))
+        result.append("".join(parts))
+    return "\n".join(result)
+
+
+def _link_fenced_lines(lines: list[str]) -> list[bool]:
+    flags: list[bool] = []
+    marker = ""
+    length = 0
+    for line in lines:
+        if marker:
+            flags.append(True)
+            if re.fullmatch(r" {0,3}" + re.escape(marker) + rf"{{{length},}}[ \t]*", line):
+                marker = ""
+            continue
+        match = _LINK_FENCE.match(line)
+        if match is not None and (match["marks"][0] == "~" or "`" not in match["info"]):
+            flags.append(True)
+            marker = match["marks"][0]
+            length = len(match["marks"])
+        else:
+            flags.append(False)
+    return flags
+
+
+def _filter_links(text: str, keys: set[tuple[str, str, str, str, str, str]]) -> str:
+    reference = _REFERENCE.fullmatch(text)
+    if reference is not None and not _allowed(reference["url"], keys):
+        return (
+            f'{reference["prefix"]}[{reference["label"]}] '
+            f'{_as_code(reference["url"])}{reference["suffix"]}'
+        )
+    out: list[str] = []
+    pos = 0
+    while pos < len(text):
+        wiki = _WIKILINK.match(text, pos)
+        if wiki is not None:
+            out.append(wiki[0])
+            pos = wiki.end()
+            continue
+        link = _LINK.match(text, pos)
+        if link is not None:
+            out.append(
+                link[0] if _allowed(link["url"], keys) else _filter_links(link["label"], keys)
+            )
+            pos = link.end()
+            continue
+        auto = _AUTOLINK.match(text, pos)
+        if auto is not None:
+            url = auto[0][1:-1]
+            out.append(auto[0] if _allowed(url, keys) else _as_code(url))
+            pos = auto.end()
+            continue
+        bare = _BARE_URL.match(text, pos)
+        if bare is not None:
+            url = _trim_url(bare[0])
+            already_wrapped = (
+                pos > 0 and text[pos - 1] == "`"
+                and bare.end() < len(text) and text[bare.end()] == "`"
+            )
+            out.append(url if already_wrapped or _allowed(url, keys) else _as_code(url))
+            pos += len(url)
+            continue
+        out.append(text[pos])
+        pos += 1
+    return "".join(out)
+
+
+def _as_code(url: str) -> str:
+    longest = max((len(match[0]) for match in _BACKTICK_RUN.finditer(url)), default=0)
+    fence = "`" * (longest + 1)
+    content = f" {url} " if url.startswith("`") or url.endswith("`") else url
+    return f"{fence}{content}{fence}"

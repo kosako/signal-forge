@@ -5,7 +5,8 @@
 
 - 材料は手元の記事(出来事を報じた items)に、GDELT で探した報道(GH#415 の 2 本目)と X の投稿
   (3 本目)を足す(ADR 0006)。検索の語は LLM が作り、外へ出す前にコードが演算子と使えない文字を
-  外す。検索と本文の取得はコードが行い、どれが失敗しても手元の記事だけで続ける。X の読み取りには
+  外し、出来事の見出し・要約・材料の題にある語だけを残す。検索と本文の取得はコードが行い、
+  どれが失敗しても手元の記事だけで続ける。X の読み取りには
   この機能の月の上限があり、台帳(investigation_x_reads)で数える
 - 深掘り(記事 1 本が単位。dig_queue・dig_results)とは別の台帳(news_investigations)に持つ。同じ日に
   2 回掘らない規則やノートの名前が記事に結び付くので、代表の記事のふつうの深掘りを邪魔しないため
@@ -24,6 +25,7 @@ import re
 import secrets
 import sqlite3
 import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -38,7 +40,7 @@ from app.connectors.gdelt import GdeltArticle, GdeltError, search_articles
 from app.connectors.google_news import GoogleNewsError, NewsHeadline, search_headlines
 from app.connectors.x_search import END_TIME_LAG, XPostsError, XPostsResult
 from app.delivery.telegram import escape_and_truncate, escape_attr
-from app.export.neutralize import neutralize_markdown
+from app.export.neutralize import neutralize_markdown, neutralize_untrusted_links, source_urls
 from app.export.obsidian import FORBIDDEN_IN_SLUG, render_frontmatter
 from app.extraction.extractor import fetch_article_text
 from app.http import HttpClient
@@ -520,7 +522,8 @@ def search_news(
         titles.add(key)
         return True
 
-    query = clean_news_query(plan.news_query)
+    event = _event_text(request, materials)
+    query = _ground_query(clean_news_query(plan.news_query), event, plan.news_query)
     if query:
         sent = query
         start, end = search_window(request.digest_date, now)
@@ -561,7 +564,7 @@ def search_news(
             if found:
                 return found, SearchOutcome("ok", query, local, len(found), "gdelt")
 
-    query_ja = clean_ja_query(plan.news_query_ja)
+    query_ja = _ground_query(clean_ja_query(plan.news_query_ja), event, plan.news_query_ja)
     if query_ja:
         sent = query_ja
         # Google ニュースの期間は日付だけで、before はその日を含まない。digest の日の前後 2 日にする
@@ -628,7 +631,9 @@ def search_x(
         return [], XOutcome("off")
     if plan is None:
         return [], XOutcome("failed")
-    query = clean_x_query(plan.x_query)
+    query = _ground_query(
+        clean_x_query(plan.x_query), _event_text(request, materials), plan.x_query
+    )
     if not query:
         return [], XOutcome("none")
     now = now or clock()
@@ -769,6 +774,56 @@ def clean_x_query(text: str) -> str:
     除外句(RT・リプライを除く)は送るときにコードが付ける。
     """
     return _clean_words(text, _X_QUERY_TOKENS_MAX, _X_QUERY_MAX)
+
+
+def _event_text(request: InvestigationRequest, materials: list[Material]) -> str:
+    return unicodedata.normalize(
+        "NFKC",
+        " ".join(
+            [request.label, request.summary]
+            + [
+                title
+                for material in materials
+                for title in (material.title, material.original_title)
+            ]
+        ),
+    ).casefold()
+
+
+def _ground_query(query: str, event: str, original: str) -> str:
+    """既存の検索語検査を通った語から、出来事の文に無い語を除く。"""
+    tokens = _NEWS_TOKEN.findall(query)
+    # 日本語と X の cleaner は引用符を外す。元の引用語句が無ければ、その連続語を落とす。
+    rejected: set[int] = set()
+    for raw_phrase in re.findall(r'"([^"]+)"', original if '"' not in query else ""):
+        words = _clean_words(raw_phrase, _JA_QUERY_TOKENS_MAX, _JA_QUERY_MAX).split()
+        if not words:
+            continue
+        phrase = unicodedata.normalize("NFKC", " ".join(words)).casefold()
+        if _event_contains(phrase, event):
+            continue
+        folded = [unicodedata.normalize("NFKC", word).casefold() for word in words]
+        for start in range(len(tokens) - len(folded) + 1):
+            window = tokens[start : start + len(folded)]
+            if [unicodedata.normalize("NFKC", word).casefold() for word in window] == folded:
+                rejected.update(range(start, start + len(folded)))
+                break
+    kept = []
+    for index, token in enumerate(tokens):
+        if index in rejected:
+            continue
+        word = token[1:-1] if token.startswith('"') and token.endswith('"') else token
+        word = unicodedata.normalize("NFKC", word).casefold()
+        if _event_contains(word, event):
+            kept.append(token)
+    return " ".join(kept)
+
+
+def _event_contains(word: str, event: str) -> bool:
+    if word.isascii():
+        pattern = rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])"
+        return re.search(pattern, event) is not None
+    return word in event
 
 
 def _clean_words(text: str, tokens_max: int, chars_max: int) -> str:
@@ -1147,8 +1202,12 @@ def render_note(
             for m in materials
         ]
     # LLM の本文と外部由来の題は untrusted。本文の側をまとめて直す(GH#377。深掘りのノートと同じ)
-    return render_frontmatter(frontmatter) + neutralize_markdown(
-        "\n" + "\n".join(body) + "\n\n---\n\n(この下は手書きメモ領域)\n"
+    allowed = {m.url for m in materials} | {_md_url(m.url) for m in materials}
+    for material in materials:
+        allowed.update(source_urls(material.body))
+    return render_frontmatter(frontmatter) + neutralize_untrusted_links(
+        neutralize_markdown("\n" + "\n".join(body) + "\n\n---\n\n(この下は手書きメモ領域)\n"),
+        allowed,
     )
 
 
@@ -1159,5 +1218,8 @@ def _numbers(sources: list[int]) -> str:
 def _md_link(title: str, url: str) -> str:
     """Markdown のリンクを安全に組む(外部由来の題の []・URL の () で構造を壊さない)。"""
     safe_title = title.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
-    safe_url = url.replace("(", "%28").replace(")", "%29").replace(" ", "%20")
-    return f"[{safe_title}]({safe_url})"
+    return f"[{safe_title}]({_md_url(url)})"
+
+
+def _md_url(url: str) -> str:
+    return url.replace("(", "%28").replace(")", "%29").replace(" ", "%20")

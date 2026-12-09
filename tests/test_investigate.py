@@ -27,6 +27,7 @@ from app.investigate import (
     SearchOutcome,
     SearchPlan,
     XOutcome,
+    _ground_query,
     build_prompt,
     claim_investigation,
     clean_draft,
@@ -486,8 +487,27 @@ def test_note_has_sections_materials_and_safe_markdown(conn) -> None:
     assert "- 【不満】仕事が止まったという声。[3]" in note
     assert "1. [A \\[x\\] (y)](https://forest.example/m365)(forest.example・記事)" in note
     assert "3. [" in note and "(x.com・X の投稿)" in note
-    # 外部の埋め込みは、開いただけで読みに行かないふつうのリンクに直す(GH#377)
-    assert "起きた \\![x](https://evil.example/a.png)" in note
+    assert "起きた x" in note and "(https://evil.example/a.png)" not in note
+
+
+def test_note_keeps_only_material_links(conn) -> None:
+    seed_event(conn)
+    request(conn)
+    claimed = claim_investigation(conn)
+    materials = gather_materials(conn, claimed)
+    materials[0] = replace(materials[0], body="参照 https://source.example/context")
+    draft = DRAFT.model_copy(update={
+        "what_happened": (
+            "[材料](https://forest.example/m365) "
+            "[本文](https://source.example/context) "
+            "[追加](https://invented.example/link)"
+        ),
+    })
+    note = render_note(claimed, draft, materials, "2026-11-14T00:00:00Z")
+    assert "[材料](https://forest.example/m365)" in note
+    assert "[本文](https://source.example/context)" in note
+    assert "追加" in note and "(https://invented.example/link)" not in note
+    assert "## 材料" in note and "[Microsoft 365 の障害](https://forest.example/m365)" in note
 
 
 def test_note_uses_url_as_searched_post_link_text(conn) -> None:
@@ -645,6 +665,72 @@ def test_news_query_is_checked_before_sending(raw, cleaned) -> None:
     assert clean_news_query(raw) == cleaned
 
 
+def test_query_grounding_matches_phrases_and_ascii_boundaries() -> None:
+    assert _ground_query(
+        'AI "Microsoft 365" outage', "mail microsoft 365 障害", 'AI "Microsoft 365" outage'
+    ) == '"Microsoft 365"'
+    assert _ground_query(
+        '"Microsoft 365" outage', "microsoft outage 365", '"Microsoft 365" outage'
+    ) == "outage"
+    assert _ground_query('"AI"', "mail", '"AI"') == ""
+    assert _ground_query("Microsoft 365", "microsoft と 365", '"Microsoft 365"') == ""
+    assert _ground_query("ＡＩ 障害", "ai の障害", "ＡＩ 障害") == "ＡＩ 障害"
+
+
+def test_search_drops_unrelated_words_and_skips_empty_queries(conn, config) -> None:
+    on, claimed, materials = search_inputs(conn, config)
+    sent: list[str] = []
+
+    def search(_http, query, **_kwargs):
+        sent.append(query)
+        return []
+
+    found, outcome = search_news(
+        on, object(), claimed, materials,
+        SearchPlan(news_query="Microsoft invented", news_query_ja="関係ない"),
+        search=search,
+    )
+    assert found == [] and sent == ["Microsoft"]
+    assert outcome.query == "Microsoft"
+    sent.clear()
+    found, outcome = search_news(
+        on, object(), claimed, materials,
+        SearchPlan(news_query="invented", news_query_ja="関係ない"),
+        search=search,
+    )
+    assert found == [] and sent == [] and outcome.query is None
+
+    fallback: list[str] = []
+
+    def headlines(_http, query, **_kwargs):
+        fallback.append(query)
+        return []
+
+    _, outcome = search_news(
+        on, object(), claimed, materials,
+        SearchPlan(news_query="invented", news_query_ja="Microsoft 関係ない 障害"),
+        search=search, headlines=headlines,
+    )
+    assert fallback == ["Microsoft 障害"] and outcome.query == "Microsoft 障害"
+    note = render_note(claimed, DRAFT, materials, "2026-11-14T00:00:00Z", outcome)
+    assert "search_query: Microsoft 障害" in note
+
+
+def test_x_skips_when_no_event_words_remain(conn, config) -> None:
+    on, claimed, materials = search_inputs(conn, config)
+    called = []
+    found, outcome = search_x(
+        conn, on, lambda *args, **kwargs: called.append((args, kwargs)),
+        claimed, materials, SearchPlan(news_query="", x_query="unrelated"),
+    )
+    assert found == [] and outcome == XOutcome("none") and called == []
+    _, outcome = search_x(
+        conn, on, x_reader([]), claimed, materials,
+        SearchPlan(news_query="", x_query="Microsoft unrelated"),
+    )
+    assert outcome.query == "Microsoft"
+
+
 def test_search_window_is_utc_days_around_the_digest() -> None:
     late = datetime(2026, 11, 20, tzinfo=UTC)
     assert search_window("2026-11-14", late) == (
@@ -697,14 +783,14 @@ def test_search_adds_distinct_reports_after_local_materials(conn, config) -> Non
         on, object(), claimed, materials, PLAN,
         search=search, fetch=lambda http, url: fetched.get(url, "本文"),
     )
-    assert queries == ['"Microsoft 365" outage']
+    assert queries == ['"Microsoft 365"']
     assert [(m.number, m.kind, m.host, m.item_id, m.body) for m in found] == [
         (4, "news", "a.example", None, "A の本文"),
         (5, "news", "c.example", None, "本文"),
         (6, "news", "d.example", None, ""),  # 本文が取れなければ題だけの材料
     ]
     assert found[0].published_at == "2026-11-13T18:00:00Z"
-    assert outcome == SearchOutcome("ok", '"Microsoft 365" outage', 3, 3, "gdelt")
+    assert outcome == SearchOutcome("ok", '"Microsoft 365"', 3, 3, "gdelt")
 
 
 def test_search_skips_reprints_of_local_materials(conn, config) -> None:
