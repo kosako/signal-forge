@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from app.analysis.profile import load_interest_profile
-from app.backup import GENERATIONS, _rotate, backup_daily
+from app.backup import GENERATIONS, BackupVerificationError, _rotate, backup_daily
 from app.config import AnalysisConfig, Config, StorageConfig, load_config
 from app.connectors.x_oauth2 import XOAuth2Token, load_token, save_token
 from app.db import apply_migrations, connect
@@ -122,6 +122,33 @@ def test_backup_without_migration_copies_succeeds(conn, tmp_path) -> None:
     assert archive.exists()
 
 
+@pytest.mark.parametrize("failure", ["verify", "replace"])
+def test_failed_backup_preserves_migration_copies(conn, tmp_path, monkeypatch, failure) -> None:
+    db_path = tmp_path / "intel.db"
+    copies = [db_path.with_name(db_path.name + suffix) for suffix in (".bak", ".bak.retry")]
+    for path in copies:
+        path.write_bytes(b"migration copy")
+        os.utime(path, ns=(1, 1))
+    config = make_config(tmp_path)
+    prompts = make_prompts(tmp_path)
+    injected = BackupVerificationError("injected") if failure == "verify" else OSError("injected")
+
+    def fail(*args, **kwargs):
+        raise injected
+
+    with monkeypatch.context() as patch:
+        if failure == "verify":
+            patch.setattr("app.backup.verify_backup_archive", fail)
+        else:
+            patch.setattr("app.backup.os.replace", fail)
+        with pytest.raises(type(injected)) as excinfo:
+            backup_daily(conn, config, logger, prompts_dir=prompts)
+
+    assert excinfo.value is injected
+    assert all(path.read_bytes() == b"migration copy" for path in copies)
+    assert not list(config.backup_dir.glob("intel-*.tar.gz"))
+
+
 def test_copy_deletion_failure_does_not_fail_backup(conn, tmp_path, monkeypatch, caplog) -> None:
     db_path = tmp_path / "intel.db"
     old = db_path.with_name(db_path.name + ".bak")
@@ -145,7 +172,10 @@ def test_copy_deletion_failure_does_not_fail_backup(conn, tmp_path, monkeypatch,
     assert archive.exists()
     assert old.exists()
     assert not retry.exists()
-    assert any(record.getMessage() == "マイグレーション退避コピーを削除できない" for record in caplog.records)
+    assert any(
+        record.getMessage() == "マイグレーション退避コピーを削除できない"
+        for record in caplog.records
+    )
 
 
 def test_backup_restores_readable_x_oauth2_token(conn, tmp_path) -> None:
