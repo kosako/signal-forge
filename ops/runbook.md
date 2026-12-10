@@ -193,6 +193,7 @@ FDA を付与する:
 `~/Backups/intel/intel-YYYYMMDD.tar.gz`(chmod 600・日次14世代。置き場は
 `config.toml` の `[storage] backup_dir` で変更可)。
 別の DB を使うときは、バックアップの置き場も DB ごとに分ける。
+`db_path` を変えても、未設定の `backup_dir` は常に `~/Backups/intel/` なので、試験用の設定では `backup_dir` も別に設定する。
 
 **セットアップ時の確認(1回)**:
 
