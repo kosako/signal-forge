@@ -122,6 +122,11 @@ def test_tracking_params_removed_and_rest_sorted() -> None:
     assert normalize_url(url) == "https://example.com/a?a=1&b=2"
 
 
+def test_repeated_query_keys_sorted_by_value() -> None:
+    # 同じキーが複数あれば値の昇順(設計 01 §4 の手順 5)
+    assert normalize_url("https://example.com/a?k=2&k=1") == "https://example.com/a?k=1&k=2"
+
+
 def test_blank_query_values_kept() -> None:
     assert normalize_url("https://example.com/a?q=") == "https://example.com/a?q="
 
@@ -129,6 +134,20 @@ def test_blank_query_values_kept() -> None:
 def test_trailing_slash_removed_except_root() -> None:
     assert normalize_url("https://example.com/a/b/") == "https://example.com/a/b"
     assert normalize_url("https://example.com/") == "https://example.com/"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://example.com", "https://example.com/"),
+        ("https://example.com//", "https://example.com/"),
+        ("https://example.com?a=1", "https://example.com/?a=1"),
+        ("https://twitter.com", "https://x.com/"),
+    ],
+)
+def test_empty_path_becomes_root(url: str, expected: str) -> None:
+    # path が無い URL と / だけの URL は同じキー(GH#682。性質の test の反例)
+    assert normalize_url(url) == expected
 
 
 def test_short_url_resolved_via_injected_resolver() -> None:

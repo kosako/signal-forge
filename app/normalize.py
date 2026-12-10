@@ -109,10 +109,13 @@ def normalize_url(url: str, *, resolve_short: Callable[[str], str] | None = None
     ]
     query = urlencode(sorted(pairs))
 
-    # 手順6: path 末尾の / を除去(root は除く)
+    # 手順6: path 末尾の / を除去(root は除く)。path が無ければ root の / にする
+    # (`https://example.com` と `https://example.com/` を同じキーにする。GH#682)
     path = split.path
     if path.endswith("/") and path != "/":
         path = path.rstrip("/")
+    if not path:
+        path = "/"
 
     return urlunsplit((scheme, host, path, query, ""))
 
