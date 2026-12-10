@@ -192,6 +192,7 @@ FDA を付与する:
 バックアップは朝バッチ末尾(backup 段)で自動作成される:
 `~/Backups/intel/intel-YYYYMMDD.tar.gz`(chmod 600・日次14世代。置き場は
 `config.toml` の `[storage] backup_dir` で変更可)。
+別の DB を使うときは、バックアップの置き場も DB ごとに分ける。
 
 **セットアップ時の確認(1回)**:
 
