@@ -40,12 +40,14 @@ CHAT_ID = 777
 
 @pytest.fixture(autouse=True)
 def _source_report_not_today(monkeypatch):
-    """週 1 回のソースの健康診断(GH#150)を今日以外の曜日にする。ほかのタイマーのテストは
-    実際の今日の日時で動くので、日曜に流すと通数が 1 通増えて落ちるため(+3 日 = 日付を
-    跨いでも今日・明日にならない)。健康診断のテストは日付を固定して曜日を戻す。"""
+    """週 1 回のソースの健康診断(GH#150)を、どの日にも送らない曜日にする。ほかのタイマーの
+    テストは実際の今日の日時か固定した日付で動くので、健康診断の曜日に当たると通数が 1 通
+    増えて落ちるため。今日の曜日から決めると、日付を固定したテストが曜日によって落ちる
+    (GH#684)。weekday() は 0〜6 なので 7 はどの日にも当たらない。健康診断のテストは日付を
+    固定して曜日を戻す。"""
     from app import source_health
 
-    monkeypatch.setattr(source_health, "REPORT_WEEKDAY", (datetime.now(JST).weekday() + 3) % 7)
+    monkeypatch.setattr(source_health, "REPORT_WEEKDAY", 7)
 
 
 @pytest.fixture
