@@ -286,7 +286,7 @@ INSERT INTO sources (type, name) VALUES ('manual', 'manual');
 5. クエリ: トラッキング系パラメータを削除(`utm_*, fbclid, gclid, yclid, igshid, mc_cid, mc_eid, ref, ref_src, s, t`)。残りはキー昇順にソート(同じキーが複数あれば値の昇順)。
 6. path 末尾の `/` を除去(root `/` は除く)。path が無い URL は root の `/` にする(`https://example.com` と `https://example.com/` は、HTTP の URL では同じ page を指す。RFC 3986 §6.2.3。GH#682。ユーザーの判断。2026-12-10)。`/` だけが続く path(`//` など)も `/` になる。GH#682 より前に入った、path の無いキーは書き換えない(上の「新規挿入分から適用」)。
 
-**同じキーになる書き換え**(GH#682): 上の手順から、次の書き換えは URL の意味を変えず、同じキーになる。性質の test(`tests/test_normalize_properties.py`)は、この書き換えで確かめる。
+**同じキーになる書き換え**(GH#682): 上の手順から、次の書き換えは同じキーになる。u1 はこれらを、同じ page を指す URL とみなす。厳密には別のリソースになりうるもの(path 末尾の `/` の有無、同じキーが複数あるパラメータの順番)も、重複を見つけるために同じとみなす決まりで、手順 5・6 の既存の扱いと同じ。性質の test(`tests/test_normalize_properties.py`)は、この一覧の書き換えで確かめる。
 
 - scheme と host の大文字・小文字(手順 2)
 - 既定のポート(http の `:80`、https の `:443`)を書くか、書かないか(手順 2)

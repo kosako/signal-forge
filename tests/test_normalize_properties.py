@@ -16,7 +16,9 @@ from hypothesis import strategies as st
 
 from app.normalize import X_HOSTS, UrlError, normalize_url
 
-# CI の runner の混み具合で 1 件の時間が延びても落ちないよう、時間の上限は外す
+# runner の混み具合で 1 件の時間が延びても落ちないよう、時間の上限は外す。CI では Hypothesis の
+# 組み込みの ci profile が効き(環境変数 CI で判定)、入力を毎回同じにする(derandomize)ので、
+# 関係の無い PR の CI で新しい反例が出て落ちることはない。手元では走らせるたびに入力が変わる
 _SETTINGS = settings(deadline=None)
 
 # 設計 01 §4 の手順 5 の一覧(code の定数は読まず、決まりの文から写す)
@@ -112,7 +114,7 @@ def _urls(draw: st.DrawFn) -> _Url:
     return _Url(scheme=scheme, host=host, port=port, path=path, query=draw(_query))
 
 
-# --- 同じキーになる書き換え(設計 01 §4)。どれも URL の意味を変えない ---
+# --- 同じキーになる書き換え(設計 01 §4)。u1 は、どれも同じ page を指す URL とみなす ---
 
 
 def _mixed_case(draw: st.DrawFn, text: str) -> str:
@@ -194,7 +196,7 @@ _REWRITES = (
 @_SETTINGS
 @given(url=_urls(), data=st.data())
 def test_same_page_rewrites_give_same_key(url: _Url, data: st.DataObject) -> None:
-    # 使う場面 1: 同じ page を指す 2 つの URL は、同じキーになる
+    # 使う場面 1: u1 が同じ page とみなす 2 つの URL は、同じキーになる
     rewritten = url
     for rewrite in data.draw(st.lists(st.sampled_from(_REWRITES), min_size=1, unique=True)):
         rewritten = rewrite(data.draw, rewritten)
@@ -208,7 +210,7 @@ _texts = st.text() | st.builds(str.__add__, st.sampled_from(_SCHEMES), st.text()
 @_SETTINGS
 @given(url=st.one_of(_urls().map(_Url.render), _texts))
 def test_key_is_already_normalized(url: str) -> None:
-    # キーも元の URL と同じ page を指すので、もう一度正規化しても同じキーになる
+    # キーは元の URL を u1 の決まりで書き直したものなので、もう一度正規化しても同じキーになる
     try:
         key = normalize_url(url)
     except UrlError:
