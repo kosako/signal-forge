@@ -8,3 +8,4 @@ __pycache__/
 .DS_Store
 .agent-context.local.md
 .agent-packets/
+.hypothesis/

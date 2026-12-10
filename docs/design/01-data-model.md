@@ -283,8 +283,20 @@ INSERT INTO sources (type, name) VALUES ('manual', 'manual');
 2. scheme・host を小文字化。デフォルトポート(:80/:443)除去。scheme の書き換え(http→https)はしない。
 3. `twitter.com` / `www.twitter.com` / `mobile.twitter.com` / `www.x.com` → `x.com` に統一。X ポストの canonical は `https://x.com/i/web/status/{id}` 形式で組み立てる。理由: screen_name 変更に対して不変。同じホストの集合を、ブックマークの外部リンクの判定で内部リンクとして除外する(設計 02 §2)。www つきは GH#232 からで、それより前の行は www つきの canonical のまま残る(遡及しない)。
 4. fragment(`#...`)除去。
-5. クエリ: トラッキング系パラメータを削除(`utm_*, fbclid, gclid, yclid, igshid, mc_cid, mc_eid, ref, ref_src, s, t`)。残りはキー昇順にソート。
-6. path 末尾の `/` を除去(root `/` は除く)。
+5. クエリ: トラッキング系パラメータを削除(`utm_*, fbclid, gclid, yclid, igshid, mc_cid, mc_eid, ref, ref_src, s, t`)。残りはキー昇順にソート(同じキーが複数あれば値の昇順)。
+6. path 末尾の `/` を除去(root `/` は除く)。path が無い URL は root の `/` にする(`https://example.com` と `https://example.com/` は、HTTP の URL では同じ page を指す。RFC 3986 §6.2.3。GH#682。ユーザーの判断。2026-12-10)。`/` だけが続く path(`//` など)も `/` になる。GH#682 より前に入った、path の無いキーは書き換えない(上の「新規挿入分から適用」)。
+
+**同じキーになる書き換え**(GH#682): 上の手順から、次の書き換えは同じキーになる。u1 はこれらを、同じ page を指す URL とみなす。厳密には別のリソースになりうるもの(path 末尾の `/` の有無、同じキーが複数あるパラメータの順番)も、重複を見つけるために同じとみなす決まりで、手順 5・6 の既存の扱いと同じ。性質の test(`tests/test_normalize_properties.py`)は、この一覧の書き換えで確かめる。
+
+- scheme と host の大文字・小文字(手順 2)
+- 既定のポート(http の `:80`、https の `:443`)を書くか、書かないか(手順 2)
+- X のホストの別名どうし(手順 3)。既定でないポートを付けた URL は X の page を指さないので、統一しない
+- fragment の有無と中身(手順 4)
+- トラッキング系パラメータの有無と位置、残りのパラメータの順番(手順 5)
+- path 末尾の `/` の有無と数、path が無いか `/` だけか(手順 6)
+- URL の前後の空白
+
+次の違いは、別のキーのまま残す。http と https(X ポストは手順 3 で https に組み立てるので除く)、path の大文字・小文字、host の `www` の有無(X のホストは除く)。
 
 配信・Obsidian ノートに載せる URL は常に `canonical_url`(LLM 出力の URL は使わない。PROPOSAL §プロンプトインジェクション対策)。
 

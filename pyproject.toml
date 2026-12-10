@@ -20,6 +20,7 @@ intel = "app.cli:main"
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.170.27",
     "pytest>=8.0",
     "ruff>=0.8",
 ]
