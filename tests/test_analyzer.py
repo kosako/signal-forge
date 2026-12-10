@@ -86,6 +86,18 @@ def make_config(tmp_path, **kwargs) -> Config:
     return Config(config_dir=tmp_path, analysis=AnalysisConfig(**kwargs))
 
 
+def test_analyze_prompt_v004_keeps_v003_and_defines_novelty() -> None:
+    assert analyzer.PROMPT_VERSION == "analyze-v004"
+    assert analyzer.PROMPT_PATH.is_file()
+    assert analyzer.PROMPT_PATH.with_name("analyze-v003.md").is_file()
+
+    prompt = analyzer.PROMPT_PATH.read_text(encoding="utf-8")
+    novelty_rule = prompt.split("- novelty:", 1)[1].split("- topic:", 1)[0]
+    assert all(value in novelty_rule for value in ("known", "update", "new"))
+    assert "同じ出来事" in novelty_rule
+    assert "新しい出来事" in novelty_rule
+
+
 def test_batch_analyzed_and_mapped(conn, tmp_path) -> None:
     a = add_item(conn, "https://a.example/1")
     b = add_item(conn, "https://a.example/2")
@@ -102,7 +114,7 @@ def test_batch_analyzed_and_mapped(conn, tmp_path) -> None:
     rows = conn.execute("SELECT * FROM analyses ORDER BY item_id").fetchall()
     assert rows[0]["relevance_score"] == 80
     assert rows[0]["title_ja"] == "日本語見出し"  # v002 で追加(表示側が優先使用)
-    assert rows[0]["prompt_version"] == "analyze-v003"
+    assert rows[0]["prompt_version"] == "analyze-v004"
     assert rows[0]["engine"] == "codex-cli"
     assert rows[0]["total_score"] is None  # ranking が書く(analyze では書かない)
     assert json.loads(rows[1]["negative_labels"]) == ["hype"]

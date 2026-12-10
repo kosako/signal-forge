@@ -604,14 +604,26 @@ def test_review_prompt_uses_configured_delivery_threshold(tmp_path, min_score, r
     assert "{{min_score}}" not in prompt
 
 
-def test_review_prompt_v003_keeps_threshold_and_truncation_guidance(tmp_path) -> None:
+def test_review_prompt_v004_keeps_threshold_and_truncation_guidance(tmp_path) -> None:
     prompt = build_review_prompt(make_config(tmp_path), "# 関心", [], [], {}, nonce="abcd1234")
 
-    assert PROMPT_VERSION == "analyze-review-v003"
+    assert PROMPT_VERSION == "analyze-review-v004"
     assert "truncated の行があるアイテムでは、最初の分析が読めた範囲を超えて断定" in prompt
     assert "読めていない後半の内容を推し量って直さない" in prompt
     assert "配信の下限 40 点をまたぐとき" in prompt
     assert "差が 10 未満でも直す" in prompt
+
+
+def test_review_prompt_v004_keeps_v003_and_defines_novelty() -> None:
+    prompt_path = Path(__file__).resolve().parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
+    assert prompt_path.is_file()
+    assert prompt_path.with_name("analyze-review-v003.md").is_file()
+
+    prompt = prompt_path.read_text(encoding="utf-8")
+    novelty_rule = prompt.split("- novelty:", 1)[1].split("- topic:", 1)[0]
+    assert all(value in novelty_rule for value in ("known", "update", "new"))
+    assert "同じ出来事" in novelty_rule
+    assert "新しい出来事" in novelty_rule
 
 
 def test_review_prompt_marks_truncated_body_outside_fence(conn, tmp_path) -> None:
