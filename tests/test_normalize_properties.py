@@ -163,8 +163,8 @@ def _rewrite_query_order(draw: st.DrawFn, url: _Url) -> _Url:
 
 def _rewrite_trailing_slash(draw: st.DrawFn, url: _Url) -> _Url:
     if url.path in ("", "/"):
-        # path が無い URL と、path が / だけの URL は同じキー(GH#682)
-        return replace(url, path=draw(st.sampled_from(["", "/"])))
+        # path が無い URL、/ だけの URL、/ が続くだけの URL は同じキー(GH#682)
+        return replace(url, path=draw(st.sampled_from(["", "/", "//", "///"])))
     return replace(url, path=url.path.rstrip("/") + "/" * draw(st.integers(1, 3)))
 
 
