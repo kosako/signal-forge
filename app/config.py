@@ -339,7 +339,7 @@ class ObsidianConfig:
 @dataclass(frozen=True)
 class StorageConfig:
     db_path: str | None = None  # 未設定なら ~/.local/share/intel/intel.db(設計 01 §1)
-    backup_dir: str | None = None  # 未設定なら ~/Backups/intel。DB ごとに別の置き場にする(設計 05 §5)
+    backup_dir: str | None = None  # 未設定なら ~/Backups/intel。DB ごとに分ける(設計 05 §5)
 
 
 @dataclass(frozen=True)
