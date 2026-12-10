@@ -113,6 +113,17 @@ def test_www_x_hosts_unified_like_internal_link_hosts() -> None:
     assert normalize_url("https://www.x.com/someone/lists") == "https://x.com/someone/lists"
 
 
+def test_x_hosts_with_custom_port_not_unified() -> None:
+    # 既定でないポートの URL は X の page を指さないので、x.com に寄せない(GH#682 の反例)
+    assert (
+        normalize_url("http://mobile.twitter.com:8080/someone/status/1")
+        == "http://mobile.twitter.com:8080/someone/status/1"
+    )
+    assert normalize_url("https://twitter.com:443/someone/status/1") == (
+        "https://x.com/i/web/status/1"
+    )
+
+
 def test_fragment_removed() -> None:
     assert normalize_url("https://example.com/a#section") == "https://example.com/a"
 
