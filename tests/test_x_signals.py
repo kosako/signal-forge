@@ -1146,6 +1146,15 @@ def test_bookmark_unsplittable_link_falls_back_to_tweet_url(conn, tmp_path) -> N
     assert run["error"] is None
 
 
+def test_bookmark_hostless_link_falls_back_to_tweet_url(conn, tmp_path) -> None:
+    # GH#687: host の無いリンクは正規化で UrlError になるので、投稿の URL へ戻す
+    session = session_with([page(linked_tw("111", "https:///a", text="host の無いリンク"))], [])
+    collect_x_signals(conn, make_config(tmp_path), session, logger)
+    item = item_for(conn, "111")
+    assert item["canonical_url"] == "https://x.com/i/web/status/111"
+    assert "host の無いリンク" in item["raw_payload"]
+
+
 def test_bookmark_skips_unsplittable_link_before_external_article(conn, tmp_path) -> None:
     # GH#329: 分解できない先頭のリンクを飛ばし、後ろの外部記事を canonical に
     tweet = tw("111")

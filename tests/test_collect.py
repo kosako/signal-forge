@@ -741,6 +741,16 @@ def test_unsplittable_url_item_recorded_as_error_and_rest_saved(
     assert run["status"] == "ok"
 
 
+def test_hostless_url_item_recorded_as_error_and_rest_saved(conn: sqlite3.Connection) -> None:
+    # host の無い URL も 1 件の error に留め、同じソースの正常な記事は保存する(GH#687)
+    connector = FakeConnector([item("http:///a"), item("https://example.com/ok")])
+    collect_all(conn, {"rss": connector}, logger)
+    rows = {r["url"]: r["status"] for r in conn.execute("SELECT url, status FROM items")}
+    assert rows == {"http:///a": "error", "https://example.com/ok": "new"}
+    run = conn.execute("SELECT status FROM collect_runs").fetchone()
+    assert run["status"] == "ok"
+
+
 def test_short_url_redirecting_to_unsplittable_url_recorded_as_error(
     conn: sqlite3.Connection,
 ) -> None:
