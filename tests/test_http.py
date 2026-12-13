@@ -168,14 +168,25 @@ def test_redirect_loop_fails() -> None:
         make_client(handler).get("https://example.com/a")
 
 
-def test_redirect_to_hostless_url_fails_without_sending() -> None:
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://:8080/a",
+        "https:///a",  # urljoin は同じ scheme の空の host を元の host で補う
+        "https://",
+        "https://:bad/a",  # HTTPX は Location を解析して通信のエラーにする
+        "///a",
+        "javascript:alert(1)",
+    ],
+)
+def test_redirect_to_hostless_url_fails_without_sending(location: str) -> None:
     # host の無い転送先は送らずに失敗にする。取得には FatalError、短縮 URL の resolver の
     # 契約には ValueError として見える(GH#687)
     hosts: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         hosts.append(request.headers["host"])
-        return httpx.Response(302, headers={"location": "https://:8080/a"})
+        return httpx.Response(302, headers={"location": location})
 
     client = make_client(handler)
     with pytest.raises(FatalError, match="ホストのない転送先"):
@@ -183,6 +194,24 @@ def test_redirect_to_hostless_url_fails_without_sending() -> None:
     with pytest.raises(ValueError, match="ホストのない転送先"):
         client.resolve_short_url("https://example.com/b")
     assert hosts == ["example.com", "example.com"]
+
+
+@pytest.mark.parametrize(
+    ("location", "final"),
+    [
+        ("/next?x=1", "https://example.com/next?x=1"),
+        ("?x=1", "https://example.com/old?x=1"),
+        ("//cdn.example/new", "https://cdn.example/new"),
+    ],
+)
+def test_relative_redirect_still_followed(location: str, final: str) -> None:
+    # 相対参照と、host を書いた scheme なしの参照は、今までどおり元の URL と結合して追う
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/old" and not request.url.query:
+            return httpx.Response(302, headers={"location": location})
+        return httpx.Response(200, text="ok")
+
+    assert make_client(handler).resolve_short_url("https://example.com/old") == final
 
 
 def test_retry_on_500_then_success() -> None:
