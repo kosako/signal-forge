@@ -620,16 +620,29 @@ def assert_hop_hidden(message: str, original: str) -> None:
 
 
 @pytest.mark.parametrize("where", ["resolve", "connect", "guard", "guard-transport-error"])
-def test_deadline_on_redirect_hop_names_only_hop_and_host(where: str) -> None:
+def test_deadline_on_redirect_hop_names_only_hop_and_host(where: str, monkeypatch) -> None:
     # 転送先のどこで期限を過ぎても、文言には回数と host だけを入れる
     clock = FakeClock()
+
+    class ExpiredOnHop(app.http._DeadlineGuard):
+        """転送先(残りを少しにしたホップ)の期限の守りだけ、作った時点で接続を切った扱いにする。
+
+        実時間のタイマーを待つと、スレッドの順番で結果が変わるため。
+        """
+
+        def __init__(self, seconds: float) -> None:
+            super().__init__(seconds)
+            if seconds < 1:
+                self._expire()
+
+    if where.startswith("guard"):
+        monkeypatch.setattr(app.http, "_DeadlineGuard", ExpiredOnHop)
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.headers["host"] == "example.com":
             if where == "resolve":  # 転送先の名前解決の前に期限を過ぎる
                 clock.now += FETCH_DEADLINE_S + 1
             return httpx.Response(302, headers={"location": SECRET_HOP})
-        time.sleep(0.3)  # 期限の守り(実時間)が接続を切る
         if where == "guard-transport-error":
             raise httpx.ReadError("connection cut")
         return httpx.Response(200)
