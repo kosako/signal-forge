@@ -80,6 +80,15 @@ class SsrfBlockedError(FatalError):
     """接続先が global でないアドレス(is_global allowlist 方式。設計 05 §8)。"""
 
 
+class HostlessRedirectError(FatalError, ValueError):
+    """転送先の URL に host が無い。取得は今までどおり FatalError で失敗にする。
+
+    ValueError でもあるのは、短縮 URL の resolver の契約のため。normalize_url は resolver の
+    ValueError を、分解できない転送先と同じく InvalidUrlError にし、その記事だけを error にする
+    (ソース全体の失敗にしない。GH#687)。
+    """
+
+
 class DnsResolutionError(RetryableError):
     """名前解決の失敗(解決できない・結果が空)。一時的な失敗として再試行する(GH#188)。"""
 
@@ -514,6 +523,12 @@ class HttpClient:
                 response.status_code in _PERMANENT_REDIRECTS
             )
             current = urljoin(current, location)
+            try:
+                hostless = not urlsplit(current).hostname
+            except ValueError:  # 分解できない転送先は、今までどおり次のホップの検査で失敗にする
+                hostless = False
+            if hostless:
+                raise HostlessRedirectError(f"ホストのない転送先: {current[:80]}")
         raise FatalError(f"リダイレクトが {MAX_REDIRECTS} 回を超過(ループ疑い): {url}")
 
     def _get_pinned(

@@ -168,6 +168,23 @@ def test_redirect_loop_fails() -> None:
         make_client(handler).get("https://example.com/a")
 
 
+def test_redirect_to_hostless_url_fails_without_sending() -> None:
+    # host の無い転送先は送らずに失敗にする。取得には FatalError、短縮 URL の resolver の
+    # 契約には ValueError として見える(GH#687)
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.headers["host"])
+        return httpx.Response(302, headers={"location": "https://:8080/a"})
+
+    client = make_client(handler)
+    with pytest.raises(FatalError, match="ホストのない転送先"):
+        client.get("https://example.com/a")
+    with pytest.raises(ValueError, match="ホストのない転送先"):
+        client.resolve_short_url("https://example.com/b")
+    assert hosts == ["example.com", "example.com"]
+
+
 def test_retry_on_500_then_success() -> None:
     calls = []
 

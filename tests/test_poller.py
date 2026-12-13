@@ -639,6 +639,7 @@ def test_message_without_url_gets_guide(conn, tmp_path, no_url_text) -> None:
         "https://alice:secret@example.com/a",  # userinfo(credential 漏えい防止で reject)
         "https://example.com:99999/a",  # 不正ポート
         "https://?x=1",  # host なし
+        "https://[v1.[x]/",  # 括弧の host が IPv6 でない(分解し直せないキーにしない。GH#687)
         # userinfo 付きは括弧で切らない(切ると資格情報の一部が host・port として通る。GH#227)
         "https://alice:123)@example.com/a",
     ],

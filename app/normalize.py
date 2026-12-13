@@ -11,6 +11,7 @@ X 由来は API の entities.expanded_url を使うので resolver 不要。
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
 import unicodedata
 from collections.abc import Callable
@@ -69,7 +70,8 @@ def normalize_url(url: str, *, resolve_short: Callable[[str], str] | None = None
         try:
             target = resolve_short(url.strip())
         except ValueError as e:
-            # 解決の途中(転送先の Location 等)で分解できない URL に当たった(GH#186)
+            # 解決の途中(転送先の Location 等)で分解できない URL(GH#186)や、
+            # host の無い転送先(GH#687)に当たった
             raise InvalidUrlError(unsplittable) from e
         resolved = _split_url(target, unsplittable)
         if resolved.scheme.lower() not in ("http", "https"):
@@ -82,6 +84,10 @@ def normalize_url(url: str, *, resolve_short: Callable[[str], str] | None = None
     if not hostname:
         # `https://`・`http:///a`・`https://?x=1` などは page を指さない(GH#687)
         raise InvalidUrlError(f"host の無い URL は許容しない: {url[:80]}")
+    if split.netloc.startswith("[") and not _is_ipv6(hostname):
+        # urlsplit は括弧の中の IPvFuture(`[v1.x]`)も通すが、下の括弧の戻し方では
+        # 分解し直せないキーになる。括弧の host は IPv6 に限る(GH#687)
+        raise InvalidUrlError(f"括弧の host が IPv6 でない: {url[:80]}")
 
     # 手順2: scheme・host 小文字化、デフォルトポート除去(scheme の書き換えはしない)
     scheme = split.scheme.lower()
@@ -122,6 +128,13 @@ def normalize_url(url: str, *, resolve_short: Callable[[str], str] | None = None
         path = "/"
 
     return urlunsplit((scheme, host, path, query, ""))
+
+
+def _is_ipv6(hostname: str) -> bool:
+    try:
+        return ipaddress.ip_address(hostname).version == 6
+    except ValueError:
+        return False
 
 
 def _split_url(url: str, error_message: str) -> SplitResult:
