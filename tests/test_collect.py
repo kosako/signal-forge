@@ -772,12 +772,19 @@ def test_short_url_redirecting_to_unsplittable_url_recorded_as_error(
     assert source["consecutive_failures"] == 0
 
 
-@pytest.mark.parametrize("location", ["https://:8080/a", "https:///a", "https://:bad/a"])
-def test_short_url_redirecting_to_hostless_url_recorded_as_error(
+@pytest.mark.parametrize(
+    "location",
+    ["https://:8080/a", "https:///a", "https://:bad/a", "https://[]/a", "https://[v1.x]/a"],
+)
+def test_short_url_redirecting_to_invalid_target_recorded_as_error(
     conn: sqlite3.Connection, location: str
 ) -> None:
-    # 転送先に host が無いときも、その 1 件の error に留めて正常な記事は保存する(GH#687)
+    # 転送先に host が無いときや、括弧が不正で追えないときも、その 1 件の error に留めて
+    # 正常な記事は保存する。再試行もしない(GH#687)
+    sent: list[str] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
         return httpx.Response(302, headers={"location": location})
 
     http = HttpClient(
@@ -791,6 +798,7 @@ def test_short_url_redirecting_to_hostless_url_recorded_as_error(
     assert rows == {"https://t.co/bad": "error", "https://example.com/ok": "new"}
     source = conn.execute("SELECT consecutive_failures FROM sources WHERE type='rss'").fetchone()
     assert source["consecutive_failures"] == 0
+    assert len(sent) == 1
 
 
 def test_short_url_to_oversized_target_does_not_abort_source(conn: sqlite3.Connection) -> None:

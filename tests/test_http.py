@@ -169,19 +169,24 @@ def test_redirect_loop_fails() -> None:
 
 
 @pytest.mark.parametrize(
-    "location",
+    ("location", "reason"),
     [
-        "https://:8080/a",
-        "https:///a",  # urljoin は同じ scheme の空の host を元の host で補う
-        "https://",
-        "https://:bad/a",  # HTTPX は Location を解析して通信のエラーにする
-        "///a",
-        "javascript:alert(1)",
+        ("https://:8080/a", "ホストのない転送先"),
+        ("https:///a", "ホストのない転送先"),  # urljoin は同じ scheme の空の host を補う
+        ("https://", "ホストのない転送先"),
+        ("///a", "ホストのない転送先"),
+        ("javascript:alert(1)", "ホストのない転送先"),
+        # HTTPX は Location を自分で解析し、解析できない形を通信のエラーにする
+        ("https://:bad/a", "分解できない転送先"),
+        ("https://[]/a", "分解できない転送先"),
+        ("https://[v1.x]/a", "分解できない転送先"),
+        ("https://example.com:bad/a", "分解できない転送先"),
+        ("https://example.com]/bad", "分解できない転送先"),
     ],
 )
-def test_redirect_to_hostless_url_fails_without_sending(location: str) -> None:
-    # host の無い転送先は送らずに失敗にする。取得には FatalError、短縮 URL の resolver の
-    # 契約には ValueError として見える(GH#687)
+def test_redirect_to_invalid_target_fails_without_sending(location: str, reason: str) -> None:
+    # 追えない転送先は送らず、再試行もせずに失敗にする。取得には FatalError、短縮 URL の
+    # resolver の契約には ValueError として見える(GH#687)
     hosts: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -189,9 +194,9 @@ def test_redirect_to_hostless_url_fails_without_sending(location: str) -> None:
         return httpx.Response(302, headers={"location": location})
 
     client = make_client(handler)
-    with pytest.raises(FatalError, match="ホストのない転送先"):
+    with pytest.raises(FatalError, match=reason):
         client.get("https://example.com/a")
-    with pytest.raises(ValueError, match="ホストのない転送先"):
+    with pytest.raises(ValueError, match=reason):
         client.resolve_short_url("https://example.com/b")
     assert hosts == ["example.com", "example.com"]
 

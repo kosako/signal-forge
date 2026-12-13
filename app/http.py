@@ -80,12 +80,12 @@ class SsrfBlockedError(FatalError):
     """接続先が global でないアドレス(is_global allowlist 方式。設計 05 §8)。"""
 
 
-class HostlessRedirectError(FatalError, ValueError):
-    """転送先の URL に host が無い。取得は今までどおり FatalError で失敗にする。
+class InvalidRedirectTargetError(FatalError, ValueError):
+    """転送先の URL が不正(分解できない・host が無い・括弧の host が IPv6 でない)。
 
-    ValueError でもあるのは、短縮 URL の resolver の契約のため。normalize_url は resolver の
-    ValueError を、分解できない転送先と同じく InvalidUrlError にし、その記事だけを error にする
-    (ソース全体の失敗にしない。GH#687)。
+    取得は FatalError として失敗にし、再試行しない。ValueError でもあるのは、短縮 URL の
+    resolver の契約のため。normalize_url は resolver の ValueError を InvalidUrlError にし、
+    その記事だけを error にする(ソース全体の失敗にしない。GH#687)。
     """
 
 
@@ -121,34 +121,51 @@ class _Deadline:
         self.at += seconds
 
 
-def _is_hostless_location(location: str) -> bool:
-    """転送先が、scheme か `//` を書いたのに host を持たない(GH#687)。
+def _invalid_location_reason(location: str) -> str | None:
+    """転送先の Location が追えない形なら、その理由を返す(GH#687)。
 
-    `https:///a`・`https://`・`https://:8080/a`・`///a`・`javascript:...` が当たる。urljoin は
-    同じ scheme の空の host を元の host で補うので、結合する前の形で調べる。`/a`・`?x=1` などの
-    相対参照は当たらない。分解できない転送先は当たらないとし、今までどおり次のホップの検査で失敗にする。
+    HTTPX は follow_redirects が偽でも Location を自分で解析し、解析できない形
+    (`https://[]/a`・`https://[v1.x]/a`・`https://example.com:bad/a` など)を通信のエラーにする
+    (再試行の後にソース全体の失敗になる)。同じ解析を先に試す。
+    urljoin は同じ scheme の空の host(`https:///a`)を元の host で補うので、host の有無は
+    結合する前の形で調べる。scheme か `//` を書いたのに host が無い形が当たる。`/a`・`?x=1` などの
+    相対参照は当たらない。
     """
     text = location.strip()
     try:
+        httpx.URL(location)
         split = urlsplit(text)
+    except (httpx.InvalidURL, ValueError):
+        return "分解できない転送先"
+    if not split.scheme and not text.startswith("//"):
+        return None
+    if not split.hostname:
+        return "ホストのない転送先"
+    if split.netloc.rpartition("@")[2].startswith("[") and not _is_ipv6(split.hostname):
+        return "括弧の host が IPv6 でない転送先"
+    return None
+
+
+def _is_ipv6(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).version == 6
     except ValueError:
         return False
-    if not split.scheme and not text.startswith("//"):
-        return False
-    return not split.hostname
 
 
-def _reject_hostless_redirect(response: httpx.Response) -> None:
-    """転送の応答の Location に host が無ければ、HTTPX が次の要求を組み立てる前に止める。
+def _reject_invalid_redirect(response: httpx.Response) -> None:
+    """転送の応答の Location が追えない形なら、HTTPX が次の要求を組み立てる前に止める。
 
-    HTTPX は follow_redirects が偽でも Location を解析し、`https://:bad/a` のような形を通信の
-    エラーにする(再試行の後にソース全体の失敗になる)。応答の hook はその前に呼ばれる。
+    応答の hook は、HTTPX が Location を解析する前に呼ばれる。
     """
     if response.status_code not in _REDIRECT_STATUSES:
         return
     location = response.headers.get("location")
-    if location and _is_hostless_location(location):
-        raise HostlessRedirectError(f"ホストのない転送先: {location.strip()[:80]}")
+    if not location:
+        return
+    reason = _invalid_location_reason(location)
+    if reason is not None:
+        raise InvalidRedirectTargetError(f"{reason}: {location.strip()[:80]}")
 
 
 def _slow_domain(url: str) -> str | None:
@@ -395,7 +412,7 @@ class HttpClient:
                 pool=CONNECT_TIMEOUT_S,
             ),
             headers=_CLIENT_HEADERS,
-            event_hooks={"response": [_reject_hostless_redirect]},
+            event_hooks={"response": [_reject_invalid_redirect]},
         )
 
     def get(
@@ -553,7 +570,7 @@ class HttpClient:
             permanently_moved = permanently_moved or (
                 response.status_code in _PERMANENT_REDIRECTS
             )
-            # host の無い転送先は、応答の hook(_reject_hostless_redirect)が先に止めている
+            # 追えない転送先は、応答の hook(_reject_invalid_redirect)が先に止めている
             current = urljoin(current, location)
         raise FatalError(f"リダイレクトが {MAX_REDIRECTS} 回を超過(ループ疑い): {url}")
 
