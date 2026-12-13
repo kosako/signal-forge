@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import string
 from dataclasses import dataclass, replace
 from urllib.parse import quote
@@ -209,8 +210,15 @@ def test_same_page_rewrites_give_same_key(url: _Url, data: st.DataObject) -> Non
 # --- 違うキーのまま残す書き換え(設計 01 §4、GH#688)。u1 は、どれも別の page とみなす ---
 # 書き換えは、元の URL とそのキーを受け取り、当てはまらないときは None を返す。
 # X ポストは手順 3 で id だけのキーに組み立てるので、scheme・path・クエリの違いが消える。
+# 元のキーが X ポストでなければ、書き換えた URL が X ポストになってもキーは変わる。
+# X のホストの別名を x.com に統一するのは、既定でないポートが無いときだけ。
 
-_X_STATUS_KEY_PREFIX = "https://x.com/i/web/status/"
+# 設計 01 §4 の手順 3 の形(https://x.com/i/web/status/{id}。id は数字)
+_X_STATUS_KEY = re.compile(r"https://x\.com/i/web/status/\d+")
+
+
+def _is_x_status_key(key: str) -> bool:
+    return _X_STATUS_KEY.fullmatch(key) is not None
 
 
 def _is_ip(host: str) -> bool:
@@ -222,23 +230,23 @@ def _is_ip(host: str) -> bool:
 
 
 def _differ_scheme(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
-    if key.startswith(_X_STATUS_KEY_PREFIX):
+    if _is_x_status_key(key):
         return None
     return replace(url, scheme="https" if url.scheme == "http" else "http")
 
 
 def _differ_path_case(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
-    # X のホストは、大文字・小文字を変えた path が X ポストの path になりうるので除く
-    if url.host in X_HOSTS or url.path.swapcase() == url.path:
+    if _is_x_status_key(key) or url.path.swapcase() == url.path:
         return None
     return replace(url, path=url.path.swapcase())
 
 
 def _differ_www(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
-    if url.host in X_HOSTS or _is_ip(url.host):
+    if _is_ip(url.host):
         return None
     host = url.host.removeprefix("www.") if url.host.startswith("www.") else f"www.{url.host}"
-    if host in X_HOSTS:
+    # 生成する URL は既定のポートを書かないので、ポートが無ければ X のホストの別名は統一される
+    if url.port is None and (url.host in X_HOSTS or host in X_HOSTS):
         return None
     return replace(url, host=host)
 
@@ -253,14 +261,14 @@ def _differ_port(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
 
 def _differ_path(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
     # 末尾に segment を足す。足した後の末尾の / の有無は、どちらでもよい
-    if url.host in X_HOSTS:
+    if _is_x_status_key(key):
         return None
     path = url.path.rstrip("/") + "/" + draw(_segment) + ("/" if draw(st.booleans()) else "")
     return replace(url, path=path)
 
 
 def _differ_query(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
-    if key.startswith(_X_STATUS_KEY_PREFIX):
+    if _is_x_status_key(key):
         return None
     name = draw(
         st.text(_char, min_size=1, max_size=6).filter(
