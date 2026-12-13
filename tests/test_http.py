@@ -609,6 +609,121 @@ def test_deadline_stops_redirect_chain() -> None:
     assert resolved == ["example.com"]  # 次のホップの名前解決もしない
 
 
+# 転送先の URL(userinfo とクエリの値を含む)。例外の文言には回数と host だけを入れる(GH#693)
+SECRET_HOP = "https://user:pw@cdn.example/private/path?token=secret"
+
+
+def assert_hop_hidden(message: str, original: str) -> None:
+    assert f"{original} の 1 回目の転送先 cdn.example" in message
+    for part in ("user", "pw", "private", "token", "secret"):
+        assert part not in message
+
+
+@pytest.mark.parametrize("where", ["resolve", "connect", "guard", "guard-transport-error"])
+def test_deadline_on_redirect_hop_names_only_hop_and_host(where: str) -> None:
+    # 転送先のどこで期限を過ぎても、文言には回数と host だけを入れる
+    clock = FakeClock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers["host"] == "example.com":
+            if where == "resolve":  # 転送先の名前解決の前に期限を過ぎる
+                clock.now += FETCH_DEADLINE_S + 1
+            return httpx.Response(302, headers={"location": SECRET_HOP})
+        time.sleep(0.3)  # 期限の守り(実時間)が接続を切る
+        if where == "guard-transport-error":
+            raise httpx.ReadError("connection cut")
+        return httpx.Response(200)
+
+    def resolve(host: str) -> list[str]:
+        if host == "cdn.example" and where == "connect":  # 名前解決の後、接続の前に過ぎる
+            clock.now += FETCH_DEADLINE_S + 1
+        elif host == "cdn.example" and where.startswith("guard"):  # 残りを少しにして守りに切らせる
+            clock.now = FETCH_DEADLINE_S - 0.05
+        return PUBLIC[host]
+
+    client = HttpClient(
+        transport=httpx.MockTransport(handler),
+        resolve_host=resolve,
+        sleep=clock.sleep,
+        clock=clock,
+    )
+    with pytest.raises(FetchDeadlineError) as excinfo:
+        client.get("https://example.com/old")
+    assert_hop_hidden(str(excinfo.value), "https://example.com/old")
+
+
+def test_deadline_while_reading_redirected_body_names_only_hop_and_host() -> None:
+    clock = FakeClock()
+
+    def on_chunk() -> None:
+        clock.now += FETCH_DEADLINE_S
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers["host"] == "example.com":
+            return httpx.Response(302, headers={"location": SECRET_HOP})
+        return httpx.Response(200, stream=ChunkStream(b"x", count=3, on_chunk=on_chunk))
+
+    with pytest.raises(FetchDeadlineError) as excinfo:
+        make_client(handler, clock=clock).get("https://example.com/old")
+    assert_hop_hidden(str(excinfo.value), "https://example.com/old")
+
+
+def _gzip_bomb() -> bytes:
+    compressor = zlib.compressobj(9, zlib.DEFLATED, zlib.MAX_WBITS | 16)
+    return compressor.compress(bytes(MAX_RESPONSE_BYTES + 1024)) + compressor.flush()
+
+
+@pytest.mark.parametrize(
+    ("final", "error"),
+    [
+        # 受信量(展開前)の上限
+        (
+            lambda: httpx.Response(200, stream=ChunkStream(b"x" * 1024 * 1024, count=None)),
+            ResponseTooLargeError,
+        ),
+        # 展開後の本文の上限
+        (
+            lambda: httpx.Response(200, content=_gzip_bomb(), headers={"content-encoding": "gzip"}),
+            ResponseTooLargeError,
+        ),
+        # 展開比を抑えられない符号化
+        (lambda: httpx.Response(200, headers={"content-encoding": "br"}), FatalError),
+    ],
+    ids=["received", "decoded", "encoding"],
+)
+def test_body_check_on_redirected_response_names_only_hop_and_host(final, error) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers["host"] == "example.com":
+            return httpx.Response(302, headers={"location": SECRET_HOP})
+        return final()
+
+    with pytest.raises(error) as excinfo:
+        make_client(handler).get("https://example.com/old")
+    assert_hop_hidden(str(excinfo.value), "https://example.com/old")
+
+
+def test_allow_url_refusing_redirect_hop_names_only_hop_and_host() -> None:
+    handler = lambda request: httpx.Response(302, headers={"location": SECRET_HOP})  # noqa: E731
+    with pytest.raises(FatalError, match="取りに行かない URL") as excinfo:
+        make_client(handler).get("https://example.com/old", allow_url=lambda u: "cdn" not in u)
+    assert_hop_hidden(str(excinfo.value), "https://example.com/old")
+
+
+def test_first_url_is_named_as_given_in_deadline_message() -> None:
+    # 最初の URL(転送の前)で止まったときは、呼び出し側が渡した URL をそのまま入れる
+    clock = FakeClock()
+
+    def on_chunk() -> None:
+        clock.now += FETCH_DEADLINE_S
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=ChunkStream(b"x", count=3, on_chunk=on_chunk))
+
+    with pytest.raises(FetchDeadlineError) as excinfo:
+        make_client(handler, clock=clock).get("https://example.com/feed?q=1")
+    assert str(excinfo.value).endswith(": https://example.com/feed?q=1")
+
+
 def test_deadline_message_keeps_dns_failure_host() -> None:
     # 期限で打ち切ったときも、DNS で失敗したホストを文言に残す(GH#188 の契約。GH#203)
     clock = FakeClock()
@@ -1036,7 +1151,7 @@ def make_local_client(monkeypatch, deadline_s: float) -> HttpClient:
     # 実 transport で検査する。SSRF ガードは loopback を拒むので、接続先の検証だけを差し替える
     monkeypatch.setattr(app.http, "FETCH_DEADLINE_S", deadline_s)
     client = HttpClient(sleep=lambda _s: None)
-    monkeypatch.setattr(client, "_check_target", lambda url, deadline: "127.0.0.1")
+    monkeypatch.setattr(client, "_check_target", lambda url, deadline, label: "127.0.0.1")
     return client
 
 

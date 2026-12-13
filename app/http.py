@@ -260,6 +260,17 @@ def _unfollowable(url: str, hop: int, reason: str) -> UnfollowableUrlError:
     return UnfollowableUrlError(f"{where}を取りに行けない({reason}): {url[:80]}")
 
 
+def _hop_label(url: str, hop: int, current: str) -> str:
+    """例外の文言に入れる取得先。最初の URL は呼び出し側が渡したまま、転送先は回数と host だけ。
+
+    転送先の URL の path・クエリ・userinfo を、ログ・sources.last_error・週次の通知に残さない。
+    どのホップで止まったかは host で分かる(名前解決の失敗を host で残すのと同じ。GH#188・#693)。
+    """
+    if hop == 0:
+        return url
+    return f"{url} の {hop} 回目の転送先 {urlsplit(current).hostname}"
+
+
 def _hold_location(response: httpx.Response) -> None:
     """転送の応答の Location を httpx に解析させず、転送の追跡(_follow_redirects)へ渡す。
 
@@ -295,11 +306,11 @@ class _SlicedStream(httpx.SyncByteStream):
     def __init__(
         self,
         inner: httpx.SyncByteStream,
-        url: str | None,
+        label: str | None,
         check_deadline: Callable[[], None] | None,
     ) -> None:
         self._inner = inner
-        self._url = url
+        self._label = label
         self._check_deadline = check_deadline
 
     def __iter__(self) -> Iterator[bytes]:
@@ -309,7 +320,7 @@ class _SlicedStream(httpx.SyncByteStream):
                 self._check_deadline()
             received += len(data)
             if received > MAX_RESPONSE_BYTES:
-                location = f": {self._url}" if self._url is not None else ""
+                location = f": {self._label}" if self._label is not None else ""
                 raise ResponseTooLargeError(
                     f"応答の受信量(展開前)が上限({MAX_RESPONSE_BYTES} バイト)を超える{location}"
                 )
@@ -392,22 +403,25 @@ def read_bounded_body(
     response: httpx.Response,
     check_deadline: Callable[[], None],
     *,
-    url: str | None = None,
+    label: str | None = None,
     strict_deadline: bool = False,
 ) -> None:
-    """受信量と展開後の本文を上限で止め、本文を response に残す。"""
+    """受信量と展開後の本文を上限で止め、本文を response に残す。
+
+    label は文言に入れる取得先(_hop_label。転送先は回数と host だけ。GH#693)。
+    """
     codings = [
         coding.strip().lower()
         for coding in response.headers.get_list("content-encoding", split_commas=True)
     ]
     expanding = [coding for coding in codings if coding in _EXPANDING_CODINGS]
-    location = f": {url}" if url is not None else ""
+    location = f": {label}" if label is not None else ""
     if len(expanding) > 1 or not set(expanding) <= {"gzip", "deflate"}:
         raise FatalError(
             f"展開後の大きさを抑えられない Content-Encoding({', '.join(expanding)}){location}"
         )
     response.stream = _SlicedStream(
-        response.stream, url, check_deadline if strict_deadline else None
+        response.stream, label, check_deadline if strict_deadline else None
     )
     chunks: list[bytes] = []
     size = 0
@@ -605,11 +619,14 @@ class HttpClient:
             ) from last_error
         self._sleep(seconds)
 
-    def _remaining(self, deadline: _Deadline, url: str) -> float:
-        """取得の期限までの残り秒数。過ぎていれば FetchDeadlineError(GH#203)。"""
+    def _remaining(self, deadline: _Deadline, label: str) -> float:
+        """取得の期限までの残り秒数。過ぎていれば FetchDeadlineError(GH#203)。
+
+        label は文言に入れる取得先(_hop_label)。
+        """
         remaining = deadline.at - self._clock()
         if remaining <= 0:
-            raise FetchDeadlineError(f"取得の期限({FETCH_DEADLINE_S}s)を超過: {url}")
+            raise FetchDeadlineError(f"取得の期限({FETCH_DEADLINE_S}s)を超過: {label}")
         return remaining
 
     def _pace(self, domain: str, deadline: _Deadline) -> None:
@@ -642,16 +659,18 @@ class HttpClient:
             problem = _url_problem(current)
             if problem is not None:
                 raise _unfollowable(url, hop, problem)
+            label = _hop_label(url, hop, current)
             if allow_url is not None and not allow_url(current):
-                raise FatalError(f"取りに行かない URL への取得・転送: {current}")
+                raise FatalError(f"取りに行かない URL への取得・転送: {label}")
             # 1 分に 1 回の host は、転送先のホップもリトライも、送るたびに間を空ける(GH#424)
             domain = _slow_domain(current)
             if domain is not None:
                 self._pace(domain, deadline)
-            pinned_ip = self._check_target(current, deadline)  # 期限を過ぎていれば先へ進まない
+            # 期限を過ぎていれば先へ進まない
+            pinned_ip = self._check_target(current, deadline, label)
             try:
                 response = self._get_pinned(
-                    current, pinned_ip, headers, deadline, read_body=read_body
+                    current, pinned_ip, headers, deadline, read_body=read_body, label=label
                 )
             except httpx.InvalidURL:
                 # 接続先の IP に書き換えた URL を httpx が受けない(長さの上限など)
@@ -691,6 +710,7 @@ class HttpClient:
         deadline: _Deadline,
         *,
         read_body: bool,
+        label: str,
     ) -> httpx.Response:
         """URL ホストを検証済み IP に書き換えて GET する(DNS rebinding 対策)。
 
@@ -700,6 +720,7 @@ class HttpClient:
         read_body が偽なら本文を読まずに接続を閉じる(短縮 URL の解決。GH#328)。転送の応答
         (3xx)の本文も読まない。転送先しか使わないので、本文の検査(符号化・上限)の失敗で転送先の
         検査より先に止めない(GH#691)。
+        label は文言に入れる取得先(_hop_label)。
         """
         split = urlsplit(url)
         host = split.hostname
@@ -724,7 +745,7 @@ class HttpClient:
         request_headers = {**(headers or {}), "Host": host_header}
         # 1 回の接続・受信の待ちも期限の残りで縮める。それでも少しずつ送り続ける相手は
         # 切れないので、期限に接続を切る(GH#203)
-        remaining = self._remaining(deadline, url)
+        remaining = self._remaining(deadline, label)
         timeout = httpx.Timeout(
             connect=min(CONNECT_TIMEOUT_S, remaining),
             read=min(READ_TIMEOUT_S, remaining),
@@ -740,10 +761,10 @@ class HttpClient:
                 "GET", pinned_url, headers=request_headers, extensions=extensions, timeout=timeout
             ) as response:
                 if read_body and response.status_code not in _REDIRECT_STATUSES:
-                    self._read_body(response, url, deadline)
+                    self._read_body(response, label, deadline)
         except httpx.TransportError as e:
             if guard.expired:
-                raise FetchDeadlineError(f"取得の期限({FETCH_DEADLINE_S}s)を超過: {url}") from e
+                raise FetchDeadlineError(f"取得の期限({FETCH_DEADLINE_S}s)を超過: {label}") from e
             raise
         finally:
             guard.close()
@@ -753,10 +774,10 @@ class HttpClient:
             self._client.cookies.clear()
         if guard.expired:
             # 期限で切った接続の終わりを、接続を閉じて終わる応答の本文の終わりと取り違えない
-            raise FetchDeadlineError(f"取得の期限({FETCH_DEADLINE_S}s)を超過: {url}")
+            raise FetchDeadlineError(f"取得の期限({FETCH_DEADLINE_S}s)を超過: {label}")
         return response
 
-    def _read_body(self, response: httpx.Response, url: str, deadline: _Deadline) -> None:
+    def _read_body(self, response: httpx.Response, label: str, deadline: _Deadline) -> None:
         """本文を上限と期限を検査しながら読み、response.content で読めるようにする(GH#203)。
 
         上限は content-encoding(gzip 等)を展開した後のバイト数で数える(小さく圧縮した
@@ -765,15 +786,15 @@ class HttpClient:
         符号化(重ねた符号化・br・zstd)は受けない。
         展開後の chunk ごとに期限を見る(止まっている受信は _DeadlineGuard が終わらせる)。
         """
-        read_bounded_body(response, lambda: self._remaining(deadline, url), url=url)
+        read_bounded_body(response, lambda: self._remaining(deadline, label), label=label)
 
-    def _check_target(self, url: str, deadline: _Deadline) -> str:
-        """接続先を検証し、接続に使う検証済み IP を返す。"""
+    def _check_target(self, url: str, deadline: _Deadline, label: str) -> str:
+        """接続先を検証し、接続に使う検証済み IP を返す。label は文言に入れる取得先。"""
         host = urlsplit(url).hostname
         if not host:  # _url_problem 通過済みだが契約として明示
             raise UnfollowableUrlError("ホストのない URL")
         try:
-            addresses = self._resolve_within(host, deadline, url)
+            addresses = self._resolve_within(host, deadline, label)
         except OSError as e:
             raise DnsResolutionError(f"DNS 解決失敗: {host}") from e
         if not addresses:
@@ -788,7 +809,7 @@ class HttpClient:
                 )
         return addresses[0]
 
-    def _resolve_within(self, host: str, deadline: _Deadline, url: str) -> list[str]:
+    def _resolve_within(self, host: str, deadline: _Deadline, label: str) -> list[str]:
         """名前解決を期限の残りまでしか待たない(GH#203)。
 
         getaddrinfo は途中で止められないため別のスレッドで引き、期限が来たら待つのをやめる。
@@ -807,7 +828,7 @@ class HttpClient:
             finally:
                 slots.release()
 
-        remaining = self._remaining(deadline, url)
+        remaining = self._remaining(deadline, label)
         if not slots.acquire(blocking=False):
             raise DnsResolutionError(f"DNS 解決失敗: {host}(止まった名前解決が上限まで残っている)")
         worker = threading.Thread(target=resolve, name="resolve-host", daemon=True)
