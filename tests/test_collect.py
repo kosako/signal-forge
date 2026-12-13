@@ -782,6 +782,7 @@ UNFOLLOWABLE_REDIRECTS = [
     pytest.param("https://t.co/x", "https:/a", id="scheme-no-authority"),
     pytest.param("https://t.co/x", "https:a", id="scheme-relative-path"),
     pytest.param("https://t.co/x", "https://exa\tmple.test/a", id="tab"),
+    pytest.param("https://t.co/x", "\x1d/a", id="control-character"),
     pytest.param("http://bit.ly/x", "https:///a", id="empty-authority-other-scheme"),
     pytest.param("https://t.co/x", "javascript:alert(1)", id="javascript"),
     pytest.param("https://t.co/x", "https://:bad/a", id="bad-port-only"),

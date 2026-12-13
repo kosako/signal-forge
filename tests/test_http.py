@@ -174,6 +174,87 @@ def test_redirect_location_is_stripped() -> None:
     assert fetched.final_url == "https://cdn.example/new"
 
 
+# RFC 3986 §5.4 の例(base は http://a/b/c/d;p?q)。厳密な手順なので "http:g" は "http:g" のまま
+RFC3986_EXAMPLES = [
+    ("g:h", "g:h"),
+    ("g", "http://a/b/c/g"),
+    ("./g", "http://a/b/c/g"),
+    ("g/", "http://a/b/c/g/"),
+    ("/g", "http://a/g"),
+    ("//g", "http://g"),
+    ("?y", "http://a/b/c/d;p?y"),
+    ("g?y", "http://a/b/c/g?y"),
+    ("#s", "http://a/b/c/d;p?q#s"),
+    ("g#s", "http://a/b/c/g#s"),
+    ("g?y#s", "http://a/b/c/g?y#s"),
+    (";x", "http://a/b/c/;x"),
+    ("g;x", "http://a/b/c/g;x"),
+    ("g;x?y#s", "http://a/b/c/g;x?y#s"),
+    ("", "http://a/b/c/d;p?q"),
+    (".", "http://a/b/c/"),
+    ("./", "http://a/b/c/"),
+    ("..", "http://a/b/"),
+    ("../", "http://a/b/"),
+    ("../g", "http://a/b/g"),
+    ("../..", "http://a/"),
+    ("../../", "http://a/"),
+    ("../../g", "http://a/g"),
+    ("../../../g", "http://a/g"),
+    ("../../../../g", "http://a/g"),
+    ("/./g", "http://a/g"),
+    ("/../g", "http://a/g"),
+    ("g.", "http://a/b/c/g."),
+    (".g", "http://a/b/c/.g"),
+    ("g..", "http://a/b/c/g.."),
+    ("..g", "http://a/b/c/..g"),
+    ("./../g", "http://a/b/g"),
+    ("./g/.", "http://a/b/c/g/"),
+    ("g/./h", "http://a/b/c/g/h"),
+    ("g/../h", "http://a/b/c/h"),
+    ("g;x=1/./y", "http://a/b/c/g;x=1/y"),
+    ("g;x=1/../y", "http://a/b/c/y"),
+    ("g?y/./x", "http://a/b/c/g?y/./x"),
+    ("g?y/../x", "http://a/b/c/g?y/../x"),
+    ("g#s/./x", "http://a/b/c/g#s/./x"),
+    ("g#s/../x", "http://a/b/c/g#s/../x"),
+    ("http:g", "http:g"),
+    # urljoin と食い違う形(GH#691 の review)
+    ("?", "http://a/b/c/d;p?"),
+    ("g//h", "http://a/b/c/g//h"),
+    ("https:/g", "https:/g"),
+    ("///g", "http:///g"),
+]
+
+
+@pytest.mark.parametrize(("reference", "expected"), RFC3986_EXAMPLES)
+def test_location_is_resolved_by_rfc3986(reference: str, expected: str) -> None:
+    assert app.http._resolve_reference("http://a/b/c/d;p?q", reference) == expected
+
+
+def test_resolve_reference_against_base_without_path() -> None:
+    assert app.http._resolve_reference("https://example.com", "g") == "https://example.com/g"
+
+
+@pytest.mark.parametrize(
+    ("location", "raw_path"),
+    [("?", b"/a/b?"), (";", b"/a/;"), ("next//part", b"/a/next//part")],
+)
+def test_redirect_target_keeps_form_of_reference(location: str, raw_path: bytes) -> None:
+    # 明示された空のクエリ・`;`・空の区切りを保って送る。urljoin は元の URL に戻すか詰めて、
+    # 正当な転送をループと取り違えていた(GH#691 の review)
+    seen: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.raw_path)
+        if len(seen) == 1:
+            return httpx.Response(302, headers={"location": location})
+        return httpx.Response(200)
+
+    fetched = make_client(handler).get("http://example.com/a/b?q=1")
+    assert seen == [b"/a/b?q=1", raw_path]
+    assert fetched.final_url == "http://example.com" + raw_path.decode()
+
+
 def test_redirect_loop_fails() -> None:
     # ループは送り直しても同じなので、追えない転送先として扱う(GH#691)
     handler = lambda request: httpx.Response(302, headers={"location": "https://example.com/a"})  # noqa: E731
@@ -185,22 +266,23 @@ def test_redirect_loop_fails() -> None:
 # UnfollowableUrlError にする。値は Location の値と、文言に出る理由
 UNFOLLOWABLE_LOCATIONS = [
     pytest.param("https://:8080/a?token=secret", "host が無い", id="port-only"),
-    pytest.param("https://:bad/a?token=secret", "httpx が URL として受けない", id="bad-port-only"),
-    pytest.param("https:///a?token=secret", "host が空", id="empty-authority"),
-    pytest.param("https://", "host が空", id="scheme-only"),
-    pytest.param("///a?token=secret", "host が空", id="network-path-empty"),
+    pytest.param("https://:bad/a?token=secret", "host が無い", id="bad-port-only"),
+    pytest.param("https:///a?token=secret", "host が無い", id="empty-authority"),
+    pytest.param("https://", "host が無い", id="scheme-only"),
+    pytest.param("///a?token=secret", "host が無い", id="network-path-empty"),
     # scheme が同じでも、urljoin に元の host を補わせない
     pytest.param("https:/a?token=secret", "host が無い", id="scheme-no-authority"),
     pytest.param("https:a?token=secret", "host が無い", id="scheme-relative-path"),
     # urljoin はタブを除いて example.test に変える。httpx は受けない
     pytest.param("https://exa\tmple.test/a?token=secret", "httpx が URL として受けない", id="tab"),
+    # 前後から除くのはスペースとタブだけ。ほかの制御文字は残して止める
+    pytest.param("\x1d/a?token=secret", "httpx が URL として受けない", id="leading-control"),
+    pytest.param("/a?token=secret\x1c", "httpx が URL として受けない", id="trailing-control"),
     pytest.param("javascript:alert('secret')", "http/https でない", id="javascript"),
     pytest.param("ftp://cdn.example/a?token=secret", "http/https でない", id="ftp"),
     pytest.param("https://[]/a?token=secret", "分解できない", id="empty-brackets"),
     pytest.param("https://[v1.x]/a?token=secret", "httpx が URL として受けない", id="ipvfuture"),
-    pytest.param(
-        "https://example.com:bad/a?token=secret", "httpx が URL として受けない", id="bad-port"
-    ),
+    pytest.param("https://example.com:bad/a?token=secret", "ポートが不正", id="bad-port"),
     pytest.param("https://example.com:99999/a?token=secret", "ポートが不正", id="port-range"),
     pytest.param("//example.com:-1/a?token=secret", "ポートが不正", id="negative-port"),
     pytest.param("https://example.com:0/a?token=secret", "ポートが不正", id="port-zero"),

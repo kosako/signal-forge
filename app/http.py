@@ -32,7 +32,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -81,8 +81,11 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _PERMANENT_REDIRECTS = frozenset({301, 308})
 # 転送の応答から外した Location の値を、転送の追跡へ渡す extensions の鍵(_hold_location)
 _HELD_LOCATION = "intel.location"
-# authority(`//` の後)が空の参照。`https:///a`・`https://`・`///a` など(_location_problem)
-_EMPTY_AUTHORITY = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//(?:[/?#]|$)")
+# RFC 3986 の付録 B の正規表現。参照を scheme・authority・path・query・fragment に分ける。無い部分は
+# None、空の部分は "" になるので、明示された空のクエリ(`?`)を見分けられる(_resolve_reference)
+_URI_REFERENCE = re.compile(
+    r"(?:([^:/?#]+):)?(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?", re.DOTALL
+)
 
 
 class SsrfBlockedError(FatalError):
@@ -177,27 +180,74 @@ def _url_problem(url: str) -> str | None:
     return None
 
 
-def _location_problem(location: str) -> str | None:
-    """Location の参照そのものから分かる、取りに行けない形の理由。結合の前に見る(GH#691)。
+def _resolve_reference(base: str, reference: str) -> str:
+    """Location の参照を、RFC 3986 §5.2 の厳密な手順で base に結合する(GH#691)。
 
-    urljoin は、scheme が元の URL と同じ参照の host を元の host で補い(`https:/a`・`https:///a`)、
-    タブと改行を除いて別の URL に変える(`https://exa<TAB>mple.test/a`)ため、結合した後の URL
-    だけでは見分けられない。http(s) の URL の host が空なら無効として扱う(RFC 9110 §4.2.1)。
-    httpx が受けない参照は、httpx に任せていたときと同じく追わない。
+    urllib の urljoin は使わない。scheme が base と同じ参照の host を base の host で補い
+    (`https:/a`)、明示された空のクエリ(`?`)を無いものとして base のクエリを残し、`;` の後を
+    params として扱い、path の空の区切り(`a//b`)を詰め、タブと改行を除く。どれも転送先を別の
+    URL に変える。ここでは文字を変えずにつなぐだけで、取りに行けるかは結合後の URL を
+    _url_problem で見る(`https:/a`・`https:///a`・`///a` は host が無い URL になる)。
     """
-    if _EMPTY_AUTHORITY.match(location):
-        return "host が空"
-    try:
-        ref = urlsplit(location)
-    except ValueError:
-        return "分解できない"
-    if ref.scheme.lower() in ("http", "https") and not ref.netloc:
-        return "host が無い"
-    try:
-        httpx.URL(location)
-    except httpx.InvalidURL:
-        return "httpx が URL として受けない"
-    return None
+    base_match = _URI_REFERENCE.fullmatch(base)
+    ref_match = _URI_REFERENCE.fullmatch(reference)
+    # 付録 B の正規表現はどの文字列にも当たる
+    assert base_match is not None and ref_match is not None
+    base_scheme, base_authority, base_path, base_query, _ = base_match.groups()
+    scheme, authority, path, query, fragment = ref_match.groups()
+    if scheme is not None:
+        path = _remove_dot_segments(path)
+    elif authority is not None:
+        scheme, path = base_scheme, _remove_dot_segments(path)
+    else:
+        scheme, authority = base_scheme, base_authority
+        if path == "":
+            path = base_path
+            if query is None:
+                query = base_query
+        elif path.startswith("/"):
+            path = _remove_dot_segments(path)
+        elif base_authority is not None and base_path == "":
+            path = _remove_dot_segments("/" + path)
+        else:
+            path = _remove_dot_segments(base_path[: base_path.rfind("/") + 1] + path)
+    resolved = f"{scheme}:"
+    if authority is not None:
+        resolved += f"//{authority}"
+    resolved += path
+    if query is not None:
+        resolved += f"?{query}"
+    if fragment is not None:
+        resolved += f"#{fragment}"
+    return resolved
+
+
+def _remove_dot_segments(path: str) -> str:
+    """RFC 3986 §5.2.4。path の `.` と `..` の区切りを取り除く(空の区切りは残す)。"""
+    output: list[str] = []
+    while path:
+        if path.startswith("../"):
+            path = path[3:]
+        elif path.startswith(("./", "/./")):
+            path = path[2:]
+        elif path == "/.":
+            path = "/"
+        elif path.startswith("/../"):
+            path = path[3:]
+            if output:
+                output.pop()
+        elif path == "/..":
+            path = "/"
+            if output:
+                output.pop()
+        elif path in (".", ".."):
+            path = ""
+        else:
+            end = path.find("/", 1 if path.startswith("/") else 0)
+            end = len(path) if end == -1 else end
+            output.append(path[:end])
+            path = path[end:]
+    return "".join(output)
 
 
 def _unfollowable(url: str, hop: int, reason: str) -> UnfollowableUrlError:
@@ -610,19 +660,15 @@ class HttpClient:
                     response=response, final_url=current, permanently_moved=permanently_moved
                 )
             locations = response.extensions.get(_HELD_LOCATION, [])
-            location = locations[0].strip() if len(locations) == 1 else ""
+            # 前後から除くのはスペースとタブだけ(HTTP のヘッダの値の前後の空白)。ほかの制御文字は
+            # 残して、結合後の URL の検査(httpx)で止める
+            location = locations[0].strip(" \t") if len(locations) == 1 else ""
             if not location:
                 raise _unfollowable(url, hop + 1, "Location が無いか複数")
-            problem = _location_problem(location)
-            if problem is not None:
-                raise _unfollowable(url, hop + 1, problem)
             permanently_moved = permanently_moved or (
                 response.status_code in _PERMANENT_REDIRECTS
             )
-            try:
-                current = urljoin(current, location)
-            except ValueError:
-                raise _unfollowable(url, hop + 1, "分解できない") from None
+            current = _resolve_reference(current, location)
         raise UnfollowableUrlError(
             f"リダイレクトが {MAX_REDIRECTS} 回を超過(ループ疑い): {url[:80]}"
         )
@@ -661,9 +707,9 @@ class HttpClient:
         except ValueError:  # _url_problem 通過済みだが契約として明示
             raise UnfollowableUrlError("ポートが不正な URL") from None
         port_suffix = f":{port}" if port is not None else ""
-        pinned_url = urlunsplit(
-            (split.scheme, f"{userinfo}{ip_literal}{port_suffix}", split.path, split.query, "")
-        )
+        # 明示された空のクエリ(`?`)も残す。urlunsplit は空のクエリを落とし、別の URL に送る(GH#691)
+        query = f"?{split.query}" if "?" in url.partition("#")[0] else ""
+        pinned_url = f"{split.scheme}://{userinfo}{ip_literal}{port_suffix}{split.path}{query}"
         host_header = f"{host}{port_suffix}"
         request_headers = {**(headers or {}), "Host": host_header}
         # 1 回の接続・受信の待ちも期限の残りで縮める。それでも少しずつ送り続ける相手は
