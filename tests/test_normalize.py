@@ -259,11 +259,11 @@ def test_bracketed_non_ipv6_host_rejected(url: str) -> None:
 
 
 def test_short_url_resolver_value_error_rejected() -> None:
-    # 解決の途中(転送先の Location 等)の分解の失敗も UrlError 系にする(GH#186)
+    # 解決の途中で追えない転送先(resolver の ValueError)も UrlError 系にする(GH#186・#691)
     def resolver(url: str) -> str:
         raise ValueError("Invalid IPv6 URL")
 
-    with pytest.raises(InvalidUrlError, match="短縮 URL の解決先を分解できない"):
+    with pytest.raises(InvalidUrlError, match="短縮 URL の転送先を追えない"):
         normalize_url("https://t.co/x", resolve_short=resolver)
 
 

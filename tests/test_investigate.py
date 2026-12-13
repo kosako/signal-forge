@@ -967,7 +967,7 @@ def test_ja_query_is_checked_before_sending(raw, cleaned) -> None:
 
 
 def test_unexpected_errors_in_search_and_fetch_do_not_stop_investigation(conn, config) -> None:
-    # 外部の応答の壊れ方(壊れたリダイレクトの URL の ValueError など)で調査全体を止めない
+    # 外部の応答の想定していない壊れ方(取得や検索から来る ValueError など)で調査全体を止めない
     on, claimed, materials = search_inputs(conn, config)
 
     def fetch(http, url):
@@ -1132,7 +1132,8 @@ def test_dig_now_investigation_falls_back_to_google_news(conn, config) -> None:
 
 
 def test_dig_now_investigation_survives_broken_redirect_of_a_report(conn, config, caplog) -> None:
-    # 記事が壊れた Location を返しても(urljoin の ValueError)、その記事を題だけにして作る
+    # 記事が壊れた Location を返しても、その記事を題だけにして作る。壊れた転送先は送り直しても
+    # 同じ取得の失敗(UnfollowableUrlError)で、想定外の失敗としてはログに出さない(GH#691)
     from tests.test_extraction import make_http
 
     def handler(request):
@@ -1154,8 +1155,7 @@ def test_dig_now_investigation_survives_broken_redirect_of_a_report(conn, config
     with caplog.at_level(logging.WARNING, logger=logger.name):
         run_dig_now(conn, on, factory(engine), api, logger, http=make_http(handler))
     assert status_of(conn)["status"] == "done"
-    # 想定外の失敗は型だけをログに残す(URL や本文は書かない)
-    assert "出来事の調査の報道の本文の取得で想定外の失敗: ValueError" in caplog.text
+    assert "想定外の失敗" not in caplog.text
     assert "https://[" not in caplog.text
     [prompt] = engine.prompts
     assert "[4] 種別: 報道(検索) | 媒体: wire.example" in prompt
