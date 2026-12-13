@@ -480,8 +480,8 @@ def search_news(
     本まで足す。GDELT の本文は `[investigate].news_fetch_budget_s` の間だけ取り、取れなかった
     報道は題だけの材料にする。
 
-    検索と本文の取得は付け足しの材料なので、想定外の例外(壊れたリダイレクトの URL など)も、その
-    検索・その記事の失敗として扱い、手元の材料での調査を止めない(例外の型だけをログに残す)。
+    検索と本文の取得は付け足しの材料なので、想定外の例外(外部の応答の想定していない壊れ方)も、
+    その検索・その記事の失敗として扱い、手元の材料での調査を止めない(例外の型だけをログに残す)。
     """
     log = logger or logging.getLogger(__name__)
 
@@ -542,8 +542,8 @@ def search_news(
                     continue
                 body = (
                     attempt(
-                        # 取得の想定内の失敗は fetch が None で返す。それ以外(壊れたリダイレクトの
-                        # ValueError など)は型をログに残して題だけの材料にする
+                        # 取得の想定内の失敗は fetch が None で返す。それ以外(外部の応答の想定して
+                        # いない壊れ方)は型をログに残して題だけの材料にする
                         "報道の本文の取得", lambda url=article.url: fetch(http, url), ()
                     )
                     if clock() < deadline

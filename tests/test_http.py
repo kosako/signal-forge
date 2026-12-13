@@ -24,6 +24,7 @@ from app.http import (
     HttpClient,
     ResponseTooLargeError,
     SsrfBlockedError,
+    UnfollowableUrlError,
     is_slow_host,
     request_bounded,
 )
@@ -162,10 +163,267 @@ def test_redirect_followed_and_permanent_flagged() -> None:
     assert fetched.permanently_moved is True
 
 
+def test_redirect_location_is_stripped() -> None:
+    # Location の前後の空白は外して追う(空白だけなら Location が無いのと同じ。GH#691)
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("host", "").startswith("example.com"):
+            return httpx.Response(302, headers={"location": " https://cdn.example/new "})
+        return httpx.Response(200)
+
+    fetched = make_client(handler).get("https://example.com/old")
+    assert fetched.final_url == "https://cdn.example/new"
+
+
+# RFC 3986 §5.4 の例(base は http://a/b/c/d;p?q)。厳密な手順なので "http:g" は "http:g" のまま
+RFC3986_EXAMPLES = [
+    ("g:h", "g:h"),
+    ("g", "http://a/b/c/g"),
+    ("./g", "http://a/b/c/g"),
+    ("g/", "http://a/b/c/g/"),
+    ("/g", "http://a/g"),
+    ("//g", "http://g"),
+    ("?y", "http://a/b/c/d;p?y"),
+    ("g?y", "http://a/b/c/g?y"),
+    ("#s", "http://a/b/c/d;p?q#s"),
+    ("g#s", "http://a/b/c/g#s"),
+    ("g?y#s", "http://a/b/c/g?y#s"),
+    (";x", "http://a/b/c/;x"),
+    ("g;x", "http://a/b/c/g;x"),
+    ("g;x?y#s", "http://a/b/c/g;x?y#s"),
+    ("", "http://a/b/c/d;p?q"),
+    (".", "http://a/b/c/"),
+    ("./", "http://a/b/c/"),
+    ("..", "http://a/b/"),
+    ("../", "http://a/b/"),
+    ("../g", "http://a/b/g"),
+    ("../..", "http://a/"),
+    ("../../", "http://a/"),
+    ("../../g", "http://a/g"),
+    ("../../../g", "http://a/g"),
+    ("../../../../g", "http://a/g"),
+    ("/./g", "http://a/g"),
+    ("/../g", "http://a/g"),
+    ("g.", "http://a/b/c/g."),
+    (".g", "http://a/b/c/.g"),
+    ("g..", "http://a/b/c/g.."),
+    ("..g", "http://a/b/c/..g"),
+    ("./../g", "http://a/b/g"),
+    ("./g/.", "http://a/b/c/g/"),
+    ("g/./h", "http://a/b/c/g/h"),
+    ("g/../h", "http://a/b/c/h"),
+    ("g;x=1/./y", "http://a/b/c/g;x=1/y"),
+    ("g;x=1/../y", "http://a/b/c/y"),
+    ("g?y/./x", "http://a/b/c/g?y/./x"),
+    ("g?y/../x", "http://a/b/c/g?y/../x"),
+    ("g#s/./x", "http://a/b/c/g#s/./x"),
+    ("g#s/../x", "http://a/b/c/g#s/../x"),
+    ("http:g", "http:g"),
+    # urljoin と食い違う形(GH#691 の review)
+    ("?", "http://a/b/c/d;p?"),
+    ("g//h", "http://a/b/c/g//h"),
+    ("https:/g", "https:/g"),
+    ("///g", "http:///g"),
+    # scheme があって authority の無い参照は path を整理しない(`//` で始まり host に見えるため)
+    ("https:/.//cdn.example/a", "https:/.//cdn.example/a"),
+]
+
+
+@pytest.mark.parametrize(("reference", "expected"), RFC3986_EXAMPLES)
+def test_location_is_resolved_by_rfc3986(reference: str, expected: str) -> None:
+    assert app.http._resolve_reference("http://a/b/c/d;p?q", reference) == expected
+
+
+def test_resolve_reference_against_base_without_path() -> None:
+    assert app.http._resolve_reference("https://example.com", "g") == "https://example.com/g"
+
+
+@pytest.mark.parametrize(
+    ("location", "raw_path"),
+    [("?", b"/a/b?"), (";", b"/a/;"), ("next//part", b"/a/next//part")],
+)
+def test_redirect_target_keeps_form_of_reference(location: str, raw_path: bytes) -> None:
+    # 明示された空のクエリ・`;`・空の区切りを保って送る。urljoin は元の URL に戻すか詰めて、
+    # 正当な転送をループと取り違えていた(GH#691 の review)
+    seen: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.raw_path)
+        if len(seen) == 1:
+            return httpx.Response(302, headers={"location": location})
+        return httpx.Response(200)
+
+    fetched = make_client(handler).get("http://example.com/a/b?q=1")
+    assert seen == [b"/a/b?q=1", raw_path]
+    assert fetched.final_url == "http://example.com" + raw_path.decode()
+
+
 def test_redirect_loop_fails() -> None:
+    # ループは送り直しても同じなので、追えない転送先として扱う(GH#691)
     handler = lambda request: httpx.Response(302, headers={"location": "https://example.com/a"})  # noqa: E731
-    with pytest.raises(FatalError, match="リダイレクト"):
+    with pytest.raises(UnfollowableUrlError, match="リダイレクト"):
         make_client(handler).get("https://example.com/a")
+
+
+# 取りに行けない形の転送先(GH#691)。どれも送り直しても同じなので、リトライせずに
+# UnfollowableUrlError にする。値は Location の値と、文言に出る理由
+UNFOLLOWABLE_LOCATIONS = [
+    pytest.param("https://:8080/a?token=secret", "host が無い", id="port-only"),
+    pytest.param("https://:bad/a?token=secret", "httpx が URL として受けない", id="bad-port-only"),
+    pytest.param("https:///a?token=secret", "host が無い", id="empty-authority"),
+    pytest.param("https://", "host が無い", id="scheme-only"),
+    pytest.param("///a?token=secret", "host が無い", id="network-path-empty"),
+    # scheme が同じでも、urljoin に元の host を補わせない
+    pytest.param("https:/a?token=secret", "host が無い", id="scheme-no-authority"),
+    pytest.param("https:a?token=secret", "host が無い", id="scheme-relative-path"),
+    # urljoin はタブを除いて example.test に変える。httpx は受けない
+    pytest.param("https://exa\tmple.test/a?token=secret", "httpx が URL として受けない", id="tab"),
+    # 前後から除くのはスペースとタブだけ。ほかの制御文字は残して止める
+    pytest.param("\x1d/a?token=secret", "httpx が URL として受けない", id="leading-control"),
+    pytest.param("/a?token=secret\x1c", "httpx が URL として受けない", id="trailing-control"),
+    # `/./` を取り除くと path が `//cdn.example/a` で始まり、host に見えてしまう形
+    pytest.param("https:/.//cdn.example/a?token=secret", "host が無い", id="dot-then-authority"),
+    # `..` がタブを含む区切りを消す形。結合の前に参照そのものを httpx で見る
+    pytest.param(
+        "https://cdn.example/bad\tpart/../a?token=secret",
+        "httpx が URL として受けない",
+        id="tab-removed-by-dots",
+    ),
+    pytest.param("javascript:alert('secret')", "http/https でない", id="javascript"),
+    pytest.param("ftp://cdn.example/a?token=secret", "http/https でない", id="ftp"),
+    pytest.param("https://[]/a?token=secret", "httpx が URL として受けない", id="empty-brackets"),
+    pytest.param("https://[v1.x]/a?token=secret", "httpx が URL として受けない", id="ipvfuture"),
+    pytest.param(
+        "https://example.com:bad/a?token=secret", "httpx が URL として受けない", id="bad-port"
+    ),
+    pytest.param("https://example.com:99999/a?token=secret", "ポートが不正", id="port-range"),
+    pytest.param("//example.com:-1/a?token=secret", "ポートが不正", id="negative-port"),
+    pytest.param("https://example.com:0/a?token=secret", "ポートが不正", id="port-zero"),
+    pytest.param("a" * 65530 + "?token=secret", "httpx が URL として受けない", id="too-long"),
+    pytest.param("", "Location が無い", id="empty"),
+    pytest.param("   ", "Location が無い", id="blank"),
+]
+
+
+@pytest.mark.parametrize(("location", "reason"), UNFOLLOWABLE_LOCATIONS)
+def test_unfollowable_redirect_target_fails_without_retry(location: str, reason: str) -> None:
+    sent: list[str] = []
+    resolved: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["host"])
+        return httpx.Response(302, headers={"location": location})
+
+    def resolve(host: str) -> list[str]:
+        resolved.append(host)
+        return PUBLIC.get(host, ["93.184.216.36"])
+
+    client = HttpClient(
+        transport=httpx.MockTransport(handler), resolve_host=resolve, sleep=lambda _s: None
+    )
+    with pytest.raises(UnfollowableUrlError) as excinfo:
+        client.get("https://example.com/short")
+    assert sent == ["example.com"]  # 転送先へは送らず、最初の URL も送り直さない
+    assert resolved == ["example.com"]  # 転送先の名前解決もしない
+    message = str(excinfo.value)
+    assert message.startswith(f"1 回目の転送先を取りに行けない({reason}")
+    assert message.endswith(": https://example.com/short")
+    assert "secret" not in message  # 転送先の URL は文言に入れない
+
+
+def test_redirect_body_is_not_read_before_checking_target() -> None:
+    # 転送の応答の本文は読まない。本文の検査(符号化)の失敗で、中継先の URL を含む文言にしない
+    redirect_body = ChunkStream(b"x" * 1024, count=None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers["host"] == "example.com":
+            return httpx.Response(
+                302, headers={"location": "https://user:pw@cdn.example/a?token=secret"}
+            )
+        return httpx.Response(
+            302,
+            headers={"location": "https://example.com:bad/a", "content-encoding": "br"},
+            stream=redirect_body,
+        )
+
+    with pytest.raises(UnfollowableUrlError) as excinfo:
+        make_client(handler).get("https://example.com/feed")
+    message = str(excinfo.value)
+    assert message.startswith("2 回目の転送先を取りに行けない(")
+    assert "secret" not in message and "pw" not in message
+    assert redirect_body.sent == 0
+    assert redirect_body.closed
+
+
+def test_redirect_with_unbounded_encoding_is_followed_without_reading_body() -> None:
+    redirect_body = ChunkStream(b"x" * 1024, count=None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers["host"] == "example.com":
+            return httpx.Response(
+                301,
+                headers={"location": "https://cdn.example/new", "content-encoding": "br"},
+                stream=redirect_body,
+            )
+        return httpx.Response(200, text="moved")
+
+    fetched = make_client(handler).get("https://example.com/old")
+    assert fetched.final_url == "https://cdn.example/new"
+    assert fetched.response.text == "moved"
+    assert redirect_body.sent == 0
+
+
+def test_redirect_without_location_or_with_several_fails_without_retry() -> None:
+    responses = iter(
+        [
+            httpx.Response(302),
+            httpx.Response(
+                302, headers=[("location", "https://cdn.example/a"), ("location", "/b")]
+            ),
+        ]
+    )
+    client = make_client(lambda request: next(responses))
+    for _ in range(2):
+        with pytest.raises(UnfollowableUrlError, match="Location が無いか複数"):
+            client.get("https://example.com/short")
+
+
+def test_unfollowable_first_url_fails_before_resolving_host() -> None:
+    resolved: list[str] = []
+
+    def resolve(host: str) -> list[str]:
+        resolved.append(host)
+        return ["93.184.216.34"]
+
+    client = HttpClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+        resolve_host=resolve,
+        sleep=lambda _s: None,
+    )
+    with pytest.raises(UnfollowableUrlError, match=r"^URL を取りに行けない\(http/https でない"):
+        client.get("ftp://cdn.example/a")
+    with pytest.raises(UnfollowableUrlError, match="httpx が URL として受けない"):
+        client.get("https://[v1.x]/a")
+    assert resolved == []  # 名前解決の失敗(リトライの対象)にしない
+
+
+def test_pinned_url_rejected_by_httpx_fails_without_retry() -> None:
+    # 接続先の IP に書き換えると長さの上限を超える URL。書き換える前の形では受けられる
+    url = "https://a.example/" + "a" * (65536 - len("https://a.example/"))
+    sent: list[httpx.Request] = []
+    client = make_client(
+        lambda request: sent.append(request) or httpx.Response(200),
+        hosts={"a.example": ["2606:2800:220:1:248:1893:25c8:1946"]},
+    )
+    with pytest.raises(UnfollowableUrlError, match="httpx が URL として受けない"):
+        client.get(url)
+    assert sent == []
+
+
+def test_location_of_other_responses_is_kept() -> None:
+    # Location を移すのは転送の応答だけ(GH#691)
+    handler = lambda request: httpx.Response(201, headers={"location": "https://cdn.example/a"})  # noqa: E731
+    fetched = make_client(handler).get("https://example.com/new")
+    assert fetched.response.headers["location"] == "https://cdn.example/a"
 
 
 def test_retry_on_500_then_success() -> None:
@@ -964,6 +1222,14 @@ def test_resolve_short_url_returns_final() -> None:
         make_client(handler).resolve_short_url("https://example.com/x")
         == "https://cdn.example/article"
     )
+
+
+def test_resolve_short_url_unfollowable_target_is_value_error() -> None:
+    # 正規化は resolver の ValueError をその記事だけの error にする(GH#186・#691)
+    handler = lambda request: httpx.Response(301, headers={"location": "ftp://cdn.example/a"})  # noqa: E731
+    with pytest.raises(ValueError, match="1 回目の転送先を取りに行けない") as excinfo:
+        make_client(handler).resolve_short_url("https://example.com/x")
+    assert not isinstance(excinfo.value, FatalError)
 
 
 def test_resolve_short_url_does_not_read_bodies() -> None:

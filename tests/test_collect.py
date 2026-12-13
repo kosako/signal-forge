@@ -772,6 +772,91 @@ def test_short_url_redirecting_to_unsplittable_url_recorded_as_error(
     assert source["consecutive_failures"] == 0
 
 
+# 短縮 URL の転送先を追えない形(GH#691 の Issue に挙げた形)。どれも送り直しても同じなので、
+# その記事だけを error にし、同じソースのほかの記事とカーソルは保存する
+UNFOLLOWABLE_REDIRECTS = [
+    pytest.param("https://t.co/x", "https://:8080/a", id="port-only"),
+    pytest.param("https://t.co/x", "https:///a", id="empty-authority"),
+    pytest.param("https://t.co/x", "https://", id="scheme-only"),
+    pytest.param("https://t.co/x", "///a", id="network-path-empty"),
+    pytest.param("https://t.co/x", "https:/a", id="scheme-no-authority"),
+    pytest.param("https://t.co/x", "https:a", id="scheme-relative-path"),
+    pytest.param("https://t.co/x", "https://exa\tmple.test/a", id="tab"),
+    pytest.param("https://t.co/x", "\x1d/a", id="control-character"),
+    pytest.param("https://t.co/x", "https:/.//cdn.example/a", id="dot-then-authority"),
+    pytest.param("https://t.co/x", "https://cdn.example/bad\tpart/../a", id="tab-removed-by-dots"),
+    pytest.param("http://bit.ly/x", "https:///a", id="empty-authority-other-scheme"),
+    pytest.param("https://t.co/x", "javascript:alert(1)", id="javascript"),
+    pytest.param("https://t.co/x", "https://:bad/a", id="bad-port-only"),
+    pytest.param("https://t.co/x", "https://[]/a", id="empty-brackets"),
+    pytest.param("https://t.co/x", "https://[v1.x]/a", id="ipvfuture"),
+    pytest.param("https://t.co/x", "https://example.com:bad/a", id="bad-port"),
+    pytest.param("https://t.co/x", "https://example.com:99999/a", id="port-range"),
+    pytest.param("https://t.co/x", "//example.com:-1/a", id="negative-port"),
+    pytest.param("https://t.co/x", "ftp://cdn.example/a", id="ftp"),
+    pytest.param("https://t.co/x", None, id="no-location"),
+    pytest.param("https://t.co/x", "", id="empty-location"),
+    pytest.param("https://t.co/x", "   ", id="blank-location"),
+    pytest.param("https://t.co/x", "a" * 65530, id="too-long-after-join"),
+    pytest.param("https://t.co/x", "https://t.co/x", id="loop"),
+]
+
+
+@pytest.mark.parametrize(("short_url", "location"), UNFOLLOWABLE_REDIRECTS)
+def test_short_url_with_unfollowable_redirect_recorded_as_error_and_rest_saved(
+    conn: sqlite3.Connection, short_url: str, location: str | None
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        # 転送するのは短縮 URL の元の path だけ。元の host を補って別の path を追うと 200 になり、
+        # 解決できた記事として保存されてしまうので、test が落ちる
+        if request.headers["host"] in ("t.co", "bit.ly") and request.url.path == "/x":
+            headers = {} if location is None else {"location": location}
+            return httpx.Response(301, headers=headers)
+        return httpx.Response(200)
+
+    http = HttpClient(
+        transport=httpx.MockTransport(handler),
+        resolve_host=lambda host: ["93.184.216.34"],
+        sleep=lambda _s: None,
+    )
+    connector = FakeConnector([item(short_url), item("https://example.com/ok")])
+    collect_all(conn, {"rss": connector}, logger, resolve_short=http.resolve_short_url)
+    rows = {r["url"]: r["status"] for r in conn.execute("SELECT url, status FROM items")}
+    assert rows == {short_url: "error", "https://example.com/ok": "new"}
+    source = conn.execute(
+        "SELECT cursor, consecutive_failures, last_error FROM sources WHERE type='rss'"
+    ).fetchone()
+    assert json.loads(source["cursor"]) == {"etag": "e1", "last_modified": None}
+    assert (source["consecutive_failures"], source["last_error"]) == (0, None)
+    # 確定した失敗として残し、次の実行は解決し直さない
+    [resolution] = conn.execute("SELECT canonical_url FROM short_url_resolutions").fetchall()
+    assert resolution["canonical_url"] is None
+
+
+def test_short_url_redirecting_to_unresolvable_host_still_fails_source(
+    conn: sqlite3.Connection,
+) -> None:
+    # 転送先の名前解決の失敗は一時的でありうるので、今までどおりソースの失敗にする(GH#691 の
+    # 範囲の外)。次の実行で解決し直す
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(301, headers={"location": "https://gone.example/a"})
+
+    def resolve(host: str) -> list[str]:
+        if host == "gone.example":
+            raise OSError("unknown host")
+        return ["93.184.216.34"]
+
+    http = HttpClient(
+        transport=httpx.MockTransport(handler), resolve_host=resolve, sleep=lambda _s: None
+    )
+    connector = FakeConnector([item("https://t.co/gone"), item("https://example.com/ok")])
+    collect_all(conn, {"rss": connector}, logger, resolve_short=http.resolve_short_url)
+    assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM short_url_resolutions").fetchone()[0] == 0
+    source = conn.execute("SELECT consecutive_failures FROM sources WHERE type='rss'").fetchone()
+    assert source["consecutive_failures"] == 1
+
+
 def test_short_url_to_oversized_target_does_not_abort_source(conn: sqlite3.Connection) -> None:
     # 短縮 URL の転送先の本文が取得の上限を超えても、URL は解決して保存し、同じソースの
     # 他の記事とカーソルも保存する(転送先の本文は読まない。GH#328)

@@ -8,13 +8,17 @@
   試し直しを断る先(GDELT。GH#415)は get(retries=0) で 1 回だけ送る
 - 本文はストリーミングで受け、受信量(展開前)か展開後が 10 MiB を超えたら読むのをやめて失敗に
   する。展開は少しずつ行い、上限の検査の前に巨大に展開しない(GH#203)。短縮 URL の展開は
-  転送を各ホップのヘッダで判定し、本文は読まない(GH#328)
+  転送を各ホップのヘッダで判定し、本文は読まない(GH#328)。転送の応答(3xx)の本文は get でも
+  読まない(転送先しか使わない。GH#691)
 - SSRF ガード: DNS 解決後の接続先 IP が global でなければ拒否(is_global を基本にした
   allowlist 方式。private/loopback/link-local に加え shared address space 100.64.0.0/10 等
   のブラックリスト漏れも遮断)。リダイレクトは自動追跡せず各ホップで再検査する。
   接続は**検証済み IP にピン留め**する(URL ホストを IP に書き換え、Host ヘッダ+SNI で
   元ホスト名を維持)。検証と接続で DNS を別々に引くと、attacker 制御の DNS が
   1回目 public・2回目 private を返す rebinding で検査を回避できるため
+- 取りに行けない形の URL と転送先(host が無い・http/https でない・ポートが不正・httpx が URL と
+  して受けない・Location が無いか複数・転送の回数の超過)は、送らずに UnfollowableUrlError
+  (FatalError)にし、リトライしない。送り直しても同じ結果になるため(GH#691)
 """
 
 from __future__ import annotations
@@ -22,12 +26,13 @@ from __future__ import annotations
 import contextlib
 import ipaddress
 import random
+import re
 import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -74,6 +79,13 @@ _resolver_slots = threading.BoundedSemaphore(_MAX_RESOLVER_THREADS)
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _PERMANENT_REDIRECTS = frozenset({301, 308})
+# 転送の応答から外した Location の値を、転送の追跡へ渡す extensions の鍵(_hold_location)
+_HELD_LOCATION = "intel.location"
+# RFC 3986 の付録 B の正規表現。参照を scheme・authority・path・query・fragment に分ける。無い部分は
+# None、空の部分は "" になるので、明示された空のクエリ(`?`)を見分けられる(_resolve_reference)
+_URI_REFERENCE = re.compile(
+    r"(?:([^:/?#]+):)?(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?", re.DOTALL
+)
 
 
 class SsrfBlockedError(FatalError):
@@ -90,6 +102,15 @@ class ResponseTooLargeError(FatalError):
 
 class FetchDeadlineError(RetryableError):
     """リダイレクト・リトライ・待機を含む取得の全体の期限を超えた。再試行しない(GH#203)。"""
+
+
+class UnfollowableUrlError(FatalError):
+    """URL か転送先が取りに行けない形。送り直しても同じなので再試行しない(GH#691)。
+
+    host が無い・http/https でない・ポートが不正・httpx が URL として受けない・Location が無いか
+    複数・転送の回数の超過のどれか。文言には呼び出し側が渡した URL だけを入れ、転送先の URL は
+    入れない(転送先の userinfo やクエリの値が、ログ・sources.last_error・週次の通知に残るため)。
+    """
 
 
 @dataclass(frozen=True)
@@ -130,6 +151,125 @@ def is_slow_host(url: str) -> bool:
     本文抽出は、この host のページを記事ごとに取りに行かない(フィードの中身だけを使う)。
     """
     return _slow_domain(url) is not None
+
+
+def _url_problem(url: str) -> str | None:
+    """取りに行けない形の URL なら、その理由。取りに行ける形なら None(GH#691)。
+
+    名前解決の前に見る。括弧の中が IPv6 でない host(`[v1.x]`)や制御文字を含む host は、
+    httpx が URL として受けないので、名前解決の失敗(再試行の対象)にする前にここで止める。
+    """
+    try:
+        split = urlsplit(url)
+    except ValueError:
+        return "分解できない"
+    if split.scheme.lower() not in ("http", "https"):
+        return "http/https でない"
+    if not split.hostname:
+        return "host が無い"
+    try:
+        port = split.port
+    except ValueError:
+        return "ポートが不正"
+    if port == 0:
+        return "ポートが不正"
+    try:
+        httpx.URL(url)
+    except httpx.InvalidURL:
+        return "httpx が URL として受けない"
+    return None
+
+
+def _resolve_reference(base: str, reference: str) -> str:
+    """Location の参照を、RFC 3986 §5.2 の厳密な手順で base に結合する(GH#691)。
+
+    urllib の urljoin は使わない。scheme が base と同じ参照の host を base の host で補い
+    (`https:/a`)、明示された空のクエリ(`?`)を無いものとして base のクエリを残し、`;` の後を
+    params として扱い、path の空の区切り(`a//b`)を詰め、タブと改行を除く。どれも転送先を別の
+    URL に変える。ここでは文字を変えずにつなぐだけで、取りに行けるかは結合後の URL を
+    _url_problem で見る(`https:/a`・`https:///a`・`///a` は host が無い URL になる)。
+    scheme があって authority の無い参照は、path を整理せずにそのまま返す。`https:/.//h/a` の
+    `/./` を取り除くと path が `//h/a` で始まり、無かった host があるように読めてしまうため。
+    """
+    base_match = _URI_REFERENCE.fullmatch(base)
+    ref_match = _URI_REFERENCE.fullmatch(reference)
+    # 付録 B の正規表現はどの文字列にも当たる
+    assert base_match is not None and ref_match is not None
+    base_scheme, base_authority, base_path, base_query, _ = base_match.groups()
+    scheme, authority, path, query, fragment = ref_match.groups()
+    if scheme is not None and authority is None:
+        return reference
+    if scheme is not None:
+        path = _remove_dot_segments(path)
+    elif authority is not None:
+        scheme, path = base_scheme, _remove_dot_segments(path)
+    else:
+        scheme, authority = base_scheme, base_authority
+        if path == "":
+            path = base_path
+            if query is None:
+                query = base_query
+        elif path.startswith("/"):
+            path = _remove_dot_segments(path)
+        elif base_authority is not None and base_path == "":
+            path = _remove_dot_segments("/" + path)
+        else:
+            path = _remove_dot_segments(base_path[: base_path.rfind("/") + 1] + path)
+    resolved = f"{scheme}:"
+    if authority is not None:
+        resolved += f"//{authority}"
+    resolved += path
+    if query is not None:
+        resolved += f"?{query}"
+    if fragment is not None:
+        resolved += f"#{fragment}"
+    return resolved
+
+
+def _remove_dot_segments(path: str) -> str:
+    """RFC 3986 §5.2.4。path の `.` と `..` の区切りを取り除く(空の区切りは残す)。"""
+    output: list[str] = []
+    while path:
+        if path.startswith("../"):
+            path = path[3:]
+        elif path.startswith(("./", "/./")):
+            path = path[2:]
+        elif path == "/.":
+            path = "/"
+        elif path.startswith("/../"):
+            path = path[3:]
+            if output:
+                output.pop()
+        elif path == "/..":
+            path = "/"
+            if output:
+                output.pop()
+        elif path in (".", ".."):
+            path = ""
+        else:
+            end = path.find("/", 1 if path.startswith("/") else 0)
+            end = len(path) if end == -1 else end
+            output.append(path[:end])
+            path = path[end:]
+    return "".join(output)
+
+
+def _unfollowable(url: str, hop: int, reason: str) -> UnfollowableUrlError:
+    """文言は呼び出し側が渡した URL と転送の回数だけにし、転送先の URL は入れない(GH#691)。"""
+    where = "URL " if hop == 0 else f"{hop} 回目の転送先"
+    return UnfollowableUrlError(f"{where}を取りに行けない({reason}): {url[:80]}")
+
+
+def _hold_location(response: httpx.Response) -> None:
+    """転送の応答の Location を httpx に解析させず、転送の追跡(_follow_redirects)へ渡す。
+
+    httpx は follow_redirects=False でも 3xx の Location を解析して次の request を組み立て、
+    解析できない値では RemoteProtocolError(通信の失敗としてリトライする)を送出する。追えるかは
+    各ホップの検査(_url_problem)で決めるので、ヘッダから外して extensions に移す(GH#691)。
+    """
+    if response.status_code in _REDIRECT_STATUSES and "location" in response.headers:
+        response.extensions[_HELD_LOCATION] = response.headers.get_list("location")
+        del response.headers["location"]
 
 
 def _default_resolve_host(host: str) -> list[str]:
@@ -356,6 +496,7 @@ class HttpClient:
                 pool=CONNECT_TIMEOUT_S,
             ),
             headers=_CLIENT_HEADERS,
+            event_hooks={"response": [_hold_location]},
         )
 
     def get(
@@ -377,6 +518,7 @@ class HttpClient:
         allow_url があれば、最初の URL と転送先のどのホップも、送る前にこれで確かめ、通らなければ
         送らずに FatalError で送出する(今すぐの深掘りの取り直しが、X の投稿などへ転送されたときに
         取りに行かないため。GH#446)。
+        URL か転送先が取りに行けない形なら、送らずに UnfollowableUrlError で送出する(GH#691)。
         """
         if not 0 <= retries <= MAX_RETRIES:
             raise ValueError(f"retries は 0〜{MAX_RETRIES}: {retries}")
@@ -388,8 +530,15 @@ class HttpClient:
         転送の判定は各ホップの応答のヘッダだけで行い、本文は読まない(最終の URL しか使わない)。
         転送先が本文の上限を超える PDF などでも、URL は解決できる。各ホップの接続先の検証・
         リトライ・全体の期限は get と同じ(GH#328)。
+        URL か転送先が取りに行けない形(UnfollowableUrlError)なら ValueError で送出する。正規化
+        (u1 手順1)は resolver の ValueError をその記事だけの error にし、同じソースのほかの記事を
+        保存する(GH#186・#691)。通信の失敗・名前解決の失敗・SSRF の検査で止めた転送先は、そのまま
+        送出する(次の実行で解決し直す、ソースの失敗)。
         """
-        return self._fetch(url, None, read_body=False).final_url
+        try:
+            return self._fetch(url, None, read_body=False).final_url
+        except UnfollowableUrlError as e:
+            raise ValueError(str(e)) from e
 
     def _fetch(
         self,
@@ -488,7 +637,11 @@ class HttpClient:
     ) -> FetchedResponse:
         current = url
         permanently_moved = False
-        for _ in range(MAX_REDIRECTS + 1):
+        for hop in range(MAX_REDIRECTS + 1):
+            # 取りに行けない形は、名前解決・接続の前に止める(送り直しても同じ。GH#691)
+            problem = _url_problem(current)
+            if problem is not None:
+                raise _unfollowable(url, hop, problem)
             if allow_url is not None and not allow_url(current):
                 raise FatalError(f"取りに行かない URL への取得・転送: {current}")
             # 1 分に 1 回の host は、転送先のホップもリトライも、送るたびに間を空ける(GH#424)
@@ -500,6 +653,9 @@ class HttpClient:
                 response = self._get_pinned(
                     current, pinned_ip, headers, deadline, read_body=read_body
                 )
+            except httpx.InvalidURL:
+                # 接続先の IP に書き換えた URL を httpx が受けない(長さの上限など)
+                raise _unfollowable(url, hop, "httpx が URL として受けない") from None
             finally:
                 if domain is not None:  # 失敗した取得も 1 回に数えて、次を空ける
                     self._slow_last_done[domain] = self._clock()
@@ -507,14 +663,25 @@ class HttpClient:
                 return FetchedResponse(
                     response=response, final_url=current, permanently_moved=permanently_moved
                 )
-            location = response.headers.get("location")
+            locations = response.extensions.get(_HELD_LOCATION, [])
+            # 前後から除くのはスペースとタブだけ(HTTP のヘッダの値の前後の空白)。ほかの制御文字は
+            # 残して、結合後の URL の検査(httpx)で止める
+            location = locations[0].strip(" \t") if len(locations) == 1 else ""
             if not location:
-                raise FatalError(f"Location ヘッダのないリダイレクト: {current}")
+                raise _unfollowable(url, hop + 1, "Location が無いか複数")
+            try:
+                # 結合の前に参照そのものも見る。path の `..` が、httpx の受けない文字(タブなど)を
+                # 含む区切りを消すと、結合後の URL では見分けられない
+                httpx.URL(location)
+            except httpx.InvalidURL:
+                raise _unfollowable(url, hop + 1, "httpx が URL として受けない") from None
             permanently_moved = permanently_moved or (
                 response.status_code in _PERMANENT_REDIRECTS
             )
-            current = urljoin(current, location)
-        raise FatalError(f"リダイレクトが {MAX_REDIRECTS} 回を超過(ループ疑い): {url}")
+            current = _resolve_reference(current, location)
+        raise UnfollowableUrlError(
+            f"リダイレクトが {MAX_REDIRECTS} 回を超過(ループ疑い): {url[:80]}"
+        )
 
     def _get_pinned(
         self,
@@ -530,12 +697,14 @@ class HttpClient:
         Host ヘッダと SNI(sni_hostname)に元ホスト名を残すため、サーバ側からは
         通常のリクエストに見える。証明書検証も元ホスト名に対して行われる。
         本文はストリーミングで受け、受信量と期限を検査しながら読む(GH#203)。
-        read_body が偽なら本文を読まずに接続を閉じる(短縮 URL の解決。GH#328)。
+        read_body が偽なら本文を読まずに接続を閉じる(短縮 URL の解決。GH#328)。転送の応答
+        (3xx)の本文も読まない。転送先しか使わないので、本文の検査(符号化・上限)の失敗で転送先の
+        検査より先に止めない(GH#691)。
         """
         split = urlsplit(url)
         host = split.hostname
-        if host is None:  # _check_target 通過済みだが契約として明示
-            raise FatalError(f"ホストのない URL: {url[:80]}")
+        if host is None:  # _url_problem・_check_target 通過済みだが契約として明示
+            raise UnfollowableUrlError("ホストのない URL")
         ip_literal = f"[{ip}]" if ":" in ip else ip  # IPv6 はブラケット表記
         userinfo = ""
         if split.username is not None:
@@ -545,12 +714,12 @@ class HttpClient:
             userinfo += "@"
         try:
             port = split.port
-        except ValueError as e:
-            raise FatalError(f"ポートが不正な URL: {url[:80]}") from e
+        except ValueError:  # _url_problem 通過済みだが契約として明示
+            raise UnfollowableUrlError("ポートが不正な URL") from None
         port_suffix = f":{port}" if port is not None else ""
-        pinned_url = urlunsplit(
-            (split.scheme, f"{userinfo}{ip_literal}{port_suffix}", split.path, split.query, "")
-        )
+        # 明示された空のクエリ(`?`)も残す。urlunsplit は空のクエリを落とし、別の URL に送る(GH#691)
+        query = f"?{split.query}" if "?" in url.partition("#")[0] else ""
+        pinned_url = f"{split.scheme}://{userinfo}{ip_literal}{port_suffix}{split.path}{query}"
         host_header = f"{host}{port_suffix}"
         request_headers = {**(headers or {}), "Host": host_header}
         # 1 回の接続・受信の待ちも期限の残りで縮める。それでも少しずつ送り続ける相手は
@@ -570,7 +739,7 @@ class HttpClient:
             with self._client.stream(
                 "GET", pinned_url, headers=request_headers, extensions=extensions, timeout=timeout
             ) as response:
-                if read_body:
+                if read_body and response.status_code not in _REDIRECT_STATUSES:
                     self._read_body(response, url, deadline)
         except httpx.TransportError as e:
             if guard.expired:
@@ -601,8 +770,8 @@ class HttpClient:
     def _check_target(self, url: str, deadline: _Deadline) -> str:
         """接続先を検証し、接続に使う検証済み IP を返す。"""
         host = urlsplit(url).hostname
-        if not host:
-            raise FatalError(f"ホストのない URL: {url[:80]}")
+        if not host:  # _url_problem 通過済みだが契約として明示
+            raise UnfollowableUrlError("ホストのない URL")
         try:
             addresses = self._resolve_within(host, deadline, url)
         except OSError as e:
