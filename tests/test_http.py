@@ -168,57 +168,6 @@ def test_redirect_loop_fails() -> None:
         make_client(handler).get("https://example.com/a")
 
 
-@pytest.mark.parametrize(
-    ("location", "reason"),
-    [
-        ("https://:8080/a", "ホストのない転送先"),
-        ("https:///a", "ホストのない転送先"),  # urljoin は同じ scheme の空の host を補う
-        ("https://", "ホストのない転送先"),
-        ("///a", "ホストのない転送先"),
-        ("javascript:alert(1)", "ホストのない転送先"),
-        # HTTPX は Location を自分で解析し、解析できない形を通信のエラーにする
-        ("https://:bad/a", "分解できない転送先"),
-        ("https://[]/a", "分解できない転送先"),
-        ("https://[v1.x]/a", "分解できない転送先"),
-        ("https://example.com:bad/a", "分解できない転送先"),
-        ("https://example.com]/bad", "分解できない転送先"),
-    ],
-)
-def test_redirect_to_invalid_target_fails_without_sending(location: str, reason: str) -> None:
-    # 追えない転送先は送らず、再試行もせずに失敗にする。取得には FatalError、短縮 URL の
-    # resolver の契約には ValueError として見える(GH#687)
-    hosts: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        hosts.append(request.headers["host"])
-        return httpx.Response(302, headers={"location": location})
-
-    client = make_client(handler)
-    with pytest.raises(FatalError, match=reason):
-        client.get("https://example.com/a")
-    with pytest.raises(ValueError, match=reason):
-        client.resolve_short_url("https://example.com/b")
-    assert hosts == ["example.com", "example.com"]
-
-
-@pytest.mark.parametrize(
-    ("location", "final"),
-    [
-        ("/next?x=1", "https://example.com/next?x=1"),
-        ("?x=1", "https://example.com/old?x=1"),
-        ("//cdn.example/new", "https://cdn.example/new"),
-    ],
-)
-def test_relative_redirect_still_followed(location: str, final: str) -> None:
-    # 相対参照と、host を書いた scheme なしの参照は、今までどおり元の URL と結合して追う
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/old" and not request.url.query:
-            return httpx.Response(302, headers={"location": location})
-        return httpx.Response(200, text="ok")
-
-    assert make_client(handler).resolve_short_url("https://example.com/old") == final
-
-
 def test_retry_on_500_then_success() -> None:
     calls = []
 

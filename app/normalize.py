@@ -70,8 +70,7 @@ def normalize_url(url: str, *, resolve_short: Callable[[str], str] | None = None
         try:
             target = resolve_short(url.strip())
         except ValueError as e:
-            # 解決の途中(転送先の Location 等)で分解できない URL(GH#186)や、
-            # host の無い転送先・括弧の host が IPv6 でない転送先(GH#687)に当たった
+            # 解決の途中(転送先の Location 等)で分解できない URL に当たった(GH#186)
             raise InvalidUrlError(unsplittable) from e
         resolved = _split_url(target, unsplittable)
         if resolved.scheme.lower() not in ("http", "https"):

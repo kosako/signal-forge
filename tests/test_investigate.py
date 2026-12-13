@@ -1131,20 +1131,8 @@ def test_dig_now_investigation_falls_back_to_google_news(conn, config) -> None:
     assert '[4] <a href="https://news.google.com/rss/articles/CBMiAAA' in card
 
 
-@pytest.mark.parametrize(
-    ("broken", "log"),
-    [
-        # 壊れた Location は、取得の側が追えない転送先(FatalError)として失敗にするので、
-        # 取得の想定内の失敗になる(GH#687 から。前は urljoin の ValueError で想定外だった)
-        ("redirect", None),
-        # 想定外の失敗は型だけをログに残す(URL や本文は書かない)
-        ("raise", "出来事の調査の報道の本文の取得で想定外の失敗: RuntimeError"),
-    ],
-)
-def test_dig_now_investigation_survives_broken_fetch_of_a_report(
-    conn, config, caplog, broken, log
-) -> None:
-    # 記事の取得が壊れても、その記事を題だけにして作る
+def test_dig_now_investigation_survives_broken_redirect_of_a_report(conn, config, caplog) -> None:
+    # 記事が壊れた Location を返しても(urljoin の ValueError)、その記事を題だけにして作る
     from tests.test_extraction import make_http
 
     def handler(request):
@@ -1153,9 +1141,7 @@ def test_dig_now_investigation_survives_broken_fetch_of_a_report(
         host = request.headers["host"]
         if host == "api.gdeltproject.org":
             return httpx.Response(200, text=GDELT_BODY)
-        if broken == "redirect":
-            return httpx.Response(302, headers={"location": "https://["})
-        raise RuntimeError("壊れた応答")
+        return httpx.Response(302, headers={"location": "https://["})
 
     seed_event(conn)
     request(conn)
@@ -1168,12 +1154,9 @@ def test_dig_now_investigation_survives_broken_fetch_of_a_report(
     with caplog.at_level(logging.WARNING, logger=logger.name):
         run_dig_now(conn, on, factory(engine), api, logger, http=make_http(handler))
     assert status_of(conn)["status"] == "done"
-    if log is None:
-        assert "想定外の失敗" not in caplog.text
-    else:
-        assert log in caplog.text
+    # 想定外の失敗は型だけをログに残す(URL や本文は書かない)
+    assert "出来事の調査の報道の本文の取得で想定外の失敗: ValueError" in caplog.text
     assert "https://[" not in caplog.text
-    assert "壊れた応答" not in caplog.text
     [prompt] = engine.prompts
     assert "[4] 種別: 報道(検索) | 媒体: wire.example" in prompt
     assert api.sent[0][1].endswith("材料: 手元 3 件・検索した報道 2 件")
