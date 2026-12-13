@@ -228,6 +228,28 @@ def test_short_url_resolving_to_unsplittable_url_rejected() -> None:
         normalize_url("https://t.co/x", resolve_short=lambda _: "https://[::1/a")
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://",
+        "http:///a",
+        "https://?x=1",
+        "https://#section",
+        "https://:8080/a",  # ポートだけで host が無い
+        "HTTPS:///A",
+    ],
+)
+def test_hostless_url_rejected(url: str) -> None:
+    # host の無い URL は page を指さないので、キーにしない(GH#687。設計 01 §4 の手順 0)
+    with pytest.raises(InvalidUrlError, match="host の無い URL"):
+        normalize_url(url)
+
+
+def test_short_url_resolving_to_hostless_url_rejected() -> None:
+    with pytest.raises(InvalidUrlError, match="host の無い URL"):
+        normalize_url("https://t.co/x", resolve_short=lambda _: "https:///a")
+
+
 def test_short_url_resolver_value_error_rejected() -> None:
     # 解決の途中(転送先の Location 等)の分解の失敗も UrlError 系にする(GH#186)
     def resolver(url: str) -> str:

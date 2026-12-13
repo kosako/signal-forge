@@ -46,7 +46,7 @@ class UnsupportedSchemeError(UrlError):
 
 
 class InvalidUrlError(UrlError):
-    """構造が不正・許容しない URL(分解できない・userinfo 付き・不正ポート等)。
+    """構造が不正・許容しない URL(分解できない・userinfo 付き・host が無い・不正ポート等)。
 
     userinfo(`user:pass@`)は無言で落とすと別リソースの誤 dedup になり、保持すると
     canonical_url 経由で credential が配信・ノートへ漏れるため reject する。
@@ -78,10 +78,14 @@ def normalize_url(url: str, *, resolve_short: Callable[[str], str] | None = None
 
     if split.username is not None or split.password is not None:
         raise InvalidUrlError(f"userinfo 付き URL は許容しない: {split.hostname or ''}")
+    hostname = split.hostname
+    if not hostname:
+        # `https://`・`http:///a`・`https://?x=1` などは page を指さない(GH#687)
+        raise InvalidUrlError(f"host の無い URL は許容しない: {url[:80]}")
 
     # 手順2: scheme・host 小文字化、デフォルトポート除去(scheme の書き換えはしない)
     scheme = split.scheme.lower()
-    host = (split.hostname or "").lower()
+    host = hostname.lower()
     # urlsplit.hostname は IPv6 の角括弧を外すため、netloc に戻す前に補う
     if ":" in host:
         host = f"[{host}]"

@@ -7,7 +7,6 @@ import re
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime
-from urllib.parse import urlsplit
 
 from app.config import Config
 from app.db import insert_item_with_dedup
@@ -165,10 +164,6 @@ def _ingest_manual_urls(
             logger.warning(
                 f"URL 正規化失敗のため skip: {type(e).__name__}", extra={"stage": "poll"}
             )
-            continue
-        if not urlsplit(canonical).hostname:
-            # `https://?x=1` 等の host なし URL は normalize を素通りするため明示拒否
-            logger.warning("host のない URL のため skip", extra={"stage": "poll"})
             continue
         if canonical in seen:  # 同一メッセージ内の重複は1件として扱う
             continue

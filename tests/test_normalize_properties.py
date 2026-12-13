@@ -13,7 +13,7 @@ import ipaddress
 import re
 import string
 from dataclasses import dataclass, replace
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -325,6 +325,8 @@ def _key_or_url_error(url: str, **kwargs) -> None:
     except UrlError:
         return
     assert isinstance(result, str)
+    # キーは必ず host を持つ。host の無い URL は UrlError にする(GH#687)
+    assert urlsplit(result).hostname
 
 
 @_SETTINGS
