@@ -779,6 +779,9 @@ UNFOLLOWABLE_REDIRECTS = [
     pytest.param("https://t.co/x", "https:///a", id="empty-authority"),
     pytest.param("https://t.co/x", "https://", id="scheme-only"),
     pytest.param("https://t.co/x", "///a", id="network-path-empty"),
+    pytest.param("https://t.co/x", "https:/a", id="scheme-no-authority"),
+    pytest.param("https://t.co/x", "https:a", id="scheme-relative-path"),
+    pytest.param("https://t.co/x", "https://exa\tmple.test/a", id="tab"),
     pytest.param("http://bit.ly/x", "https:///a", id="empty-authority-other-scheme"),
     pytest.param("https://t.co/x", "javascript:alert(1)", id="javascript"),
     pytest.param("https://t.co/x", "https://:bad/a", id="bad-port-only"),
@@ -801,7 +804,9 @@ def test_short_url_with_unfollowable_redirect_recorded_as_error_and_rest_saved(
     conn: sqlite3.Connection, short_url: str, location: str | None
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.headers["host"] in ("t.co", "bit.ly"):
+        # 転送するのは短縮 URL の元の path だけ。元の host を補って別の path を追うと 200 になり、
+        # 解決できた記事として保存されてしまうので、test が落ちる
+        if request.headers["host"] in ("t.co", "bit.ly") and request.url.path == "/x":
             headers = {} if location is None else {"location": location}
             return httpx.Response(301, headers=headers)
         return httpx.Response(200)

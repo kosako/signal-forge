@@ -185,15 +185,22 @@ def test_redirect_loop_fails() -> None:
 # UnfollowableUrlError にする。値は Location の値と、文言に出る理由
 UNFOLLOWABLE_LOCATIONS = [
     pytest.param("https://:8080/a?token=secret", "host が無い", id="port-only"),
-    pytest.param("https://:bad/a?token=secret", "host が無い", id="bad-port-only"),
+    pytest.param("https://:bad/a?token=secret", "httpx が URL として受けない", id="bad-port-only"),
     pytest.param("https:///a?token=secret", "host が空", id="empty-authority"),
     pytest.param("https://", "host が空", id="scheme-only"),
     pytest.param("///a?token=secret", "host が空", id="network-path-empty"),
+    # scheme が同じでも、urljoin に元の host を補わせない
+    pytest.param("https:/a?token=secret", "host が無い", id="scheme-no-authority"),
+    pytest.param("https:a?token=secret", "host が無い", id="scheme-relative-path"),
+    # urljoin はタブを除いて example.test に変える。httpx は受けない
+    pytest.param("https://exa\tmple.test/a?token=secret", "httpx が URL として受けない", id="tab"),
     pytest.param("javascript:alert('secret')", "http/https でない", id="javascript"),
     pytest.param("ftp://cdn.example/a?token=secret", "http/https でない", id="ftp"),
     pytest.param("https://[]/a?token=secret", "分解できない", id="empty-brackets"),
     pytest.param("https://[v1.x]/a?token=secret", "httpx が URL として受けない", id="ipvfuture"),
-    pytest.param("https://example.com:bad/a?token=secret", "ポートが不正", id="bad-port"),
+    pytest.param(
+        "https://example.com:bad/a?token=secret", "httpx が URL として受けない", id="bad-port"
+    ),
     pytest.param("https://example.com:99999/a?token=secret", "ポートが不正", id="port-range"),
     pytest.param("//example.com:-1/a?token=secret", "ポートが不正", id="negative-port"),
     pytest.param("https://example.com:0/a?token=secret", "ポートが不正", id="port-zero"),
@@ -218,6 +225,48 @@ def test_unfollowable_redirect_target_fails_without_retry(location: str, reason:
     assert message.startswith(f"1 回目の転送先を取りに行けない({reason}")
     assert message.endswith(": https://example.com/short")
     assert "secret" not in message  # 転送先の URL は文言に入れない
+
+
+def test_redirect_body_is_not_read_before_checking_target() -> None:
+    # 転送の応答の本文は読まない。本文の検査(符号化)の失敗で、中継先の URL を含む文言にしない
+    redirect_body = ChunkStream(b"x" * 1024, count=None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers["host"] == "example.com":
+            return httpx.Response(
+                302, headers={"location": "https://user:pw@cdn.example/a?token=secret"}
+            )
+        return httpx.Response(
+            302,
+            headers={"location": "https://example.com:bad/a", "content-encoding": "br"},
+            stream=redirect_body,
+        )
+
+    with pytest.raises(UnfollowableUrlError) as excinfo:
+        make_client(handler).get("https://example.com/feed")
+    message = str(excinfo.value)
+    assert message.startswith("2 回目の転送先を取りに行けない(")
+    assert "secret" not in message and "pw" not in message
+    assert redirect_body.sent == 0
+    assert redirect_body.closed
+
+
+def test_redirect_with_unbounded_encoding_is_followed_without_reading_body() -> None:
+    redirect_body = ChunkStream(b"x" * 1024, count=None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers["host"] == "example.com":
+            return httpx.Response(
+                301,
+                headers={"location": "https://cdn.example/new", "content-encoding": "br"},
+                stream=redirect_body,
+            )
+        return httpx.Response(200, text="moved")
+
+    fetched = make_client(handler).get("https://example.com/old")
+    assert fetched.final_url == "https://cdn.example/new"
+    assert fetched.response.text == "moved"
+    assert redirect_body.sent == 0
 
 
 def test_redirect_without_location_or_with_several_fails_without_retry() -> None:

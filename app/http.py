@@ -8,7 +8,8 @@
   試し直しを断る先(GDELT。GH#415)は get(retries=0) で 1 回だけ送る
 - 本文はストリーミングで受け、受信量(展開前)か展開後が 10 MiB を超えたら読むのをやめて失敗に
   する。展開は少しずつ行い、上限の検査の前に巨大に展開しない(GH#203)。短縮 URL の展開は
-  転送を各ホップのヘッダで判定し、本文は読まない(GH#328)
+  転送を各ホップのヘッダで判定し、本文は読まない(GH#328)。転送の応答(3xx)の本文は get でも
+  読まない(転送先しか使わない。GH#691)
 - SSRF ガード: DNS 解決後の接続先 IP が global でなければ拒否(is_global を基本にした
   allowlist 方式。private/loopback/link-local に加え shared address space 100.64.0.0/10 等
   のブラックリスト漏れも遮断)。リダイレクトは自動追跡せず各ホップで再検査する。
@@ -80,9 +81,7 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _PERMANENT_REDIRECTS = frozenset({301, 308})
 # 転送の応答から外した Location の値を、転送の追跡へ渡す extensions の鍵(_hold_location)
 _HELD_LOCATION = "intel.location"
-# authority(`//` の後)が空の参照。`https:///a`・`https://`・`///a` など。http(s) の URL の
-# host が空なら無効として扱う(RFC 9110 §4.2.1)。urljoin は scheme が元と同じときに元の host を
-# 補うので、結合の前に Location の文字列で見る(GH#691)
+# authority(`//` の後)が空の参照。`https:///a`・`https://`・`///a` など(_location_problem)
 _EMPTY_AUTHORITY = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//(?:[/?#]|$)")
 
 
@@ -173,6 +172,29 @@ def _url_problem(url: str) -> str | None:
         return "ポートが不正"
     try:
         httpx.URL(url)
+    except httpx.InvalidURL:
+        return "httpx が URL として受けない"
+    return None
+
+
+def _location_problem(location: str) -> str | None:
+    """Location の参照そのものから分かる、取りに行けない形の理由。結合の前に見る(GH#691)。
+
+    urljoin は、scheme が元の URL と同じ参照の host を元の host で補い(`https:/a`・`https:///a`)、
+    タブと改行を除いて別の URL に変える(`https://exa<TAB>mple.test/a`)ため、結合した後の URL
+    だけでは見分けられない。http(s) の URL の host が空なら無効として扱う(RFC 9110 §4.2.1)。
+    httpx が受けない参照は、httpx に任せていたときと同じく追わない。
+    """
+    if _EMPTY_AUTHORITY.match(location):
+        return "host が空"
+    try:
+        ref = urlsplit(location)
+    except ValueError:
+        return "分解できない"
+    if ref.scheme.lower() in ("http", "https") and not ref.netloc:
+        return "host が無い"
+    try:
+        httpx.URL(location)
     except httpx.InvalidURL:
         return "httpx が URL として受けない"
     return None
@@ -591,8 +613,9 @@ class HttpClient:
             location = locations[0].strip() if len(locations) == 1 else ""
             if not location:
                 raise _unfollowable(url, hop + 1, "Location が無いか複数")
-            if _EMPTY_AUTHORITY.match(location):
-                raise _unfollowable(url, hop + 1, "host が空")
+            problem = _location_problem(location)
+            if problem is not None:
+                raise _unfollowable(url, hop + 1, problem)
             permanently_moved = permanently_moved or (
                 response.status_code in _PERMANENT_REDIRECTS
             )
@@ -618,7 +641,9 @@ class HttpClient:
         Host ヘッダと SNI(sni_hostname)に元ホスト名を残すため、サーバ側からは
         通常のリクエストに見える。証明書検証も元ホスト名に対して行われる。
         本文はストリーミングで受け、受信量と期限を検査しながら読む(GH#203)。
-        read_body が偽なら本文を読まずに接続を閉じる(短縮 URL の解決。GH#328)。
+        read_body が偽なら本文を読まずに接続を閉じる(短縮 URL の解決。GH#328)。転送の応答
+        (3xx)の本文も読まない。転送先しか使わないので、本文の検査(符号化・上限)の失敗で転送先の
+        検査より先に止めない(GH#691)。
         """
         split = urlsplit(url)
         host = split.hostname
@@ -658,7 +683,7 @@ class HttpClient:
             with self._client.stream(
                 "GET", pinned_url, headers=request_headers, extensions=extensions, timeout=timeout
             ) as response:
-                if read_body:
+                if read_body and response.status_code not in _REDIRECT_STATUSES:
                     self._read_body(response, url, deadline)
         except httpx.TransportError as e:
             if guard.expired:

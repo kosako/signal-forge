@@ -542,8 +542,8 @@ def search_news(
                     continue
                 body = (
                     attempt(
-                        # 取得の想定内の失敗は fetch が None で返す。それ以外(壊れたリダイレクトの
-                        # ValueError など)は型をログに残して題だけの材料にする
+                        # 取得の想定内の失敗は fetch が None で返す。それ以外(外部の応答の想定して
+                        # いない壊れ方)は型をログに残して題だけの材料にする
                         "報道の本文の取得", lambda url=article.url: fetch(http, url), ()
                     )
                     if clock() < deadline
