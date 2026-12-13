@@ -296,7 +296,7 @@ INSERT INTO sources (type, name) VALUES ('manual', 'manual');
 - path 末尾の `/` の有無と数、path が無いか `/` だけか(手順 6)
 - URL の前後の空白
 
-次の違いは、別のキーのまま残す。http と https(X ポストは手順 3 で https に組み立てるので除く)、path の大文字・小文字、host の `www` の有無(X のホストは除く)。
+次の違いは、別のキーのまま残す。http と https(X ポストは手順 3 で https に組み立てるので除く)、path の大文字・小文字、host の `www` の有無(X のホストは除く)。性質の test は、この 3 つと、手順が消さない違い(既定でないポートの有無、path の中身、トラッキング系でないパラメータ)でキーが変わることも確かめる(GH#688)。
 
 配信・Obsidian ノートに載せる URL は常に `canonical_url`(LLM 出力の URL は使わない。PROPOSAL §プロンプトインジェクション対策)。
 

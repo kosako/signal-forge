@@ -2,11 +2,14 @@
 
 例を書く test(tests/test_normalize.py)に加える。入力は Hypothesis が作る。
 同じキーにする書き換えは、設計 01 §4 の「同じキーになる書き換え」に従う。
+違うキーのまま残す書き換えは、同じ節の「別のキーのまま残す」違いと、u1 の手順が消さない違い
+(既定でないポート、path の中身、トラッキング系でないパラメータ)に従う(GH#688)。
 見つかった反例は、例を書く test として tests/test_normalize.py に残す。
 """
 
 from __future__ import annotations
 
+import ipaddress
 import string
 from dataclasses import dataclass, replace
 from urllib.parse import quote
@@ -201,6 +204,96 @@ def test_same_page_rewrites_give_same_key(url: _Url, data: st.DataObject) -> Non
     for rewrite in data.draw(st.lists(st.sampled_from(_REWRITES), min_size=1, unique=True)):
         rewritten = rewrite(data.draw, rewritten)
     assert normalize_url(rewritten.render()) == normalize_url(url.render())
+
+
+# --- 違うキーのまま残す書き換え(設計 01 §4、GH#688)。u1 は、どれも別の page とみなす ---
+# 書き換えは、元の URL とそのキーを受け取り、当てはまらないときは None を返す。
+# X ポストは手順 3 で id だけのキーに組み立てるので、scheme・path・クエリの違いが消える。
+
+_X_STATUS_KEY_PREFIX = "https://x.com/i/web/status/"
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return True
+
+
+def _differ_scheme(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
+    if key.startswith(_X_STATUS_KEY_PREFIX):
+        return None
+    return replace(url, scheme="https" if url.scheme == "http" else "http")
+
+
+def _differ_path_case(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
+    # X のホストは、大文字・小文字を変えた path が X ポストの path になりうるので除く
+    if url.host in X_HOSTS or url.path.swapcase() == url.path:
+        return None
+    return replace(url, path=url.path.swapcase())
+
+
+def _differ_www(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
+    if url.host in X_HOSTS or _is_ip(url.host):
+        return None
+    host = url.host.removeprefix("www.") if url.host.startswith("www.") else f"www.{url.host}"
+    if host in X_HOSTS:
+        return None
+    return replace(url, host=host)
+
+
+def _differ_port(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
+    # 既定でないポートを付ける、または外す。X のホストでも、ポートの有無でキーが変わる
+    if url.port is not None:
+        return replace(url, port=None)
+    default = _DEFAULT_PORTS[url.scheme]
+    return replace(url, port=draw(st.integers(1, 65535).filter(lambda p: p != default)))
+
+
+def _differ_path(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
+    # 末尾に segment を足す。足した後の末尾の / の有無は、どちらでもよい
+    if url.host in X_HOSTS:
+        return None
+    path = url.path.rstrip("/") + "/" + draw(_segment) + ("/" if draw(st.booleans()) else "")
+    return replace(url, path=path)
+
+
+def _differ_query(draw: st.DrawFn, url: _Url, key: str) -> _Url | None:
+    if key.startswith(_X_STATUS_KEY_PREFIX):
+        return None
+    name = draw(
+        st.text(_char, min_size=1, max_size=6).filter(
+            lambda k: k not in _TRACKING_KEYS and not k.startswith("utm_")
+        )
+    )
+    query = list(url.query)
+    query.insert(draw(st.integers(min_value=0, max_value=len(query))), (name, draw(_query_text)))
+    return replace(url, query=tuple(query))
+
+
+_DIFFERENT_PAGE_REWRITES = (
+    _differ_scheme,
+    _differ_path_case,
+    _differ_www,
+    _differ_port,
+    _differ_path,
+    _differ_query,
+)
+
+
+@_SETTINGS
+@given(url=_urls(), data=st.data())
+def test_different_page_rewrites_give_different_key(url: _Url, data: st.DataObject) -> None:
+    # 同じ page を同じキーにする向きだけでは、別の page まで 1 つのキーにまとめる誤りを
+    # 見つけられない。u1 が別の page とみなす 2 つの URL は、違うキーになる
+    key = normalize_url(url.render())
+    # ポートの書き換えはどの URL にも当てはまるので、どの順でも 1 つは選ばれる
+    for rewrite in data.draw(st.permutations(_DIFFERENT_PAGE_REWRITES)):
+        rewritten = rewrite(data.draw, url, key)
+        if rewritten is not None:
+            break
+    assert normalize_url(rewritten.render()) != key
 
 
 # 何でもよい文字列だけでは分解の先に届きにくいので、scheme を付けた文字列も作る

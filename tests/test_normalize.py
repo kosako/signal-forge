@@ -22,10 +22,20 @@ def test_scheme_allowlist_rejects_ftp() -> None:
         normalize_url("ftp://example.com/file")
 
 
-def test_userinfo_url_rejected() -> None:
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://alice:secret@example.com/a",
+        # user 名だけ、password だけの形も userinfo(GH#688)
+        "https://alice@example.com/a",
+        "https://:secret@example.com/a",
+        "https://alice:@example.com/a",
+    ],
+)
+def test_userinfo_url_rejected(url: str) -> None:
     # 無言で落とすと誤 dedup、保持すると credential 漏えいのため reject
     with pytest.raises(InvalidUrlError, match="userinfo"):
-        normalize_url("https://alice:secret@example.com/a")
+        normalize_url(url)
 
 
 def test_invalid_port_rejected_as_url_error() -> None:
@@ -57,6 +67,10 @@ def test_removes_default_port_keeps_custom() -> None:
     assert normalize_url("https://example.com:443/a") == "https://example.com/a"
     assert normalize_url("http://example.com:80/a") == "http://example.com/a"
     assert normalize_url("http://example.com:8080/a") == "http://example.com:8080/a"
+    # 既定のポートは scheme ごとに決まる。https の 80 と http の 443 は既定でない(GH#688)
+    assert normalize_url("https://example.com:8443/a") == "https://example.com:8443/a"
+    assert normalize_url("https://example.com:80/a") == "https://example.com:80/a"
+    assert normalize_url("http://example.com:443/a") == "http://example.com:443/a"
 
 
 @pytest.mark.parametrize(
@@ -145,6 +159,8 @@ def test_blank_query_values_kept() -> None:
 def test_trailing_slash_removed_except_root() -> None:
     assert normalize_url("https://example.com/a/b/") == "https://example.com/a/b"
     assert normalize_url("https://example.com/") == "https://example.com/"
+    # 除くのは末尾の / だけで、その前の文字は残す(GH#688)
+    assert normalize_url("https://example.com/a/X/") == "https://example.com/a/X"
 
 
 @pytest.mark.parametrize(
@@ -167,6 +183,31 @@ def test_short_url_resolved_via_injected_resolver() -> None:
         resolve_short=lambda url: "https://example.com/Long/?utm_source=x",
     )
     assert resolved == "https://example.com/Long"
+
+
+def test_short_url_resolver_gets_stripped_input() -> None:
+    # resolver には、前後の空白を除いた入力の URL を 1 回だけ渡す(GH#688)
+    calls: list[str] = []
+
+    def resolver(url: str) -> str:
+        calls.append(url)
+        return "https://example.com/a"
+
+    resolved = normalize_url("  https://t.co/AbC123\n", resolve_short=resolver)
+    assert resolved == "https://example.com/a"
+    assert calls == ["https://t.co/AbC123"]
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("http://example.com/a", "http://example.com/a"),
+        ("HTTP://Example.com/a", "http://example.com/a"),
+    ],
+)
+def test_short_url_resolving_to_http_kept(target: str, expected: str) -> None:
+    # 解決先も入力と同じく http を許し、https に書き換えない(GH#688)
+    assert normalize_url("https://t.co/x", resolve_short=lambda _: target) == expected
 
 
 def test_non_short_host_not_resolved() -> None:
@@ -202,6 +243,12 @@ def test_short_url_resolver_value_error_rejected() -> None:
 def test_normalize_text_nfkc_lower_url_removal_whitespace() -> None:
     text = normalize_text_for_hash("ＡＢＣ Title", "本文  https://t.co/abc です\n\n改行")
     assert text == "abc title 本文 です 改行"
+
+
+def test_normalize_text_treats_none_as_empty() -> None:
+    # title か body が無いときは空文字として扱う。X のブックマークは title に None を渡す(GH#688)
+    assert normalize_text_for_hash(None, "本文です") == "本文です"
+    assert normalize_text_for_hash("Title", None) == "title"
 
 
 def test_content_hash_has_rule_prefix_and_is_stable() -> None:
