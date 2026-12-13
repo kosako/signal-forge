@@ -188,6 +188,8 @@ def _resolve_reference(base: str, reference: str) -> str:
     params として扱い、path の空の区切り(`a//b`)を詰め、タブと改行を除く。どれも転送先を別の
     URL に変える。ここでは文字を変えずにつなぐだけで、取りに行けるかは結合後の URL を
     _url_problem で見る(`https:/a`・`https:///a`・`///a` は host が無い URL になる)。
+    scheme があって authority の無い参照は、path を整理せずにそのまま返す。`https:/.//h/a` の
+    `/./` を取り除くと path が `//h/a` で始まり、無かった host があるように読めてしまうため。
     """
     base_match = _URI_REFERENCE.fullmatch(base)
     ref_match = _URI_REFERENCE.fullmatch(reference)
@@ -195,6 +197,8 @@ def _resolve_reference(base: str, reference: str) -> str:
     assert base_match is not None and ref_match is not None
     base_scheme, base_authority, base_path, base_query, _ = base_match.groups()
     scheme, authority, path, query, fragment = ref_match.groups()
+    if scheme is not None and authority is None:
+        return reference
     if scheme is not None:
         path = _remove_dot_segments(path)
     elif authority is not None:
@@ -665,6 +669,12 @@ class HttpClient:
             location = locations[0].strip(" \t") if len(locations) == 1 else ""
             if not location:
                 raise _unfollowable(url, hop + 1, "Location が無いか複数")
+            try:
+                # 結合の前に参照そのものも見る。path の `..` が、httpx の受けない文字(タブなど)を
+                # 含む区切りを消すと、結合後の URL では見分けられない
+                httpx.URL(location)
+            except httpx.InvalidURL:
+                raise _unfollowable(url, hop + 1, "httpx が URL として受けない") from None
             permanently_moved = permanently_moved or (
                 response.status_code in _PERMANENT_REDIRECTS
             )

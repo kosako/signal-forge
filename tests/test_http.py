@@ -223,6 +223,8 @@ RFC3986_EXAMPLES = [
     ("g//h", "http://a/b/c/g//h"),
     ("https:/g", "https:/g"),
     ("///g", "http:///g"),
+    # scheme があって authority の無い参照は path を整理しない(`//` で始まり host に見えるため)
+    ("https:/.//cdn.example/a", "https:/.//cdn.example/a"),
 ]
 
 
@@ -266,7 +268,7 @@ def test_redirect_loop_fails() -> None:
 # UnfollowableUrlError にする。値は Location の値と、文言に出る理由
 UNFOLLOWABLE_LOCATIONS = [
     pytest.param("https://:8080/a?token=secret", "host が無い", id="port-only"),
-    pytest.param("https://:bad/a?token=secret", "host が無い", id="bad-port-only"),
+    pytest.param("https://:bad/a?token=secret", "httpx が URL として受けない", id="bad-port-only"),
     pytest.param("https:///a?token=secret", "host が無い", id="empty-authority"),
     pytest.param("https://", "host が無い", id="scheme-only"),
     pytest.param("///a?token=secret", "host が無い", id="network-path-empty"),
@@ -278,11 +280,21 @@ UNFOLLOWABLE_LOCATIONS = [
     # 前後から除くのはスペースとタブだけ。ほかの制御文字は残して止める
     pytest.param("\x1d/a?token=secret", "httpx が URL として受けない", id="leading-control"),
     pytest.param("/a?token=secret\x1c", "httpx が URL として受けない", id="trailing-control"),
+    # `/./` を取り除くと path が `//cdn.example/a` で始まり、host に見えてしまう形
+    pytest.param("https:/.//cdn.example/a?token=secret", "host が無い", id="dot-then-authority"),
+    # `..` がタブを含む区切りを消す形。結合の前に参照そのものを httpx で見る
+    pytest.param(
+        "https://cdn.example/bad\tpart/../a?token=secret",
+        "httpx が URL として受けない",
+        id="tab-removed-by-dots",
+    ),
     pytest.param("javascript:alert('secret')", "http/https でない", id="javascript"),
     pytest.param("ftp://cdn.example/a?token=secret", "http/https でない", id="ftp"),
-    pytest.param("https://[]/a?token=secret", "分解できない", id="empty-brackets"),
+    pytest.param("https://[]/a?token=secret", "httpx が URL として受けない", id="empty-brackets"),
     pytest.param("https://[v1.x]/a?token=secret", "httpx が URL として受けない", id="ipvfuture"),
-    pytest.param("https://example.com:bad/a?token=secret", "ポートが不正", id="bad-port"),
+    pytest.param(
+        "https://example.com:bad/a?token=secret", "httpx が URL として受けない", id="bad-port"
+    ),
     pytest.param("https://example.com:99999/a?token=secret", "ポートが不正", id="port-range"),
     pytest.param("//example.com:-1/a?token=secret", "ポートが不正", id="negative-port"),
     pytest.param("https://example.com:0/a?token=secret", "ポートが不正", id="port-zero"),
@@ -295,14 +307,23 @@ UNFOLLOWABLE_LOCATIONS = [
 @pytest.mark.parametrize(("location", "reason"), UNFOLLOWABLE_LOCATIONS)
 def test_unfollowable_redirect_target_fails_without_retry(location: str, reason: str) -> None:
     sent: list[str] = []
+    resolved: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         sent.append(request.headers["host"])
         return httpx.Response(302, headers={"location": location})
 
+    def resolve(host: str) -> list[str]:
+        resolved.append(host)
+        return PUBLIC.get(host, ["93.184.216.36"])
+
+    client = HttpClient(
+        transport=httpx.MockTransport(handler), resolve_host=resolve, sleep=lambda _s: None
+    )
     with pytest.raises(UnfollowableUrlError) as excinfo:
-        make_client(handler).get("https://example.com/short")
+        client.get("https://example.com/short")
     assert sent == ["example.com"]  # 転送先へは送らず、最初の URL も送り直さない
+    assert resolved == ["example.com"]  # 転送先の名前解決もしない
     message = str(excinfo.value)
     assert message.startswith(f"1 回目の転送先を取りに行けない({reason}")
     assert message.endswith(": https://example.com/short")
