@@ -84,8 +84,9 @@ def normalize_url(url: str, *, resolve_short: Callable[[str], str] | None = None
         # `https://`・`http:///a`・`https://?x=1` などは page を指さない(GH#687)
         raise InvalidUrlError(f"host の無い URL は許容しない: {url[:80]}")
     if split.netloc.startswith("[") and not _is_ipv6(hostname):
-        # urlsplit は括弧の中の IPvFuture(`[v1.x]`)も通すが、下の括弧の戻し方では
-        # 分解し直せないキーになる。括弧の host は IPv6 に限る(GH#687)
+        # urlsplit は括弧の中の IPvFuture(`[v1.x]`)も通すが、下の括弧の戻し方では括弧が
+        # 外れ、別の host と同じキー(`https://v1.x/a`)か、分解し直せないキー(`[v1.[x]` から
+        # `https://v1.[x/`)になる。括弧の host は IPv6 に限る(GH#687)
         raise InvalidUrlError(f"括弧の host が IPv6 でない: {url[:80]}")
 
     # 手順2: scheme・host 小文字化、デフォルトポート除去(scheme の書き換えはしない)

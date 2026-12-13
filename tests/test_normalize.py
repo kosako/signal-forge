@@ -252,7 +252,8 @@ def test_short_url_resolving_to_hostless_url_rejected() -> None:
 
 @pytest.mark.parametrize("url", ["https://[v1.x]/a", "https://[v1.[x]/"])
 def test_bracketed_non_ipv6_host_rejected(url: str) -> None:
-    # urlsplit は IPvFuture を通すが、括弧を戻せず分解し直せないキーになる(GH#687 の review)
+    # urlsplit は IPvFuture を通すが、括弧が外れて別の host と同じキーか、分解し直せない
+    # キーになる(GH#687 の review)
     with pytest.raises(InvalidUrlError, match="IPv6 でない"):
         normalize_url(url)
 
