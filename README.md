@@ -74,7 +74,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 - macOS と launchd。システムのタイムゾーンが JST であること。
 - Python 3.12 と uv。uv は repo の `.python-version` を読み、.venv をその版で作る。`.python-version` は patch の版まで決めていて(今は 3.12.13)、CI も同じ版でテストする。版を上げるときは PR で `.python-version` を変える。
 - Telegram の bot(BotFather で作る)。
-- codex CLI。`codex login` を済ませておく。呼び出しごとの追加の支払いは無い(codex のサブスク枠を使う)が、LLM の呼び出しはその枠(クレジット)を消費する。動作と隔離(doctor #6)を確かめた版は `codex-cli 0.162.1`(npm の `@openai/codex`。npm 版は Node.js も要る)。配布の形と更新の手順は [ops/runbook.md](ops/runbook.md) の §1 の末尾にある。
+- codex CLI。`codex login` を済ませておく。呼び出しごとの追加の支払いは無い(codex のサブスク枠を使う)が、LLM の呼び出しはその枠(クレジット)を消費する。動作と隔離(doctor #6)を確かめた版は `codex-cli 0.177.4`(npm の `@openai/codex`。npm 版は Node.js も要る)。配布の形と更新の手順は [ops/runbook.md](ops/runbook.md) の §1 の末尾にある。
 - Obsidian の vault(書き出し先のローカルフォルダ)。
 - X API は任意で、既定は無効(`[x].enabled = false`)。無効でも RSS と手動 URL だけで全段が動く。使うなら公式 API の従量課金がかかる。
 - 実行環境(とくに launchd)に `ANTHROPIC_API_KEY` を置かない。`intel doctor` の #12 は、doctor を実行した環境にこのキーがあると WARN を出す(launchd 側は plist の雛形が PATH と HOME だけを渡す)。

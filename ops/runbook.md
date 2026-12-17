@@ -93,9 +93,9 @@ rm -rf "${TMP_DIR}"
 - 対応する配布の形は 2 つ。npm の `@openai/codex`(`codex` は node で動く script なので Node.js が要る)と、
   Node.js の要らない単体の実行ファイル(Homebrew で入れたものなど)。上の手順は `codex` の先頭行で見分け、
   npm 版のときだけ node の dir も PATH に入れる。
-- 動作と隔離(`intel doctor` #6)を確かめた版は `codex-cli 0.162.1`(`codex --version` の表示。
-  2026-10-24 に、上の手順で生成した PATH の下で #6 が PASS)。npm 版で、`npm install -g @openai/codex@0.162.1`
-  で入れた。
+- 動作と隔離(`intel doctor` #6)を確かめた版は `codex-cli 0.177.4`(`codex --version` の表示。
+  2026-12-18 に、launchd に入れた plist の PATH の下で #6 が PASS)。npm 版で、入れ直すときは
+  `npm install -g @openai/codex@0.177.4` を使う。
 - 対応の範囲: 実装は `--strict-config`・permission profile のキー・`--disable` で外す feature 名に頼る
   (設計 00 §5)。これを受け付けない版(古い版や、feature 名を変えた新しい版)では codex が起動の時点で
   エラーで止まり、doctor #6 が FAIL する(起動引数が黙って無視されることはない)。例外の型は codex の stderr の
@@ -123,7 +123,7 @@ rm -rf "${TMP_DIR}"
    PATH の上の `codex` をそのまま使うので、入れた時点から新しい版で動く。朝バッチ(06:30 から終わるまで)の
    間は避ける。
 3. もう一度 `uv run intel doctor` を流し、#6 が PASS になることを確かめる。FAIL なら上の確かめた版に戻す
-   (`npm install -g @openai/codex@0.162.1`)。codex か node の dir が変わったときは、この節の手順で plist を
+   (`npm install -g @openai/codex@0.177.4`)。codex か node の dir が変わったときは、この節の手順で plist を
    作り直し、morning と poller の両方を入れ直す(§11 の 2)。
 4. 上の「確かめた版」の行を新しい版に書き換える。
 
