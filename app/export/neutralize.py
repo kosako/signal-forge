@@ -51,12 +51,12 @@ _URL_LIKE = re.compile(r":|//|\\")
 # 含む)、タスクのチェックボックス(`[ ]`・`[x]` など)、脚注の定義(`[^x]:`)と、それらの入れ子。
 # 字下げには全角空白などの Unicode の空白も含める(CodeMirror 5 の markdown mode は JS の \s を
 # 字下げとして読み飛ばすので、Python の \s に U+FEFF と U+180E を足す)
-_CONTAINER = re.compile(r"(?:[\s﻿᠎>*+\-.)\d]|\[\^[^\]\n]*\]:|\[[^\]\n]?\])*")
+_CONTAINER = re.compile(r"(?:[\s\ufeff\u180e>*+\-.)\d]|\[\^[^\]\n]*\]:|\[[^\]\n]?\])*")
 # フェンスの行の形(行頭のコンテナの記号の後ろに ``` / ~~~)。これに当たる行が解釈の揺れの無い
 # 組になっていないときは、フェンスの中を守らない
 _FENCE_LIKE = re.compile(_CONTAINER.pattern + r"(?:`{3,}|~{3,})")
 # CommonMark は改行とみなさないが、JS の正規表現の m フラグは行頭とみなす文字
-_EXTRA_LINE_BREAKS = "  "
+_EXTRA_LINE_BREAKS = "\u2028\u2029"
 _FENCE_OPEN = re.compile(r"(`{3,}|~{3,})(.*)")
 _BACKTICK_RUN = re.compile(r"`+")
 # 同じまとまり(_neutralize_block)にあると、インラインのコードの区切りの解釈がコードの外の

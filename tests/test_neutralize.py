@@ -365,9 +365,9 @@ def test_footnote_label_does_not_protect_inline_code(source) -> None:
         # ならない
         "```\na\n```\t\n```\n<img src=x>\n```",
         # 全角空白・NBSP の後ろの並び。CodeMirror 5 は字下げとして読み飛ばし、閉じや開きにする
-        "```\na\n　```\n<img src=x>\n```",
-        "```\na\n ```\n<img src=x>\n```",
-        "　```\n```\n<img src=x>\n```",
+        "```\na\n\u3000```\n<img src=x>\n```",
+        "```\na\n\u00a0```\n<img src=x>\n```",
+        "\u3000```\n```\n<img src=x>\n```",
         # 中身の行の終わりの並び。言語の色付けのある CodeMirror 5 は、行の途中でも閉じる
         "```python\nfoo```\n<img src=x>\n```",
         "~~~python\nfoo ~~~  \n<img src=x>\n~~~",
@@ -375,7 +375,7 @@ def test_footnote_label_does_not_protect_inline_code(source) -> None:
         "- [ ] ```js\nx\n```\n<img src=x>\n```",
         "[^1]: ```js\nx\n```\n<img src=x>\n```",
         # 区切りの後ろに隠した閉じ。区切りを改行とみなす読み方では、次の行がフェンスの外に出る
-        "```python\nx ```\n<img src=x>\n```",
+        "```python\nx\u2028```\n<img src=x>\n```",
     ],
 )
 def test_fences_read_differently_by_editor_are_not_trusted(source) -> None:
