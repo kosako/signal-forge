@@ -358,6 +358,55 @@ def test_footnote_label_does_not_protect_inline_code(source) -> None:
     assert "<img" not in out and "<iframe" not in out
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        # 閉じの後ろのタブ。CommonMark では閉じだが、CodeMirror 5 の markdown mode では閉じに
+        # ならない
+        "```\na\n```\t\n```\n<img src=x>\n```",
+        # 全角空白・NBSP の後ろの並び。CodeMirror 5 は字下げとして読み飛ばし、閉じや開きにする
+        "```\na\n\u3000```\n<img src=x>\n```",
+        "```\na\n\u00a0```\n<img src=x>\n```",
+        "\u3000```\n```\n<img src=x>\n```",
+        # 中身の行の終わりの並び。言語の色付けのある CodeMirror 5 は、行の途中でも閉じる
+        "```python\nfoo```\n<img src=x>\n```",
+        "~~~python\nfoo ~~~  \n<img src=x>\n~~~",
+        # タスクと脚注の定義に続くフェンスも、組にならないフェンスの形の行として数える
+        "- [ ] ```js\nx\n```\n<img src=x>\n```",
+        "[^1]: ```js\nx\n```\n<img src=x>\n```",
+        # 区切りの後ろに隠した閉じ。区切りを改行とみなす読み方では、次の行がフェンスの外に出る
+        "```python\nx\u2028```\n<img src=x>\n```",
+    ],
+)
+def test_fences_read_differently_by_editor_are_not_trusted(source) -> None:
+    out = neutralize_markdown(source)
+    assert "&lt;img src=x>" in out
+    assert neutralize_markdown(out) == out
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029"])
+def test_fence_in_note_with_line_separator_is_not_trusted(separator) -> None:
+    # 区切りの文字を改行とみなす読み方では、行が合わない。フェンスとは別の段落にあっても、
+    # ノートのフェンスを組とみなさない
+    out = neutralize_markdown(f"a{separator}b\n\n```\n<img src=x>\n```")
+    assert "&lt;img src=x>" in out
+    assert neutralize_markdown(out) == out
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # 引用の中の CodeMirror 5 は、2 つ以上の並びでコードを開かず、中身を地の文として読む
+        ("> ``<img src=x>``", "> ``&lt;img src=x>``"),
+        ("> a\n``<img src=x>``", "> a\n``&lt;img src=x>``"),  # 空行まで引用の段落が続く
+        ("> `<img src=x>`", "> `<img src=x>`"),  # 1 つの並びのコードは守る
+        ("> a\n\n``<img src=x>``", "> a\n\n``<img src=x>``"),  # 空行の後ろは引用の外
+    ],
+)
+def test_html_in_multi_backtick_code_in_quote_is_escaped(source, expected) -> None:
+    assert neutralize_markdown(source) == expected
+
+
 def test_full_width_space_line_does_not_end_paragraph() -> None:
     # 全角空白だけの行は CommonMark では空行でない(段落が続く)
     out = neutralize_markdown("`a\n\u3000\nb` <img src=x> `c`")
