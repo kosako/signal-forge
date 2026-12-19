@@ -47,9 +47,16 @@ _LOCAL_IMAGE = re.compile(r"!\[[^\[\]`\\<\n]*\]\([\w.~%+\-][\w.~/%+\-]*\)")
 _WIKI_EMBED = re.compile(r"!\[\[([^\[\]\n]*)\]\](?![(\[!])")
 _URL_LIKE = re.compile(r":|//|\\")
 
-# フェンスの行の形(行頭の字下げ・引用・リストの印の後ろに ``` / ~~~)。これに当たる行が
-# 解釈の揺れの無い組になっていないときは、フェンスの中を守らない
-_FENCE_LIKE = re.compile(r"[ \t>*+\-.)\d]*(?:`{3,}|~{3,})")
+# 行頭に並ぶコンテナの記号。字下げ、引用と callout の `>`、リストの記号(後ろに空白の無い形も
+# 含む)、タスクのチェックボックス(`[ ]`・`[x]` など)、脚注の定義(`[^x]:`)と、それらの入れ子。
+# 字下げには全角空白などの Unicode の空白も含める(CodeMirror 5 の markdown mode は JS の \s を
+# 字下げとして読み飛ばすので、Python の \s に U+FEFF と U+180E を足す)
+_CONTAINER = re.compile(r"(?:[\s﻿᠎>*+\-.)\d]|\[\^[^\]\n]*\]:|\[[^\]\n]?\])*")
+# フェンスの行の形(行頭のコンテナの記号の後ろに ``` / ~~~)。これに当たる行が解釈の揺れの無い
+# 組になっていないときは、フェンスの中を守らない
+_FENCE_LIKE = re.compile(_CONTAINER.pattern + r"(?:`{3,}|~{3,})")
+# CommonMark は改行とみなさないが、JS の正規表現の m フラグは行頭とみなす文字
+_EXTRA_LINE_BREAKS = "  "
 _FENCE_OPEN = re.compile(r"(`{3,}|~{3,})(.*)")
 _BACKTICK_RUN = re.compile(r"`+")
 # 同じまとまり(_neutralize_block)にあると、インラインのコードの区切りの解釈がコードの外の
@@ -81,10 +88,10 @@ def neutralize_markdown(text: str) -> str:
     if "\r" in text:  # CommonMark は \r も改行とみなす。行の区切りを揃えてから見る
         text = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = text.split("\n")
-    # Obsidian の数式・コメントのブロックの中ではフェンスの解釈が変わりうるので守らない
-    in_fence = (
-        [False] * len(lines) if "$$" in text or "%%" in text else _fenced_lines(lines)
-    )
+    # Obsidian の数式・コメントのブロックの中ではフェンスの解釈が変わりうるので守らない。
+    # U+2028・U+2029 を行の区切りとみなす読み方では行が合わないので、それを含む文も守らない
+    unstable = "$$" in text or "%%" in text or any(ch in text for ch in _EXTRA_LINE_BREAKS)
+    in_fence = [False] * len(lines) if unstable else _fenced_lines(lines)
     out: list[str] = []
     block: list[str] = []  # 空行・フェンスで区切った行のまとまり(段落はこの中に収まる)
     for index, line in enumerate(lines):
@@ -105,10 +112,11 @@ def _neutralize_block(block: list[str]) -> list[str]:
     インラインのコードを守るのは、まとまりのどの行も、バッククォートの組が行の中で閉じ、
     区切りの解釈を揺らす形を含まないときだけ。コードの区切りは段落の前後の行の内容にも
     左右されうる(前の行から続くコード・表のセル・リンクの宛先など)ため、1 行でも外れれば
-    まとまり全体でコードを守らない。
+    まとまり全体でコードを守らない。引用のあるまとまりで 2 つ以上のバッククォートの並びがある
+    ときも守らない(_quoted_long_run)。
     """
     spans = [_code_spans(line) for line in block]
-    clean = all(
+    clean = not _quoted_long_run(block) and all(
         line_spans is not None
         and _SPAN_AMBIGUOUS.search(line) is None
         and _AUTOLINK.search(line) is None
@@ -120,29 +128,47 @@ def _neutralize_block(block: list[str]) -> list[str]:
     ]
 
 
+def _quoted_long_run(block: list[str]) -> bool:
+    """引用の記号のある行を含むまとまりに、2 つ以上のバッククォートの並びがあるか。
+
+    CodeMirror 5 の markdown mode は、引用の段落(空行まで続く)の中では、1 つの並びでしか
+    インラインのコードを開かない。CommonMark が 2 つ以上の並びで開くコードの中身を、地の文として
+    読むので、その中の HTML を残すと描画されうる。
+    """
+    if not any(">" in line[: _CONTAINER.match(line).end()] for line in block):
+        return False
+    return any(len(m[0]) >= 2 for line in block for m in _BACKTICK_RUN.finditer(line))
+
+
 def _fenced_lines(lines: list[str]) -> list[bool]:
     """コードのフェンスの中(区切りの行を含む)の行に True を立てる。
 
-    守るのは、行頭(字下げなし)の ``` / ~~~ で開き、同じ文字・同じ長さだけの行で閉じる組が、
-    ほかのフェンスの形の行を挟まずに並ぶときだけ。字下げ・引用・リストの中のフェンス、閉じて
-    いないフェンス、中にフェンスの形の行を含むものが 1 つでもあれば、どれも守らない(どこが
-    コードかの解釈が描画側とずれると、コードと見なして残した HTML が描画されうるため)。
+    守るのは、行頭(字下げなし)の ``` / ~~~ で開き、同じ文字・同じ長さだけの行(後ろに半角の
+    空白だけを許す)で閉じる組が、ほかのフェンスの形の行を挟まずに並ぶときだけ。字下げ・引用・
+    リスト・タスク・脚注の定義の中のフェンス、閉じていないフェンス、中にフェンスの形の行を含む
+    ものが 1 つでもあれば、どれも守らない(どこがコードかの解釈が描画側とずれると、コードと
+    見なして残した HTML が描画されうるため)。CommonMark と CodeMirror 5 の markdown mode で
+    読み方が違う形も守らない。全角空白などの Unicode の空白に続く並びはフェンスの形の行として
+    数え、後ろにタブのある閉じは閉じとみなさない。中身の行が、開きと同じ文字で開きの長さ以上の
+    並び(と半角の空白)で終わるときも守らない。言語の色付けのある CodeMirror 5 は、行の途中の
+    並びでもフェンスを閉じるため。
     """
     none = [False] * len(lines)
     flags = list(none)
-    opener: tuple[int, str, int] | None = None  # (行, 文字, 長さ)
+    opener: tuple[int, str] | None = None  # (行, 閉じの形)
     for index, line in enumerate(lines):
         if not _FENCE_LIKE.match(line):
+            if opener is not None and line.rstrip(" ").endswith(opener[1]):
+                return none
             continue
         if opener is None:
             m = _FENCE_OPEN.fullmatch(line)
             if m is None or (m[1][0] == "`" and "`" in m[2]):
                 return none
-            opener = (index, m[1][0], len(m[1]))
+            opener = (index, m[1])
             continue
-        start, char, length = opener
-        fence = line.rstrip(" \t")
-        if fence != char * length:
+        start, closer = opener
+        if line.rstrip(" ") != closer:
             return none
         for k in range(start, index + 1):
             flags[k] = True
