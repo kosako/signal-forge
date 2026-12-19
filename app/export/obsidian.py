@@ -54,7 +54,12 @@ GENERATED_END = "<!-- GENERATED:END -->"
 
 EXCERPT_MAX_CHARS = 300  # RSS/manual の抜粋の長さ(恒久保存は要約が正本で、抜粋は補助)
 
-FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s]+')
+# ノートの名前(slug)に入れない文字。バッククォートは、ノート名が本文の wikilink に入ったとき、
+# GH#384 の直し(規則 B。バッククォートの並びの後ろの `=` の前に `\` を入れる)で名前が変わり、
+# リンク先とずれるので外す
+FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s`]+')
+# GH#384 より前の slug の規則(バッククォートを残す)。その規則で作った既存の Items ノートを探す
+_LEGACY_FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s]+')
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 # Items ノートのファイル名の形(`YYYYMMDD-{item_id}-{slug}.md`)
 _ITEM_NOTE_FILE = re.compile(r"\d{8}-\d+-.*\.md")
@@ -393,9 +398,15 @@ def _prepare_dirs(items_dir: VaultDir, *others: VaultDir) -> dict[str, list[str]
 # --- ノート内容の構築 ---
 
 
-def _item_note_name(digest_date: str, item_id: int, title: str | None) -> str:
-    """`YYYYMMDD-{item_id}-{slug}`。slug 衝突は item_id が一意性を担保するので無害。"""
-    slug = FORBIDDEN_IN_SLUG.sub("-", title or "untitled").strip("-")[:40]
+def _item_note_name(
+    digest_date: str, item_id: int, title: str | None, *, legacy: bool = False
+) -> str:
+    """`YYYYMMDD-{item_id}-{slug}`。slug 衝突は item_id が一意性を担保するので無害。
+
+    legacy は GH#384 より前の slug の規則(バッククォートを残す)で作る。
+    """
+    forbidden = _LEGACY_FORBIDDEN_IN_SLUG if legacy else FORBIDDEN_IN_SLUG
+    slug = forbidden.sub("-", title or "untitled").strip("-")[:40]
     return f"{digest_date.replace('-', '')}-{item_id}-{slug}"
 
 
@@ -515,9 +526,14 @@ def _item_note_target(
     slug は原文タイトルから決まり変わらないので、日付より後ろが一致するものだけを同じ item の
     ノートとみなす。退避した .conflict(`{ノート名}.conflict.md`)は名前が違うので選ばない
     (タイトル自体が `.conflict` で終わるノートは正しく選ぶ)。
+    GH#384 で slug からバッククォートを外したので、今の規則のノートが無いときは、前の規則
+    (バッククォートを残す)の名前のノートも同じ item のノートとして使う。
     """
     note_name = _item_note_name(digest_date, row["item_id"], row["title"])
     names = existing_notes.get(note_name[8:], [])
+    if not names:
+        legacy = _item_note_name(digest_date, row["item_id"], row["title"], legacy=True)
+        names = existing_notes.get(legacy[8:], [])
     if not names or note_name in names:
         return note_name, digest_date
     first = names[0]

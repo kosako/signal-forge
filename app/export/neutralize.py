@@ -25,28 +25,28 @@ Obsidian はノートを開くだけで、それらの参照先(外部のホス�
   言語名は目印の語 `untrusted` に置き換え、一覧にある言語名は小文字にして属性を捨てる。並びの
   文字と長さは変えないので、開き・閉じ・ただの文字の区別は変わらない
 - コードの始まりになりうる位置(行頭とコンテナの記号・見出しの `#` の後ろ、バッククォートの並びの
-  後ろ、リンクの定義の宛先と title の後ろ)が Dataview の接頭辞(`=`・`$=`)で始まれば、前に `\\` を
-  入れる(規則 B)。コードの中では `\\` が見えて接頭辞で始まらなくなる。地の文では escape なので
-  表示は同じだが、`$$` の数式の中では `\\=` が TeX の命令として読まれ、表示が変わりうる。解釈の
-  揺れの無い組のフェンスの中は、中身の最初の空白だけでない行だけを直す
-- 行の中で閉じないバッククォートの並びは、前に `\\` を入れて文字にする(規則 C)。CodeMirror 5 の
-  markdown mode は閉じないインラインのコードを次の行へ続け、行頭の記法の後ろから再開するため。
-  地の文では表示は同じ。フェンスの形の行と、組のフェンスの中は変えない
-- 組とみなすかは、GH#377 と同じ判定(_fence_pairs)でノート全体について決め、直す前と後の文の
-  両方で同じ組になるときだけ信じる。CommonMark と CodeMirror 5 の markdown mode で読み方が違う形
-  (全角空白などの字下げの後ろの並び、閉じの後ろのタブ、中身の行の終わりの並び、タスクや脚注の
-  定義の中のフェンス)、`$$`・`%%`・U+2028・U+2029 を含む文では、どのフェンスも組とみなさない。
-  引用のあるまとまりで 2 つ以上のバッククォートの並びがあるときは、インラインのコードも守らない。
-  前に置く文でどこがコードかが変わりうるとき(Items・Daily の GENERATED)は、trust_code=False で
-  組もインラインのコードも信じずに直す
+  後ろ)が Dataview の接頭辞(`=`・`$=`)で始まれば、前に `\\` を入れる(規則 B)。コードの中では
+  `\\` が見えて接頭辞で始まらなくなる。地の文では escape なので表示は同じだが、`$$` の数式の中では
+  `\\=` が TeX の命令として読まれ、表示が変わりうる。解釈の揺れの無い組のフェンスの中は、中身の
+  最初の空白だけでない行だけを直す。CodeMirror 5 の markdown mode が、閉じないインラインのコードを
+  次の行へ続けて行頭の記法の後ろから再開する形は追わない(設計 04 §7 の残る危険)
+- GH#384 の直しは、GH#377 がコードとみなして守る範囲を広げない。組とみなすかは、GH#377 と同じ
+  判定(_fence_pairs)でノート全体について決め、直す前と後の文の両方で同じ組になるときだけ
+  信じる。インラインのコードも、直す前と後の行の両方で守れるまとまりでだけ守る。CommonMark と
+  CodeMirror 5 の markdown mode で読み方が違う形(全角空白などの字下げの後ろの並び、閉じの後ろの
+  タブ、中身の行の終わりの並び、タスクや脚注の定義の中のフェンス)と、`$$`・`%%`・U+2028・
+  U+2029 を含む文では、どのフェンスも組とみなさない。引用のあるまとまりで 2 つ以上の
+  バッククォートの並びがあるときは、インラインのコードも守らない。前に置く文でどこがコードかが
+  変わりうるとき(Items・Daily の GENERATED)は、trust_code=False で組もインラインのコードも
+  信じずに直す
 
 Dataview の接頭辞(inlineQueryPrefix・inlineJsQueryPrefix)や DataviewJS の言語名
 (dataviewJsKeyword)を設定で変えたら、_INLINE_QUERY_PREFIXES と _CODE_LANGUAGES を合わせる。
 一覧の名前を DataviewJS の言語名にしない。
 
 埋め込み、生の HTML、一覧の小文字の 1 語そのもの(前後の空白なし)でも空でもない言語名の欄、
-コードの始まりになりうる位置の `=`・`$=`、閉じないバッククォートの並びのどれも含まない入力は、
-改行の形(`\\r\\n` と `\\r` は `\\n` に揃える)を除いてそのまま返す。
+コードの始まりになりうる位置の `=`・`$=` のどれも含まない入力は、改行の形(`\\r\\n` と
+`\\r` は `\\n` に揃える)を除いてそのまま返す。
 trust_code=False では、コードの中にあるタグの形も生の HTML として扱う。同じ入力に同じ指定で 2 回
 かけても結果は変わらない。
 """
@@ -164,25 +164,30 @@ def _neutralize_block(block: list[str], origins: list[str], *, trust_code: bool)
     左右されうる(前の行から続くコード・表のセル・リンクの宛先など)ため、1 行でも外れれば
     まとまり全体でコードを守らない。trust_code=False では、どのまとまりでもコードの中まで直す。
     引用のあるまとまりで 2 つ以上のバッククォートの並びがあるときも守らない(_quoted_long_run)。
-    origins は GH#384 の直しの前の同じ行で、そこで並びが閉じない行があるときも守らない。GH#384 の
-    直し(規則 C)は閉じない並びを文字にするので、直した後の行だけを見ると、直す前には守らなかった
-    コードを守ることになるため(GH#384 の直しは、守る範囲を狭めるだけにする)。
+    origins は GH#384 の直しの前の同じ行で、同じ条件で守れないときも守らない。GH#384 の直し
+    (規則 A)は言語名の欄の記号(`$` など)を捨てるので、直した後の行だけを見ると、直す前には
+    守らなかったコードを守ることがあるため(GH#384 の直しは、守る範囲を狭めるだけにする)。
     """
     spans = [_code_spans(line) for line in block]
-    clean = (
-        trust_code
-        and not _quoted_long_run(block)
-        and all(_code_spans(line) is not None for line in origins)
-    ) and all(
-        line_spans is not None
-        and _SPAN_AMBIGUOUS.search(line) is None
-        and _AUTOLINK.search(line) is None
-        for line, line_spans in zip(block, spans, strict=True)
-    )
+    clean = trust_code and _protectable(block) and _protectable(origins)
     return [
         _neutralize_line(line, (line_spans or []) if clean else [])
         for line, line_spans in zip(block, spans, strict=True)
     ]
+
+
+def _protectable(lines: list[str]) -> bool:
+    """まとまりのインラインのコードを、GH#377 の直しで守ってよいか。
+
+    どの行もバッククォートの組が行の中で閉じ、区切りの解釈を揺らす形(_SPAN_AMBIGUOUS・自動リンク)を
+    含まず、引用の中の 2 つ以上の並び(_quoted_long_run)が無いときだけ。
+    """
+    return not _quoted_long_run(lines) and all(
+        _code_spans(line) is not None
+        and _SPAN_AMBIGUOUS.search(line) is None
+        and _AUTOLINK.search(line) is None
+        for line in lines
+    )
 
 
 def _quoted_long_run(block: list[str]) -> bool:
@@ -393,182 +398,33 @@ _Scope = Literal["all", "first", "none"]
 def _disarm_plugin_code(text: str, *, trust_code: bool = True) -> str:
     """プラグインがノートを開いたときに実行・描画しうるコードを、ただのコードに直す(GH#384)。
 
-    言語名の欄を許可の一覧の 1 語にし(規則 A。_disarm_fence_info)、行の中で閉じない
-    バッククォートの並びを文字にし(規則 C。_close_code_spans)、コードの始まりになりうる位置に
-    ある Dataview の接頭辞の前に `\\` を入れる(規則 B。_escape_query_prefixes)。
-
-    直す前と後の文の両方で解釈の揺れの無い組のフェンス(_trusted_pairs)は残し、中身は最初の空白
-    だけでない行だけに規則 B をかける。Dataview はコードの文字を trim してから接頭辞を見るので、
-    ほかの行はコードの始まりにならない。組の外のフェンスの形の行は、バッククォートの並びを同じ
-    長さのチルダの並びにする(_tilde_fence)。チルダの並びは CommonMark と CodeMirror 5 の markdown
-    mode でフェンスとして読まれ、インラインのコードを開かない。こうすると、組の外のどの行でも、
-    インラインのコードは行の中で閉じる。CodeMirror 5 は閉じないインラインのコードを次の行以降へ
-    続け、行頭の記法の後ろから中身を再開するので、それを起こさない。trust_code=False なら組を
-    信じず、どの行も組の外として直す(neutralize_markdown を参照)。改行の形
-    (`\\r\\n`・`\\r`・`\\n`)と数は変えない。
+    言語名の欄を許可の一覧の 1 語にし(規則 A。_disarm_fence_info)、コードの始まりになりうる
+    位置にある Dataview の接頭辞の前に `\\` を入れる(規則 B。_escape_query_prefixes)。直す前と
+    後の文の両方で解釈の揺れの無い組のフェンス(_trusted_pairs)の中は、中身の最初の空白だけで
+    ない行だけに規則 B をかける。Dataview はコードの文字を trim してから接頭辞を見るので、ほかの
+    行はコードの始まりにならない。trust_code=False なら組を信じず、どの行にも規則 B をかける
+    (neutralize_markdown を参照)。改行の形(`\\r\\n`・`\\r`・`\\n`)と数は変えない。
 
     2 回かけても結果は同じ。規則 A の後の欄は一覧の 1 語か空になる。U+2028・U+2029 で分けた区間に
     目印の語を足したときは、その区間の欄で最初の語が `untrusted` になる。規則 B の後は、候補の
-    位置の文字が `\\` になる。規則 C とチルダへの書き換えの後は、組の外のどの行の並びも閉じるか
-    escape されている。規則 A と B は、バッククォート・`<`・`!`・`$`・`%` を足さず、規則 C が
-    足すのはバッククォートの前の `\\` だけ。規則 A は欄の残りを捨てるので、そこにあった `$$`・
-    `%%`・`<`・バッククォートが消えることはある。直す前の文で組を信じるとき(`$$`・`%%` を
-    含まない文)、_fenced_lines の結果は直しの前後で同じ。直す前に信じない文は、規則 C と
-    チルダへの書き換えで組になることがあるので、_trusted_pairs で直す前の文も見る。
+    位置の文字が `\\` になる。規則 A と B は、バッククォート・チルダ・`<`・`!`・`$`・`%` を
+    足さない。規則 A は欄の残りを捨てるので、そこにあった `$$`・`%%`・`<`・バッククォートが
+    消えることはある。`$$`・`%%` を含まない文では、_fenced_lines の結果は直しの前後で同じ。
     """
     parts = _LINE_BREAK.split(text)  # 行と区切りが交互に並ぶ(偶数の位置が行)
     parts[::2] = [_disarm_fence_info(line) for line in parts[::2]]
     lines = parts[::2]
     scopes: list[_Scope] = ["all"] * len(lines)
-    boundaries: set[int] = set()  # 組の開きと閉じの行
     pairs = _trusted_pairs(text, "".join(parts)) if trust_code else []
     for start, end in pairs:
-        boundaries.update((start, end))
         body = range(start + 1, end)
         first = next((k for k in body if _TRIM.fullmatch(lines[k]) is None), None)
         for k in body:
             scopes[k] = "first" if k == first else "none"
-    parts[::2] = _disarm_lines(lines, scopes, boundaries)
+    parts[::2] = [
+        _escape_query_prefixes(line, scope) for line, scope in zip(lines, scopes, strict=True)
+    ]
     return "".join(parts)
-
-
-def _disarm_lines(lines: list[str], scopes: list[_Scope], boundaries: set[int]) -> list[str]:
-    """行ごとに規則 C と B をかける。組の外のフェンスの形の行は、チルダの並びにする。
-
-    CodeMirror 5 の state のうち、引用(空行まで続く)だけを追う。引用の中では、1 つの並びでしか
-    インラインのコードを開かないため。組の行(開き・閉じ・中身)は、CodeMirror 5 もフェンスとして
-    読むので、そこで切る。
-    """
-    out: list[str] = []
-    quoted = False
-    for index, (line, scope) in enumerate(zip(lines, scopes, strict=True)):
-        if scope != "all" or index in boundaries:
-            quoted = False
-            out.append(_escape_query_prefixes(line, scope))
-            continue
-        if _TRIM.fullmatch(line) is not None:  # 空行は引用を切る
-            quoted = False
-            out.append(line)
-            continue
-        quoted = quoted or ">" in line[: _CONTAINER.match(line).end()]
-        fence = _may_be_fence(line)
-        line = _tilde_fence(line) if fence else _close_code_spans(line, quoted=quoted)
-        out.append(_escape_query_prefixes(line, "all"))
-    return out
-
-
-def _tilde_fence(line: str) -> str:
-    """フェンスの形の行で、バッククォートの並びを同じ長さのチルダの並びにする。
-
-    組にならないフェンスの形の行に使う。CommonMark でも CodeMirror 5 でも、チルダの並びは
-    フェンスとして読まれるか、地の文の記号になるかのどちらかで、インラインのコードを開かない。
-    欄は規則 A の後なので、バッククォートを含まない。
-    """
-    lead = _CONTAINER.match(line).end()
-    m = _FENCE_RUN.match(line, lead)
-    if m is None or m[1][0] != "`":
-        return line
-    return f"{line[:lead]}{'~' * len(m[1])}{line[m.end(1):]}"
-
-
-def _may_be_fence(line: str) -> bool:
-    """フェンスの開きか閉じとして読まれうる行か(規則 C をかけない行)。
-
-    行頭の並びがバッククォートで、後ろにもバッククォートがあれば、CommonMark でも CodeMirror 5
-    でもフェンスでなく行頭のインラインのコードなので、規則 C をかける。
-    """
-    m = _FENCE_RUN.match(line, _CONTAINER.match(line).end())
-    return m is not None and not (m[1][0] == "`" and "`" in m[2])
-
-
-def _close_code_spans(line: str, *, quoted: bool) -> str:
-    """行の中で閉じないバッククォートの並びを escape する(規則 C)。
-
-    CodeMirror 5 の markdown mode は、閉じないインラインのコードを次の行以降へ続け(空行でも
-    戻らない)、見出しの `#` やリンクの定義など、行頭の記法の後ろからコードの中身を再開する。
-    Dataview の Live Preview は、その位置から始まるコードも接頭辞で見る。並びを行の中で
-    閉じておけば、行頭の記法をすべて追わなくてよい。地の文の `\\`` はバッククォートとして
-    見えるので、表示は同じ。引用の中(空行まで)の CodeMirror 5 は 1 つの並びでしかコードを
-    開かないので、その数え方で閉じないときは、行のバッククォートをすべて escape する。
-    フェンスとして読まれうる行は、並びを escape するとフェンスでなくなるので、呼び出し側が
-    かけない(_may_be_fence)。
-    """
-    unclosed = _unclosed_runs(line, single_only=False)
-    if unclosed:
-        line = _escape_backticks(line, unclosed)
-    if quoted and _unclosed_runs(line, single_only=True):
-        line = _escape_backticks(line, _unescaped_runs(line))
-    return line
-
-
-def _unclosed_runs(line: str, *, single_only: bool) -> list[tuple[int, int]]:
-    """インラインのコードを開いて、行の中で閉じないバッククォートの並びの (始まり, 終わり)。
-
-    CommonMark と CodeMirror 5 の数え方。コードの外の `\\` は次のバッククォートを escape し、
-    開きは同じ長さの次の並びで閉じる(コードの中の `\\` は文字)。single_only は引用の中の
-    CodeMirror 5 で、1 つの並びだけがコードを開く。閉じを長さごとの位置の列から前へ進めて探すので、
-    行の長さに対して線形。
-    """
-    runs = [m.span() for m in _BACKTICK_RUN.finditer(line)]
-    by_length: dict[int, list[int]] = {}
-    for k, (start, end) in enumerate(runs):
-        by_length.setdefault(end - start, []).append(k)
-    cursor = dict.fromkeys(by_length, 0)
-    unclosed: list[tuple[int, int]] = []
-    boundary = 0  # ここから後ろはコードの外
-    k = 0
-    while k < len(runs):
-        start, end = runs[k]
-        start = _unescaped_start(line, start, boundary)
-        length = end - start
-        close = None
-        opens = length > 0 and (length == 1 or not single_only)
-        if opens and length in by_length:
-            later = by_length[length]
-            p = cursor[length]
-            while p < len(later) and later[p] <= k:
-                p += 1
-            cursor[length] = p
-            close = later[p] if p < len(later) else None
-        if close is None:
-            if opens:
-                unclosed.append((start, end))
-            boundary, k = end, k + 1
-        else:
-            boundary, k = runs[close][1], close + 1
-    return unclosed
-
-
-def _unescaped_start(line: str, start: int, boundary: int) -> int:
-    """コードの外の並びの最初が `\\` で escape されていれば、その次の位置を返す。"""
-    back = start
-    while back > boundary and line[back - 1] == "\\":
-        back -= 1
-    return start + (start - back) % 2
-
-
-def _unescaped_runs(line: str) -> list[tuple[int, int]]:
-    """行全体をコードの外とみなして、escape されていないバッククォートの範囲を返す。"""
-    ranges: list[tuple[int, int]] = []
-    boundary = 0
-    for m in _BACKTICK_RUN.finditer(line):
-        start = _unescaped_start(line, m.start(), boundary)
-        if start < m.end():
-            ranges.append((start, m.end()))
-        boundary = m.end()
-    return ranges
-
-
-def _escape_backticks(line: str, ranges: list[tuple[int, int]]) -> str:
-    """範囲(バッククォートだけ)のバッククォートの前に、1 つずつ `\\` を入れる。"""
-    out: list[str] = []
-    last = 0
-    for start, end in ranges:
-        out.append(line[last:start])
-        out.append("\\`" * (end - start))
-        last = end
-    out.append(line[last:])
-    return "".join(out)
 
 
 def _disarm_fence_info(line: str) -> str:
@@ -576,17 +432,25 @@ def _disarm_fence_info(line: str) -> str:
 
     欄全体を 1 語に置き換えるので、描画側が欄から言語名を取る規則(最初の語か、大小文字を区別
     するか、実体参照を解くか)に依らない。欄の残り(`title=…`・`{…}`、U+2028 の後ろなど)は捨て、
-    並びの前の文字はそのまま残す。置き換えない行は、U+2028・U+2029 も行の区切りとみなす見方に
-    備えて区間ごとに見る。並びの直後に目印の語を足し、文字は消さない(CommonMark ではこの行は
-    段落の文字として見えるため)。
+    並びの前の文字はそのまま残す。置き換えない行と、置き換えた行の残す頭の部分(コンテナの記号と
+    並び。脚注のラベルなどに区切りを含みうる)は、U+2028・U+2029 も行の区切りとみなす見方に備えて
+    区間ごとに見る(_disarm_segments)。
     """
     m = _fence_info(line)
     if m is not None:
         first = m[2].split()[0]
-        return line[: m.start(2)] + (
-            first.lower() if _is_code_language(first) else _UNTRUSTED_LANGUAGE
-        )
-    pieces = _EXTRA_LINE_BREAK.split(line)  # 区間と区切りが交互に並ぶ
+        word = first.lower() if _is_code_language(first) else _UNTRUSTED_LANGUAGE
+        return _disarm_segments(line[: m.start(2)]) + word
+    return _disarm_segments(line)
+
+
+def _disarm_segments(text: str) -> str:
+    """U+2028・U+2029 で分けた区間ごとに、フェンスの形の区間の欄の頭に目印の語を足す(規則 A)。
+
+    欄の最初の語が一覧に無ければ、並びの直後に `untrusted ` を足す。文字は消さない(CommonMark では
+    この行は段落の文字として見えるため)。
+    """
+    pieces = _EXTRA_LINE_BREAK.split(text)  # 区間と区切りが交互に並ぶ
     for k in range(0, len(pieces), 2):
         m = _fence_info(pieces[k])
         if m is not None and not _is_code_language(m[2].split()[0]):
@@ -721,40 +585,28 @@ def _allowed(url: str, keys: set[tuple[str, str, str, str, str, str]]) -> bool:
 def neutralize_untrusted_links(text: str, allowed_urls: set[str]) -> str:
     """許した URL 以外の Markdown リンクと自動リンクをクリックできない文字にする。
 
-    text は neutralize_markdown をかける前の untrusted な文で、戻り値は neutralize_markdown を
-    かけた後の文になる(GH#377・GH#384)。リンクの直しの前と後に neutralize_markdown をかける。
-
-    前の直し(規則 C)は、行の中で閉じないバッククォートの並びを文字にする。直した後の行だけを
-    見ると、直す前には並びが閉じずにコードとみなさなかった所をコードとみなし、その中のリンクを
-    残すことになる。そこで、直す前の文で並びが閉じない行はコードを信じず、バッククォートをすべて
-    文字にしてから、行全体のリンクと URL を直す(GH#384 の直しで、コードとみなす範囲を広げない)。
-    後の直しは、リンクの直しが作る新しいフェンスの行や接頭辞で始まるコードのため。かけ直さないと、
-    組み立てで直した本文が公開の直前の直し(neutralize_note)で変わる。neutralize_markdown は 2 回
-    かけても変わらないので、戻り値は公開の直前の直しで変わらない。
+    最後に neutralize_markdown をかけ直す(GH#377・GH#384)。リンクの直しは、接頭辞で始まるコード
+    (`=` で始まる宛先をコードにしたものなど)や、新しいフェンスの行(行頭のリンクを外した後ろの
+    並び)を作りうる。新しいフェンスの行は、ほかの組を信じる判定も変える。かけ直さないと、
+    組み立てで直した本文が公開の直前の直し(neutralize_note)で変わる。neutralize_markdown は
+    2 回かけても変わらないので、戻り値は公開の直前の直しで変わらない。
     """
     keys = {key for url in allowed_urls if (key := _url_key(url)) is not None}
-    raw = text.replace("\r\n", "\n").replace("\r", "\n")
-    lines = neutralize_markdown(raw).split("\n")  # 直しは行の数を変えない
+    lines = text.split("\n")
     fenced = _link_fenced_lines(lines)
     result: list[str] = []
-    for line, raw_line, in_fence in zip(lines, raw.split("\n"), fenced, strict=True):
+    for line, in_fence in zip(lines, fenced, strict=True):
         if in_fence:
             result.append(line)
             continue
-        if _code_spans(raw_line) is None:
-            line = _escape_backticks(line, _unescaped_runs(line))
-            spans: list[tuple[int, int]] = []
-        else:
-            spans = _code_spans(line) or []
+        spans = _code_spans(line) or []
         parts: list[str] = []
         pos = 0
         for start, end in spans:
-            # 前後のコードのバッククォートと、包んだ URL のバッククォートを並べない
-            before = line[pos - 1] if pos else ""
-            parts.append(_filter_links(line[pos:start], keys, before=before, after="`"))
+            parts.append(_filter_links(line[pos:start], keys))
             parts.append(line[start:end])
             pos = end
-        parts.append(_filter_links(line[pos:], keys, before=line[pos - 1] if pos else ""))
+        parts.append(_filter_links(line[pos:], keys))
         result.append("".join(parts))
     return neutralize_markdown("\n".join(result))
 
@@ -779,70 +631,51 @@ def _link_fenced_lines(lines: list[str]) -> list[bool]:
     return flags
 
 
-def _filter_links(
-    text: str,
-    keys: set[tuple[str, str, str, str, str, str]],
-    *,
-    before: str = "",
-    after: str = "",
-) -> str:
-    """コードの外の文で、許していないリンクと URL をコードの文字にする。
-
-    before と after は、text の前と後ろの 1 文字(行の端なら空)。包んだ URL のバッククォートを
-    隣のバッククォートと並べないために使う(_as_code)。
-    """
+def _filter_links(text: str, keys: set[tuple[str, str, str, str, str, str]]) -> str:
     reference = _REFERENCE.fullmatch(text)
     if reference is not None and not _allowed(reference["url"], keys):
-        follow = reference["suffix"][:1] or after
-        code = _as_code(reference["url"], before=" ", after=follow)
-        return f'{reference["prefix"]}[{reference["label"]}] {code}{reference["suffix"]}'
+        return (
+            f'{reference["prefix"]}[{reference["label"]}] '
+            f'{_as_code(reference["url"])}{reference["suffix"]}'
+        )
     out: list[str] = []
-    last = before  # out の最後の 1 文字
     pos = 0
     while pos < len(text):
         wiki = _WIKILINK.match(text, pos)
-        link = None if wiki is not None else _LINK.match(text, pos)
-        auto = None if wiki is not None or link is not None else _AUTOLINK.match(text, pos)
         if wiki is not None:
-            piece, pos = wiki[0], wiki.end()
-        elif link is not None:
-            follow = text[link.end()] if link.end() < len(text) else after
-            piece = (
-                link[0]
-                if _allowed(link["url"], keys)
-                else _filter_links(link["label"], keys, before=last, after=follow)
+            out.append(wiki[0])
+            pos = wiki.end()
+            continue
+        link = _LINK.match(text, pos)
+        if link is not None:
+            out.append(
+                link[0] if _allowed(link["url"], keys) else _filter_links(link["label"], keys)
             )
             pos = link.end()
-        elif auto is not None:
+            continue
+        auto = _AUTOLINK.match(text, pos)
+        if auto is not None:
             url = auto[0][1:-1]
-            follow = text[auto.end()] if auto.end() < len(text) else after
-            allowed = _allowed(url, keys)
-            piece = auto[0] if allowed else _as_code(url, before=last, after=follow)
+            out.append(auto[0] if _allowed(url, keys) else _as_code(url))
             pos = auto.end()
-        elif (bare := _BARE_URL.match(text, pos)) is not None:
+            continue
+        bare = _BARE_URL.match(text, pos)
+        if bare is not None:
             url = _trim_url(bare[0])
-            end = pos + len(url)
-            follow = text[end] if end < len(text) else after
-            piece = url if _allowed(url, keys) else _as_code(url, before=last, after=follow)
-            pos = end
-        else:
-            piece, pos = text[pos], pos + 1
-        out.append(piece)
-        last = piece[-1:] or last
+            already_wrapped = (
+                pos > 0 and text[pos - 1] == "`"
+                and bare.end() < len(text) and text[bare.end()] == "`"
+            )
+            out.append(url if already_wrapped or _allowed(url, keys) else _as_code(url))
+            pos += len(url)
+            continue
+        out.append(text[pos])
+        pos += 1
     return "".join(out)
 
 
-def _as_code(url: str, *, before: str = "", after: str = "") -> str:
-    """URL を 1 つのバッククォートで包んだインラインのコードにする。
-
-    中のバッククォートは `%60` にする。包むバッククォートの前がバッククォートか `\\`(escape
-    になる)、後ろがバッククォートなら、間に空白を入れる。こうすると、包んだコードは行の中で
-    必ず閉じ、後の neutralize_markdown の規則 C も、引用の中の CodeMirror 5 の数え方も、文字に
-    戻さない。
-    """
-    code = f"`{url.replace('`', '%60')}`"
-    if before in ("`", "\\"):
-        code = f" {code}"
-    if after == "`":
-        code = f"{code} "
-    return code
+def _as_code(url: str) -> str:
+    longest = max((len(match[0]) for match in _BACKTICK_RUN.finditer(url)), default=0)
+    fence = "`" * (longest + 1)
+    content = f" {url} " if url.startswith("`") or url.endswith("`") else url
+    return f"{fence}{content}{fence}"

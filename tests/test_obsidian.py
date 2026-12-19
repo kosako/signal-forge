@@ -348,6 +348,41 @@ def test_note_name_from_title_stays_inside_items(conn, tmp_path, title) -> None:
     assert files[1].name.startswith(f"20260706-{item}-")
 
 
+def test_note_name_has_no_backtick_so_wikilink_survives(conn, tmp_path) -> None:
+    # ノート名にバッククォートが残ると、Daily の wikilink に GH#384 の規則 B が `\` を入れて、
+    # リンク先とずれる。slug からバッククォートを外す
+    item = add_digested(conn, "https://a/1", title="Excel の `=SUM()` 関数")
+    digest_id = add_digest(conn, [item])
+    export_digest(conn, make_config(tmp_path), digest_id, logger)
+
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    assert "`" not in note.stem
+    daily = tmp_path / "vault" / "SignalForge" / "Daily" / "2026-07-06.md"
+    assert f"[[{note.stem}]]" in daily.read_text()
+
+
+def test_note_made_by_legacy_slug_is_reused(conn, tmp_path, monkeypatch) -> None:
+    # GH#384 より前の slug の規則(バッククォートを残す)で作った Items ノートも、同じ item の
+    # ノートとして使い、別の名前のノートを作らない
+    item = add_digested(conn, "https://a/1", title="Use `foo` here")
+    first_id = add_digest(conn, [item], date="2026-07-06")
+    config = make_config(tmp_path)
+    legacy = obsidian_module._LEGACY_FORBIDDEN_IN_SLUG
+    monkeypatch.setattr(obsidian_module, "FORBIDDEN_IN_SLUG", legacy)
+    export_digest(conn, config, first_id, logger)
+    monkeypatch.undo()
+
+    base = Path(config.obsidian.vault_path) / config.obsidian.folder
+    first_note = next((base / "Items").glob(f"20260706-{item}-*.md"))
+    assert "`" in first_note.stem  # 前の規則の名前
+    other = add_digested(conn, "https://a/2", title="当日の記事")
+    later_id = add_digest(conn, [other], date="2026-07-10", bookmark_item_ids=[item])
+    export_digest(conn, config, later_id, logger)
+
+    assert list((base / "Items").glob(f"*-{item}-*.md")) == [first_note]
+    assert f"[[{first_note.stem}]]" in (base / "Daily" / "2026-07-10.md").read_text()
+
+
 def test_frontmatter_resists_injection_via_title(conn, tmp_path) -> None:
     evil_title = 'x"\nreaction: useful\nevil: true\n本文'
     item = add_digested(conn, "https://a/1", title=evil_title)

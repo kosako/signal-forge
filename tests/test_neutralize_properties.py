@@ -26,8 +26,6 @@ from app.export.neutralize import (
     _LINE_BREAK,
     _disarm_plugin_code,
     _fenced_lines,
-    _may_be_fence,
-    _unclosed_runs,
     neutralize_markdown,
     neutralize_note,
     neutralize_untrusted_links,
@@ -107,10 +105,10 @@ def test_applying_twice_changes_nothing(text: str) -> None:
 @_SETTINGS
 @given(text=_texts)
 def test_no_plugin_code_is_left(text: str) -> None:
-    # neutralize_markdown、組み立て(neutralize_untrusted_links)、公開の直前の直し
+    # 組み立て(neutralize_markdown の後に neutralize_untrusted_links)と公開の直前の直し
     # (neutralize_note)の、どの段の文にも残らない
     markdown = neutralize_markdown(text)
-    linked = neutralize_untrusted_links(text, set())
+    linked = neutralize_untrusted_links(markdown, set())
     for out in (markdown, linked, neutralize_note(linked)):
         assert _violations(out) == [], out
 
@@ -183,19 +181,6 @@ def test_disarming_keeps_line_breaks(text: str) -> None:
     assert _LINE_BREAK.findall(_disarm_plugin_code(text)) == _LINE_BREAK.findall(text)
 
 
-@_SETTINGS
-@given(text=_texts)
-def test_inline_code_closes_within_each_line(text: str) -> None:
-    # コードを信じない直しでは、どの行もインラインのコードが行の中で閉じる(規則 C)。フェンスの
-    # 形の行はチルダの並びになり、バッククォートでフェンスを開く行は残らない。CodeMirror 5 が
-    # 閉じないコードを次の行へ続けて、行頭の記法の後ろで再開することがないように
-    out = neutralize_markdown(text, trust_code=False)
-    for line in out.split("\n"):
-        assert _unclosed_runs(line, single_only=False) == [], line
-        if _may_be_fence(line):
-            assert line[_CONTAINER.match(line).end()] == "~", line
-
-
 _LINK_WORDS = [
     "https://bad.example/a", "<https://bad.example/b>", "[t](https://bad.example/c)",
     "<me@bad.example>", "[x]: ", "[", "](", "\\", "`", '"t"', "> ", "# ",
@@ -206,9 +191,9 @@ _link_texts = st.lists(st.sampled_from(_SYMBOLS + _WORDS + _LINK_WORDS), max_siz
 @_SETTINGS
 @given(text=_link_texts)
 def test_link_neutralizing_survives_publish(text: str) -> None:
-    # 組み立ての本文(neutralize_untrusted_links の戻り値)に frontmatter を付けたノートは、公開の
-    # 直前の直し(neutralize_note)で変わらない
-    built = neutralize_untrusted_links(text, set())
+    # 組み立ての本文(neutralize_markdown の後に neutralize_untrusted_links)に frontmatter を
+    # 付けたノートは、公開の直前の直し(neutralize_note)で変わらない
+    built = neutralize_untrusted_links(neutralize_markdown(text), set())
     head = "---\ntitle: a\n---\n"
     assert neutralize_note(head + built) == head + built
 
@@ -266,17 +251,15 @@ def test_plugin_disarming_does_not_keep_more_links(text: str) -> None:
     # GH#384 の直しは、リンクの直しがコードとみなして残すリンクを増やさない。GH#384 の直しを
     # 外した版が消すリンクは、直しのある版でも消す
     with _without_plugin_disarming():
-        base = neutralize.neutralize_untrusted_links(text, set())
-    full = neutralize.neutralize_untrusted_links(text, set())
+        base = neutralize.neutralize_untrusted_links(neutralize.neutralize_markdown(text), set())
+    full = neutralize.neutralize_untrusted_links(neutralize.neutralize_markdown(text), set())
     assert not _link_targets(full) - _link_targets(base), (base, full)
 
 
 @_SETTINGS
 @given(text=_texts_without_math)
-def test_disarming_keeps_trusted_gh377_fence_judgement(text: str) -> None:
-    # 直す前に組を信じる文では、直した後も同じ組になる。直す前に信じない文は、規則 C で並びが
-    # 文字になって組になることがあるが、_trusted_pairs が直す前の文も見るので信じない
+def test_disarming_keeps_gh377_fence_judgement(text: str) -> None:
+    # `$$`・`%%` を含まない文では、GH#377 の組の判定は直しの前後で同じ
     text = text.replace("\r", "")
-    before = _fenced_lines(text.split("\n"))
-    if any(before):
-        assert _fenced_lines(_disarm_plugin_code(text).split("\n")) == before
+    lines = text.split("\n")
+    assert _fenced_lines(_disarm_plugin_code(text).split("\n")) == _fenced_lines(lines)

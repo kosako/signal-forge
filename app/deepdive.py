@@ -1940,9 +1940,10 @@ def _explainer_note(
     # LLM の本文とレビューの指摘は untrusted。本文の側をまとめて直す(GH#377。テンプレートの
     # 部分は直す対象の形を含まないので変わらない)
     allowed = source_urls(candidate.body or "") | {candidate.canonical_url}
-    # neutralize_untrusted_links は neutralize_markdown もかける(前と後。GH#384)
     return render_frontmatter(frontmatter) + neutralize_untrusted_links(
-        "\n" + body + review_block + "\n---\n\n(この下は手書きメモ・take 領域)\n",
+        neutralize_markdown(
+            "\n" + body + review_block + "\n---\n\n(この下は手書きメモ・take 領域)\n"
+        ),
         allowed,
     )
 
@@ -2020,10 +2021,12 @@ def _source_note_translated(
     # 対訳は LLM の出力で、原文の節も含む(GH#377)
     allowed = source_urls(candidate.body or "") | {candidate.canonical_url}
     return render_frontmatter(frontmatter) + neutralize_untrusted_links(
-        f"\n> [!info] 全訳(私的利用)。解説と検証は [[{explainer_note_name}]] へ。"
-        "原文は各節の折りたたみを開くと読めます。\n\n"
-        + translation
-        + "\n",
+        neutralize_markdown(
+            f"\n> [!info] 全訳(私的利用)。解説と検証は [[{explainer_note_name}]] へ。"
+            "原文は各節の折りたたみを開くと読めます。\n\n"
+            + translation
+            + "\n"
+        ),
         allowed,
     )
 
