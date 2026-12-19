@@ -44,8 +44,10 @@
 
 ノートの本文(LLM の解説・対訳と、抽出本文の保全コピー)は untrusted なので、外部の画像の
 埋め込みをリンクに変え、生の HTML を escape してから台帳に記帳する(開いただけで外部を読みに
-行かない。GH#377。app/export/neutralize.py)。公開の直前にも同じ直しをかける(直しより前に記帳
-した未公開の本文のため)。frontmatter は YAML シリアライザが作るので対象外。
+行かない。GH#377。app/export/neutralize.py)。プラグインに実行されうるコード(許可の一覧に無い
+言語名のコードブロックと、`=`・`$=` で始まりうるコード)も、同じ直しでただのコードにする
+(GH#384)。公開の直前にも同じ直しをかける(直しより前に記帳した未公開の本文のため)。
+frontmatter は YAML シリアライザが作るので対象外。
 """
 
 from __future__ import annotations
@@ -1971,9 +1973,9 @@ def _markdown_literal(text: str) -> str:
     """ASCII の記号をすべて backslash で escape し、Markdown と Obsidian の記法として読ませない。
 
     引用は原文の写しなので、原文の `![[…]]`(埋め込み)・`%%…%%`(コメント)・強調・リンクなどを
-    そのまま文字として見せる(GH#394)。neutralize_markdown は外への読み込みを止めるだけで、
-    記法を文字にはしない。backslash で escape した ASCII の記号は、その字として表示される
-    (CommonMark)。
+    そのまま文字として見せる(GH#394)。neutralize_markdown は外への読み込みとプラグインによる
+    実行を止めるが、記法を文字にはしない。backslash で escape した ASCII の記号は、その字として
+    表示される(CommonMark)。
     """
     return _MARKDOWN_PUNCTUATION.sub(r"\\\1", text)
 

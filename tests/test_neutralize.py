@@ -1,4 +1,8 @@
-"""vault に書く untrusted な Markdown の埋め込みと生の HTML を直す(GH#377)。"""
+"""vault に書く untrusted な Markdown の埋め込みと生の HTML(GH#377)と、プラグインに実行されうる
+コード(GH#384)を直す。性質の test は tests/test_neutralize_properties.py にある。
+"""
+
+import time
 
 import pytest
 
@@ -60,7 +64,8 @@ def test_untrusted_links_require_exact_path_and_http_scheme() -> None:
 def test_untrusted_bare_url_stops_before_quote() -> None:
     source = '<img src="https://bad.example/p.png">'
     result = neutralize_untrusted_links(source, set())
-    assert result == '<img src="`https://bad.example/p.png`">'
+    # 最後に neutralize_markdown をかけ直すので、生の HTML の `<` も直る(GH#384)
+    assert result == '&lt;img src="`https://bad.example/p.png`">'
     assert neutralize_untrusted_links(result, set()) == result
 
 
@@ -287,7 +292,11 @@ def test_fenced_code_is_kept() -> None:
         "![x](https://e.example/a.png)\n```\n\n~~~\n<iframe>\n~~~\n後 <img src=y>"
     )
     out = neutralize_markdown(source)
-    assert '```html\n<img src="https://e.example/a.png">\n![x](https://e.example/a.png)\n```' in out
+    # 言語名は GH#384 で目印の語に変わる。中身は GH#377 の直しでは触らない
+    assert (
+        '```untrusted\n<img src="https://e.example/a.png">\n![x](https://e.example/a.png)\n```'
+        in out
+    )
     assert "~~~\n<iframe>\n~~~" in out
     assert out.startswith("前 &lt;img src=x>")
     assert out.endswith("後 &lt;img src=y>")
@@ -358,6 +367,15 @@ def test_footnote_label_does_not_protect_inline_code(source) -> None:
     assert "<img" not in out and "<iframe" not in out
 
 
+def test_full_width_space_line_does_not_end_paragraph() -> None:
+    # 全角空白だけの行は CommonMark では空行でない(段落が続く)
+    out = neutralize_markdown("`a\n\u3000\nb` <img src=x> `c`")
+    assert "<img" not in out
+
+
+# GH#700 の回帰 test(GH#377 の判定を、CodeMirror 5 と読み方が合わない形では信じない)
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -378,14 +396,14 @@ def test_footnote_label_does_not_protect_inline_code(source) -> None:
         "```python\nx\u2028```\n<img src=x>\n```",
     ],
 )
-def test_fences_read_differently_by_editor_are_not_trusted(source) -> None:
+def test_gh700_fences_read_differently_by_editor_are_not_trusted(source) -> None:
     out = neutralize_markdown(source)
     assert "&lt;img src=x>" in out
     assert neutralize_markdown(out) == out
 
 
 @pytest.mark.parametrize("separator", ["\u2028", "\u2029"])
-def test_fence_in_note_with_line_separator_is_not_trusted(separator) -> None:
+def test_gh700_fence_in_note_with_line_separator_is_not_trusted(separator) -> None:
     # 区切りの文字を改行とみなす読み方では、行が合わない。フェンスとは別の段落にあっても、
     # ノートのフェンスを組とみなさない
     out = neutralize_markdown(f"a{separator}b\n\n```\n<img src=x>\n```")
@@ -403,14 +421,281 @@ def test_fence_in_note_with_line_separator_is_not_trusted(separator) -> None:
         ("> a\n\n``<img src=x>``", "> a\n\n``<img src=x>``"),  # 空行の後ろは引用の外
     ],
 )
-def test_html_in_multi_backtick_code_in_quote_is_escaped(source, expected) -> None:
+def test_gh700_html_in_quoted_multi_backtick_code_is_escaped(source, expected) -> None:
     assert neutralize_markdown(source) == expected
 
 
-def test_full_width_space_line_does_not_end_paragraph() -> None:
-    # 全角空白だけの行は CommonMark では空行でない(段落が続く)
-    out = neutralize_markdown("`a\n\u3000\nb` <img src=x> `c`")
-    assert "<img" not in out
+# --- プラグインに実行されうるコード(GH#384) ---
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("```dataviewjs\ndv.x()\n```", "```untrusted\ndv.x()\n```"),
+        ("```dataview\nLIST\n```", "```untrusted\nLIST\n```"),
+        ("   ```DataviewJS\nx\n```", "   ```untrusted\nx\n```"),  # 大小文字と字下げ
+        ("> ```{dataviewjs}\n> x\n> ```", "> ```untrusted\n> x\n> ```"),  # 引用・callout と {}
+        (  # リストの中の深い字下げ
+            "- a\n\n      ```dataview\n      LIST\n      ```",
+            "- a\n\n      ```untrusted\n      LIST\n      ```",
+        ),
+        ("```&#100;ataviewjs\nx\n```", "```untrusted\nx\n```"),  # 実体参照
+        # Obsidian の core が描画やクエリに使う言語名
+        ("~~~mermaid\ngraph TD\n~~~", "~~~untrusted\ngraph TD\n~~~"),
+        ("```base\nviews: []\n```", "```untrusted\nviews: []\n```"),
+        ("```query\ntag:#a\n```", "```untrusted\ntag:#a\n```"),
+        # 中の HTML は GH#377 のとおり残る
+        ("```html\n<img src=x>\n```", "```untrusted\n<img src=x>\n```"),
+        ("[^1]: ```dataviewjs", "[^1]: ```untrusted"),  # 脚注の定義
+        ("- [ ] ```dataviewjs", "- [ ] ```untrusted"),  # タスク
+        # 一覧にある言語名は小文字の 1 語にし、属性を捨てる
+        ("``` Python\nx\n```", "```python\nx\n```"),
+        ("```python title=a.py\nx\n```", "```python\nx\n```"),
+        # CommonMark では U+2028 は改行でないので、欄の残りとして捨てる
+        ("```\u2028dataviewjs\nx\n```", "```untrusted\nx\n```"),
+        # U+2028 を行の区切りとみなす見方への備え。文字は残し、並びの直後に目印の語を足す
+        ("text\u2028```dataviewjs", "text\u2028```untrusted dataviewjs"),
+        ("```dataviewjs\r\nx\r\n```", "```untrusted\nx\n```"),
+    ],
+)
+def test_untrusted_code_language_is_replaced(source, expected) -> None:
+    out = neutralize_markdown(source)
+    assert out == expected
+    assert neutralize_markdown(out) == out
+
+
+@pytest.mark.parametrize(
+    "language",
+    [
+        # Electron で動く言語と、DataviewJS の言語名にされやすい名前
+        "js", "JavaScript", "jsx", "mjs", "cjs", "ts", "typescript", "tsx",
+        # 描画や適用がされうるもの
+        "html", "htm", "xml", "svg", "xhtml", "css", "scss", "less",
+        # 中身を Markdown や表として描画しうるもの
+        "md", "markdown", "mdx", "csv", "tsv",
+        # Obsidian の core とプラグインが使うもの、知らない名前
+        "mermaid", "query", "base", "math", "latex", "tex", "dataview", "dataviewjs",
+        "some-plugin",
+    ],
+)
+def test_language_outside_allow_list_becomes_marker(language) -> None:
+    assert neutralize_markdown(f"```{language}\nx\n```") == "```untrusted\nx\n```"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "```python\nx = 1\n```",
+        "```\ncode\n```",
+        "```\n$ npm install\n```",
+        "```pip install x``` で入る",  # 行頭のインラインのコード(フェンスではない)
+        "a ```dataviewjs x ```",  # 行頭でない並び
+        "`$HOME` と `a = b`",
+        # 解釈の揺れの無い組のフェンスの中は、中身の最初の行だけを見る
+        "```haskell\nf x\n  = x + 1\n```",
+        "```python\n+= 2\n```",  # 最初の行でも、空白の後が接頭辞でなければそのまま
+        "# ```dataviewjs の使い方",  # 見出しの後ろの並びはフェンスにならない
+    ],
+)
+def test_code_without_plugin_triggers_is_unchanged(source) -> None:
+    assert neutralize_markdown(source) == source
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("`= this.file.name`", "`\\= this.file.name`"),
+        ("` $= dv.x()`", "` \\$= dv.x()`"),
+        ("`` = a ``", "`` \\= a ``"),
+        ("| `=SUM(A1:A3)` | b |", "| `\\=SUM(A1:A3)` | b |"),
+        ("`a`= b", "`a`\\= b"),  # 閉じの後ろ。地の文の `\=` は `=` と表示は同じ
+        ("`==`", "`\\==`"),
+    ],
+)
+def test_inline_code_query_prefix_is_escaped(source, expected) -> None:
+    out = neutralize_markdown(source)
+    assert out == expected
+    assert neutralize_markdown(out) == out
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # 組のフェンスの中は、空行に続く最初の行だけ
+        ("```text\n\n= this.file.name\n= b\n```", "```text\n\n\\= this.file.name\n= b\n```"),
+        ("    $= dv.x()", "    \\$= dv.x()"),  # 字下げのコードブロック
+        ("a `\n= this.file.name`", "a `\n\\= this.file.name`"),  # 前の行から続くコード
+        # 数式のブロックがあるので組を信じず、どの行も直す
+        ("$$\nx\n$$\n```python\n= a\n= b\n```", "$$\nx\n$$\n```python\n\\= a\n\\= b\n```"),
+    ],
+)
+def test_code_block_query_prefix_is_escaped(source, expected) -> None:
+    out = neutralize_markdown(source)
+    assert out == expected
+    assert neutralize_markdown(out) == out
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("Title\n===", "Title\n\\==="),  # setext の見出しは段落になる
+        ("==重要== です", "\\==重要== です"),  # 行頭のハイライトは記号のまま見える
+    ],
+)
+def test_line_start_equals_is_escaped_as_accepted_cost(source, expected) -> None:
+    # コードの始まりになりうる位置かどうかを、描画側の解釈に頼って決めない代償
+    assert neutralize_markdown(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("[a]: =this.file.name", "[a] `\\=this.file.name`"),
+        ("<=x@a.example>", "`\\=x@a.example`"),
+        ("[](https://bad.example/)```dataviewjs\ncode\n```", "```untrusted\ncode\n```"),
+    ],
+)
+def test_link_neutralizing_does_not_leave_plugin_code(source, expected) -> None:
+    # リンクの直しは、接頭辞で始まるコードや新しいフェンスの行を作りうるので、直しをかけ直す
+    out = neutralize_untrusted_links(neutralize_markdown(source), set())
+    assert out == expected
+    assert neutralize_markdown(out) == out  # 公開の直前の直しで本文が変わらない
+    assert neutralize_untrusted_links(out, set()) == out
+
+
+def test_neutralize_note_disarms_plugin_code_in_body_only() -> None:
+    head = '---\ncode: "```dataviewjs"\nquery: "`= this.file.name`"\n---\n'
+    body = "\n```dataviewjs\ndv.x()\n```\n`= this.file.name`\n"
+    assert neutralize_note(head + body) == (
+        head + "\n```untrusted\ndv.x()\n```\n`\\= this.file.name`\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # 閉じの後ろのタブ。CommonMark では閉じだが、CodeMirror 5 の markdown mode では
+        # 閉じにならない
+        "```python\na\n```\t\n```\n`= this.file.name`\n```",
+        # 全角空白・NBSP の後ろの並び。CodeMirror 5 は字下げとして読み飛ばし、閉じや開きにする
+        "```\na\n\u3000```\n`= this.file.name`\n```",
+        "```\na\n\u00a0```\n`= this.file.name`\n```",
+        "\u3000```\n```\n`= this.file.name`\n```",
+        # 区切りの後ろに隠した閉じ。区切りを改行とみなす見方では、次の行がフェンスの外に出る
+        "```python\nx\u2028```\n`= this.file.name`\n```",
+    ],
+)
+def test_fences_read_differently_by_editor_are_not_trusted(source) -> None:
+    # 組とみなさないので、組の中身の 2 行目以降も直す
+    out = neutralize_markdown(source)
+    assert "`\\= this.file.name`" in out
+    assert neutralize_markdown(out) == out
+
+
+def test_html_in_fence_read_differently_by_editor_is_escaped() -> None:
+    # GH#377 の直しも同じ判定を使うので、コードとみなして HTML を残すことはしない
+    out = neutralize_markdown("```\na\n\u3000```\n<img src=https://e.example/x.png>\n```")
+    assert "&lt;img src=https://e.example/x.png>" in out
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # 閉じていない並びから続くインラインのコードは、CodeMirror 5 では見出しの `#` の
+        # 後ろから始まる
+        ("a `\n# = this.file.name`", "a `\n# \\= this.file.name`"),
+        ("a `\n\n## $= dv.x()`", "a `\n\n## \\$= dv.x()`"),
+        ("> ### = a", "> ### \\= a"),  # 地の文の `\=` は `=` と表示は同じ
+    ],
+)
+def test_query_prefix_after_heading_mark_is_escaped(source, expected) -> None:
+    out = neutralize_markdown(source)
+    assert out == expected
+    assert neutralize_markdown(out) == out
+
+
+def test_untrusted_code_mode_fixes_inside_code() -> None:
+    # 前に置く文でどこがコードかが変わりうるとき(Items・Daily の GENERATED)は、組のフェンスも
+    # インラインのコードも信じずに直す
+    source = "```python\n= a\n= b\n```\n\n`<img src=x>` `= c`"
+    out = neutralize_markdown(source, trust_code=False)
+    assert out == "```python\n\\= a\n\\= b\n```\n\n`&lt;img src=x>` `\\= c`"
+    assert neutralize_markdown(out, trust_code=False) == out
+    # 既定では組の中身の 2 行目以降と、インラインのコードの中の HTML を残す
+    assert neutralize_markdown(source) == "```python\n\\= a\n= b\n```\n\n`<img src=x>` `\\= c`"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "本文\n" + "\u2028 " * 32000,
+        "\u2028 [^" * 48000,
+        "\u2029>" * 32000,
+    ],
+)
+def test_many_line_separators_do_not_slow_down(source) -> None:
+    # 区切りの直後から記号を読む範囲を、次の区切りまでに限る。行の終わりまで読むと、1 つ目の
+    # 入力で数十秒かかっていた。runner の混み具合で揺れないよう、上限は大きく取る
+    start = time.perf_counter()
+    neutralize_note(source)
+    assert time.perf_counter() - start < 5
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # 規則 A は言語名の欄の記号を捨てる。直した後の行だけを見ると、直す前には守らなかった
+        # コードを守ることになるので、直す前の行も同じ条件で見る(GH#384 の直しは守る範囲を
+        # 狭めるだけ)
+        "`<img src=x>`\n~~~dataviewjs $x",
+        "[x][a`b] <img src=x> `c`",
+    ],
+)
+def test_code_not_protectable_before_disarming_is_not_trusted(source) -> None:
+    out = neutralize_markdown(source)
+    assert "&lt;img src=x>" in out
+    assert neutralize_markdown(out) == out
+
+
+def test_fence_trust_is_judged_before_disarming() -> None:
+    # 欄に `%%` があると、直す前の文は組を信じない。規則 A が欄の残りを捨てた後も信じない
+    out = neutralize_markdown("```python %%\n<img src=x>\n`= a`\n```")
+    assert "&lt;img src=x>" in out
+    assert "`\\= a`" in out
+    assert neutralize_markdown(out) == out
+
+
+def test_line_separator_in_kept_prefix_is_disarmed() -> None:
+    # 欄を書き換えた行の残す頭の部分(脚注のラベルなど)にある区切りの後ろの区間も見る
+    source = "[^a\u2028~~~dataviewjs]: ```python\nx\n```"
+    out = neutralize_markdown(source)
+    assert "~~~untrusted dataviewjs]: ```python" in out
+    assert neutralize_markdown(out) == out
+
+
+def test_link_neutralizing_matches_publish_time_neutralizing() -> None:
+    # リンクを外すと新しいフェンスの行ができ、ほかの組を信じる判定が変わる。台帳の本文は、
+    # 公開の直前の直し(neutralize_note)で変わらない
+    head = "---\ntitle: a\n---\n"
+    source = "\n```\n<img src=x>\n```\n[](https://bad.example/)```\n"
+    body = neutralize_untrusted_links(neutralize_markdown(source), set())
+    assert neutralize_note(head + body) == head + body
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "".join("`" * (k % 50 + 1) + "a" for k in range(20000)),  # 長さの違う並び
+        "` " * 50000,
+        "> ``a`" * 20000,
+    ],
+)
+def test_many_backtick_runs_do_not_slow_down(source) -> None:
+    # 規則 B の候補は種類ごとに昇順に作って合わせる(並べ替えない)。runner の混み具合で揺れない
+    # よう、上限は大きく取る
+    start = time.perf_counter()
+    neutralize_note(source)
+    assert time.perf_counter() - start < 5
 
 
 # --- 冪等・改行 ---
@@ -421,6 +706,11 @@ IDEMPOTENT_SAMPLES = [
     "```\n<img>\n```\n<img>\n![a](<https://e.example/a b>)",
     "\\<img> [a](<b c>) ![a](a.png) [![a](https://e.example/i.png)](https://e.example/)",
     "`a\nb` <img src=x> `c`",
+    "```dataviewjs\n= x\n```\n`$= y` ~~~mermaid\n~~~Mermaid title=a\n<b>\n~~~",
+    "text\u2028```dataviewjs\u2029`= a` > ```{dataviewjs} $$\n= b",
+    "- [ ] ```Python title=a.py\n\n  = c\n- [ ] ```\n[^1]: ```dataviewjs",
+    "[](https://bad.example/)```dataviewjs\n%%\n```\n    $= d",
+    "```\na\n\u3000```\n`= b`\n```\t\na `\n# = c`",
 ]
 
 

@@ -10,7 +10,10 @@
   フォルダが外への symlink なら書かない。ノートが symlink なら辿らずに新版を退避する。GH#204)
 - X 由来は抜粋を出力しない(恒久保存層に本文を置かない。Issue #2 の確定ポリシー)
 - GENERATED 領域に書く内容(要約・抜粋など untrusted な文を含む)は、画像の埋め込みを
-  リンクに変え、生の HTML を escape してから書く(開いただけで外部を読みに行かない。GH#377)
+  リンクに変え、生の HTML を escape してから書く(開いただけで外部を読みに行かない。GH#377)。
+  プラグインに実行されうるコード(許可の一覧に無い言語名のコードブロックと、`=`・`$=` で
+  始まりうるコード)も、ただのコードに直す(GH#384)。GENERATED より前の手書きでどこがコードかが
+  変わりうるので、コードの中も直す
 - vault へのアクセス(フォルダを開く・一覧・ノートの読み書き)は 1 回ごとに時間の上限を付け、
   DB の読み書きは呼び出し側のスレッドに残す(macOS のプライバシーの確認待ちで朝バッチの後続の
   段を止めない。見切ったスレッドの遅れた書き込みは export のロックで別の実行と重ねない。GH#341)
@@ -51,7 +54,12 @@ GENERATED_END = "<!-- GENERATED:END -->"
 
 EXCERPT_MAX_CHARS = 300  # RSS/manual の抜粋の長さ(恒久保存は要約が正本で、抜粋は補助)
 
-FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s]+')
+# ノートの名前(slug)に入れない文字。バッククォートは、ノート名が本文の wikilink に入ったとき、
+# GH#384 の直し(規則 B。バッククォートの並びの後ろの `=` の前に `\` を入れる)で名前が変わり、
+# リンク先とずれるので外す
+FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s`]+')
+# GH#384 より前の slug の規則(バッククォートを残す)。その規則で作った既存の Items ノートを探す
+_LEGACY_FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s]+')
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 # Items ノートのファイル名の形(`YYYYMMDD-{item_id}-{slug}.md`)
 _ITEM_NOTE_FILE = re.compile(r"\d{8}-\d+-.*\.md")
@@ -390,9 +398,15 @@ def _prepare_dirs(items_dir: VaultDir, *others: VaultDir) -> dict[str, list[str]
 # --- ノート内容の構築 ---
 
 
-def _item_note_name(digest_date: str, item_id: int, title: str | None) -> str:
-    """`YYYYMMDD-{item_id}-{slug}`。slug 衝突は item_id が一意性を担保するので無害。"""
-    slug = FORBIDDEN_IN_SLUG.sub("-", title or "untitled").strip("-")[:40]
+def _item_note_name(
+    digest_date: str, item_id: int, title: str | None, *, legacy: bool = False
+) -> str:
+    """`YYYYMMDD-{item_id}-{slug}`。slug 衝突は item_id が一意性を担保するので無害。
+
+    legacy は GH#384 より前の slug の規則(バッククォートを残す)で作る。
+    """
+    forbidden = _LEGACY_FORBIDDEN_IN_SLUG if legacy else FORBIDDEN_IN_SLUG
+    slug = forbidden.sub("-", title or "untitled").strip("-")[:40]
     return f"{digest_date.replace('-', '')}-{item_id}-{slug}"
 
 
@@ -512,9 +526,14 @@ def _item_note_target(
     slug は原文タイトルから決まり変わらないので、日付より後ろが一致するものだけを同じ item の
     ノートとみなす。退避した .conflict(`{ノート名}.conflict.md`)は名前が違うので選ばない
     (タイトル自体が `.conflict` で終わるノートは正しく選ぶ)。
+    GH#384 で slug からバッククォートを外したので、今の規則のノートが無いときは、前の規則
+    (バッククォートを残す)の名前のノートも同じ item のノートとして使う。
     """
     note_name = _item_note_name(digest_date, row["item_id"], row["title"])
     names = existing_notes.get(note_name[8:], [])
+    if not names:
+        legacy = _item_note_name(digest_date, row["item_id"], row["title"], legacy=True)
+        names = existing_notes.get(legacy[8:], [])
     if not names or note_name in names:
         return note_name, digest_date
     first = names[0]
@@ -579,11 +598,16 @@ def _write_note(
     - 読み書きは vault の実体から symlink を辿らずに開いたフォルダの中で行う(GH#204)。
       ノートが symlink・通常のファイルでなければ、辿らず触れずに新版を .conflict に退避する
     - GENERATED の内容は、外部の画像の埋め込みをリンクに変え、生の HTML を escape して書く
-      (GH#377。app/export/neutralize.py)
+      (GH#377)。プラグインに実行されうるコードも、ただのコードに直す(GH#384。どちらも
+      app/export/neutralize.py)。前に置く手書きによってどこがコードかが変わりうるので、
+      コードの中も直す(コードの中の `<` は `&lt;` と見え、`=` の前に `\\` が見える)
     """
-    # マーカーを除いてから、埋め込みと生の HTML を直す(GH#377)。frontmatter と GENERATED の
-    # 外(手書きの領域)には触れない
-    generated_body = neutralize_markdown(_strip_markers(generated_body))
+    # マーカーを除いてから、埋め込みと生の HTML、プラグインに実行されうるコードを直す
+    # (GH#377・GH#384)。frontmatter と GENERATED の外(手書きの領域)には触れない。
+    # GENERATED より前には本人の手書きが入りうる。閉じていないフェンスや HTML のブロックで終わると、
+    # 本文のどこがコードかが本文だけで決めたものとずれるので、コードの判定を信じずに直す。手書きは
+    # 書いた後に足されうるので、今の手書きの有無では分けない(GH#384)
+    generated_body = neutralize_markdown(_strip_markers(generated_body), trust_code=False)
     fresh = _render(frontmatter, generated_body)
     with directory.opened() as dir_fd:
         for _attempt in range(2):  # 初回 + 読み直しての 1 回

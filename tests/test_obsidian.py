@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from markdown_it import MarkdownIt
 
 from app import run as run_module
 from app import vault_guard as vault_guard_module
@@ -345,6 +346,41 @@ def test_note_name_from_title_stays_inside_items(conn, tmp_path, title) -> None:
     files = sorted(p for p in tmp_path.rglob("*") if p.is_file() and p.suffix == ".md")
     assert [p.parent for p in files] == [base / "Daily", base / "Items"]
     assert files[1].name.startswith(f"20260706-{item}-")
+
+
+def test_note_name_has_no_backtick_so_wikilink_survives(conn, tmp_path) -> None:
+    # ノート名にバッククォートが残ると、Daily の wikilink に GH#384 の規則 B が `\` を入れて、
+    # リンク先とずれる。slug からバッククォートを外す
+    item = add_digested(conn, "https://a/1", title="Excel の `=SUM()` 関数")
+    digest_id = add_digest(conn, [item])
+    export_digest(conn, make_config(tmp_path), digest_id, logger)
+
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    assert "`" not in note.stem
+    daily = tmp_path / "vault" / "SignalForge" / "Daily" / "2026-07-06.md"
+    assert f"[[{note.stem}]]" in daily.read_text()
+
+
+def test_note_made_by_legacy_slug_is_reused(conn, tmp_path, monkeypatch) -> None:
+    # GH#384 より前の slug の規則(バッククォートを残す)で作った Items ノートも、同じ item の
+    # ノートとして使い、別の名前のノートを作らない
+    item = add_digested(conn, "https://a/1", title="Use `foo` here")
+    first_id = add_digest(conn, [item], date="2026-07-06")
+    config = make_config(tmp_path)
+    legacy = obsidian_module._LEGACY_FORBIDDEN_IN_SLUG
+    monkeypatch.setattr(obsidian_module, "FORBIDDEN_IN_SLUG", legacy)
+    export_digest(conn, config, first_id, logger)
+    monkeypatch.undo()
+
+    base = Path(config.obsidian.vault_path) / config.obsidian.folder
+    first_note = next((base / "Items").glob(f"20260706-{item}-*.md"))
+    assert "`" in first_note.stem  # 前の規則の名前
+    other = add_digested(conn, "https://a/2", title="当日の記事")
+    later_id = add_digest(conn, [other], date="2026-07-10", bookmark_item_ids=[item])
+    export_digest(conn, config, later_id, logger)
+
+    assert list((base / "Items").glob(f"*-{item}-*.md")) == [first_note]
+    assert f"[[{first_note.stem}]]" in (base / "Daily" / "2026-07-10.md").read_text()
 
 
 def test_frontmatter_resists_injection_via_title(conn, tmp_path) -> None:
@@ -1437,7 +1473,9 @@ def test_items_and_daily_notes_have_no_remote_embed(conn, tmp_path) -> None:
     assert "\\![図](https://img.example/a.png) と [記事](https://a/1)" in generated
     assert '&lt;img src="https://img.example/x.png">' in generated  # 抜粋も直す
     assert "&lt;iframe" in generated
-    assert "`<style>`" in generated  # インラインのコードの中は触らない
+    # GENERATED より前の手書きでどこがコードかが変わりうるので、インラインのコードの中も直す
+    # (GH#384)
+    assert "`&lt;style>`" in generated
     assert read_front(note)["title"] == "<b>原題</b>"  # frontmatter は YAML の値のまま
 
     daily = (tmp_path / "vault" / "SignalForge" / "Daily" / "2026-07-06.md").read_text()
@@ -1464,3 +1502,39 @@ def test_handwritten_area_is_not_rewritten(conn, tmp_path) -> None:
     text = note.read_text()
     assert text.endswith(handwritten)
     assert "更新 &lt;img src=https://img.example/u.png>" in text
+
+
+@pytest.mark.parametrize("opener", ["<details><summary>生成</summary>\n", "```\n"])
+def test_generated_code_stays_inert_after_unclosed_handwritten_block(
+    conn, tmp_path, opener
+) -> None:
+    # GENERATED より前の手書きが閉じていない HTML のブロックやフェンスで終わると、本文のどこが
+    # コードかが本文だけで決めたものとずれる。それでも外部の読み込みと Dataview の接頭辞で
+    # 始まるコードが残らない(GH#384)
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    begin = "<!-- GENERATED:BEGIN -->"
+    note.write_text(note.read_text().replace(begin, opener + begin))
+    summary = (
+        "`<img src=https://img.example/u.png>` と `<code>= a</code>`\n\n"
+        "```\n\n`= this.file.name`\n```"
+    )
+    conn.execute("UPDATE analyses SET summary = ?", (summary,))
+    export_digest(conn, config, digest_id, logger)
+
+    text = note.read_text()
+    assert opener + begin in text  # 手書きはそのまま
+    found = []
+    stack = list(MarkdownIt("commonmark").parse(text.split("\n---\n", 1)[1]))
+    while stack:
+        token = stack.pop()
+        stack.extend(token.children or [])
+        code = token.type in ("code_inline", "code_block", "fence")
+        if code and token.content.lstrip().startswith(("=", "$=")):
+            found.append(token.content)
+        if token.type.startswith("html") and re.search(r"<(?:img|code)", token.content):
+            found.append(token.content)
+    assert found == []
