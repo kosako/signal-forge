@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from markdown_it import MarkdownIt
 
 from app import run as run_module
 from app import vault_guard as vault_guard_module
@@ -1437,7 +1438,9 @@ def test_items_and_daily_notes_have_no_remote_embed(conn, tmp_path) -> None:
     assert "\\![図](https://img.example/a.png) と [記事](https://a/1)" in generated
     assert '&lt;img src="https://img.example/x.png">' in generated  # 抜粋も直す
     assert "&lt;iframe" in generated
-    assert "`<style>`" in generated  # インラインのコードの中は触らない
+    # GENERATED より前の手書きでどこがコードかが変わりうるので、インラインのコードの中も直す
+    # (GH#384)
+    assert "`&lt;style>`" in generated
     assert read_front(note)["title"] == "<b>原題</b>"  # frontmatter は YAML の値のまま
 
     daily = (tmp_path / "vault" / "SignalForge" / "Daily" / "2026-07-06.md").read_text()
@@ -1464,3 +1467,39 @@ def test_handwritten_area_is_not_rewritten(conn, tmp_path) -> None:
     text = note.read_text()
     assert text.endswith(handwritten)
     assert "更新 &lt;img src=https://img.example/u.png>" in text
+
+
+@pytest.mark.parametrize("opener", ["<details><summary>生成</summary>\n", "```\n"])
+def test_generated_code_stays_inert_after_unclosed_handwritten_block(
+    conn, tmp_path, opener
+) -> None:
+    # GENERATED より前の手書きが閉じていない HTML のブロックやフェンスで終わると、本文のどこが
+    # コードかが本文だけで決めたものとずれる。それでも外部の読み込みと Dataview の接頭辞で
+    # 始まるコードが残らない(GH#384)
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    begin = "<!-- GENERATED:BEGIN -->"
+    note.write_text(note.read_text().replace(begin, opener + begin))
+    summary = (
+        "`<img src=https://img.example/u.png>` と `<code>= a</code>`\n\n"
+        "```\n\n`= this.file.name`\n```"
+    )
+    conn.execute("UPDATE analyses SET summary = ?", (summary,))
+    export_digest(conn, config, digest_id, logger)
+
+    text = note.read_text()
+    assert opener + begin in text  # 手書きはそのまま
+    found = []
+    stack = list(MarkdownIt("commonmark").parse(text.split("\n---\n", 1)[1]))
+    while stack:
+        token = stack.pop()
+        stack.extend(token.children or [])
+        code = token.type in ("code_inline", "code_block", "fence")
+        if code and token.content.lstrip().startswith(("=", "$=")):
+            found.append(token.content)
+        if token.type.startswith("html") and re.search(r"<(?:img|code)", token.content):
+            found.append(token.content)
+    assert found == []

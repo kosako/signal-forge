@@ -3064,7 +3064,7 @@ UNTRUSTED_MARKDOWN = (
 
 def assert_no_remote_embed(note: str) -> None:
     """コードの外に、外部の画像の埋め込みと生のタグが残っていない(GH#377)。"""
-    outside_fence = re.sub(r"```html\n.*?\n```", "", note, flags=re.S)
+    outside_fence = re.sub(r"```untrusted\n.*?\n```", "", note, flags=re.S)
     outside_code = re.sub(r"`[^`\n]*`", "", outside_fence)
     assert "![" not in outside_code.replace("\\![", "")
     assert re.search(r"<[A-Za-z/!?]", outside_code) is None
@@ -3099,7 +3099,8 @@ def test_explainer_and_translation_notes_have_no_remote_embed(conn, config) -> N
         assert "図" in note and "(https://img.example/a.png)" not in note
         assert "&lt;iframe" in note  # 生のタグは文字として見える
         assert "リンク" in note and "[リンク](https://blog.example/)" not in note
-        assert '```html\n<video src="https://img.example/v.mp4"></video>\n```' in note
+        # 言語名の html は目印の語に変わり(GH#384)、中のタグは GH#377 の直しでは触らない
+        assert '```untrusted\n<video src="https://img.example/v.mp4"></video>\n```' in note
         assert "`<audio>`" in note  # コードの中は描画されないので触らない
     # frontmatter はテンプレートのまま(YAML シリアライザの出力)
     assert frontmatter_of(explainer)["title"] == "日本語見出し"

@@ -40,7 +40,7 @@ from app.connectors.gdelt import GdeltArticle, GdeltError, search_articles
 from app.connectors.google_news import GoogleNewsError, NewsHeadline, search_headlines
 from app.connectors.x_search import END_TIME_LAG, XPostsError, XPostsResult
 from app.delivery.telegram import escape_and_truncate, escape_attr
-from app.export.neutralize import neutralize_markdown, neutralize_untrusted_links, source_urls
+from app.export.neutralize import neutralize_untrusted_links, source_urls
 from app.export.obsidian import FORBIDDEN_IN_SLUG, render_frontmatter
 from app.extraction.extractor import fetch_article_text
 from app.http import HttpClient
@@ -1205,8 +1205,9 @@ def render_note(
     allowed = {m.url for m in materials} | {_md_url(m.url) for m in materials}
     for material in materials:
         allowed.update(source_urls(material.body))
+    # neutralize_untrusted_links は neutralize_markdown もかける(前と後。GH#384)
     return render_frontmatter(frontmatter) + neutralize_untrusted_links(
-        neutralize_markdown("\n" + "\n".join(body) + "\n\n---\n\n(この下は手書きメモ領域)\n"),
+        "\n" + "\n".join(body) + "\n\n---\n\n(この下は手書きメモ領域)\n",
         allowed,
     )
 
