@@ -22,9 +22,10 @@ engineering-catalog の test の書き方の指針の「操作の列を道具に
 
 本番で起こらない操作は入れない。
 
-- 再配達は、直前に処理したボタンの update だけが、もう一度届く。poller は update を 1 つ
-  処理するたびに offset を保存するので、止まって再開したときに届き直すのは、処理し終えて
-  offset を保存する前の 1 件だけ(設計 04 §3)。
+- 再配達は、直前に処理したボタンの update を、もう一度処理する。poller は update を 1 つ
+  処理するたびに offset を保存するので、止まって再開したときに、記帳済みでもう一度処理され
+  うるのは、offset を保存する前の最大 1 件だけ(設計 04 §3)。まだ処理していない update が
+  届くのは、ふつうの操作として扱う。
 - 朝の focus 段(refresh_status)は入れない。外した話題を動かさず、外していない話題の重点と
   候補の出入りだけを決めるので、ここでの性質(外したか・世代・時刻)に関わらない。
 - migration 054 より前の答え(世代が NULL)は、今の操作では作られないので入れない(例の
@@ -41,9 +42,10 @@ engineering-catalog の test の書き方の指針の「操作の列を道具に
 
 from __future__ import annotations
 
+import atexit
 import sqlite3
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -109,30 +111,55 @@ def _build_template() -> tuple[tempfile.TemporaryDirectory[str], sqlite3.Connect
     return directory, conn
 
 
-_TEMPLATE_DIR, _TEMPLATE = _build_template()
+_template: tuple[tempfile.TemporaryDirectory[str], sqlite3.Connection] | None = None
+
+
+def _close_template() -> None:
+    if _template is not None:
+        directory, conn = _template
+        conn.close()
+        directory.cleanup()
 
 
 def _fresh_conn() -> sqlite3.Connection:
+    """雛形を写したメモリ上の DB。雛形は最初に使うときに作り、process の終わりに消す。"""
+    global _template
+    if _template is None:
+        _template = _build_template()
+        atexit.register(_close_template)
     conn = sqlite3.connect(":memory:", autocommit=True)
     conn.row_factory = sqlite3.Row
-    _TEMPLATE.backup(conn)
+    _template[1].backup(conn)
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
 
 @dataclass
 class TopicModel:
-    dismissed: bool = False
+    status: str = "active"  # 戻した話題は、次の朝の focus 段まで candidate
     seq: int = 0
     dismissed_at: datetime | None = None
+    dismissed_by: str | None = None  # 最後に外した操作(answer か button)。event で数えるだけ
+
+    @property
+    def dismissed(self) -> bool:
+        return self.status == "dismissed"
+
+
+@dataclass(frozen=True)
+class AnswerRow:
+    value: str
+    seq: int | None  # その答えが話題を外したときの世代
+    dismissed_at: datetime | None  # 同じく、外した時刻
 
 
 @dataclass
 class AnswerModel:
-    value: str | None = None  # 最新の答え
-    rows: int = 0  # 書いた行の数
-    seq: int | None = None  # 最新の答えが話題を外したときの世代
-    dismissed_at: datetime | None = None  # 同じく、外した時刻
+    rows: list[AnswerRow] = field(default_factory=list)  # 書いた順(追記だけ)
+
+    @property
+    def latest(self) -> AnswerRow | None:
+        return self.rows[-1] if self.rows else None
 
 
 class WeeklyFocusMachine(RuleBasedStateMachine):
@@ -170,7 +197,8 @@ class WeeklyFocusMachine(RuleBasedStateMachine):
     @precondition(lambda self: self.last is not None)
     @rule()
     def redeliver_last(self) -> None:
-        # 止まって再開すると、処理し終えて offset を保存する前の update が、もう一度届く
+        # 止まって再開すると、処理し終えて offset を保存する前の update(最大 1 件)が、もう一度
+        # 届く
         if self.last[0] == "w":
             _, question, value, callback_id = self.last
             self._answer(question, value, callback_id, redelivered=True)
@@ -202,32 +230,36 @@ class WeeklyFocusMachine(RuleBasedStateMachine):
     def _model_answer(self, question: QuestionSpec, value: str) -> tuple[bool, str | None]:
         """設計 03 §4.2・04 §3 の決まりで、答えの記録と話題の行き先を決める。"""
         state = self.answers[question.question_id]
-        previous, previous_seq, previous_at = state.value, state.seq, state.dismissed_at
+        before = state.latest
+        previous = before.value if before else None
         recorded = previous != value
         outcome = None
         if recorded:
-            state.value, state.rows = value, state.rows + 1
-            state.seq, state.dismissed_at = None, None
+            row = AnswerRow(value, None, None)
             topic = self.topics.get(question.topic_id) if question.topic_id else None
             if topic is not None and value == "no":
                 if topic.dismissed:
                     outcome = "already"  # 答える前に外してあった話題は、外したまま
                 else:
-                    topic.dismissed, topic.seq, topic.dismissed_at = True, topic.seq + 1, self.now
-                    state.seq, state.dismissed_at = topic.seq, self.now
+                    self._model_dismiss(topic, "answer")
+                    row = AnswerRow(value, topic.seq, self.now)
                     outcome = "dismissed"
             elif topic is not None and previous == "no" and topic.dismissed:
                 # 答えの世代と今の世代が等しいときだけ戻す。手で戻して外し直した話題は戻さない
-                if previous_seq is not None and previous_seq == topic.seq:
-                    topic.dismissed, topic.dismissed_at = False, None
+                if before.seq is not None and before.seq == topic.seq:
+                    topic.status, topic.dismissed_at = "candidate", None
                     outcome = "restored"
-                elif previous_seq is None:
+                elif before.seq is None:
                     outcome = "kept"
                     event("kept: dismissed before the answer")
                 else:
                     outcome = "kept"
-                    same = previous_at == topic.dismissed_at
-                    event(f"kept: dismissed again after the answer (same second: {same})")
+                    same = before.dismissed_at == topic.dismissed_at
+                    event(
+                        f"kept: dismissed again after the answer "
+                        f"(by {topic.dismissed_by}, same second: {same})"
+                    )
+            state.rows.append(row)
         latest = value if recorded else previous
         if latest == "yes" and question.profile_line is not None:
             self.proposals[question.question_id] = True
@@ -248,15 +280,20 @@ class WeeklyFocusMachine(RuleBasedStateMachine):
             raise
         topic = self.topics[topic_id]
         if kind == "t" and not topic.dismissed:
-            topic.dismissed, topic.seq, topic.dismissed_at = True, topic.seq + 1, self.now
+            self._model_dismiss(topic, "button")
             expected = "dismissed"
         elif kind == "u" and topic.dismissed:
-            topic.dismissed, topic.dismissed_at = False, None
+            topic.status, topic.dismissed_at = "candidate", None
             expected = "restored"
         else:
             expected = "already"
         assert outcome == expected, (kind, outcome, expected)
         event(f"press {kind}: {outcome}")
+
+    def _model_dismiss(self, topic: TopicModel, by: str) -> None:
+        """外す(世代を 1 進め、外した時刻を残す)。"""
+        topic.status, topic.seq, topic.dismissed_at = "dismissed", topic.seq + 1, self.now
+        topic.dismissed_by = by
 
     # --- 性質(操作のたびに確かめる) ---
 
@@ -267,8 +304,7 @@ class WeeklyFocusMachine(RuleBasedStateMachine):
                 "SELECT status, dismiss_seq, dismissed_at FROM focus_topics WHERE id = ?",
                 (topic_id,),
             ).fetchone()
-            assert (row["status"] == "dismissed") == model.dismissed
-            assert row["status"] in ("active", "candidate", "dismissed")
+            assert row["status"] == model.status
             assert row["dismiss_seq"] == model.seq
             expected_at = _iso(model.dismissed_at) if model.dismissed_at else None
             assert row["dismissed_at"] == expected_at
@@ -276,17 +312,21 @@ class WeeklyFocusMachine(RuleBasedStateMachine):
     @invariant()
     def answers_match_model(self) -> None:
         for question_id, model in self.answers.items():
-            assert latest_answer(self.conn, question_id) == model.value
-            rows = self.conn.execute(
-                "SELECT focus_dismiss_seq, focus_dismissed_at FROM weekly_answers "
-                "WHERE question_id = ? ORDER BY created_at DESC, id DESC",
-                (question_id,),
-            ).fetchall()
-            assert len(rows) == model.rows  # 追記だけで、同じ答えと再配達は書かない
-            if rows:
-                assert rows[0]["focus_dismiss_seq"] == model.seq
-                expected_at = _iso(model.dismissed_at) if model.dismissed_at else None
-                assert rows[0]["focus_dismissed_at"] == expected_at
+            latest = model.latest
+            assert latest_answer(self.conn, question_id) == (latest.value if latest else None)
+            # 追記だけ。同じ答えと再配達は書かず、書いた行は後から変えない
+            rows = [
+                (row["value"], row["focus_dismiss_seq"], row["focus_dismissed_at"])
+                for row in self.conn.execute(
+                    "SELECT value, focus_dismiss_seq, focus_dismissed_at FROM weekly_answers "
+                    "WHERE question_id = ? ORDER BY id",
+                    (question_id,),
+                )
+            ]
+            assert rows == [
+                (r.value, r.seq, _iso(r.dismissed_at) if r.dismissed_at else None)
+                for r in model.rows
+            ]
 
     @invariant()
     def proposals_match_model(self) -> None:
