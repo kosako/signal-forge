@@ -384,6 +384,15 @@ def test_fences_read_differently_by_editor_are_not_trusted(source) -> None:
     assert neutralize_markdown(out) == out
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029"])
+def test_fence_in_note_with_line_separator_is_not_trusted(separator) -> None:
+    # 区切りの文字を改行とみなす読み方では、行が合わない。フェンスとは別の段落にあっても、
+    # ノートのフェンスを組とみなさない
+    out = neutralize_markdown(f"a{separator}b\n\n```\n<img src=x>\n```")
+    assert "&lt;img src=x>" in out
+    assert neutralize_markdown(out) == out
+
+
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
