@@ -100,6 +100,29 @@ def test_quote_line_followed_by_translation_line_is_split() -> None:
     assert japanese(markdown, "She said:\n\nLeave now.") == "今すぐ出て、と彼女は言った。"
 
 
+def test_source_callout_with_trailing_full_width_space_is_recognized() -> None:
+    markdown = f"{SOURCE}\u3000\n> Sales rose.\n\n売上が伸びた。"
+    assert japanese(markdown, "Sales rose.") == "売上が伸びた。"
+
+
+def test_translated_quote_inside_the_callout_is_kept() -> None:
+    # 欄の中に、空の引用の行を挟んで訳文の引用が入った形。欄の中の日本語の段は訳文として残す
+    markdown = "> [!quote]- 原文（英語）\n> Leave now.\n>\n> 今すぐ出て。"
+    assert japanese(markdown, "Leave now.") == "> 今すぐ出て。"
+
+
+def test_source_repeated_outside_a_matched_callout_is_dropped() -> None:
+    # 欄が入力と一致しても、欄の外に再掲した英文の段(日本語の文字を含まない)は除く
+    markdown = f"{SOURCE}\n> Sales rose.\n\nSales rose.\n\n売上が伸びた。"
+    assert japanese(markdown, "Sales rose.") == "売上が伸びた。"
+
+
+def test_altered_english_inside_the_callout_is_not_sent() -> None:
+    # 欄の中の、入力に無い英文(LLM が書き換えた原文)は送らない。欄は一致しないものとする
+    markdown = f"{SOURCE}\n> Sales rose a lot.\n\n売上が伸びた。"
+    assert japanese(markdown, "Sales rose.") == "売上が伸びた。"
+
+
 def test_known_limit_quotes_in_a_mismatched_chunk() -> None:
     # 設計 06 §5.3 に書いた限界: 欄が入力と一致しないチャンクでは、文が原文にそのままある訳文の
     # 段も除き、LLM が書き換えた原文や、原文と訳文が 1 つの段に混ざる形は残る

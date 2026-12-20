@@ -1821,55 +1821,74 @@ def _translate_body(
 _TRANSLATION_TRUNCATED = "> [!warning] 長さ上限により以降の対訳は打ち切り(原典 URL を参照)"
 _TRANSLATION_SOURCE_CALLOUT = "> [!quote]- 原文(英語)"
 _QUOTE_LINE_RE = re.compile(r"^[ \t]*>[ \t]?")
-# 和訳の文を取り出すときに原文の欄の見出しとみなす行。決まった形(_TRANSLATION_SOURCE_CALLOUT)に
-# 加えて、括弧の全角・半角や空白の違いも見分ける(ノートの照合は決まった形のまま)
-_SOURCE_CALLOUT_LOOSE_RE = re.compile(
-    r"^[ \t]*>[ \t]*\[!quote\][-+]?[ \t]*原文[ \t]*[(（][ \t]*英語[ \t]*[)）][ \t]*$"
-)
+# 和訳の文を取り出すときに原文の欄の見出しとみなす行(空白をすべて除いてから照らす)。決まった形
+# (_TRANSLATION_SOURCE_CALLOUT)に加えて、括弧の全角・半角や空白(全角を含む)の違いも見分ける
+# (ノートの照合は決まった形のまま)
+_SOURCE_CALLOUT_LOOSE_RE = re.compile(r"^>\[!quote\][-+]?原文[(（]英語[)）]$")
 _HEADING_MARK_RE = re.compile(r"^#{1,6}[ \t]*")
+_JAPANESE_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
 
 
 def _translation_japanese(markdown: str, chunk: str, prompt_chunk: str) -> str:
     """LLM の対訳(1 チャンク)から、カードの 🇯🇵 和訳で送る訳文を取り出す(GH#708)。
 
-    ノートに書く対訳(_verified_translation_markdown)とは別に作り、ノートは変えない。原文の欄
-    (見出しの行と、続く引用の行)はいつも除く。チャンクの原文の欄をつなげた文(空白を除く)が、
-    入力チャンクか LLM に渡した形(prompt_chunk。sanitize_body が境界の文字列を除いたもの)と
-    一致すれば、欄の外はすべて訳文として残す(訳文の中の引用も残る)。一致しないときは、LLM が
-    欄の書き方を崩した(欄を空行で割った・引用の記号を落とした・見出しを欄に入れなかったなど)と
-    みて、欄の外を段に分け、文が入力か渡した形にある段を除く。段の区切りは、空行、空の引用の行、
-    引用の行とそうでない行の切り替わり。
+    ノートに書く対訳(_verified_translation_markdown)とは別に作り、ノートは変えない。手順:
+
+    1. 原文の欄(見出しの行と、続く引用の行)を見分ける。欄の中も空の引用の行で段に分け、文が
+       入力チャンクか LLM に渡した形(prompt_chunk。sanitize_body が境界の文字列を除いたもの)に
+       なく日本語の文字を含む段は、欄に紛れた訳文として欄の外に戻す。入力に無い英文の段は
+       書き換えた原文とみて除き、欄は一致しないものとする。
+    2. 欄の外を段に分ける(区切りは、空行、空の引用の行、引用の行とそうでない行の切り替わり)。
+    3. 欄に残った段をつなげた文(空白を除く)が、入力か渡した形と一致するとき、欄の外の段のうち、
+       文が入力か渡した形にあって日本語の文字を含まない段(欄の外に再掲した原文)を除く。日本語を
+       引用する英語の記事の、訳文の中の日本語の引用は残る。一致しないとき(LLM が欄の書き方を
+       崩した)は、文が入力か渡した形にある段をすべて除く。
 
     限界(Telegram の和訳だけ。ノートは変わらない。ユーザーの判断): 欄が一致しないチャンクでは、
     文が原文にそのままある訳文の段も除き、原文と訳文が 1 つの段に混ざる形や、LLM が書き換えた
-    原文は和訳に残りうる。欄が一致するチャンクでは、欄の外に原文は残らない。
+    原文は和訳に残りうる。
     """
     source_keys = {re.sub(r"\s+", "", chunk), re.sub(r"\s+", "", prompt_chunk)}
+
+    def key_of(unit: list[str]) -> str:
+        return re.sub(
+            r"\s+",
+            "",
+            "".join(_HEADING_MARK_RE.sub("", _QUOTE_LINE_RE.sub("", line)) for line in unit),
+        )
+
+    def in_source(key: str) -> bool:
+        return any(key in source for source in source_keys)
+
     lines = markdown.splitlines()
-    callout: list[str] = []
+    callout_keys: list[str] = []
     outside: list[str] = []
     index = 0
     while index < len(lines):
-        if _SOURCE_CALLOUT_LOOSE_RE.match(lines[index]):
+        if _SOURCE_CALLOUT_LOOSE_RE.match(re.sub(r"\s+", "", lines[index])):
             index += 1
-            while index < len(lines) and (quote := _QUOTE_LINE_RE.match(lines[index])):
-                callout.append(lines[index][quote.end() :])
+            block: list[str] = []
+            while index < len(lines) and _QUOTE_LINE_RE.match(lines[index]):
+                block.append(lines[index])
                 index += 1
+            for unit in _translation_units(block):
+                key = key_of(unit)
+                if key and in_source(key):
+                    callout_keys.append(key)
+                elif _JAPANESE_CHAR_RE.search(key):
+                    outside.extend(["", *unit, ""])  # 欄に紛れた訳文
+                else:
+                    callout_keys.append("\0")  # 入力に無い英文(書き換えた原文)。欄は一致しない
             continue
         outside.append(lines[index])
         index += 1
-    if re.sub(r"\s+", "", "".join(callout)) in source_keys:
-        kept = outside
-    else:
-        kept = []
-        for unit in _translation_units(outside):
-            key = re.sub(
-                r"\s+",
-                "",
-                "".join(_HEADING_MARK_RE.sub("", _QUOTE_LINE_RE.sub("", line)) for line in unit),
-            )
-            if not key or not any(key in source for source in source_keys):
-                kept.extend(unit)
+    matched = "".join(callout_keys) in source_keys
+    kept: list[str] = []
+    for unit in _translation_units(outside):
+        key = key_of(unit)
+        if key and in_source(key) and (not matched or not _JAPANESE_CHAR_RE.search(key)):
+            continue
+        kept.extend(unit)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 
 
