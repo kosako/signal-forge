@@ -145,7 +145,7 @@ from app.jst import today_jst
 from app.prompting import fill_template, sanitize, sanitize_body
 from app.vault_guard import VaultGuard
 
-TRANSLATE_PROMPT_VERSION = "dig-translate-v001"
+TRANSLATE_PROMPT_VERSION = "dig-translate-v002"
 # レビューには手引きを入れない(GH#381)。元記事との食い違いだけを見る役で、文の書き方を指摘の
 # 対象にしない(手引きを渡すと、書き方の好みが事実の指摘に混ざりうる)
 # 別系統の AI のレビュー(GH#153)。v002 は引用の一言を指摘しないものに足した(GH#394)
@@ -252,10 +252,18 @@ _SAME_FAMILY_NOTICE = "別の AI のレビューなし(下書きが予備の Cla
 
 
 
-class TranslationChunk(BaseModel):
-    """対訳チャンクの構造化出力(prompts/dig-translate-v001.md)。"""
+class TranslationSection(BaseModel):
+    """対訳の 1 節(prompts/dig-translate-v002.md)。原文は返させず、段落の番号と訳文だけ(GH#708)。"""
 
-    markdown: str = Field(min_length=1)
+    paragraphs: list[int] = Field(min_length=1)  # 節に入る原文の段落の番号(1 始まり)
+    heading: str = Field(max_length=200)  # 節の見出しの訳(無ければ空文字)
+    translation: str = Field(min_length=1)  # 節の訳文(原文は書き写さない)
+
+
+class TranslationChunk(BaseModel):
+    """対訳チャンクの構造化出力(prompts/dig-translate-v002.md)。"""
+
+    sections: list[TranslationSection] = Field(min_length=1)
 
 
 class ReviewFinding(BaseModel):
@@ -1777,7 +1785,8 @@ def _translate_body(
     config: Config, engine_factory: Callable[[str], LLMEngine], body: str
 ) -> TranslatedBody:
     """本文を段落境界(上限を超える段落は改行・文の境界など)でチャンク化し、対訳 markdown を
-    順に生成して連結する。訳文だけの文も、チャンクごとに原文の欄と分けて連結する。"""
+    順に生成して連結する。LLM には段落の番号と訳文だけを返させ、原文の折りたたみは入力から
+    作る(GH#708)。訳文だけの文(カードの 🇯🇵 和訳)も同じ結果から作る。"""
     engine = engine_factory(_TRANSLATE_EFFORT)
     truncated = len(body) > config.dig.translation_max_chars
     if truncated:
@@ -1788,12 +1797,15 @@ def _translate_body(
     japanese: list[str] = []
     for index, chunk in enumerate(chunks, start=1):
         nonce = secrets.token_hex(4)
-        prompt_chunk = sanitize_body(chunk, nonce)
+        units, joiner = _source_units(chunk)
         prompt = fill_template(
             template,
             {
                 "part": f"{index}/{len(chunks)}",
-                "chunk": prompt_chunk,
+                "chunk": "\n\n".join(
+                    f"[P{number}] {sanitize_body(unit, nonce)}"
+                    for number, unit in enumerate(units, start=1)
+                ),
                 "schema": json.dumps(
                     TranslationChunk.model_json_schema(), ensure_ascii=False
                 ),
@@ -1803,11 +1815,9 @@ def _translate_body(
         result = complete_with_retry(
             engine, prompt, TranslationChunk, timeout_s=config.dig.timeout_s
         )
-        translated = result.markdown.strip()
-        parts.append(_verified_translation_markdown(translated, chunk, index, len(chunks)))
-        text = _translation_japanese(translated, chunk, prompt_chunk)
-        if text:
-            japanese.append(text)
+        markdown, text = _translation_chunk_markdown(units, joiner, result, index, len(chunks))
+        parts.append(markdown)
+        japanese.append(text)
     markdown = "\n\n".join(parts)
     if truncated:
         markdown += f"\n\n{_TRANSLATION_TRUNCATED}\n"
@@ -1817,139 +1827,60 @@ def _translate_body(
 
 
 # 対訳を長さの上限で打ち切ったときの注記(ノートの callout)。和訳で送るときの文は
-# TRANSLATION_TRUNCATED_NOTE(送るときに最後の 1 通に必ず載せる。GH#708)
+# TRANSLATION_TRUNCATED_NOTE(送るときに最後の 1 通に必ず載せる。GH#708)。原文の折りたたみの
+# 見出しは _TRANSLATION_SOURCE_CALLOUT
 _TRANSLATION_TRUNCATED = "> [!warning] 長さ上限により以降の対訳は打ち切り(原典 URL を参照)"
 _TRANSLATION_SOURCE_CALLOUT = "> [!quote]- 原文(英語)"
-_QUOTE_LINE_RE = re.compile(r"^[ \t]*>[ \t]?")
-# 和訳の文を取り出すときに原文の欄の見出しとみなす行(空白をすべて除いてから照らす)。決まった形
-# (_TRANSLATION_SOURCE_CALLOUT)に加えて、括弧の全角・半角や空白(全角を含む)の違いも見分ける
-# (ノートの照合は決まった形のまま)
-_SOURCE_CALLOUT_LOOSE_RE = re.compile(r"^>\[!quote\][-+]?原文[(（]英語[)）]$")
-_HEADING_MARK_RE = re.compile(r"^#{1,6}[ \t]*")
-_JAPANESE_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
+def _source_units(chunk: str) -> tuple[list[str], str]:
+    """対訳の入力チャンクを、番号を付けて LLM に渡す段落に分ける。段落と、折りたたみに戻すときの
+    つなぎ(空行か改行)を返す。空行の無い本文(抽出本文に多い。GH#237)は行ごとに分ける。"""
+    units = [unit.strip("\n") for unit in re.split(r"\n[ \t]*\n", chunk) if unit.strip()]
+    joiner = "\n\n"
+    if len(units) == 1 and "\n" in units[0]:
+        units = [line for line in units[0].split("\n") if line.strip()]
+        joiner = "\n"
+    return (units or [chunk]), joiner
 
 
-def _translation_japanese(markdown: str, chunk: str, prompt_chunk: str) -> str:
-    """LLM の対訳(1 チャンク)から、カードの 🇯🇵 和訳で送る訳文を取り出す(GH#708)。
+def _source_callout(texts: list[str], joiner: str) -> str:
+    """原文の折りたたみ(入力の段落から作る。LLM の出力は使わない)。"""
+    return f"{_TRANSLATION_SOURCE_CALLOUT}\n" + "\n".join(
+        f"> {line}" for line in joiner.join(texts).split("\n")
+    )
 
-    ノートに書く対訳(_verified_translation_markdown)とは別に作り、ノートは変えない。手順:
 
-    1. 原文の欄(見出しの行と、続く引用の行)を見分ける。欄の中も空の引用の行で段に分け、文が
-       入力チャンクか LLM に渡した形(prompt_chunk。sanitize_body が境界の文字列を除いたもの)に
-       なく日本語の文字を含む段は、欄に紛れた訳文として欄の外に戻す。入力に無い英文の段は
-       書き換えた原文とみて除き、欄は一致しないものとする。
-    2. 欄の外を段に分ける(区切りは、空行、空の引用の行、引用の行とそうでない行の切り替わり)。
-    3. 欄に残った段をつなげた文(空白を除く)が、入力か渡した形と一致するとき、欄の外の段のうち、
-       文が入力か渡した形にあって日本語の文字を含まない段(欄の外に再掲した原文)を除く。日本語を
-       引用する英語の記事の、訳文の中の日本語の引用は残る。一致しないとき(LLM が欄の書き方を
-       崩した)は、文が入力か渡した形にある段をすべて除く。
+def _translation_chunk_markdown(
+    units: list[str], joiner: str, result: TranslationChunk, index: int, total: int
+) -> tuple[str, str]:
+    """1 チャンクの対訳 markdown(ノート)と、訳文だけの文(カードの 🇯🇵 和訳)を作る(GH#708)。
 
-    限界(Telegram の和訳だけ。ノートは変わらない。ユーザーの判断): 欄が一致しないチャンクでは、
-    文が原文にそのままある訳文の段も除き、原文と訳文が 1 つの段に混ざる形や、LLM が書き換えた
-    原文は和訳に残りうる。
+    節ごとに「見出しの訳 → その節の原文の折りたたみ → 訳文」を並べる(設計 06 §5.2 の形)。原文は
+    入力の段落から作り、LLM に書き写させない。節の段落の番号が、全段落をちょうど 1 回ずつ順に
+    並べたものでなければ(抜け・重なり・順序の乱れ)、原文の折りたたみをチャンクの頭に 1 つに
+    まとめ、その後に訳文を並べる(原文は欠けず、訳文と混ざらない)。
     """
-    source_keys = {re.sub(r"\s+", "", chunk), re.sub(r"\s+", "", prompt_chunk)}
-
-    def key_of(unit: list[str]) -> str:
-        return re.sub(
-            r"\s+",
-            "",
-            "".join(_HEADING_MARK_RE.sub("", _QUOTE_LINE_RE.sub("", line)) for line in unit),
+    sections = [
+        (" ".join(section.heading.split()), section.translation.strip(), section.paragraphs)
+        for section in result.sections
+    ]
+    japanese = "\n\n".join(
+        f"## {heading}\n\n{text}" if heading else text for heading, text, _ in sections
+    )
+    order = [number for _, _, numbers in sections for number in numbers]
+    if order != list(range(1, len(units) + 1)):
+        logging.getLogger("intel").info(
+            "対訳の段落の番号が原文と合わないので、原文の折りたたみを 1 つにまとめた: chunk=%d/%d",
+            index,
+            total,
+            extra={"stage": "dig"},
         )
-
-    def in_source(key: str) -> bool:
-        return any(key in source for source in source_keys)
-
-    lines = markdown.splitlines()
-    callout_keys: list[str] = []
-    outside: list[str] = []
-    index = 0
-    while index < len(lines):
-        if _SOURCE_CALLOUT_LOOSE_RE.match(re.sub(r"\s+", "", lines[index])):
-            index += 1
-            block: list[str] = []
-            while index < len(lines) and _QUOTE_LINE_RE.match(lines[index]):
-                block.append(lines[index])
-                index += 1
-            for unit in _translation_units(block):
-                key = key_of(unit)
-                if key and in_source(key):
-                    callout_keys.append(key)
-                elif _JAPANESE_CHAR_RE.search(key):
-                    outside.extend(["", *unit, ""])  # 欄に紛れた訳文
-                else:
-                    callout_keys.append("\0")  # 入力に無い英文(書き換えた原文)。欄は一致しない
-            continue
-        outside.append(lines[index])
-        index += 1
-    matched = "".join(callout_keys) in source_keys
-    kept: list[str] = []
-    for unit in _translation_units(outside):
-        key = key_of(unit)
-        if key and in_source(key) and (not matched or not _JAPANESE_CHAR_RE.search(key)):
-            continue
-        kept.extend(unit)
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
-
-
-def _translation_units(lines: list[str]) -> list[list[str]]:
-    """欄の外の行を段に分ける。空行と空の引用の行は、空行 1 つの段(区切り)にする。"""
-    units: list[list[str]] = []
-    previous_quote: bool | None = None
-    for line in lines:
-        quote = _QUOTE_LINE_RE.match(line)
-        if not line.strip() or (quote is not None and not line[quote.end() :].strip()):
-            units.append([""])  # 空の引用の行も空行にする(段を除いた後に > だけの行を残さない)
-            previous_quote = None
-            continue
-        is_quote = quote is not None
-        if previous_quote is None or previous_quote != is_quote:
-            units.append([])
-        units[-1].append(line)
-        previous_quote = is_quote
-    return units
-
-
-def _verified_translation_markdown(
-    markdown: str, chunk: str, index: int, total: int
-) -> str:
-    """LLM の原文欄を入力チャンクと照合し、食い違えば原文欄だけを作り直す。"""
-    lines = markdown.splitlines(keepends=True)
-    quoted: list[str] = []
-    kept: list[str] = []
-    removed = 0
-    line_index = 0
-    while line_index < len(lines):
-        if lines[line_index].strip() != _TRANSLATION_SOURCE_CALLOUT:
-            kept.append(lines[line_index])
-            line_index += 1
-            continue
-        removed += 1
-        line_index += 1
-        while line_index < len(lines):
-            quote = re.match(r"^[ \t]*>[ \t]?", lines[line_index])
-            if quote is None:
-                break
-            quoted.append(lines[line_index][quote.end() :])
-            line_index += 1
-
-    if removed and re.sub(r"\s+", "", "".join(quoted)) == re.sub(
-        r"\s+", "", chunk
-    ):
-        return markdown
-
-    logging.getLogger("intel").info(
-        "対訳原文の callout を置換: chunk=%d/%d removed=%d",
-        index,
-        total,
-        removed,
-        extra={"stage": "dig"},
-    )
-    original = "> [!quote]- 原文(英語)\n" + "\n".join(
-        f"> {line}" for line in chunk.split("\n")
-    )
-    return f"{original}\n\n{''.join(kept).strip()}"
-
+        return f"{_source_callout(units, joiner)}\n\n{japanese}", japanese
+    parts = []
+    for heading, text, numbers in sections:
+        head = f"## {heading}\n\n" if heading else ""
+        source = _source_callout([units[number - 1] for number in numbers], joiner)
+        parts.append(f"{head}{source}\n\n{text}")
+    return "\n\n".join(parts), japanese
 
 
 def _split_paragraphs(text: str, chunk_chars: int) -> list[str]:
