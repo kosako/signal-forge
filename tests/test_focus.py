@@ -149,8 +149,10 @@ def test_collect_signals_reads_each_kind_newest_first_within_window(conn, tmp_pa
     assert texts["x_bookmark"] == "ブックマークした記事"
     assert texts["note"] == "記事: 反応した記事 / 感想: 試してみたい"
     assert texts["investigation"] == "出来事の見出し: 要約"
-    assert len(collect_signals(conn, replace(config, focus=replace(config.focus, max_signals=2)),
-                               NOW)) == 2
+    assert (
+        len(collect_signals(conn, replace(config, focus=replace(config.focus, max_signals=2)), NOW))
+        == 2
+    )
 
 
 def test_new_topic_enters_focus_and_fades_after_signals_stop(conn, tmp_path) -> None:
@@ -159,10 +161,16 @@ def test_new_topic_enters_focus_and_fades_after_signals_stop(conn, tmp_path) -> 
     add_x_signal(conn, "like", "1", text="software factory の話")
     add_x_signal(conn, "self_rt", "2", text="ソフトウェアファクトリーを作った")
     add_x_signal(conn, "bookmark", "3", text="software factories")
-    engine = FakeEngine(lambda _p: drafts(
-        ("new", "ソフトウェアファクトリー", ['"software factory" OR', "ソフトウェアファクトリー"],
-         ["s1", "s2", "s3"]),
-    ))
+    engine = FakeEngine(
+        lambda _p: drafts(
+            (
+                "new",
+                "ソフトウェアファクトリー",
+                ['"software factory" OR', "ソフトウェアファクトリー"],
+                ["s1", "s2", "s3"],
+            ),
+        )
+    )
 
     result = run_focus(conn, config, engine, logger, run_id="R1", now=NOW)
 
@@ -192,8 +200,9 @@ def test_signals_on_the_same_article_count_once(conn, tmp_path) -> None:
     conn.execute("INSERT INTO sources (type, name) VALUES ('x', 'x:home')")
     x_source = conn.execute("SELECT id FROM sources WHERE type = 'x'").fetchone()[0]
     article = add_item(conn, "a", title_ja="ある記事")
-    conn.execute("UPDATE items SET source_id = ?, external_id = '77' WHERE id = ?",
-                 (x_source, article))
+    conn.execute(
+        "UPDATE items SET source_id = ?, external_id = '77' WHERE id = ?", (x_source, article)
+    )
     for value in ("useful", "dig"):
         conn.execute(
             "INSERT INTO signals (kind, item_id, value, signal_date, created_at) "
@@ -209,9 +218,17 @@ def test_signals_on_the_same_article_count_once(conn, tmp_path) -> None:
     signals = collect_signals(conn, config, NOW)
     assert {s.subject for s in signals} == {f"item:{article}", "tweet:77", "tweet:88"}
 
-    run_focus(conn, config, FakeEngine(lambda _p: drafts(
-        ("new", "話題", [], [s.key for s in signals]),
-    )), logger, now=NOW)
+    run_focus(
+        conn,
+        config,
+        FakeEngine(
+            lambda _p: drafts(
+                ("new", "話題", [], [s.key for s in signals]),
+            )
+        ),
+        logger,
+        now=NOW,
+    )
 
     (score,) = topic_scores(conn, config, NOW)
     assert (score.score, score.subjects) == (pytest.approx(4.0), 2)  # 3(記事)+ 1(別の投稿)
@@ -223,26 +240,38 @@ def test_candidate_below_enter_score_waits(conn, tmp_path) -> None:
     config = make_config(tmp_path)
     add_x_signal(conn, "bookmark", "1", text="a")
     add_x_signal(conn, "like", "2", text="b")
-    run_focus(conn, config, FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1", "s2"]))),
-              logger, now=NOW)
+    run_focus(
+        conn,
+        config,
+        FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1", "s2"]))),
+        logger,
+        now=NOW,
+    )
     assert scores_by_name(conn, config) == {"話題": (pytest.approx(4.0), "candidate")}
 
 
 def test_existing_topic_is_reused_and_untrusted_ids_are_ignored(conn, tmp_path) -> None:
     config = make_config(tmp_path)
     add_x_signal(conn, "like", "1", text="first", days_ago=1)
-    run_focus(conn, config, FakeEngine(lambda _p: drafts(("new", "MCP の認可", [], ["s1"]))),
-              logger, now=NOW)
+    run_focus(
+        conn,
+        config,
+        FakeEngine(lambda _p: drafts(("new", "MCP の認可", [], ["s1"]))),
+        logger,
+        now=NOW,
+    )
     topic_id = conn.execute("SELECT id FROM focus_topics").fetchone()[0]
 
     for tweet_id in ("2", "3", "4", "5"):
         add_x_signal(conn, "like", tweet_id, text=f"post {tweet_id}")
-    engine = FakeEngine(lambda _p: drafts(
-        (f"t{topic_id}", "別の名前", [], ["s1", "s1", "s99"]),  # 重複と幻の id は数えない
-        ("t999", "mcp の認可", [], ["s2"]),  # 幻の話題の id → 名前の一致で元の話題に戻す
-        ("new", "別の話題", [], ["s1", "s3"]),  # s1 は先の話題に振った
-        ("new", "   ", [], ["s4"]),  # 名前が空 → 振らない
-    ))
+    engine = FakeEngine(
+        lambda _p: drafts(
+            (f"t{topic_id}", "別の名前", [], ["s1", "s1", "s99"]),  # 重複と幻の id は数えない
+            ("t999", "mcp の認可", [], ["s2"]),  # 幻の話題の id → 名前の一致で元の話題に戻す
+            ("new", "別の話題", [], ["s1", "s3"]),  # s1 は先の話題に振った
+            ("new", "   ", [], ["s4"]),  # 名前が空 → 振らない
+        )
+    )
     result = run_focus(conn, config, engine, logger, run_id="R2", now=NOW)
 
     assert f"[t{topic_id}] MCP の認可" in engine.prompts[0]  # 前回までの話題を渡した
@@ -263,8 +292,13 @@ def test_llm_failure_keeps_signals_and_still_decays(conn, tmp_path) -> None:
     config = make_config(tmp_path)
     add_x_signal(conn, "self_rt", "1", text="a")
     add_x_signal(conn, "self_rt", "2", text="b")
-    run_focus(conn, config, FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1", "s2"]))),
-              logger, now=NOW)
+    run_focus(
+        conn,
+        config,
+        FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1", "s2"]))),
+        logger,
+        now=NOW,
+    )
     add_x_signal(conn, "like", "3", text="c", days_ago=-8)  # 後の実行の前日のシグナル
 
     later = NOW + timedelta(days=9)  # 6 × 0.5^(9/7) ≈ 2.5 < 3
@@ -276,15 +310,16 @@ def test_llm_failure_keeps_signals_and_still_decays(conn, tmp_path) -> None:
     assert len(collect_signals(conn, config, later)) == 1  # 振り分けなかったシグナルは次の実行へ
 
 
-def test_optional_budget_skips_focus_but_keeps_decay_and_signals(
-    conn, tmp_path, caplog
-) -> None:
+def test_optional_budget_skips_focus_but_keeps_decay_and_signals(conn, tmp_path, caplog) -> None:
     config = make_config(tmp_path)
     add_x_signal(conn, "self_rt", "1", text="a")
     add_x_signal(conn, "self_rt", "2", text="b")
     run_focus(
-        conn, config, FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1", "s2"]))),
-        logger, now=NOW,
+        conn,
+        config,
+        FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1", "s2"]))),
+        logger,
+        now=NOW,
     )
     add_x_signal(conn, "like", "3", text="c", days_ago=-8)
     later = NOW + timedelta(days=9)
@@ -292,9 +327,7 @@ def test_optional_budget_skips_focus_but_keeps_decay_and_signals(
     budget = OptionalLLMBudget(59, clock=lambda: 0.0)
 
     with caplog.at_level(logging.WARNING):
-        result = run_focus(
-            conn, config, engine, logger, now=later, optional_llm_budget=budget
-        )
+        result = run_focus(conn, config, engine, logger, now=later, optional_llm_budget=budget)
 
     assert result.llm_failed and engine.prompts == []
     assert scores_by_name(conn, config, later)["話題"][1] == "candidate"
@@ -308,9 +341,7 @@ def test_optional_budget_keeps_focus_default_timeout_when_fast(conn, tmp_path) -
     engine = FakeEngine(lambda _p: drafts(("new", "新しい話題", [], ["s1"])))
     budget = OptionalLLMBudget(300, clock=lambda: 0.0)
 
-    result = run_focus(
-        conn, config, engine, logger, now=NOW, optional_llm_budget=budget
-    )
+    result = run_focus(conn, config, engine, logger, now=NOW, optional_llm_budget=budget)
     assert result.assigned == 1
     assert engine.timeouts == [120]
     assert budget.remaining_s == 300
@@ -321,12 +352,14 @@ def test_max_active_keeps_the_highest_and_dismissed_stays_out(conn, tmp_path) ->
     for index in range(1, 5):
         add_x_signal(conn, "bookmark", str(index), text=f"post {index}")
     add_x_signal(conn, "bookmark", "5", text="post 5")
-    engine = FakeEngine(lambda _p: drafts(
-        ("new", "A", [], ["s1", "s2"]),
-        ("new", "B", [], ["s3"]),
-        ("new", "C", [], ["s4"]),
-        ("new", "D", [], ["s5"]),
-    ))
+    engine = FakeEngine(
+        lambda _p: drafts(
+            ("new", "A", [], ["s1", "s2"]),
+            ("new", "B", [], ["s3"]),
+            ("new", "C", [], ["s4"]),
+            ("new", "D", [], ["s5"]),
+        )
+    )
     conn.execute(
         "INSERT INTO focus_topics (name, status, dismissed_at) VALUES ('D', 'dismissed', ?)",
         (iso(1),),
@@ -366,9 +399,7 @@ def test_prompt_fences_untrusted_text_and_lists_baseline(conn, tmp_path) -> None
 def test_prompt_topics_skip_old_topics(conn, tmp_path) -> None:
     config = make_config(tmp_path, window_days=7)
     for name, days_ago in (("新しい", 10), ("古い", 40)):
-        topic_id = conn.execute(
-            "INSERT INTO focus_topics (name) VALUES (?)", (name,)
-        ).lastrowid
+        topic_id = conn.execute("INSERT INTO focus_topics (name) VALUES (?)", (name,)).lastrowid
         conn.execute(
             "INSERT INTO focus_evidence (signal_kind, signal_ref, topic_id, subject, "
             "observed_at) VALUES ('x_like', ?, ?, 'tweet:1', ?)",
@@ -378,24 +409,34 @@ def test_prompt_topics_skip_old_topics(conn, tmp_path) -> None:
 
 
 def test_clean_terms_drops_operators_and_long_terms() -> None:
-    assert clean_terms([
-        '"software factory" OR "dark factory"',
-        "-ソフトウェア工場",
-        "x" * 41,
-        "Software Factory OR dark factory",  # 大文字小文字だけ違う重複
-        "(MCP)",
-        "four",
-    ]) == ["software factory dark factory", "ソフトウェア工場", "MCP"]
+    assert clean_terms(
+        [
+            '"software factory" OR "dark factory"',
+            "-ソフトウェア工場",
+            "x" * 41,
+            "Software Factory OR dark factory",  # 大文字小文字だけ違う重複
+            "(MCP)",
+            "four",
+        ]
+    ) == ["software factory dark factory", "ソフトウェア工場", "MCP"]
 
 
 def test_render_focus_lists_active_and_candidates(conn, tmp_path) -> None:
     config = make_config(tmp_path)
     for index in range(1, 4):
         add_x_signal(conn, "self_rt", str(index), text=f"post {index}")
-    run_focus(conn, config, FakeEngine(lambda _p: drafts(
-        ("new", "重点の話題", ["focus term"], ["s1", "s2"]),
-        ("new", "候補の\n話題", [], ["s3"]),
-    )), logger, now=NOW)
+    run_focus(
+        conn,
+        config,
+        FakeEngine(
+            lambda _p: drafts(
+                ("new", "重点の話題", ["focus term"], ["s1", "s2"]),
+                ("new", "候補の\n話題", [], ["s3"]),
+            )
+        ),
+        logger,
+        now=NOW,
+    )
 
     text = render_focus(conn, config, now=NOW)
 
@@ -412,8 +453,9 @@ def test_like_and_bookmark_merged_into_an_article_count_as_one(conn, tmp_path) -
     config = make_config(tmp_path)
     article = add_item(conn, "rss", title_ja="リンク先の記事")
     add_x_signal(conn, "like", "55", text="リンク付きの投稿", days_ago=1)
-    run_focus(conn, config, FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1"]))),
-              logger, now=NOW)
+    run_focus(
+        conn, config, FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1"]))), logger, now=NOW
+    )
     assert conn.execute("SELECT subject FROM focus_evidence").fetchone()[0] == "tweet:55"
 
     add_x_signal(conn, "bookmark", "55", text="リンク付きの投稿", item_id=article)
@@ -421,9 +463,17 @@ def test_like_and_bookmark_merged_into_an_article_count_as_one(conn, tmp_path) -
     signals = collect_signals(conn, config, NOW)
     assert {s.subject for s in signals} == {"tweet:55"}  # 台帳には投稿のまま残す
     topic_id = conn.execute("SELECT id FROM focus_topics").fetchone()[0]
-    run_focus(conn, config, FakeEngine(lambda _p: drafts(
-        (f"t{topic_id}", "話題", [], [s.key for s in signals]),
-    )), logger, now=NOW)
+    run_focus(
+        conn,
+        config,
+        FakeEngine(
+            lambda _p: drafts(
+                (f"t{topic_id}", "話題", [], [s.key for s in signals]),
+            )
+        ),
+        logger,
+        now=NOW,
+    )
 
     (score,) = topic_scores(conn, config, NOW)
     assert (score.score, score.subjects) == (pytest.approx(3.0), 1)  # 1 本の投稿の一番強い 🔖 だけ
@@ -481,9 +531,12 @@ def test_signals_assigned_by_another_run_are_not_counted_again(conn, tmp_path) -
     )
 
     assigned, new_topics = apply_assignments(
-        conn, signals,
-        drafts(("new", "先に振られた材料だけの話題", [], [first.key]),
-               ("new", "残りの話題", [], [signals[1].key])),
+        conn,
+        signals,
+        drafts(
+            ("new", "先に振られた材料だけの話題", [], [first.key]),
+            ("new", "残りの話題", [], [signals[1].key]),
+        ),
         set(),
     )
 
@@ -510,17 +563,30 @@ def test_x_article_evidence_follows_a_later_bookmark_merge(conn, tmp_path) -> No
         (x_article, iso(1)),
     )
     add_x_signal(conn, "self_rt", "99", text="投稿", days_ago=1)
-    run_focus(conn, config, FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1", "s2"]))),
-              logger, now=NOW)
+    run_focus(
+        conn,
+        config,
+        FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1", "s2"]))),
+        logger,
+        now=NOW,
+    )
     topic_id = conn.execute("SELECT id FROM focus_topics").fetchone()[0]
 
     rss_article = add_item(conn, "rb", title_ja="リンク先の記事")
     add_x_signal(conn, "bookmark", "99", text="投稿", item_id=rss_article)
     add_x_signal(conn, "like", "100", text="別の投稿")
     signals = collect_signals(conn, config, NOW)
-    run_focus(conn, config, FakeEngine(lambda _p: drafts(
-        (f"t{topic_id}", "話題", [], [s.key for s in signals]),
-    )), logger, now=NOW)
+    run_focus(
+        conn,
+        config,
+        FakeEngine(
+            lambda _p: drafts(
+                (f"t{topic_id}", "話題", [], [s.key for s in signals]),
+            )
+        ),
+        logger,
+        now=NOW,
+    )
 
     (score,) = topic_scores(conn, config, NOW)
     # 投稿 99 は 1 つの記事(一番強いのは今日の 🔖 の 3.0)、別の投稿の ❤️ が 1.0
@@ -536,11 +602,19 @@ def test_active_focus_lists_active_topics_by_weight(conn, tmp_path) -> None:
     config = make_config(tmp_path, enter_score=1.0, exit_score=0.5)
     for index in range(1, 5):
         add_x_signal(conn, "bookmark", str(index), text=f"post {index}")
-    run_focus(conn, config, FakeEngine(lambda _p: drafts(
-        ("new", "B", [], ["s1"]),
-        ("new", "A", [], ["s2", "s3"]),
-        ("new", "外した", [], ["s4"]),
-    )), logger, now=NOW)
+    run_focus(
+        conn,
+        config,
+        FakeEngine(
+            lambda _p: drafts(
+                ("new", "B", [], ["s1"]),
+                ("new", "A", [], ["s2", "s3"]),
+                ("new", "外した", [], ["s4"]),
+            )
+        ),
+        logger,
+        now=NOW,
+    )
     conn.execute(
         "UPDATE focus_topics SET status = 'dismissed', dismissed_at = ? WHERE name = '外した'",
         (iso(0),),
@@ -550,8 +624,13 @@ def test_active_focus_lists_active_topics_by_weight(conn, tmp_path) -> None:
 
     assert [(e.name, e.subjects) for e in entries] == [("A", 2), ("B", 1)]
     assert parse_focus_json(focus_to_json(entries)) == entries
-    for broken in ("", "[]", '{"topics": [{"topic_id": true, "name": "x", "subjects": 1}]}',
-                   '{"topics": []}', "not json"):
+    for broken in (
+        "",
+        "[]",
+        '{"topics": [{"topic_id": true, "name": "x", "subjects": 1}]}',
+        '{"topics": []}',
+        "not json",
+    ):
         assert parse_focus_json(broken) is None
     assert parse_focus_json('{"topics": [{"topic_id": 1, "name": "x", "subjects": 2}]}') == [
         FocusEntry(1, "x", 2)
@@ -565,15 +644,22 @@ def test_dismissed_topic_stays_out_and_restored_topic_returns_by_weight(conn, tm
     config = make_config(tmp_path)
     add_x_signal(conn, "self_rt", "1", text="a")
     add_x_signal(conn, "self_rt", "2", text="b")
-    run_focus(conn, config, FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1", "s2"]))),
-              logger, now=NOW)
+    run_focus(
+        conn,
+        config,
+        FakeEngine(lambda _p: drafts(("new", "話題", [], ["s1", "s2"]))),
+        logger,
+        now=NOW,
+    )
     topic_id = conn.execute("SELECT id FROM focus_topics").fetchone()[0]
 
     assert dismiss_topic(conn, topic_id, NOW) == "dismissed"
     assert dismiss_topic(conn, topic_id, NOW) == "already"
     row = conn.execute("SELECT status, dismissed_at, deactivated_at FROM focus_topics").fetchone()
     assert (row["status"], row["dismissed_at"], row["deactivated_at"]) == (
-        "dismissed", iso(0), iso(0)
+        "dismissed",
+        iso(0),
+        iso(0),
     )
     run_focus(conn, config, FakeEngine(), logger, now=NOW)
     assert scores_by_name(conn, config)["話題"][1] == "dismissed"
@@ -625,7 +711,6 @@ def test_focus_topic_refs_add_newest_examples_from_evidence(conn, tmp_path) -> N
     assert focus_topic_refs(conn, entries) == [
         FocusTopicRef(topic, "話題", ("投稿の 本文", "記事の見出し", "title u"))
     ]
-
 
 
 def test_search_terms_send_latin_terms_of_the_active_topics_in_weight_order(conn, tmp_path) -> None:

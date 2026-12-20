@@ -214,8 +214,7 @@ def _apply_focus_bonus(
     boosted = {row["item_id"] for row, _score in focus[: config.focus.bonus_items]}
     bonus = config.focus.score_bonus
     return [
-        (row, score, score + bonus if row["item_id"] in boosted else score)
-        for row, score in scored
+        (row, score, score + bonus if row["item_id"] in boosted else score) for row, score in scored
     ]
 
 

@@ -170,9 +170,9 @@ class ScriptedEngine:
                 for_world="議論の重心を動かす論考です",
                 note_markdown="## 概要\n\n### あなたにとって\n\n…\n\n## 骨子\n\n1. …",
             )
-        return TranslationChunk(sections=[
-            TranslationSection(paragraphs=[1], heading="対訳", translation="訳文")
-        ])
+        return TranslationChunk(
+            sections=[TranslationSection(paragraphs=[1], heading="対訳", translation="訳文")]
+        )
 
 
 class FakeApi:
@@ -239,9 +239,7 @@ def test_select_skips_auto_without_material_but_reports_requested(conn, config) 
     assert [c.item_id for c in selected] == [ok_auto]
     assert [c.item_id for c in skipped] == [no_body_requested]
     # 材料不足の自動選出は枠も失敗も消費せずキューに残る
-    row = conn.execute(
-        "SELECT status FROM dig_queue WHERE item_id = ?", (no_body_auto,)
-    ).fetchone()
+    row = conn.execute("SELECT status FROM dig_queue WHERE item_id = ?", (no_body_auto,)).fetchone()
     assert row["status"] == "queued"
 
 
@@ -279,9 +277,7 @@ def test_dig_happy_path_en_article(conn, config) -> None:
     engines: dict[str, ScriptedEngine] = {}
     api = FakeApi()
 
-    run_dig_stage(
-        conn, config, make_factory(engines), api, logger, today="2026-07-22"
-    )
+    run_dig_stage(conn, config, make_factory(engines), api, logger, today="2026-07-22")
 
     # ノート: 解説 + 対訳の 2 枚
     notes = sorted(p.name for p in deepdive_dir(config).glob("*.md"))
@@ -428,9 +424,10 @@ def test_dig_www_tweet_url_is_also_tweet_body(conn, config) -> None:
 
     notes = [p.name for p in deepdive_dir(config).glob("*.md")]
     assert len(notes) == 1 and "深掘り" in notes[0]
-    assert conn.execute("SELECT source_note_name FROM dig_results").fetchone()[
-        "source_note_name"
-    ] is None
+    assert (
+        conn.execute("SELECT source_note_name FROM dig_results").fetchone()["source_note_name"]
+        is None
+    )
 
 
 # --- 抽出から深掘りまで(GH#173)。言語は fixture で入れず、本文抽出の結果だけから決まる ---
@@ -597,9 +594,7 @@ def test_note_name_slug_falls_back_to_title_ja(conn, config, title, title_ja, sl
     run_dig_stage(conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22")
 
     notes = sorted(p.name for p in deepdive_dir(config).glob("*.md"))
-    assert notes == sorted(
-        [f"20260722-{item}-{slug}-深掘り.md", f"20260722-{item}-原文-{slug}.md"]
-    )
+    assert notes == sorted([f"20260722-{item}-{slug}-深掘り.md", f"20260722-{item}-原文-{slug}.md"])
     row = conn.execute("SELECT note_name, source_note_name FROM dig_results").fetchone()
     assert row["note_name"] == f"20260722-{item}-{slug}-深掘り"
     assert row["source_note_name"] == f"20260722-{item}-原文-{slug}"
@@ -646,15 +641,13 @@ def test_existing_note_not_overwritten_on_publish_retry(conn, config) -> None:
     run_dig_stage(conn, config, make_factory({}), FakeApi(), logger, today="2026-07-23")
 
     assert "手書きの take" in (target / "n-深掘り.md").read_text()
-    assert conn.execute("SELECT published_at FROM dig_results").fetchone()[
-        "published_at"
-    ] is not None
+    assert (
+        conn.execute("SELECT published_at FROM dig_results").fetchone()["published_at"] is not None
+    )
 
 
 @pytest.mark.parametrize("swapped", ["SignalForge", "DeepDive"])
-def test_folder_symlink_outside_vault_is_never_published(
-    conn, config, tmp_path, swapped
-) -> None:
+def test_folder_symlink_outside_vault_is_never_published(conn, config, tmp_path, swapped) -> None:
     # DeepDive までのフォルダが vault の外への symlink なら、辿って外に書かない。その件の公開の
     # 失敗にし、本文は台帳に残してカードも送らない(GH#204)
     item = add_item(conn, "https://blog.example/post")
@@ -725,9 +718,10 @@ def test_queue_update_failure_rolls_back_ledger_insert(conn, config, tmp_path) -
     assert engines["medium"].prompts  # 前提: 生成は済み、記帳の途中で失敗した
     assert not conn.in_transaction  # 書き込みのトランザクションを開いたまま残さない
     assert conn.execute("SELECT count(*) AS n FROM dig_results").fetchone()["n"] == 0
-    assert conn.execute(
-        "SELECT status FROM dig_queue WHERE item_id = ?", (item,)
-    ).fetchone()["status"] == "queued"
+    assert (
+        conn.execute("SELECT status FROM dig_queue WHERE item_id = ?", (item,)).fetchone()["status"]
+        == "queued"
+    )
     assert list(deepdive_dir(config).glob("*.md")) == [] and api.sent == []
 
     # 接続を開き直した次の実行(障害は無い)は実行のロックを取り、作り直した 1 行だけを
@@ -735,9 +729,10 @@ def test_queue_update_failure_rolls_back_ledger_insert(conn, config, tmp_path) -
     conn.close()
     reopened = connect(tmp_path / "intel.db")
     try:
-        assert run_dig_stage(
-            reopened, config, make_factory({}), api, logger, today="2026-07-22"
-        ) is True
+        assert (
+            run_dig_stage(reopened, config, make_factory({}), api, logger, today="2026-07-22")
+            is True
+        )
         rows = reopened.execute("SELECT item_id, message_id FROM dig_results").fetchall()
         status = reopened.execute(
             "SELECT status FROM dig_queue WHERE item_id = ?", (item,)
@@ -807,9 +802,12 @@ def test_second_note_failure_resumes_after_reconnect_without_llm(
     reopened = connect(tmp_path / "intel.db")
     second_engines: dict[str, ScriptedEngine] = {}
     try:
-        assert run_dig_stage(
-            reopened, config, make_factory(second_engines), api, logger, today="2026-07-23"
-        ) is True
+        assert (
+            run_dig_stage(
+                reopened, config, make_factory(second_engines), api, logger, today="2026-07-23"
+            )
+            is True
+        )
         resumed = reopened.execute("SELECT * FROM dig_results").fetchall()
     finally:
         reopened.close()
@@ -890,7 +888,12 @@ def test_publish_stall_keeps_body_in_ledger_and_moves_on(conn, config, monkeypat
     try:
         with pytest.raises(DigError, match="VaultStalled"):
             run_dig_stage(
-                conn, config, make_factory({}), api, logger, today="2026-07-23",
+                conn,
+                config,
+                make_factory({}),
+                api,
+                logger,
+                today="2026-07-23",
                 vault=VaultGuard(timeout_s=0.05),
             )
         assert blocker.reached.is_set()
@@ -910,9 +913,12 @@ def test_publish_stall_keeps_body_in_ledger_and_moves_on(conn, config, monkeypat
 
     assert (deepdive_dir(config) / "s-深掘り.md").read_text() == "s の本文"
     assert (deepdive_dir(config) / "l-深掘り.md").read_text() == "l の本文"
-    assert conn.execute(
-        "SELECT count(*) AS n FROM dig_results WHERE published_at IS NULL"
-    ).fetchone()["n"] == 0
+    assert (
+        conn.execute("SELECT count(*) AS n FROM dig_results WHERE published_at IS NULL").fetchone()[
+            "n"
+        ]
+        == 0
+    )
     assert [text for _, text in api.sent] == ["p のカード", "s のカード", "l のカード"]
 
 
@@ -934,16 +940,21 @@ def test_next_run_does_not_publish_while_late_write_pending(conn, config, monkey
     try:
         with pytest.raises(DigError, match="VaultStalled"):
             run_dig_stage(
-                conn, config, make_factory({}), api, logger, today="2026-07-23",
+                conn,
+                config,
+                make_factory({}),
+                api,
+                logger,
+                today="2026-07-23",
                 vault=VaultGuard(timeout_s=0.05),
             )
         assert blocker.reached.is_set()
         with pytest.raises(DigError, match="別の実行の公開が終わっていない"):
             run_dig_stage(conn, config, make_factory({}), api, logger, today="2026-07-23")
         assert not note.exists()
-        assert conn.execute("SELECT published_at FROM dig_results").fetchone()[
-            "published_at"
-        ] is None
+        assert (
+            conn.execute("SELECT published_at FROM dig_results").fetchone()["published_at"] is None
+        )
         assert api.sent == []
     finally:
         alive = finish_blocked_write(blocker)
@@ -973,7 +984,12 @@ def test_late_publish_keeps_note_created_meanwhile(conn, config, monkeypatch) ->
     try:
         with pytest.raises(DigError, match="VaultStalled"):
             run_dig_stage(
-                conn, config, make_factory({}), FakeApi(), logger, today="2026-07-23",
+                conn,
+                config,
+                make_factory({}),
+                FakeApi(),
+                logger,
+                today="2026-07-23",
                 vault=VaultGuard(timeout_s=0.05),
             )
         assert blocker.reached.is_set()
@@ -1023,7 +1039,12 @@ def test_publish_lock_released_when_write_ends_at_timeout_boundary(
             m.setattr(vault_guard_module, "threading", SimpleNamespace(Thread=BoundaryThread))
             with pytest.raises(DigError, match="VaultStalled"):
                 run_dig_stage(
-                    conn, config, make_factory({}), api, logger, today="2026-07-23",
+                    conn,
+                    config,
+                    make_factory({}),
+                    api,
+                    logger,
+                    today="2026-07-23",
                     vault=VaultGuard(),
                 )
     finally:
@@ -1035,9 +1056,9 @@ def test_publish_lock_released_when_write_ends_at_timeout_boundary(
     # 書き出しは終わっているので、次の実行はロックを取り、公開済みとして記帳してカードを送る
     run_dig_stage(conn, config, make_factory({}), api, logger, today="2026-07-23")
 
-    assert conn.execute("SELECT published_at FROM dig_results").fetchone()[
-        "published_at"
-    ] is not None
+    assert (
+        conn.execute("SELECT published_at FROM dig_results").fetchone()["published_at"] is not None
+    )
     assert api.sent == [(10, "カード")]
 
 
@@ -1077,7 +1098,12 @@ def test_write_started_after_timeout_is_skipped(conn, config, monkeypatch) -> No
             m.setattr(vault_guard_module, "threading", SimpleNamespace(Thread=LateStartThread))
             with pytest.raises(DigError, match="VaultStalled"):
                 run_dig_stage(
-                    conn, config, make_factory({}), api, logger, today="2026-07-23",
+                    conn,
+                    config,
+                    make_factory({}),
+                    api,
+                    logger,
+                    today="2026-07-23",
                     vault=VaultGuard(),
                 )
         lock = deepdive_module._PublishLock.acquire(conn)
@@ -1129,9 +1155,12 @@ def test_overlapping_runs_dig_each_candidate_once(conn, config, tmp_path, hold_a
         try:
             first_outcome.append(
                 run_dig_stage(
-                    first_conn, config,
+                    first_conn,
+                    config,
                     lambda effort: first_engines.setdefault(effort, HoldingEngine()),
-                    first_api, logger, today="2026-07-22",
+                    first_api,
+                    logger,
+                    today="2026-07-22",
                 )
             )
         except BaseException as e:
@@ -1242,7 +1271,9 @@ def test_skip_button_during_generation_is_preserved(conn, config) -> None:
 
     row = conn.execute("SELECT * FROM dig_queue WHERE item_id = ?", (item,)).fetchone()
     assert (row["status"], row["angle"], row["requested_at"]) == (
-        "passed", "運用の観点", "2026-07-21T12:00:00Z",
+        "passed",
+        "運用の観点",
+        "2026-07-21T12:00:00Z",
     )
     assert callback_api.answered[0].startswith(f"⏭️ {item} を外しました")
     assert len(api.sent) == 1  # 今回の生成物は公開・送信される
@@ -1589,9 +1620,7 @@ def test_prompt_truncates_long_body(conn, config) -> None:
 
 def _fenced(prompt: str, label: str, nonce: str) -> str:
     """nonce の囲み(label)の中身をつなげたもの。"""
-    return "".join(
-        re.findall(rf"<<<{label}-{nonce}\n(.*?)\n{label}-{nonce}>>>", prompt, re.DOTALL)
-    )
+    return "".join(re.findall(rf"<<<{label}-{nonce}\n(.*?)\n{label}-{nonce}>>>", prompt, re.DOTALL))
 
 
 def test_prompt_versions_and_which_prompts_carry_the_guide() -> None:
@@ -1782,10 +1811,12 @@ def test_translate_body_keeps_each_chunk_within_limit(config) -> None:
 
 
 def sections(*items: tuple[list[int], str, str]) -> TranslationChunk:
-    return TranslationChunk(sections=[
-        TranslationSection(paragraphs=numbers, heading=heading, translation=text)
-        for numbers, heading, text in items
-    ])
+    return TranslationChunk(
+        sections=[
+            TranslationSection(paragraphs=numbers, heading=heading, translation=text)
+            for numbers, heading, text in items
+        ]
+    )
 
 
 def test_translate_body_builds_source_callouts_from_input(config, monkeypatch) -> None:
@@ -1840,9 +1871,10 @@ def test_translate_body_splits_lines_when_no_blank_lines(config, monkeypatch) ->
     monkeypatch.setattr(
         deepdive, "complete_with_retry", lambda *args, **kwargs: sections(([1, 2], "", "訳文"))
     )
-    assert _translate_body(
-        config, make_factory({}), "> Alpha beta.\nGamma delta."
-    ).markdown == "> [!quote]- 原文(英語)\n> > Alpha beta.\n> Gamma delta.\n\n訳文"
+    assert (
+        _translate_body(config, make_factory({}), "> Alpha beta.\nGamma delta.").markdown
+        == "> [!quote]- 原文(英語)\n> > Alpha beta.\n> Gamma delta.\n\n訳文"
+    )
 
 
 @pytest.mark.parametrize("answer_daily_cap", [20, 0])
@@ -1904,7 +1936,6 @@ def test_redug_card_shows_the_current_read_and_dismiss_state(conn, config) -> No
         {"text": "↩️ 読んだを取り消す", "callback_data": f"d:{dig_id}:u"},
         {"text": "↩️ 不要を取り消す", "callback_data": f"d:{dig_id}:y"},
     ]
-
 
 
 # --- 別系統の AI のレビュー(GH#153) ---
@@ -1992,8 +2023,7 @@ def test_review_findings_revised_once_and_recorded(conn, config) -> None:
     assert "> 1. 🔴 元記事に無い — ## 骨子 の 2: 数字が無い(直し方: 削る)" in note
     assert "> 2. 🟡 抜け" in note
     assert (
-        "🧪 別 AI のレビュー: 指摘 2 件 → "
-        "書き手が 1 回直した版(直しは再確認していません)"
+        "🧪 別 AI のレビュー: 指摘 2 件 → 書き手が 1 回直した版(直しは再確認していません)"
     ) in card
 
 
@@ -2104,7 +2134,12 @@ def test_review_engine_unavailable_at_creation(conn, config) -> None:
     item = add_item(conn, "https://blog.example/post", language="ja")
     enqueue(conn, item)
     run_dig_stage(
-        conn, config, make_factory(engines), api, logger, today="2026-07-22",
+        conn,
+        config,
+        make_factory(engines),
+        api,
+        logger,
+        today="2026-07-22",
         review_engine_factory=no_key,
     )
     row = conn.execute("SELECT * FROM dig_results").fetchone()
@@ -2131,7 +2166,12 @@ def test_review_programming_error_fails_the_item(conn, config) -> None:
     enqueue(conn, item)
     with pytest.raises(DigError):
         run_dig_stage(
-            conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22",
+            conn,
+            config,
+            make_factory({}),
+            FakeApi(),
+            logger,
+            today="2026-07-22",
             review_engine_factory=lambda: review,
         )
     assert conn.execute("SELECT count(*) FROM dig_results").fetchone()[0] == 0
@@ -2148,7 +2188,12 @@ def test_review_cost_survives_revise_programming_error(conn, config, monkeypatch
     monkeypatch.setattr(deepdive, "_revise_draft", fail_revise)
     with pytest.raises(DigError):
         run_dig_stage(
-            conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22",
+            conn,
+            config,
+            make_factory({}),
+            FakeApi(),
+            logger,
+            today="2026-07-22",
             review_engine_factory=lambda: review,
         )
     assert conn.execute("SELECT count(*) FROM dig_results").fetchone()[0] == 0
@@ -2165,7 +2210,12 @@ def test_review_cost_survives_result_insert_failure(conn, config) -> None:
     )
     with pytest.raises(DigError):
         run_dig_stage(
-            conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22",
+            conn,
+            config,
+            make_factory({}),
+            FakeApi(),
+            logger,
+            today="2026-07-22",
             review_engine_factory=lambda: review,
         )
     assert conn.execute("SELECT count(*) FROM dig_results").fetchone()[0] == 0
@@ -2183,7 +2233,12 @@ def test_review_ledger_failure_stops_more_reviews(conn, config) -> None:
     )
     with pytest.raises(DigError):
         run_dig_stage(
-            conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22",
+            conn,
+            config,
+            make_factory({}),
+            FakeApi(),
+            logger,
+            today="2026-07-22",
             review_engine_factory=lambda: reviews.pop(0),
         )
     assert len(reviews) == 1
@@ -2255,7 +2310,12 @@ def test_review_cost_bound_counts_toward_monthly_cap(conn, config) -> None:
     item = add_item(conn, "https://blog.example/next", language="ja")
     enqueue(conn, item)
     run_dig_stage(
-        conn, config, make_factory({}), api, logger, today="2026-07-22",
+        conn,
+        config,
+        make_factory({}),
+        api,
+        logger,
+        today="2026-07-22",
         review_engine_factory=lambda: later,
     )
     row = conn.execute("SELECT * FROM dig_results WHERE item_id = ?", (item,)).fetchone()
@@ -2368,8 +2428,7 @@ def test_draft_by_codex_is_reviewed_as_before(
         "書き手が 1 回直した(直した版は再確認していない)"
     ) in note
     assert (
-        "🧪 別 AI のレビュー: 指摘 1 件 → "
-        "書き手が 1 回直した版(直しは再確認していません)"
+        "🧪 別 AI のレビュー: 指摘 1 件 → 書き手が 1 回直した版(直しは再確認していません)"
     ) in card
     assert "直した見出し" in card
     assert "下書きが予備" not in note and "下書きが予備" not in card
@@ -2389,8 +2448,17 @@ def test_review_findings_capped_and_one_line(conn, config) -> None:
 
 def test_review_finding_enum_case_is_normalized() -> None:
     parsed = DigReview.model_validate(
-        {"findings": [{"kind": "Misread", "severity": " MUST", "location": "l",
-                       "problem": "p", "fix": "f"}]}
+        {
+            "findings": [
+                {
+                    "kind": "Misread",
+                    "severity": " MUST",
+                    "location": "l",
+                    "problem": "p",
+                    "fix": "f",
+                }
+            ]
+        }
     )
     assert (parsed.findings[0].kind, parsed.findings[0].severity) == ("misread", "must")
 
@@ -2553,9 +2621,7 @@ def test_digest_fill_counts_runs_already_done_today(conn, config) -> None:
     assert len(api.sent) == 1
 
 
-def test_midnight_dig_uses_stage_day_and_preserves_next_day_cap(
-    conn, config, monkeypatch
-) -> None:
+def test_midnight_dig_uses_stage_day_and_preserves_next_day_cap(conn, config, monkeypatch) -> None:
     first = add_item(conn, "https://ja.example/first", language="ja")
     next_day = add_item(conn, "https://ja.example/next", language="ja")
     enqueue(conn, first)
@@ -2647,7 +2713,10 @@ def test_digest_pick_is_recorded_and_labelled(conn, config) -> None:
     # キューの行は記帳と同時に source = 'digest'・done で足す
     row = queue_row(conn, item)
     assert (row["status"], row["source"], row["angle"], row["requested_at"]) == (
-        "done", "digest", None, None
+        "done",
+        "digest",
+        None,
+        None,
     )
     result = conn.execute("SELECT item_id, angle, message_id FROM dig_results").fetchone()
     assert (result["item_id"], result["angle"], result["message_id"]) == (item, None, 901)
@@ -2778,8 +2847,12 @@ def add_result(
         " message_id, sent_at, dig_date) "
         "VALUES (?, 'n', 'カード', ?, ?, ?, ?, date(?, '+9 hours'))",
         (
-            item_id, created_at, created_at,
-            900 if sent_at is not None else None, sent_at, created_at,
+            item_id,
+            created_at,
+            created_at,
+            900 if sent_at is not None else None,
+            sent_at,
+            created_at,
         ),
     )
     conn.commit()
@@ -2955,7 +3028,9 @@ def test_no_candidate_notice_not_sent_after_card_sent_today(conn, config) -> Non
 def test_no_candidate_notice_not_sent_when_resuming_cards(conn, config) -> None:
     # 新しい候補は無いが、中断した分のカードを送った実行では送らない
     add_result(
-        conn, add_item(conn, "https://a.example/1"), created_at="2026-07-20T00:00:00Z",
+        conn,
+        add_item(conn, "https://a.example/1"),
+        created_at="2026-07-20T00:00:00Z",
         sent_at=None,
     )
     api = FakeApi()
@@ -2973,7 +3048,9 @@ def test_no_candidate_notice_not_sent_when_resumed_card_fails(conn, config) -> N
             return super().send_message(chat_id, text, reply_markup=reply_markup)
 
     add_result(
-        conn, add_item(conn, "https://a.example/1"), created_at="2026-07-20T00:00:00Z",
+        conn,
+        add_item(conn, "https://a.example/1"),
+        created_at="2026-07-20T00:00:00Z",
         sent_at=None,
     )
     api = CardFailApi()
@@ -2989,9 +3066,7 @@ def test_no_candidate_notice_not_sent_when_selected_item_fails(conn, config) -> 
     api = FakeApi()
 
     with pytest.raises(DigError):
-        run_dig_stage(
-            conn, config, make_factory({}, {"DigDraft"}), api, logger, today="2026-07-22"
-        )
+        run_dig_stage(conn, config, make_factory({}, {"DigDraft"}), api, logger, today="2026-07-22")
     assert api.sent == []
 
 
@@ -3021,9 +3096,9 @@ def test_no_candidate_notice_not_sent_while_another_dig_runs(conn, config, tmp_p
 # --- ノートの外部の埋め込みと生の HTML(GH#377) ---
 
 UNTRUSTED_MARKDOWN = (
-    "## 概要\n\n図 ![図](https://img.example/a.png) と <img src=\"https://img.example/b.png\">\n"
-    "<iframe src=\"https://img.example/f\"></iframe>\n\n"
-    "```html\n<video src=\"https://img.example/v.mp4\"></video>\n```\n\n"
+    '## 概要\n\n図 ![図](https://img.example/a.png) と <img src="https://img.example/b.png">\n'
+    '<iframe src="https://img.example/f"></iframe>\n\n'
+    '```html\n<video src="https://img.example/v.mp4"></video>\n```\n\n'
     "参照 ![r][ref] と [リンク](https://blog.example/)\n\nタグの名前は `<audio>`\n\n"
     "[ref]: https://img.example/c.png"
 )
@@ -3044,9 +3119,11 @@ class EmbeddingEngine(ScriptedEngine):
         result = super().complete_structured(prompt, schema, timeout_s)
         if schema is DigDraft:
             return result.model_copy(update={"note_markdown": UNTRUSTED_MARKDOWN})
-        return TranslationChunk(sections=[
-            TranslationSection(paragraphs=[1], heading="対訳", translation=UNTRUSTED_MARKDOWN)
-        ])
+        return TranslationChunk(
+            sections=[
+                TranslationSection(paragraphs=[1], heading="対訳", translation=UNTRUSTED_MARKDOWN)
+            ]
+        )
 
 
 def test_explainer_and_translation_notes_have_no_remote_embed(conn, config) -> None:
@@ -3075,17 +3152,25 @@ def test_explainer_and_translation_notes_have_no_remote_embed(conn, config) -> N
 
 def test_explainer_and_translation_keep_only_source_links(conn, config, monkeypatch) -> None:
     candidate = candidate_for(
-        conn, config, "https://blog.example/post",
-        "本文 https://source.example/context\n" + BODY, "en",
+        conn,
+        config,
+        "https://blog.example/post",
+        "本文 https://source.example/context\n" + BODY,
+        "en",
     )
     markdown = (
         "[元記事](https://blog.example/post) [本文](https://source.example/context) "
         "[追加](https://invented.example/link)"
     )
-    draft = DigDraft.model_validate({
-        "title_ja": "題", "writer_stance": "立場", "for_you": "関係", "for_world": "影響",
-        "note_markdown": markdown,
-    })
+    draft = DigDraft.model_validate(
+        {
+            "title_ja": "題",
+            "writer_stance": "立場",
+            "for_you": "関係",
+            "for_world": "影響",
+            "note_markdown": markdown,
+        }
+    )
     monkeypatch.setattr(
         deepdive, "_translate_body", lambda *_: deepdive.TranslatedBody(markdown, "訳")
     )
@@ -3100,8 +3185,10 @@ def test_explainer_and_translation_keep_only_source_links(conn, config, monkeypa
 
 
 def test_source_copy_of_extracted_body_has_no_remote_embed(conn, config) -> None:
-    body = "日本語の本文です。" * 30 + "\n\n<img src=\"https://img.example/t.png\">\n" + (
-        "![図](https://img.example/a.png) <object data=\"https://img.example/o\"></object>"
+    body = (
+        "日本語の本文です。" * 30
+        + '\n\n<img src="https://img.example/t.png">\n'
+        + ('![図](https://img.example/a.png) <object data="https://img.example/o"></object>')
     )
     item = add_item(conn, "https://ja.example/記事", title="<b>題</b>", body=body, language="ja")
     enqueue(conn, item)
@@ -3110,14 +3197,16 @@ def test_source_copy_of_extracted_body_has_no_remote_embed(conn, config) -> None
 
     source = next(deepdive_dir(config).glob("*原文*.md")).read_text()
     assert_no_remote_embed(source.split("---\n", 2)[2])
-    assert "&lt;img src=\"https://img.example/t.png\">" in source
+    assert '&lt;img src="https://img.example/t.png">' in source
     assert "\\![図](https://img.example/a.png)" in source
     # frontmatter の題は YAML の値で、本文の直しの対象外
     assert frontmatter_of(source)["title"] == "原文:<b>題</b>"
 
 
 def test_review_callout_findings_have_no_remote_embed(conn, config) -> None:
-    findings = [finding(problem='<img src="https://img.example/p.png"> と ![x](https://img.example/q.png)')]
+    findings = [
+        finding(problem='<img src="https://img.example/p.png"> と ![x](https://img.example/q.png)')
+    ]
     _row, note, _card, _engines = run_with_review(conn, config, ReviewEngine(findings))
     assert_no_remote_embed(note)
     assert '&lt;img src="`https://img.example/p.png`">' in note
@@ -3229,7 +3318,9 @@ def test_dig_now_failure_goes_to_morning_and_notifies(conn, config) -> None:
 
     row = queue_state(conn, item)
     assert (row["status"], row["now_requested_at"], row["now_started_at"]) == (
-        "queued", None, None,
+        "queued",
+        None,
+        None,
     )
     assert row["requested_at"] is not None  # 明朝の ①(リプライ指定)
     assert api.sent == [(10, NOW_FAILED.format(id=item))]
@@ -3278,7 +3369,11 @@ def test_dig_now_review_ledger_failure_defers_remaining_requests(
 
     with pytest.raises(DigError, match="_ReviewLedgerError"):
         run_dig_now(
-            conn, config, make_factory(engines), api, logger,
+            conn,
+            config,
+            make_factory(engines),
+            api,
+            logger,
             review_engine_factory=iter(reviews).__next__,
         )
 
@@ -3290,7 +3385,9 @@ def test_dig_now_review_ledger_failure_defers_remaining_requests(
     for item in items:
         row = queue_state(conn, item)
         assert (row["status"], row["now_requested_at"], row["now_started_at"]) == (
-            "queued", None, None,
+            "queued",
+            None,
+            None,
         )
         assert row["requested_at"] is not None
     assert [text for _, text in api.sent] == [NOW_FAILED.format(id=item) for item in items]
@@ -3354,7 +3451,9 @@ def test_dig_now_closes_request_for_item_dug_today(conn, config) -> None:
     assert engines == {} and api.sent == []
     row = queue_state(conn, item)
     assert (row["status"], row["now_requested_at"], row["now_started_at"]) == (
-        "queued", None, None,
+        "queued",
+        None,
+        None,
     )
 
 
@@ -3372,9 +3471,7 @@ def test_dig_now_without_body_closes_and_notifies(conn, config) -> None:
 
     assert calls == []
     assert queue_state(conn, item)["now_requested_at"] is None
-    assert api.sent == [
-        (10, f"⚠️ {item} は本文が無いため、今すぐの深掘りを作れませんでした")
-    ]
+    assert api.sent == [(10, f"⚠️ {item} は本文が無いため、今すぐの深掘りを作れませんでした")]
 
 
 ARTICLE_HTML = f"<html><body><article><h1>記事</h1><p>{BODY}</p></article></body></html>"
@@ -3412,9 +3509,7 @@ def test_dig_now_refetches_a_lost_body_and_digs(conn, config) -> None:
     assert "⚡ 今すぐの依頼" in card
 
 
-REFETCH_FAILED = (
-    "⚠️ {id} は本文をリンク先から取り直せなかったため、今すぐの深掘りを作れませんでした"
-)
+REFETCH_FAILED = "⚠️ {id} は本文をリンク先から取り直せなかったため、今すぐの深掘りを作れませんでした"
 
 
 @pytest.mark.parametrize(
@@ -3491,10 +3586,12 @@ def test_dig_now_closes_and_notifies_when_the_body_cannot_be_refetched(
     assert conn.execute("SELECT count(*) FROM documents").fetchone()[0] == 0
     assert conn.execute("SELECT count(*) FROM dig_results").fetchone()[0] == 0
     assert queue_state(conn, item)["now_requested_at"] is None
-    assert api.sent == [(
-        10,
-        f"⚠️ {item} は本文をリンク先から取り直せなかったため、今すぐの深掘りを作れませんでした",
-    )]
+    assert api.sent == [
+        (
+            10,
+            f"⚠️ {item} は本文をリンク先から取り直せなかったため、今すぐの深掘りを作れませんでした",
+        )
+    ]
 
 
 def test_dig_now_does_nothing_while_dig_lock_held(conn, config, tmp_path) -> None:
@@ -3591,7 +3688,9 @@ def test_pass_during_dig_now_keeps_pass_and_sends_card(conn, config) -> None:
 
     row = queue_state(conn, item)
     assert (row["status"], row["now_requested_at"], row["now_started_at"]) == (
-        "passed", None, None,
+        "passed",
+        None,
+        None,
     )
     assert len(api.sent) == 1  # 作ったカードは届く(朝の生成中のパスと同じ)
 
@@ -3616,7 +3715,9 @@ def test_requeue_during_dig_now_keeps_new_angle_and_closes_request(conn, config)
 
     row = queue_state(conn, item)
     assert (row["status"], row["now_requested_at"], row["now_started_at"]) == (
-        "queued", None, None,
+        "queued",
+        None,
+        None,
     )
     assert conn.execute("SELECT angle FROM dig_queue").fetchone()[0] == "新しい観点"
     assert conn.execute("SELECT count(*) FROM dig_results").fetchone()[0] == 1
@@ -3646,9 +3747,9 @@ def test_morning_dig_is_not_blocked_by_dig_now_generation(conn, config, tmp_path
     def dig_now_run() -> None:
         other = connect(tmp_path / "intel.db")
         try:
-            outcome.append(run_dig_now(
-                other, config, lambda effort: HoldingEngine(), now_api, logger
-            ))
+            outcome.append(
+                run_dig_now(other, config, lambda effort: HoldingEngine(), now_api, logger)
+            )
         except BaseException as e:
             outcome.append(e)
         finally:
@@ -3659,9 +3760,10 @@ def test_morning_dig_is_not_blocked_by_dig_now_generation(conn, config, tmp_path
     morning_api = FakeApi()
     try:
         assert held.wait(5)
-        assert run_dig_stage(
-            conn, config, make_factory({}), morning_api, logger, today=today_jst()
-        ) is True
+        assert (
+            run_dig_stage(conn, config, make_factory({}), morning_api, logger, today=today_jst())
+            is True
+        )
     finally:
         release.set()
         worker.join(10)
@@ -3724,8 +3826,10 @@ def test_second_dig_now_does_nothing_while_first_runs(conn, config, tmp_path) ->
 def test_morning_selection_skips_claimed_now_request(conn, config) -> None:
     item = add_item(conn, "https://ja.example/記事", language="ja")
     enqueue(conn, item, requested_at="2026-07-22T00:00:00Z")
-    conn.execute("UPDATE dig_queue SET now_requested_at = '2026-07-22T01:00:00Z', "
-                 "now_started_at = '2026-07-22T01:00:01Z'")
+    conn.execute(
+        "UPDATE dig_queue SET now_requested_at = '2026-07-22T01:00:00Z', "
+        "now_started_at = '2026-07-22T01:00:01Z'"
+    )
 
     selected, _ = _select_candidates(conn, config, 2, "2099-01-01")
 
@@ -3819,7 +3923,8 @@ def test_morning_dig_fails_loudly_when_dig_now_never_releases(
 
     real_stage_lock = deepdive._stage_dig_lock
     monkeypatch.setattr(
-        deepdive, "_stage_dig_lock",
+        deepdive,
+        "_stage_dig_lock",
         lambda conn: real_stage_lock(conn, wait_s=0, sleep=lambda _s: None),
     )
     with (
@@ -3933,9 +4038,7 @@ def test_dig_now_resends_morning_card_for_taken_over_request(conn, config) -> No
     enqueue(conn, item)
     request_now(conn, config, item)
     with pytest.raises(DigError):
-        run_dig_stage(
-            conn, config, make_factory({}), FakeApi(fail=True), logger, today=today_jst()
-        )
+        run_dig_stage(conn, config, make_factory({}), FakeApi(fail=True), logger, today=today_jst())
     assert queue_state(conn, item)["now_requested_at"] is None
     api = FakeApi()
 
@@ -3979,24 +4082,31 @@ def candidate_for(conn, config, url: str, body: str, language: str, *, angle=Non
 def test_draft_without_quotes_field_still_parses() -> None:
     # 引用は上乗せ。欄を落とした出力(直しの出力など)でもドラフトを捨てない
     draft = DigDraft.model_validate(
-        {"title_ja": "t", "writer_stance": "w", "for_you": "y", "for_world": "w",
-         "note_markdown": "n"}
+        {
+            "title_ja": "t",
+            "writer_stance": "w",
+            "for_you": "y",
+            "for_world": "w",
+            "note_markdown": "n",
+        }
     )
     assert draft.quotes == []
 
 
 def test_verified_quotes_keep_only_text_in_body(conn, config) -> None:
     candidate = candidate_for(conn, config, "https://blog.example/q", EN_BODY, "en")
-    draft = draft_with([
-        # 外側の引用符を付け、本文の折り返しの改行を空白で写した
-        quote("“Most agent failures come from the eval, not the model.”"),
-        quote("Teams that don't log tool calls recover slower."),  # 曲がった ’ を直線で写した
-        quote("Agents never fail when the eval is good."),  # 本文に無い(作った文)
-        quote("the eval"),  # 短すぎて確かめにならない
-        quote("Teams that don't log tool calls recover slower."),  # 同じ写しの繰り返し
-        quote("Filler sentence for length.", ja=""),  # 日本語以外で和訳が空
-        quote("Filler sentence for length.", why=" "),  # 一言が空
-    ])
+    draft = draft_with(
+        [
+            # 外側の引用符を付け、本文の折り返しの改行を空白で写した
+            quote("“Most agent failures come from the eval, not the model.”"),
+            quote("Teams that don't log tool calls recover slower."),  # 曲がった ’ を直線で写した
+            quote("Agents never fail when the eval is good."),  # 本文に無い(作った文)
+            quote("the eval"),  # 短すぎて確かめにならない
+            quote("Teams that don't log tool calls recover slower."),  # 同じ写しの繰り返し
+            quote("Filler sentence for length.", ja=""),  # 日本語以外で和訳が空
+            quote("Filler sentence for length.", why=" "),  # 一言が空
+        ]
+    )
 
     verified = deepdive._verified_quotes(config, candidate, draft, logger, None)
 
@@ -4097,11 +4207,13 @@ def test_verified_quotes_tweet_takes_one_short_excerpt(conn, config) -> None:
         + "Filler words for the post. " * 6
     )
     candidate = candidate_for(conn, config, "https://x.com/u/status/9", body, "en")
-    draft = draft_with([
-        quote(body),  # ポストの大半を写す(全文の再掲をしない = GH#2)
-        quote("Agents need evals before prompts."),
-        quote("Logs matter more than you think."),  # X の投稿は 1 個まで
-    ])
+    draft = draft_with(
+        [
+            quote(body),  # ポストの大半を写す(全文の再掲をしない = GH#2)
+            quote("Agents need evals before prompts."),
+            quote("Logs matter more than you think."),  # X の投稿は 1 個まで
+        ]
+    )
 
     verified = deepdive._verified_quotes(config, candidate, draft, logger, None)
 
@@ -4112,11 +4224,13 @@ def test_verified_quotes_ignore_text_past_the_prompt_limit(conn, config) -> None
     config = replace(config, dig=replace(config.dig, body_max_chars=300))
     body = "前半の大事な文はここにあります。" + "あ" * 300 + "後半の大事な文はここにあります。"
     candidate = candidate_for(conn, config, "https://blog.example/long", body, "ja")
-    draft = draft_with([
-        quote("後半の大事な文はここにあります。"),  # LLM に渡していない範囲
-        quote("(…以降は長さ上限で切り詰め)"),  # 切り詰めの注記はシステムの文で、本文ではない
-        quote("前半の大事な文はここにあります。"),
-    ])
+    draft = draft_with(
+        [
+            quote("後半の大事な文はここにあります。"),  # LLM に渡していない範囲
+            quote("(…以降は長さ上限で切り詰め)"),  # 切り詰めの注記はシステムの文で、本文ではない
+            quote("前半の大事な文はここにあります。"),
+        ]
+    )
 
     verified = deepdive._verified_quotes(config, candidate, draft, logger, None)
 
@@ -4176,13 +4290,15 @@ def test_verified_quotes_reject_a_word_cut_by_the_limit(conn, config, cut_after,
 
 def test_card_quotes_show_translation_only_and_are_escaped(conn, config) -> None:
     candidate = candidate_for(conn, config, "https://blog.example/c", EN_BODY, "en")
-    draft = draft_with([
-        quote(
-            "Most agent failures come from the eval, not the model.",
-            ja="失敗の多くは\n評価から <b>来る</b>",
-            why="レビューの設計 & 見直し",
-        )
-    ])
+    draft = draft_with(
+        [
+            quote(
+                "Most agent failures come from the eval, not the model.",
+                ja="失敗の多くは\n評価から <b>来る</b>",
+                why="レビューの設計 & 見直し",
+            )
+        ]
+    )
 
     card = deepdive._card_text(config, candidate, draft, "note", None)
 
@@ -4232,8 +4348,13 @@ def test_card_with_every_field_at_its_limit_fits_one_message(conn, config, unit)
 def test_note_quotes_section_goes_after_the_outline(conn, config, note, after, before) -> None:
     candidate = candidate_for(conn, config, "https://blog.example/n", EN_BODY, "en")
     draft = draft_with(
-        [quote("Most agent failures come from the eval, not the model.", ja="評価から来る",
-               why="見直しの\n手がかり")],
+        [
+            quote(
+                "Most agent failures come from the eval, not the model.",
+                ja="評価から来る",
+                why="見直しの\n手がかり",
+            )
+        ],
         note=note,
     )
 
@@ -4254,8 +4375,14 @@ def test_note_quotes_show_markdown_syntax_as_text(conn, config) -> None:
     draft = deepdive._verified_quotes(
         config,
         candidate,
-        draft_with([quote("読む前に ![[別ノート]] と %%隠す%% と **強調** を含む文がある。",
-                          why="[[一言]] の <b>記法</b>")]),
+        draft_with(
+            [
+                quote(
+                    "読む前に ![[別ノート]] と %%隠す%% と **強調** を含む文がある。",
+                    why="[[一言]] の <b>記法</b>",
+                )
+            ]
+        ),
         logger,
         None,
     )
@@ -4291,10 +4418,15 @@ def test_dig_prompt_quote_rules_follow_the_source(
 
 def test_review_prompt_shows_quotes_with_original_for_translations(conn, config) -> None:
     candidate = candidate_for(conn, config, "https://blog.example/r", EN_BODY, "en")
-    draft = draft_with([
-        quote("Most agent failures come from the eval, not the model.", ja="評価から来る",
-              why="手がかり")
-    ])
+    draft = draft_with(
+        [
+            quote(
+                "Most agent failures come from the eval, not the model.",
+                ja="評価から来る",
+                why="手がかり",
+            )
+        ]
+    )
 
     prompt = build_review_prompt(config, candidate, draft)
 
@@ -4316,11 +4448,15 @@ class QuoteEngine(ScriptedEngine):
         if schema is not DigDraft:
             return result
         if "前回のドラフトへの査読" in prompt:
-            quotes = [quote(REAL_JA_QUOTE, ja="", why="直した一言"),
-                      quote("直しで作った文はここにあります。", ja="", why="作り")]
+            quotes = [
+                quote(REAL_JA_QUOTE, ja="", why="直した一言"),
+                quote("直しで作った文はここにあります。", ja="", why="作り"),
+            ]
         else:
-            quotes = [quote(f"「{REAL_JA_QUOTE}」", ja="余計な訳", why="運用の手がかり"),
-                      quote("本文に無い文をここに作りました。", ja="", why="作り")]
+            quotes = [
+                quote(f"「{REAL_JA_QUOTE}」", ja="余計な訳", why="運用の手がかり"),
+                quote("本文に無い文をここに作りました。", ja="", why="作り"),
+            ]
         return result.model_copy(update={"quotes": quotes})
 
 
@@ -4336,9 +4472,7 @@ def test_dig_stage_puts_only_verified_quotes_on_card_and_note(conn, config) -> N
 def test_revised_quotes_are_verified_again(conn, config) -> None:
     review = ReviewEngine([finding()])
 
-    row, note, card, _ = run_with_review(
-        conn, config, review, engines={"medium": QuoteEngine()}
-    )
+    row, note, card, _ = run_with_review(conn, config, review, engines={"medium": QuoteEngine()})
 
     assert row["review_status"] == "revised"
     assert "→ 直した一言" in card and "→ 直した一言" in note

@@ -116,9 +116,7 @@ def test_simple_get() -> None:
     ],
 )
 def test_ssrf_blocked_addresses(address: str) -> None:
-    client = make_client(
-        lambda request: httpx.Response(200), hosts={"evil.example": [address]}
-    )
+    client = make_client(lambda request: httpx.Response(200), hosts={"evil.example": [address]})
     with pytest.raises(SsrfBlockedError):
         client.get("https://evil.example/")
 
@@ -808,6 +806,7 @@ def test_direct_api_helper_limits_gzip_while_decoding() -> None:
     compressor = zlib.compressobj(9, zlib.DEFLATED, zlib.MAX_WBITS | 16)
     bomb = compressor.compress(bytes(100 * 1024 * 1024)) + compressor.flush()
     assert len(bomb) < 200 * 1024
+
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["accept-encoding"] == "gzip, deflate"
         return httpx.Response(
@@ -837,8 +836,12 @@ def test_direct_api_helper_closes_connection(headers: dict[str, str] | None) -> 
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         response = request_bounded(
-            client, "GET", "https://api.example/test", deadline_s=60,
-            clock=time.monotonic, headers=headers,
+            client,
+            "GET",
+            "https://api.example/test",
+            deadline_s=60,
+            clock=time.monotonic,
+            headers=headers,
         )
     assert response.text == "ok"
 
@@ -891,9 +894,7 @@ def test_direct_api_helper_cuts_slow_headers_on_next_request() -> None:
     try:
         with httpx.Client(timeout=8, trust_env=False) as client:
             url = f"http://127.0.0.1:{server.getsockname()[1]}/test"
-            first = request_bounded(
-                client, "GET", url, deadline_s=1.0, clock=time.monotonic
-            )
+            first = request_bounded(client, "GET", url, deadline_s=1.0, clock=time.monotonic)
             assert first.text == "ok"
             started = time.monotonic()
             with pytest.raises(FetchDeadlineError):
@@ -1062,7 +1063,9 @@ def test_slow_domain_paces_redirect_hops() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((request.headers["host"], clock.now))
         if request.headers["host"] == "cdn.example":
-            return httpx.Response(301, headers={"location": "https://www.reddit.com/r/a/comments/1/"})
+            return httpx.Response(
+                301, headers={"location": "https://www.reddit.com/r/a/comments/1/"}
+            )
         return httpx.Response(200)
 
     client = make_client(handler, hosts={"www.reddit.com": ["151.101.1.140"]}, clock=clock)
@@ -1442,9 +1445,9 @@ def test_pinned_ipv6_is_bracketed() -> None:
         seen.append(request)
         return httpx.Response(200)
 
-    make_client(
-        handler, hosts={"v6.example": ["2606:2800:220:1:248:1893:25c8:1946"]}
-    ).get("https://v6.example/a")
+    make_client(handler, hosts={"v6.example": ["2606:2800:220:1:248:1893:25c8:1946"]}).get(
+        "https://v6.example/a"
+    )
     assert seen[0].url.host == "2606:2800:220:1:248:1893:25c8:1946"
     assert seen[0].headers["host"] == "v6.example"
 

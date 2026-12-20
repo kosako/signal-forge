@@ -172,7 +172,8 @@ def run_focus(
         prompt = build_prompt(config, topics, signals, nonce)
         timeout_s = (
             optional_llm_budget.timeout_s(fallback_enabled=False)
-            if optional_llm_budget else DEFAULT_TIMEOUT_S
+            if optional_llm_budget
+            else DEFAULT_TIMEOUT_S
         )
         if timeout_s is None:
             result.llm_failed = True
@@ -330,14 +331,23 @@ def collect_signals(conn: sqlite3.Connection, config: Config, now: datetime) -> 
         """,
         (cutoff,),
     ):
-        found.append((
-            "investigation", row["id"], f"investigation:{row['id']}", row["requested_at"],
-            f"{row['label']}: {row['summary']}",
-        ))
+        found.append(
+            (
+                "investigation",
+                row["id"],
+                f"investigation:{row['id']}",
+                row["requested_at"],
+                f"{row['label']}: {row['summary']}",
+            )
+        )
     found.sort(key=lambda s: (s[3], s[0], s[1]), reverse=True)  # 新しい側から
     return [
         FocusSignal(
-            key=f"s{index}", kind=kind, ref=ref, subject=subject, observed_at=observed_at,
+            key=f"s{index}",
+            kind=kind,
+            ref=ref,
+            subject=subject,
+            observed_at=observed_at,
             text=text,
         )
         for index, (kind, ref, subject, observed_at, text) in enumerate(
@@ -793,9 +803,9 @@ def render_focus(
     ]
     active = [s for s in scores if s.status == "active"]
     lines.extend(_topic_lines(active) or ["  (なし)"])
-    candidates = [
-        s for s in scores if s.status == "candidate" and s.score >= MIN_DISPLAY_SCORE
-    ][:CANDIDATE_DISPLAY]
+    candidates = [s for s in scores if s.status == "candidate" and s.score >= MIN_DISPLAY_SCORE][
+        :CANDIDATE_DISPLAY
+    ]
     lines.append("")
     lines.append(f"■ 候補(重みの高い順に {CANDIDATE_DISPLAY} 個まで)")
     lines.extend(_topic_lines(candidates) or ["  (なし)"])

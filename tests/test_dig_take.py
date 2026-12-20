@@ -41,6 +41,7 @@ def config(tmp_path: Path) -> Config:
         dig=DigConfig(),
     )
 
+
 NOTE = (
     "---\nid: 1\nkind: deepdive\nstatus: take待ち\n---\n## 概要\n\n本文。status: take待ち\n"
     "\n---\n\n(この下は手書きメモ・take 領域)\n"
@@ -498,7 +499,7 @@ def test_partial_write_then_error_is_completed_without_duplication(
     assert record_takes(conn, config, logger) == 1
     text = path.read_text(encoding="utf-8")
     assert text.startswith(note)
-    tail = text[len(note):]
+    tail = text[len(note) :]
     assert tail.lstrip("\n").startswith("**take**(")  # 断片を残さず、見出しから始まる
     assert tail.count("*") == 4 and tail.count("記録番号") == 1
     assert text.endswith("続きの文がここにある\n")
@@ -575,7 +576,6 @@ def test_partial_write_into_empty_note_is_completed(conn, config, monkeypatch, c
     text = path.read_text(encoding="utf-8")
     assert text.startswith("**take**(") and text.count("記録番号") == 1
     assert text.endswith("空のノートへの結論\n")
-
 
 
 def test_discussion_wrap_records_own_turns_as_one_take(conn, config) -> None:

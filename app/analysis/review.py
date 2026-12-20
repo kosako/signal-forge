@@ -248,7 +248,8 @@ def review_analyses(
             if missing:
                 duplicate_note = (
                     f"。item_id が {duplicates} 件重複した。該当する結果は使わない"
-                    if duplicates else ""
+                    if duplicates
+                    else ""
                 )
                 logger.warning(
                     f"分析の確かめの 1 束で、応答に結果が無かった: {len(missing)} 件 "
@@ -282,8 +283,7 @@ def review_analyses(
     retry_rows = [] if unavailable else missing_rows
     for start in range(0, len(retry_rows), batch_size):
         pending_ids = {row["id"] for row in pending_reviews(conn, review_day, end_day)}
-        batch = [row for row in retry_rows[start : start + batch_size]
-                 if row["id"] in pending_ids]
+        batch = [row for row in retry_rows[start : start + batch_size] if row["id"] in pending_ids]
         if not batch:
             continue
         if review_cost_this_month(conn) >= settings.monthly_cap_usd:
@@ -304,7 +304,8 @@ def review_analyses(
             if missing:
                 duplicate_note = (
                     f"。item_id が {duplicates} 件重複した。該当する結果は使わない"
-                    if duplicates else ""
+                    if duplicates
+                    else ""
                 )
                 logger.warning(
                     f"分析の確かめの 1 束で、応答に結果が無かった: {len(missing)} 件 "

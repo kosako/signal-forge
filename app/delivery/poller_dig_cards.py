@@ -245,8 +245,11 @@ def _record_dig_read(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info(
-        "読んだのボタンの再配達を省いた" if duplicate else
-        "読んだのボタンを記録した" if written else "読んだのボタン(記録済み。書かない)",
+        "読んだのボタンの再配達を省いた"
+        if duplicate
+        else "読んだのボタンを記録した"
+        if written
+        else "読んだのボタン(記録済み。書かない)",
         extra=log_extra,
     )
     answer_read = current_read if duplicate else read
@@ -338,8 +341,11 @@ def _record_dig_dismiss(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info(
-        "不要のボタンの再配達を省いた" if duplicate else
-        "不要のボタンを記録した" if written else "不要のボタン(記録済み。書かない)",
+        "不要のボタンの再配達を省いた"
+        if duplicate
+        else "不要のボタンを記録した"
+        if written
+        else "不要のボタン(記録済み。書かない)",
         extra={**log_extra, "extra": {"dismissed": dismissed, "passed": passed}},
     )
     answer_dismissed = current_dismissed if duplicate else dismissed
@@ -412,8 +418,7 @@ def _record_dig_translation(
         return
     try:
         row = conn.execute(
-            "SELECT translation_ja, translation_sent_at, message_id FROM dig_results"
-            " WHERE id = ?",
+            "SELECT translation_ja, translation_sent_at, message_id FROM dig_results WHERE id = ?",
             (dig_result_id,),
         ).fetchone()
         duplicate = _processed_callback_exists(conn, callback_id)
@@ -441,9 +446,7 @@ def _record_dig_translation(
             api.send_message(chat_id, text, reply_to_message_id=row["message_id"])
             sent += 1
     except DeliveryError as e:
-        logger.error(
-            f"和訳を送りきれなかった({sent}/{len(messages)} 通): {e}", extra=log_extra
-        )
+        logger.error(f"和訳を送りきれなかった({sent}/{len(messages)} 通): {e}", extra=log_extra)
         with contextlib.suppress(DeliveryError):
             api.send_message(
                 chat_id, _DIG_TRANSLATION_FAILED, reply_to_message_id=row["message_id"]

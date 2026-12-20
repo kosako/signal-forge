@@ -88,8 +88,11 @@ def record_takes(
     rows = [_take_row(conn, row) for row in rows]
     recorded = 0
     for row in rows:
-        log_extra = {"stage": "answer", "item_id": row["item_id"],
-                     "extra": {"question_id": row["id"]}}
+        log_extra = {
+            "stage": "answer",
+            "item_id": row["item_id"],
+            "extra": {"question_id": row["id"]},
+        }
         try:
             vault.call(lambda row=row: _append_to_note(config, row))
         except VaultStalled as e:
@@ -151,7 +154,7 @@ def _append_to_note(config: Config, row: Mapping) -> None:
             data = _remaining(_read_all(fd), _take_body(row))
             # O_APPEND: 書く位置は常にその時点の末尾(今ある中身には触れない)
             while data:
-                data = data[os.write(fd, data):]
+                data = data[os.write(fd, data) :]
         finally:
             os.close(fd)
     finally:
@@ -343,7 +346,6 @@ def _insert_followup(conn: sqlite3.Connection, item_id: int, value: str, day: st
         (item_id,),
     ).fetchone()
     conn.execute(
-        "INSERT INTO signals (kind, item_id, value, signal_date) "
-        "VALUES ('followup_dig', ?, ?, ?)",
+        "INSERT INTO signals (kind, item_id, value, signal_date) VALUES ('followup_dig', ?, ?, ?)",
         (item_id, value, dig["signal_date"] if dig is not None else day),
     )

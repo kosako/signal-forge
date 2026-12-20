@@ -27,7 +27,16 @@ _SETTINGS = settings(deadline=None)
 
 # 設計 01 §4 の手順 5 の一覧(code の定数は読まず、決まりの文から写す)
 _TRACKING_KEYS = (
-    "fbclid", "gclid", "yclid", "igshid", "mc_cid", "mc_eid", "ref", "ref_src", "s", "t",
+    "fbclid",
+    "gclid",
+    "yclid",
+    "igshid",
+    "mc_cid",
+    "mc_eid",
+    "ref",
+    "ref_src",
+    "s",
+    "t",
 )
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _SCHEMES = ("http://", "https://", "HTTPS://", "hTtP://")

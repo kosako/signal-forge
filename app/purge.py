@@ -113,7 +113,11 @@ def purge_expired(
     # 設計 01 §6 の文言は「削除行 >1,000」だが、raw_payload の NULL 化も大きな空き
     # ページを生む(X full_text 等)ため、空き回収の意図に沿って合算で判定する
     total_changed = (
-        deleted + nullified + excerpts_nullified + resolutions_deleted + callbacks_deleted
+        deleted
+        + nullified
+        + excerpts_nullified
+        + resolutions_deleted
+        + callbacks_deleted
         + translations_nullified
     )
     if total_changed > VACUUM_THRESHOLD_ROWS:

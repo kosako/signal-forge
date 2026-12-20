@@ -29,10 +29,12 @@ CUT_NOTE = "(長いので、ここまでにしました。続きは PC の Obsid
 
 
 def chunk_result(*items: tuple[list[int], str, str]) -> TranslationChunk:
-    return TranslationChunk(sections=[
-        TranslationSection(paragraphs=numbers, heading=heading, translation=text)
-        for numbers, heading, text in items
-    ])
+    return TranslationChunk(
+        sections=[
+            TranslationSection(paragraphs=numbers, heading=heading, translation=text)
+            for numbers, heading, text in items
+        ]
+    )
 
 
 def test_source_units_split_paragraphs_or_lines() -> None:

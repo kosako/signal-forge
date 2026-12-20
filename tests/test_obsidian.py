@@ -42,9 +42,7 @@ def conn(tmp_path: Path) -> sqlite3.Connection:
 
 
 def make_config(tmp_path: Path) -> Config:
-    return Config(
-        config_dir=tmp_path, obsidian=ObsidianConfig(vault_path=str(tmp_path / "vault"))
-    )
+    return Config(config_dir=tmp_path, obsidian=ObsidianConfig(vault_path=str(tmp_path / "vault")))
 
 
 def test_load_items_fetches_only_excerpt(conn) -> None:
@@ -203,8 +201,14 @@ def test_export_stage_deadline_is_shared_with_pending_notes(conn, tmp_path, monk
 
 
 def add_digested(
-    conn, url, *, source_id=2, title="記事タイトル", title_ja=None,
-    body="抽出済み本文。" * 100, score=80.0
+    conn,
+    url,
+    *,
+    source_id=2,
+    title="記事タイトル",
+    title_ja=None,
+    body="抽出済み本文。" * 100,
+    score=80.0,
 ):
     item_id = conn.execute(
         "INSERT INTO items (source_id, url, canonical_url, title, content_hash, status) "
@@ -227,14 +231,17 @@ def add_digested(
     return item_id
 
 
-def add_digest(
-    conn, item_ids, *, date="2026-07-06", status="ok", bookmark_item_ids=None
-) -> int:
+def add_digest(conn, item_ids, *, date="2026-07-06", status="ok", bookmark_item_ids=None) -> int:
     return conn.execute(
         "INSERT INTO digests (digest_date, status, markdown, item_ids, item_count, "
         "bookmark_item_ids) VALUES (?, ?, '# ダイジェスト本文', ?, ?, ?)",
-        (date, status, json.dumps(item_ids), len(item_ids),
-         json.dumps(bookmark_item_ids) if bookmark_item_ids is not None else None),
+        (
+            date,
+            status,
+            json.dumps(item_ids),
+            len(item_ids),
+            json.dumps(bookmark_item_ids) if bookmark_item_ids is not None else None,
+        ),
     ).lastrowid
 
 
@@ -465,7 +472,8 @@ def test_missing_marker_writes_conflict_file_without_overwriting(conn, tmp_path)
     export_digest(conn, config, digest_id, logger)
 
     note = next(
-        p for p in (tmp_path / "vault" / "SignalForge" / "Items").glob("*.md")
+        p
+        for p in (tmp_path / "vault" / "SignalForge" / "Items").glob("*.md")
         if ".conflict" not in p.name
     )
     note.write_text("マーカーを消した手書きノート")
@@ -541,7 +549,8 @@ def test_handwriting_before_begin_marker_preserved(conn, tmp_path) -> None:
     export_digest(conn, config, digest_id, logger)
 
     note = next(
-        p for p in (tmp_path / "vault" / "SignalForge" / "Items").glob("*.md")
+        p
+        for p in (tmp_path / "vault" / "SignalForge" / "Items").glob("*.md")
         if ".conflict" not in p.name
     )
     text = note.read_text()
@@ -562,7 +571,8 @@ def test_marker_inside_frontmatter_goes_to_conflict(conn, tmp_path) -> None:
     export_digest(conn, config, digest_id, logger)
 
     note = next(
-        p for p in (tmp_path / "vault" / "SignalForge" / "Items").glob("*.md")
+        p
+        for p in (tmp_path / "vault" / "SignalForge" / "Items").glob("*.md")
         if ".conflict" not in p.name
     )
     text = note.read_text()
@@ -583,7 +593,8 @@ def test_broken_frontmatter_goes_to_conflict(conn, tmp_path) -> None:
     export_digest(conn, config, digest_id, logger)
 
     note = next(
-        p for p in (tmp_path / "vault" / "SignalForge" / "Items").glob("*.md")
+        p
+        for p in (tmp_path / "vault" / "SignalForge" / "Items").glob("*.md")
         if ".conflict" not in p.name
     )
     broken = note.read_text().replace("---\n", "---\n: : broken yaml [\n", 1)
@@ -595,9 +606,7 @@ def test_broken_frontmatter_goes_to_conflict(conn, tmp_path) -> None:
 
 def test_generated_marker_strings_stripped_from_content(conn, tmp_path) -> None:
     item = add_digested(conn, "https://a/1")
-    conn.execute(
-        "UPDATE analyses SET summary = '偽境界 <!-- GENERATED:END --> を含む要約'"
-    )
+    conn.execute("UPDATE analyses SET summary = '偽境界 <!-- GENERATED:END --> を含む要約'")
     digest_id = add_digest(conn, [item])
     export_digest(conn, make_config(tmp_path), digest_id, logger)
 
@@ -656,9 +665,9 @@ def test_export_pending_notes_projects_and_preserves_handwriting(conn, tmp_path)
     text = note.read_text()
     assert "後で深掘りする" in text
     assert "手書きのメモ" in text  # 手書き領域は保全
-    pending = conn.execute(
-        "SELECT count(*) FROM item_notes WHERE exported_at IS NULL"
-    ).fetchone()[0]
+    pending = conn.execute("SELECT count(*) FROM item_notes WHERE exported_at IS NULL").fetchone()[
+        0
+    ]
     assert pending == 0  # 反映済みマーク
 
     export_pending_notes(conn, config, logger)  # 冪等: 2回目は対象なし・変更なし
@@ -691,9 +700,9 @@ def test_export_pending_notes_conflict_keeps_pending(conn, tmp_path, caplog) -> 
     with caplog.at_level(_logging.WARNING, logger="test-obsidian"):
         export_pending_notes(conn, config, logger)
     assert "1 件を .conflict.md に退避" in caplog.text  # conflicts カウントと WARN が残る
-    pending = conn.execute(
-        "SELECT count(*) FROM item_notes WHERE exported_at IS NULL"
-    ).fetchone()[0]
+    pending = conn.execute("SELECT count(*) FROM item_notes WHERE exported_at IS NULL").fetchone()[
+        0
+    ]
     assert pending == 1  # 未反映のまま(翌 run で再試行)
     conflict = note.with_suffix(".conflict.md")
     assert conflict.exists()
@@ -885,9 +894,9 @@ def test_notes_on_item_dropped_by_force_project_to_first_note(conn, tmp_path) ->
 
     assert "外れる前のメッセージへの感想" in first_note.read_text()
     assert list((base / "Items").glob(f"*-{dropped}-*.md")) == [first_note]  # 別のノートを作らない
-    pending = conn.execute(
-        "SELECT count(*) FROM item_notes WHERE exported_at IS NULL"
-    ).fetchone()[0]
+    pending = conn.execute("SELECT count(*) FROM item_notes WHERE exported_at IS NULL").fetchone()[
+        0
+    ]
     assert pending == 0  # 反映済み
 
 
@@ -1084,9 +1093,9 @@ def test_note_keeps_changing_goes_to_conflict_and_keeps_pending(
         caplog.text
     )
     assert "1 件を .conflict.md に退避" in caplog.text
-    pending = conn.execute(
-        "SELECT count(*) FROM item_notes WHERE exported_at IS NULL"
-    ).fetchone()[0]
+    pending = conn.execute("SELECT count(*) FROM item_notes WHERE exported_at IS NULL").fetchone()[
+        0
+    ]
     assert pending == 1
     assert list((tmp_path / "vault").rglob("*.tmp")) == []
 
@@ -1173,8 +1182,11 @@ def test_export_digest_reads_rows_after_waiting_for_lock(conn, tmp_path, monkeyp
         conn.commit()
 
     export_after_locked_update(
-        conn, tmp_path, monkeypatch,
-        lambda worker_conn: export_digest(worker_conn, config, digest_id, logger), update,
+        conn,
+        tmp_path,
+        monkeypatch,
+        lambda worker_conn: export_digest(worker_conn, config, digest_id, logger),
+        update,
     )
     base = tmp_path / "vault" / "SignalForge"
     assert "# 新しい本文" in (base / "Daily" / "2026-07-06.md").read_text()
@@ -1201,8 +1213,11 @@ def test_pending_notes_reads_targets_after_waiting_for_lock(conn, tmp_path, monk
         conn.commit()
 
     export_after_locked_update(
-        conn, tmp_path, monkeypatch,
-        lambda worker_conn: export_pending_notes(worker_conn, config, logger), update,
+        conn,
+        tmp_path,
+        monkeypatch,
+        lambda worker_conn: export_pending_notes(worker_conn, config, logger),
+        update,
     )
     base = tmp_path / "vault" / "SignalForge"
     item_text = next((base / "Items").glob("*.md")).read_text()
@@ -1211,9 +1226,10 @@ def test_pending_notes_reads_targets_after_waiting_for_lock(conn, tmp_path, monk
     assert "# 置換後の本文" in daily_text
     assert "待機中の日次感想" in daily_text
     assert pending_item_notes(conn) == 0
-    assert conn.execute(
-        "SELECT count(*) FROM digest_notes WHERE exported_at IS NULL"
-    ).fetchone()[0] == 0
+    assert (
+        conn.execute("SELECT count(*) FROM digest_notes WHERE exported_at IS NULL").fetchone()[0]
+        == 0
+    )
 
 
 def test_pending_notes_skips_work_when_targets_disappear_while_waiting(
@@ -1241,8 +1257,11 @@ def test_pending_notes_skips_work_when_targets_disappear_while_waiting(
 
     monkeypatch.setattr(obsidian_module, "_write_note", unexpected_write)
     export_after_locked_update(
-        conn, tmp_path, monkeypatch,
-        lambda worker_conn: export_pending_notes(worker_conn, config, logger), update,
+        conn,
+        tmp_path,
+        monkeypatch,
+        lambda worker_conn: export_pending_notes(worker_conn, config, logger),
+        update,
     )
 
 
@@ -1293,9 +1312,7 @@ def add_replied_items(conn, n: int) -> tuple[int, list[int]]:
 
 
 def pending_item_notes(conn) -> int:
-    return conn.execute(
-        "SELECT count(*) FROM item_notes WHERE exported_at IS NULL"
-    ).fetchone()[0]
+    return conn.execute("SELECT count(*) FROM item_notes WHERE exported_at IS NULL").fetchone()[0]
 
 
 def test_export_stall_gives_up_and_keeps_notes_pending(conn, tmp_path, monkeypatch) -> None:
@@ -1344,9 +1361,7 @@ def test_export_digest_stall_raises_export_error(conn, tmp_path, monkeypatch) ->
     assert (tmp_path / "vault" / "SignalForge" / "Daily" / "2026-07-06.md").exists()
 
 
-def test_next_run_does_not_export_while_late_write_pending(
-    conn, tmp_path, monkeypatch
-) -> None:
+def test_next_run_does_not_export_while_late_write_pending(conn, tmp_path, monkeypatch) -> None:
     # 見切ったスレッドは後から古い内容で書き終えうる。それが終わるまで別の実行は export しない
     # (新しい感想を投影して反映済みにしたノートを、遅れた書き込みで置き換えさせない。GH#341)
     monkeypatch.setattr(obsidian_module, "_EXPORT_LOCK_WAIT_S", 0.05)
@@ -1409,7 +1424,9 @@ def assert_no_remote_embed(generated: str) -> None:
 
 def test_items_and_daily_notes_have_no_remote_embed(conn, tmp_path) -> None:
     item = add_digested(
-        conn, "https://a/1", title="<b>原題</b>",
+        conn,
+        "https://a/1",
+        title="<b>原題</b>",
         body='抜粋 <img src="https://img.example/x.png"> ![図](https://img.example/y.png)',
     )
     conn.execute(
@@ -1417,14 +1434,17 @@ def test_items_and_daily_notes_have_no_remote_embed(conn, tmp_path) -> None:
         (
             "要約 ![図](https://img.example/a.png) と [記事](https://a/1)",
             '<iframe src="https://img.example/f"></iframe>',
-            "<video src=\"https://img.example/v.mp4\"></video> と `<style>`",
+            '<video src="https://img.example/v.mp4"></video> と `<style>`',
         ),
     )
     digest_id = add_digest(conn, [item])
     conn.execute(
         "UPDATE digests SET markdown = ? WHERE id = ?",
-        ("# ダイジェスト\n\n## 1. <img src=https://img.example/t.png>\n"
-         "![図](https://img.example/d.png)\n- URL: https://a/1", digest_id),
+        (
+            "# ダイジェスト\n\n## 1. <img src=https://img.example/t.png>\n"
+            "![図](https://img.example/d.png)\n- URL: https://a/1",
+            digest_id,
+        ),
     )
     add_digest_note(conn, digest_id, "感想 <img src=https://img.example/n.png>")
     config = make_config(tmp_path)

@@ -176,9 +176,7 @@ def generate_pkce() -> tuple[str, str]:
     return verifier, challenge
 
 
-def build_authorize_url(
-    client_id: str, redirect_uri: str, state: str, code_challenge: str
-) -> str:
+def build_authorize_url(client_id: str, redirect_uri: str, state: str, code_challenge: str) -> str:
     params = {
         "response_type": "code",
         "client_id": client_id,
@@ -263,8 +261,14 @@ def _post_token(
         data = {**data, "client_id": client_id}
     try:
         response = request_bounded(
-            client, "POST", TOKEN_URL, data=data, headers=headers, timeout=HTTP_TIMEOUT,
-            deadline_s=HTTP_TIMEOUT.read + 30, clock=clock,
+            client,
+            "POST",
+            TOKEN_URL,
+            data=data,
+            headers=headers,
+            timeout=HTTP_TIMEOUT,
+            deadline_s=HTTP_TIMEOUT.read + 30,
+            clock=clock,
         )
     except (FetchDeadlineError, FatalError) as e:
         raise XOAuth2Error(f"token 応答失敗: {type(e).__name__}") from None
@@ -525,8 +529,13 @@ class XOAuth2Session:
             headers = {"Authorization": f"Bearer {self._token.access_token}"}
             try:
                 response = request_bounded(
-                    self._client, "GET", full_url, headers=headers, timeout=HTTP_TIMEOUT,
-                    deadline_s=HTTP_TIMEOUT.read + 30, clock=self._clock,
+                    self._client,
+                    "GET",
+                    full_url,
+                    headers=headers,
+                    timeout=HTTP_TIMEOUT,
+                    deadline_s=HTTP_TIMEOUT.read + 30,
+                    clock=self._clock,
                 )
             except (FetchDeadlineError, FatalError) as e:
                 raise XOAuth2Error(f"X 応答失敗: {type(e).__name__}") from None
@@ -541,9 +550,7 @@ class XOAuth2Session:
         raise last_error  # transport error のリトライ尽き(直前 continue で必ず設定済み)
 
     def _is_expiring(self, token: XOAuth2Token) -> bool:
-        return self._now() >= _from_iso(token.expires_at) - timedelta(
-            seconds=REFRESH_MARGIN_S
-        )
+        return self._now() >= _from_iso(token.expires_at) - timedelta(seconds=REFRESH_MARGIN_S)
 
     def _refresh(self) -> None:
         with _token_lock(self._config_dir):
@@ -579,9 +586,7 @@ def fetch_me(session: XOAuth2Session) -> str:
     """/2/users/me で認証を検証し username を返す(読取課金なし。doctor #13 / x-auth 用)。"""
     response = session.get(USERS_ME_URL)
     if response.status_code != 200:
-        raise XOAuth2Error(
-            f"users/me {response.status_code}: {_safe_error_detail(response)}"
-        )
+        raise XOAuth2Error(f"users/me {response.status_code}: {_safe_error_detail(response)}")
     data = response.json().get("data", {})
     username = data.get("username")
     if not username:

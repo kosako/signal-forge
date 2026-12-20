@@ -102,9 +102,7 @@ def test_force_replace_preserves_digest_notes_and_resets_delivery(conn, tmp_path
     add_analyzed(conn, "https://a/1", relevance=90)
     config = make_config(tmp_path)
     first = generate_digest(conn, config, logger)
-    conn.execute(
-        "INSERT INTO digest_notes (digest_id, note) VALUES (?, '全体の感想')", (first,)
-    )
+    conn.execute("INSERT INTO digest_notes (digest_id, note) VALUES (?, '全体の感想')", (first,))
     conn.execute(
         "UPDATE digests SET delivery_status = 'sent', sent_at = 'x' WHERE id = ?", (first,)
     )
@@ -141,8 +139,10 @@ def test_force_replace_then_deliver_resends_all(conn, tmp_path) -> None:
         "FROM digest_messages ORDER BY id"
     ).fetchall()
     assert [tuple(r) for r in ledger] == [
-        (None, 101, 1), (item, 102, 1),  # 前の世代(置換の印つきで残る)
-        (None, 103, 0), (item, 104, 0),  # 今の世代
+        (None, 101, 1),
+        (item, 102, 1),  # 前の世代(置換の印つきで残る)
+        (None, 103, 0),
+        (item, 104, 0),  # 今の世代
     ]
     row = conn.execute("SELECT delivery_status FROM digests").fetchone()
     assert row["delivery_status"] == "sent"
@@ -273,8 +273,11 @@ def test_force_replace_waits_for_running_delivery(conn, tmp_path, caplog, fixed_
         "FROM digest_messages ORDER BY id"
     ).fetchall()
     assert [tuple(r) for r in ledger] == [
-        (None, 101, 1), (a, 102, 1),  # 前の世代(置換の印つき。混ざらない)
-        (None, 103, 0), (a, 104, 0), (b, 105, 0),  # 今の世代
+        (None, 101, 1),
+        (a, 102, 1),  # 前の世代(置換の印つき。混ざらない)
+        (None, 103, 0),
+        (a, 104, 0),
+        (b, 105, 0),  # 今の世代
     ]
     assert conn.execute("SELECT delivery_status FROM digests").fetchone()[0] == "sent"
 
@@ -330,7 +333,9 @@ def test_hold_if_empty_on_force_keeps_existing_digest(conn, tmp_path) -> None:
         generate_digest(conn, strict, logger, force=True, hold_if_empty=True)
     row = conn.execute("SELECT id, item_ids, delivery_status FROM digests").fetchone()
     assert (row["id"], json.loads(row["item_ids"]), row["delivery_status"]) == (
-        digest_id, [item], "sent",
+        digest_id,
+        [item],
+        "sent",
     )
     assert conn.execute("SELECT status FROM items").fetchone()["status"] == "digested"
     ledger = conn.execute("SELECT superseded_at FROM digest_messages").fetchall()
@@ -428,9 +433,7 @@ def test_degraded_judgement_ignores_bookmark_items(conn, tmp_path, fixed_today) 
         """INSERT INTO sources (type, name, config, enabled)
            VALUES ('x', 'x:bookmark', '{"mode": "bookmark"}', 0)"""
     )
-    bm_source = conn.execute(
-        "SELECT id FROM sources WHERE name = 'x:bookmark'"
-    ).fetchone()["id"]
+    bm_source = conn.execute("SELECT id FROM sources WHERE name = 'x:bookmark'").fetchone()["id"]
     bm = add_analyzed(conn, "https://a/bm", source_id=bm_source, relevance=90)  # 非 degraded
     conn.execute(
         "INSERT INTO x_signals (kind, tweet_id, item_id) VALUES ('bookmark', 't1', ?)",
@@ -516,8 +519,7 @@ def test_partial_degradation_today_ranks_past_candidates_too(conn, tmp_path, fix
 
 def link_bookmark(conn, item_id: int, tweet_id: str, observed_at: str) -> None:
     conn.execute(
-        "INSERT INTO x_signals (kind, tweet_id, item_id, observed_at) "
-        "VALUES ('bookmark', ?, ?, ?)",
+        "INSERT INTO x_signals (kind, tweet_id, item_id, observed_at) VALUES ('bookmark', ?, ?, ?)",
         (tweet_id, item_id, observed_at),
     )
 
@@ -575,8 +577,10 @@ def test_pending_bookmarks_match_previous_query_with_excluded_digest(conn) -> No
             conn.set_trace_callback(None)
         assert [tuple(row) for row in current] == [tuple(row) for row in previous]
         assert [row["item_id"] for row in current] == expected
-        assert any("NOT IN" in statement and "listed.value IS NOT NULL" in statement
-                   for statement in statements)
+        assert any(
+            "NOT IN" in statement and "listed.value IS NOT NULL" in statement
+            for statement in statements
+        )
 
 
 def test_bookmark_section_rendered_and_marked_digested(conn, tmp_path) -> None:
@@ -629,9 +633,10 @@ def test_bookmark_on_already_digested_item_still_listed(conn, tmp_path) -> None:
     old = add_analyzed(conn, "https://a/old", relevance=90)
     first = generate_digest(conn, config, logger)
     assert first is not None
-    assert conn.execute(
-        "SELECT status FROM items WHERE id = ?", (old,)
-    ).fetchone()["status"] == "digested"
+    assert (
+        conn.execute("SELECT status FROM items WHERE id = ?", (old,)).fetchone()["status"]
+        == "digested"
+    )
 
     link_bookmark(conn, old, "t1", "2026-07-18T00:00:00Z")  # 配信後にブックマーク
     conn.execute("DELETE FROM digests")  # 翌日相当(digest_date UNIQUE を回避)
@@ -648,14 +653,10 @@ def test_bookmark_on_already_digested_item_still_listed(conn, tmp_path) -> None:
 
 def test_bookmark_markdown_link_escapes_structure(conn, tmp_path) -> None:
     # 外部由来 title の []・URL の () で保存節の Markdown 構造を壊さない(レビュー P2)
-    bm = add_analyzed(
-        conn, "https://b/a_(1)", relevance=10, title_ja="題 [注記] あり"
-    )
+    bm = add_analyzed(conn, "https://b/a_(1)", relevance=10, title_ja="題 [注記] あり")
     link_bookmark(conn, bm, "t1", "2026-07-18T00:00:00Z")
     digest_id = generate_digest(conn, make_config(tmp_path), logger)
-    md = conn.execute(
-        "SELECT markdown FROM digests WHERE id = ?", (digest_id,)
-    ).fetchone()[0]
+    md = conn.execute("SELECT markdown FROM digests WHERE id = ?", (digest_id,)).fetchone()[0]
     assert "- [題 \\[注記\\] あり](https://b/a_%281%29)" in md
 
 
@@ -691,10 +692,18 @@ def test_news_section_stored_with_links_and_rendered_in_markdown(conn, tmp_path)
 
     assert json.loads(row["trend_json"]) == {
         "events": [
-            {"label": "Microsoft 365 で長時間の障害", "summary": "メールに影響した。",
-             "item_ids": [41, 42], "source_ids": [41, 42]},
-            {"label": "NVIDIA の人事", "summary": "辞任が報じられた。", "item_ids": [43],
-             "source_ids": [43]},
+            {
+                "label": "Microsoft 365 で長時間の障害",
+                "summary": "メールに影響した。",
+                "item_ids": [41, 42],
+                "source_ids": [41, 42],
+            },
+            {
+                "label": "NVIDIA の人事",
+                "summary": "辞任が報じられた。",
+                "item_ids": [43],
+                "source_ids": [43],
+            },
         ]
     }
     assert row["trend_markdown"] == (
@@ -782,7 +791,10 @@ def test_digest_adds_focus_bonus_only_for_topics_of_the_digest(conn, tmp_path, f
     config = replace(make_config(tmp_path, max_items=2), focus=FocusConfig(enabled=True))
 
     generate_digest(
-        conn, config, logger, focus=[FocusEntry(3, "重点", 2)],
+        conn,
+        config,
+        logger,
+        focus=[FocusEntry(3, "重点", 2)],
         focus_items={focused: 3, other: 9},
     )
     row = conn.execute("SELECT item_ids FROM digests").fetchone()
@@ -792,4 +804,3 @@ def test_digest_adds_focus_bonus_only_for_topics_of_the_digest(conn, tmp_path, f
     generate_digest(conn, config, logger, force=True, focus=None, focus_items={focused: 3})
     row = conn.execute("SELECT item_ids FROM digests").fetchone()
     assert json.loads(row["item_ids"]) == high
-

@@ -39,9 +39,7 @@ class DigError(Exception):
     指定だけが消えて本人に届かないため。
     """
 
-    def __init__(
-        self, message: str, *, material_requests: Sequence[DigCandidate] = ()
-    ) -> None:
+    def __init__(self, message: str, *, material_requests: Sequence[DigCandidate] = ()) -> None:
         super().__init__(message)
         self.material_requests: tuple[DigCandidate, ...] = tuple(material_requests)
 
@@ -110,8 +108,7 @@ def _publish_pending_notes(
                     extra=unit.log_extra,
                 )
                 failures.append(
-                    f"{unit.name}: ノート公開 VaultStalled"
-                    f"(未公開 {unpublished} 件は次の実行へ)"
+                    f"{unit.name}: ノート公開 VaultStalled(未公開 {unpublished} 件は次の実行へ)"
                 )
                 break
             except Exception as e:

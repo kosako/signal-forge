@@ -147,8 +147,7 @@ def has_unsent_investigations(conn: sqlite3.Connection) -> bool:
     """作り終えて、公開か送信がまだの調査があるか(中断した分の再開の合図)。"""
     return (
         conn.execute(
-            "SELECT 1 FROM news_investigations WHERE status = 'done' AND message_id IS NULL "
-            "LIMIT 1"
+            "SELECT 1 FROM news_investigations WHERE status = 'done' AND message_id IS NULL LIMIT 1"
         ).fetchone()
         is not None
     )

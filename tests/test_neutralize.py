@@ -39,9 +39,9 @@ def test_untrusted_links_only_keep_source_urls_and_are_idempotent() -> None:
     assert "[[Vault Note]]" in result and "`https://other.example/code`" in result
     assert "[code](https://other.example/code)" in result
     assert neutralize_untrusted_links(result, allowed) == result
-    assert neutralize_untrusted_links(
-        neutralize_markdown(result), allowed
-    ) == neutralize_markdown(result)
+    assert neutralize_untrusted_links(neutralize_markdown(result), allowed) == neutralize_markdown(
+        result
+    )
     combined = neutralize_untrusted_links(neutralize_markdown(source), allowed)
     assert neutralize_untrusted_links(neutralize_markdown(combined), allowed) == combined
 
@@ -102,9 +102,8 @@ def test_source_urls_trim_sentence_punctuation() -> None:
     assert source_urls(
         "See (https://example.com/a). And [b](https://example.com/b) "
         "plus https://example.com/a_(b)."
-    ) == {
-        "https://example.com/a", "https://example.com/b", "https://example.com/a_(b)"
-    }
+    ) == {"https://example.com/a", "https://example.com/b", "https://example.com/a_(b)"}
+
 
 # --- 画像の埋め込み ---
 
@@ -295,7 +294,7 @@ def test_angle_link_destination_is_not_rewritten(source, expected) -> None:
 
 def test_fenced_code_is_kept() -> None:
     source = (
-        "前 <img src=x>\n\n```html\n<img src=\"https://e.example/a.png\">\n"
+        '前 <img src=x>\n\n```html\n<img src="https://e.example/a.png">\n'
         "![x](https://e.example/a.png)\n```\n\n~~~\n<iframe>\n~~~\n後 <img src=y>"
     )
     out = neutralize_markdown(source)
@@ -447,7 +446,9 @@ def test_crlf_is_normalized_and_kept_as_lines() -> None:
 
 
 def test_neutralize_note_keeps_frontmatter_and_fixes_body() -> None:
-    note = '---\ntitle: "<b>題</b>"\nurl: https://e.example/\n---\n\n![図](https://e.example/a.png)\n'
+    note = (
+        '---\ntitle: "<b>題</b>"\nurl: https://e.example/\n---\n\n![図](https://e.example/a.png)\n'
+    )
     assert neutralize_note(note) == (
         '---\ntitle: "<b>題</b>"\nurl: https://e.example/\n---\n\n'
         "\\![図](https://e.example/a.png)\n"

@@ -90,9 +90,7 @@ def test_patrol_replacement_values(conn) -> None:
 
 
 def test_phase2_boundary_values(conn) -> None:
-    row = conn.execute(
-        (KPI_DIR / "06-phase2-boundary.sql").read_text(encoding="utf-8")
-    ).fetchone()
+    row = conn.execute((KPI_DIR / "06-phase2-boundary.sql").read_text(encoding="utf-8")).fetchone()
     assert row["dig_total"] == 2
     assert row["followup_answered"] == 1
     assert row["followup_yes"] == 1
@@ -101,9 +99,7 @@ def test_phase2_boundary_values(conn) -> None:
 
 
 def test_weekly_summary_values(conn) -> None:
-    row = conn.execute(
-        (KPI_DIR / "08-weekly-summary.sql").read_text(encoding="utf-8")
-    ).fetchone()
+    row = conn.execute((KPI_DIR / "08-weekly-summary.sql").read_text(encoding="utf-8")).fetchone()
     assert row["delivered_days"] == 1
     assert row["reacted_days"] == 1
     assert row["kpi_met_days"] == 1
@@ -150,9 +146,7 @@ def test_invalid_streak_detects_three_zero_reaction_days(conn) -> None:
         item = add_delivered_item(conn, f"https://a/quiet{n}")
         add_sent_digest(conn, day, [item])
 
-    rows = conn.execute(
-        (KPI_DIR / "07-invalid-streak.sql").read_text(encoding="utf-8")
-    ).fetchall()
+    rows = conn.execute((KPI_DIR / "07-invalid-streak.sql").read_text(encoding="utf-8")).fetchall()
     assert [r["third_day_of_streak"] for r in rows] == ["2026-07-03"]
 
 
@@ -168,9 +162,7 @@ def test_invalid_streak_stops_at_undelivered_day(conn, days: tuple[str, ...]) ->
         item = add_delivered_item(conn, f"https://a/quiet-gap{n}")
         add_sent_digest(conn, day, [item])
 
-    rows = conn.execute(
-        (KPI_DIR / "07-invalid-streak.sql").read_text(encoding="utf-8")
-    ).fetchall()
+    rows = conn.execute((KPI_DIR / "07-invalid-streak.sql").read_text(encoding="utf-8")).fetchall()
     assert [r["third_day_of_streak"] for r in rows] == []
 
 
@@ -197,9 +189,7 @@ def test_phase2_not_ready_with_unanswered_digs(conn) -> None:
             "VALUES ('reaction', ?, 'dig', '2026-07-01')",
             (item,),
         )
-    row = conn.execute(
-        (KPI_DIR / "06-phase2-boundary.sql").read_text(encoding="utf-8")
-    ).fetchone()
+    row = conn.execute((KPI_DIR / "06-phase2-boundary.sql").read_text(encoding="utf-8")).fetchone()
     assert row["dig_total"] == 9
     assert row["followup_yes"] == 1
     assert row["dig_execution_pct"] == round(100.0 / 9, 1)  # 分母は dig_total
@@ -217,9 +207,7 @@ def test_phase2_not_ready_with_unanswered_digs(conn) -> None:
             "VALUES ('followup_dig', ?, 'yes', '2026-07-02')",
             (item,),
         )
-    row = conn.execute(
-        (KPI_DIR / "06-phase2-boundary.sql").read_text(encoding="utf-8")
-    ).fetchone()
+    row = conn.execute((KPI_DIR / "06-phase2-boundary.sql").read_text(encoding="utf-8")).fetchone()
     assert row["followup_yes"] == 5
     assert row["phase2_ready"] == 1  # 9件中5件 yes(>=50%)
 
@@ -232,9 +220,7 @@ def test_phase2_counts_followups_of_bookmarked_items_only(conn) -> None:
         "VALUES ('followup_dig', ?, 'yes', '2026-07-02')",
         (item,),
     )
-    row = conn.execute(
-        (KPI_DIR / "06-phase2-boundary.sql").read_text(encoding="utf-8")
-    ).fetchone()
+    row = conn.execute((KPI_DIR / "06-phase2-boundary.sql").read_text(encoding="utf-8")).fetchone()
     assert row["dig_total"] == 2
     assert row["followup_yes"] == 1  # seed の 🔖 分だけ
 
@@ -244,9 +230,7 @@ def test_weekly_summary_empty_window_returns_zeroes(tmp_path) -> None:
     db_path = tmp_path / "empty.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path)
-    row = conn.execute(
-        (KPI_DIR / "08-weekly-summary.sql").read_text(encoding="utf-8")
-    ).fetchone()
+    row = conn.execute((KPI_DIR / "08-weekly-summary.sql").read_text(encoding="utf-8")).fetchone()
     conn.close()
     assert (
         row["delivered_days"],
@@ -259,9 +243,7 @@ def test_weekly_summary_empty_window_returns_zeroes(tmp_path) -> None:
 
 def test_retap_uses_latest_reaction(conn) -> None:
     # items[3](noise)を useful に押し直すと positive が増える(最新採用の検証)
-    item = conn.execute(
-        "SELECT item_id FROM signals WHERE value = 'noise'"
-    ).fetchone()["item_id"]
+    item = conn.execute("SELECT item_id FROM signals WHERE value = 'noise'").fetchone()["item_id"]
     conn.execute(
         "INSERT INTO signals (kind, item_id, value, signal_date) "
         "VALUES ('reaction', ?, 'useful', date('now','+9 hours'))",
@@ -287,7 +269,5 @@ def test_weekly_window_boundary_is_jst(conn) -> None:
         (json.dumps([outside]),),
     )
 
-    row = conn.execute(
-        (KPI_DIR / "08-weekly-summary.sql").read_text(encoding="utf-8")
-    ).fetchone()
+    row = conn.execute((KPI_DIR / "08-weekly-summary.sql").read_text(encoding="utf-8")).fetchone()
     assert row["delivered_days"] == 2  # seed の当日分 + 6 日前(7 日前は窓外)

@@ -135,34 +135,62 @@ def run_pipeline(
         else:
             stage(name, action)
 
-    stage("collect", lambda: collect_all(
-        conn, connectors, logger, run_id=run_id, resolve_short=http.resolve_short_url,
-        limits=config.collect,
-        clock=clock, pre_delivery_deadline=pre_delivery_deadline,
-    ))
+    stage(
+        "collect",
+        lambda: collect_all(
+            conn,
+            connectors,
+            logger,
+            run_id=run_id,
+            resolve_short=http.resolve_short_url,
+            limits=config.collect,
+            clock=clock,
+            pre_delivery_deadline=pre_delivery_deadline,
+        ),
+    )
     if config.x_signals.daily_read_cap > 0:  # 0 = S1b 取込無効(段ごと省く)
         optional_stage("x_signals", lambda: _collect_x_signals(conn, config, env, logger, run_id))
     if config.focus.enabled:
         optional_stage(
-            "focus", lambda: focus_stage(
-                conn, config, logger, run_id=run_id, primary=primary,
+            "focus",
+            lambda: focus_stage(
+                conn,
+                config,
+                logger,
+                run_id=run_id,
+                primary=primary,
                 optional_llm_budget=optional_llm_budget,
-            )
+            ),
         )
         if config.focus.hn_items > 0:  # 今の重点の語の HN の検索(GH#433 の 5 本目)。0 で省く
             optional_stage(
                 "focus_collect",
                 lambda: focus_collect_stage(conn, config, http, logger, run_id=run_id),
             )
-    stage("extract", lambda: extract_pending(
-        conn, config, http, logger, run_id=run_id, clock=clock,
-        pre_delivery_deadline=pre_delivery_deadline,
-    ))
+    stage(
+        "extract",
+        lambda: extract_pending(
+            conn,
+            config,
+            http,
+            logger,
+            run_id=run_id,
+            clock=clock,
+            pre_delivery_deadline=pre_delivery_deadline,
+        ),
+    )
+
     def analyze() -> None:
         review_day_start = today_jst()
         counts = analyze_stage(
-            conn, config, env, logger, run_id=run_id, primary=primary,
-            clock=clock, pre_delivery_deadline=pre_delivery_deadline,
+            conn,
+            config,
+            env,
+            logger,
+            run_id=run_id,
+            primary=primary,
+            clock=clock,
+            pre_delivery_deadline=pre_delivery_deadline,
             review_day_start=review_day_start,
         )
         failures.review_missing = counts["review_missing"]
@@ -178,8 +206,14 @@ def run_pipeline(
         target_date = today_jst()
         try:
             digest_stage(
-                conn, config, env, logger, run_id=run_id, primary=primary,
-                force=force_digest, digest_date=target_date,
+                conn,
+                config,
+                env,
+                logger,
+                run_id=run_id,
+                primary=primary,
+                force=force_digest,
+                digest_date=target_date,
                 # extract 段が落ちた日も障害の空になりうる。事前選別は抽出を待つ記事を本文なしで
                 # 選ばないため(GH#340)
                 hold_if_empty="analyze" in failures or "extract" in failures,
@@ -200,14 +234,25 @@ def run_pipeline(
     stage(
         "export",
         lambda: _export_today(
-            conn, config, logger, run_id, held=failures.digest_held, digest_date=digest_date,
+            conn,
+            config,
+            logger,
+            run_id,
+            held=failures.digest_held,
+            digest_date=digest_date,
         ),
     )
     if is_telegram_configured(config, env):
         stage(
             "deliver",
             lambda: _deliver_today(
-                conn, config, env, logger, run_id, failures, digest_date=digest_date,
+                conn,
+                config,
+                env,
+                logger,
+                run_id,
+                failures,
+                digest_date=digest_date,
             ),
         )
     else:
@@ -277,7 +322,11 @@ def digest_stage(
                 conn, config, env, logger, stage="trend", run_id=run_id, primary=primary
             )("low")
             trend = synthesize_trend(
-                conn, engine, logger, run_id=run_id, digest_date=digest_date,
+                conn,
+                engine,
+                logger,
+                run_id=run_id,
+                digest_date=digest_date,
                 optional_llm_budget=optional_llm_budget,
                 fallback_enabled=bool(config.llm_fallback.engine),
             )
@@ -300,13 +349,26 @@ def digest_stage(
             )
         if focus:
             focus_items = _focus_items(
-                conn, config, logger, focus, run_id=run_id, primary=primary,
+                conn,
+                config,
+                logger,
+                focus,
+                run_id=run_id,
+                primary=primary,
                 digest_date=digest_date,
                 optional_llm_budget=optional_llm_budget,
             )
     return generate_digest(
-        conn, config, logger, run_id=run_id, force=force, news=trend, focus=focus,
-        focus_items=focus_items, hold_if_empty=hold_if_empty, digest_date=digest_date,
+        conn,
+        config,
+        logger,
+        run_id=run_id,
+        force=force,
+        news=trend,
+        focus=focus,
+        focus_items=focus_items,
+        hold_if_empty=hold_if_empty,
+        digest_date=digest_date,
     )
 
 
@@ -345,8 +407,13 @@ def _focus_items(
             conn, config, include_item_ids=json.loads(replaced["item_ids"]) if replaced else []
         )
         return select_focus_items(
-            conn, primary(MATCH_EFFORT), logger, digest_date=digest_date,
-            topics=focus_topic_refs(conn, focus), pool=pool, run_id=run_id,
+            conn,
+            primary(MATCH_EFFORT),
+            logger,
+            digest_date=digest_date,
+            topics=focus_topic_refs(conn, focus),
+            pool=pool,
+            run_id=run_id,
             optional_llm_budget=optional_llm_budget,
         )
     except Exception as e:  # 種類だけを書く(例外の文に外部の文が混ざりうる)
@@ -359,9 +426,7 @@ def _focus_items(
 
 def _digest_exists_today(conn: sqlite3.Connection, digest_date: str) -> bool:
     return (
-        conn.execute(
-            "SELECT 1 FROM digests WHERE digest_date = ?", (digest_date,)
-        ).fetchone()
+        conn.execute("SELECT 1 FROM digests WHERE digest_date = ?", (digest_date,)).fetchone()
         is not None
     )
 
@@ -419,7 +484,12 @@ def focus_stage(
     engine = primary("low")
     now = datetime.now(UTC)
     result = run_focus(
-        conn, config, engine, logger, run_id=run_id, now=now,
+        conn,
+        config,
+        engine,
+        logger,
+        run_id=run_id,
+        now=now,
         optional_llm_budget=optional_llm_budget,
     )
     # 重点から外れた話題で入れ替えていた X の検索の枠を閉じる(差し替えは収集が毎回確かめる)
@@ -526,8 +596,15 @@ def analyze_stage(
         result = preselect(conn, config, logger, run_id=run_id)
         try:
             counts = analyze_selected(
-                conn, config, engine, profile.body, result.selected_ids, logger, run_id=run_id,
-                clock=clock, pre_delivery_deadline=pre_delivery_deadline,
+                conn,
+                config,
+                engine,
+                profile.body,
+                result.selected_ids,
+                logger,
+                run_id=run_id,
+                clock=clock,
+                pre_delivery_deadline=pre_delivery_deadline,
             )
         except Exception:
             # 本分析が途中で止まっても(環境障害・全滅)、保存できた分は確かめてから失敗を伝える。
@@ -536,7 +613,13 @@ def analyze_stage(
             if config.analysis_review.enabled:
                 try:
                     _review_stage(
-                        conn, config, env, profile.body, logger, run_id, review_engine,
+                        conn,
+                        config,
+                        env,
+                        profile.body,
+                        logger,
+                        run_id,
+                        review_engine,
                         review_day_start,
                     )
                 except Exception as review_error:  # 種類だけを書く(例外の文に外部の文が混ざりうる)
@@ -550,7 +633,13 @@ def analyze_stage(
         counts["review_day_end"] = None
         if config.analysis_review.enabled:
             missing, review_day_end = _review_stage(
-                conn, config, env, profile.body, logger, run_id, review_engine,
+                conn,
+                config,
+                env,
+                profile.body,
+                logger,
+                run_id,
+                review_engine,
                 review_day_start,
             )
             counts["review_missing"] = missing
@@ -597,8 +686,14 @@ def _review_stage(
         return 0, None
     review_day_end = today_jst()
     missing = review_analyses(
-        conn, config, engine, profile_body, logger, run_id=run_id,
-        day=review_day_start, end_day=review_day_end,
+        conn,
+        config,
+        engine,
+        profile_body,
+        logger,
+        run_id=run_id,
+        day=review_day_start,
+        end_day=review_day_end,
     ).missing
     return missing, review_day_end
 

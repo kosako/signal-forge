@@ -163,9 +163,7 @@ def render_insights(
     lines = [f"X 興味シグナル インサイト(全 {total} 件・重み {weights})", ""]
     lines.append("■ 常連著者(スコア = 種類の重み × 直近の重み)")
     for insight in author_insights(conn, config, now=now):
-        counts = " ".join(
-            f"{KIND_LABELS[k]}{n}" for k, n in sorted(insight.counts.items())
-        )
+        counts = " ".join(f"{KIND_LABELS[k]}{n}" for k, n in sorted(insight.counts.items()))
         lines.append(
             f"  {insight.score:6.1f}  {insight.author}({counts}・直近 {insight.last_observed})"
         )
@@ -173,9 +171,7 @@ def render_insights(
     lines.append("")
     lines.append("■ 頻出テーマ(digest 経由で分析済みのシグナルのみ)")
     if topics:
-        lines.extend(
-            f"  {t.score:6.1f}  {t.topic}({t.signals} 件)" for t in topics
-        )
+        lines.extend(f"  {t.score:6.1f}  {t.topic}({t.signals} 件)" for t in topics)
     else:
         lines.append("  (分析済みシグナルなし。下の直近シグナルを材料に)")
     lines.append("")
@@ -183,10 +179,6 @@ def render_insights(
     for row in recent_signals(conn):
         author = f"@{row['author_username']}" if row["author_username"] else "(不明)"
         # 本文の改行・連続空白を潰す(1 シグナル = 1 行の一覧を崩さない)
-        excerpt = " ".join((row["text_excerpt"] or "(本文 TTL 切れ)").split())[
-            :EXCERPT_DISPLAY
-        ]
-        lines.append(
-            f"  {row['observed_at'][:10]} {KIND_LABELS[row['kind']]} {author}: {excerpt}"
-        )
+        excerpt = " ".join((row["text_excerpt"] or "(本文 TTL 切れ)").split())[:EXCERPT_DISPLAY]
+        lines.append(f"  {row['observed_at'][:10]} {KIND_LABELS[row['kind']]} {author}: {excerpt}")
     return "\n".join(lines)

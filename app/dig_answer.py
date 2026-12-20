@@ -97,8 +97,16 @@ WRAP_FOOTER_EMPTY = "\n\n🧾 議論を終えました"
 # 議論を終える言葉(GH#407)。前後の空白と句読点・感嘆符を除いて、どれかとちょうど一致するときだけ
 # まとめにする(「まとめてから考えたい」のような発言を議論の終わりと取り違えない)
 WRAP_WORDS = frozenset(
-    {"まとめて", "まとめ", "まとめる", "まとめてください", "まとめて下さい", "おわり", "終わり",
-     "終了"}
+    {
+        "まとめて",
+        "まとめ",
+        "まとめる",
+        "まとめてください",
+        "まとめて下さい",
+        "おわり",
+        "終わり",
+        "終了",
+    }
 )
 _WRAP_STRIP = " \t\n\u3000。、.,!！?？"
 
@@ -173,14 +181,18 @@ def enqueue_question(
         "WHERE dig_result_id = ? AND answer_message_id = ? AND status = 'failed'), "
         f"{_RECEIVED_SIGNAL_MARK}, ?, ?)",
         (
-            dig_result_id, question, question_message_id, dig_result_id, replied_message_id,
-            discussion_id, int(wrap),
+            dig_result_id,
+            question,
+            question_message_id,
+            dig_result_id,
+            replied_message_id,
+            discussion_id,
+            int(wrap),
         ),
     ).lastrowid
     if wrap and discussion_id is not None:
         conn.execute(
-            f"UPDATE dig_discussions SET closed_at = {_NOW_UTC} "
-            "WHERE id = ? AND closed_at IS NULL",
+            f"UPDATE dig_discussions SET closed_at = {_NOW_UTC} WHERE id = ? AND closed_at IS NULL",
             (discussion_id,),
         )
     return question_id

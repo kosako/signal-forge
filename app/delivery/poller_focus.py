@@ -67,9 +67,8 @@ def _record_investigation(
         else None
     )
     entries = (parse_news_json(row["news_json"]) or []) if row is not None else []
-    if (
-        chat_id != config.telegram.owner_chat_id
-        or not 1 <= number <= min(len(entries), NEWS_MAX_EVENTS)
+    if chat_id != config.telegram.owner_chat_id or not 1 <= number <= min(
+        len(entries), NEWS_MAX_EVENTS
     ):
         logger.warning("ヘッダの出来事と結び付かない調査のボタンを破棄", extra={"stage": "poll"})
         api.answer_callback_query(callback_id, text="⚠️ この出来事には対応できません")
@@ -83,7 +82,11 @@ def _record_investigation(
         conn.execute("BEGIN IMMEDIATE")
         try:
             outcome = request_investigation(
-                conn, digest_id, generation_key, number, entries[number - 1],
+                conn,
+                digest_id,
+                generation_key,
+                number,
+                entries[number - 1],
                 callback_id=callback_id,
             )
             marked = investigated_indexes(conn, digest_id, generation_key)
@@ -95,9 +98,7 @@ def _record_investigation(
                 conn.execute("ROLLBACK")
             raise
     except sqlite3.Error as e:
-        logger.error(
-            f"調査のボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra
-        )
+        logger.error(f"調査のボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 受け付けに失敗、もう一度押してください")
         return
     logger.info(f"調査のボタン: {outcome}", extra=log_extra)
@@ -157,9 +158,8 @@ def _record_focus_toggle(
         else None
     )
     entries = (parse_focus_json(row["focus_json"]) or []) if row is not None else []
-    if (
-        chat_id != config.telegram.owner_chat_id
-        or not 1 <= number <= min(len(entries), FOCUS_MAX_TOPICS)
+    if chat_id != config.telegram.owner_chat_id or not 1 <= number <= min(
+        len(entries), FOCUS_MAX_TOPICS
     ):
         logger.warning("ヘッダの今の重点と結び付かないボタンを破棄", extra={"stage": "poll"})
         api.answer_callback_query(callback_id, text="⚠️ この話題には対応できません")
@@ -176,7 +176,8 @@ def _record_focus_toggle(
             news_entries = parse_news_json(row["news_json"]) or []
             marked = (
                 investigated_indexes(conn, digest_id, f"header:{row['id']}")
-                if news_entries else set()
+                if news_entries
+                else set()
             )
             conn.execute("COMMIT")
         except BaseException:
@@ -198,9 +199,7 @@ def _record_focus_toggle(
         text=_FOCUS_ALREADY[dismiss] if outcome == "already" else _FOCUS_ANSWERS[outcome],
     )
     # 出来事の調査のボタンは、深掘りの段が動いているときに付けたもの(写しがあるときだけ)を残す
-    keyboard = header_keyboard(
-        digest_id, news_entries, entries, marked=marked, dismissed=dismissed
-    )
+    keyboard = header_keyboard(digest_id, news_entries, entries, marked=marked, dismissed=dismissed)
     if keyboard is not None:
         _edit_markup_best_effort(api, callback, keyboard, logger)
 
@@ -292,8 +291,6 @@ def _record_focus_x(
     _edit_markup_best_effort(
         api,
         callback,
-        focus_x_keyboard(
-            proposal_id, len(config.x_search.slots), status=status, slot=row["slot"]
-        ),
+        focus_x_keyboard(proposal_id, len(config.x_search.slots), status=status, slot=row["slot"]),
         logger,
     )

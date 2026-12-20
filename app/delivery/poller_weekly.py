@@ -58,9 +58,7 @@ def _record_weekly_answer(
     try:
         result = record_weekly_answer(conn, question_id, message_id, value, now, callback_id)
     except sqlite3.Error as e:
-        logger.error(
-            f"週の仮説の答えを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra
-        )
+        logger.error(f"週の仮説の答えを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     if not result.matched:
@@ -74,8 +72,11 @@ def _record_weekly_answer(
     proposal = result.proposal
     send_proposal = proposal is not None and proposal["message_id"] is None
     logger.info(
-        "週の仮説の答えの再配達を省いた" if result.duplicate else
-        "週の仮説の答えを記録" if recorded else "週の仮説の答えは記録済み",
+        "週の仮説の答えの再配達を省いた"
+        if result.duplicate
+        else "週の仮説の答えを記録"
+        if recorded
+        else "週の仮説の答えは記録済み",
         extra={
             "stage": "poll",
             "extra": {"question_id": question_id, "value": value, "focus": focus_outcome},
@@ -202,7 +203,9 @@ def _record_profile_proposal(
                 outcome = "already"
             elif decision == "applied":
                 outcome = append_profile_line(  # added・exists
-                    config.profile_path, row["section"], row["line"],
+                    config.profile_path,
+                    row["section"],
+                    row["line"],
                     today=now.astimezone(JST).strftime("%Y-%m-%d"),
                 )
             elif status == "proposed":
@@ -226,9 +229,7 @@ def _record_profile_proposal(
         )
         return
     except sqlite3.Error as e:
-        logger.error(
-            f"関心のメモの案を記帳できなかった: {type(e).__name__}: {e}", extra=log_extra
-        )
+        logger.error(f"関心のメモの案を記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     if row is None:

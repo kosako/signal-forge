@@ -118,9 +118,13 @@ class XApiSession:
             signed_url, headers, _ = self._oauth.sign(full_url, http_method="GET")
             try:
                 response = request_bounded(
-                    self._client, "GET", signed_url,
-                    headers=headers, timeout=TIMEOUT_S,
-                    deadline_s=TIMEOUT_S + 30, clock=self._clock,
+                    self._client,
+                    "GET",
+                    signed_url,
+                    headers=headers,
+                    timeout=TIMEOUT_S,
+                    deadline_s=TIMEOUT_S + 30,
+                    clock=self._clock,
                 )
             except (FetchDeadlineError, FatalError) as e:
                 raise RetryableError(f"X 応答失敗: {type(e).__name__}") from None
@@ -166,9 +170,9 @@ class XConnector:
         except FatalError as e:
             self._read_budget = max(0, self._read_budget - e.api_reads)
             raise
-        items = _merge_same_original([
-            item for tweet in tweets if (item := _to_raw_item(tweet, me_id)) is not None
-        ])
+        items = _merge_same_original(
+            [item for tweet in tweets if (item := _to_raw_item(tweet, me_id)) is not None]
+        )
         # 次回 since_id は今回取得した最大 tweet id(予算・rate limit で打ち切っても古い側の穴は
         # 追わない。設計 02 §2)。部分取得のあとの失敗では据え置く(GH#182。失敗で取れなかった
         # 古い側は方針で捨てたものではないので、翌日に旧 since_id から取り直して UNIQUE で吸収する)

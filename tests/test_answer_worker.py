@@ -66,7 +66,10 @@ class Clock:
 
 
 def add_question(
-    conn, *, status: str = "pending", answer_message_id: int | None = None,
+    conn,
+    *,
+    status: str = "pending",
+    answer_message_id: int | None = None,
     kind: str | None = None,
 ) -> None:
     conn.execute(
@@ -245,9 +248,7 @@ def test_dig_now_worker_starts_dig_now_in_its_own_session(conn, tmp_path) -> Non
     worker.sweep(conn, logger)
 
     [(command, kwargs)] = popen.calls
-    assert command == [
-        sys.executable, "-m", "app.cli", "dig-now", "--config-dir", str(tmp_path)
-    ]
+    assert command == [sys.executable, "-m", "app.cli", "dig-now", "--config-dir", str(tmp_path)]
     assert kwargs == {"stdin": subprocess.DEVNULL, "start_new_session": True}
 
 

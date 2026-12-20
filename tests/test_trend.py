@@ -97,11 +97,16 @@ def test_optional_budget_shortens_trend_for_fallback(conn) -> None:
             return super().complete_structured(prompt, schema, timeout_s)
 
     engine = RecordingEngine(TrendSummary(themes=[]))
-    assert synthesize_trend(
-        conn, engine, logger,
-        optional_llm_budget=OptionalLLMBudget(300, clock=lambda: 0.0),
-        fallback_enabled=True,
-    ) is None
+    assert (
+        synthesize_trend(
+            conn,
+            engine,
+            logger,
+            optional_llm_budget=OptionalLLMBudget(300, clock=lambda: 0.0),
+            fallback_enabled=True,
+        )
+        is None
+    )
     assert seen == [75]
     assert synthesize_trend(conn, engine, logger) is None
     assert seen == [75, 120]  # 単独の経路
@@ -121,7 +126,9 @@ def test_optional_budget_shortens_trend_after_slow_focus(conn) -> None:
             return super().complete_structured(prompt, schema, timeout_s)
 
     synthesize_trend(
-        conn, RecordingEngine(TrendSummary(themes=[])), logger,
+        conn,
+        RecordingEngine(TrendSummary(themes=[])),
+        logger,
         optional_llm_budget=budget,
     )
     assert seen == [50]
@@ -131,11 +138,16 @@ def test_optional_budget_skips_trend_without_failing_digest(conn, caplog) -> Non
     seed_six(conn)
     engine = FakeEngine(AssertionError("LLM を呼ばない"))
     with caplog.at_level(logging.WARNING):
-        assert synthesize_trend(
-            conn, engine, logger,
-            optional_llm_budget=OptionalLLMBudget(119, clock=lambda: 0.0),
-            fallback_enabled=True,
-        ) is None
+        assert (
+            synthesize_trend(
+                conn,
+                engine,
+                logger,
+                optional_llm_budget=OptionalLLMBudget(119, clock=lambda: 0.0),
+                fallback_enabled=True,
+            )
+            is None
+        )
     assert "trend LLM を省略(上限 119 秒、残り 119.0 秒)" in caplog.text
 
 
@@ -284,9 +296,7 @@ def test_degraded_items_excluded(conn) -> None:
 def test_digested_items_included(conn) -> None:
     # --force 再生成時、当日 digest 済み(status='digested')の分析も拾う(status で絞らない)
     ids = [
-        add_analyzed(
-            conn, f"https://g{i}.example/", topic="t", title_ja=f"g{i}", status="digested"
-        )
+        add_analyzed(conn, f"https://g{i}.example/", topic="t", title_ja=f"g{i}", status="digested")
         for i in range(6)
     ]
     themes = [TrendTheme(label="採用", summary="digested 済み。", item_ids=ids)]
@@ -312,9 +322,7 @@ def test_trend_candidates_exclude_bookmark_items(conn) -> None:
         """INSERT INTO sources (type, name, config, enabled)
            VALUES ('x', 'x:bookmark', '{"mode": "bookmark"}', 0)"""
     )
-    bm_source = conn.execute(
-        "SELECT id FROM sources WHERE name = 'x:bookmark'"
-    ).fetchone()["id"]
+    bm_source = conn.execute("SELECT id FROM sources WHERE name = 'x:bookmark'").fetchone()["id"]
     add_analyzed(conn, "https://a/normal", topic="t1", title_ja="通常")
     bm_item = conn.execute(
         "INSERT INTO items (source_id, url, canonical_url, content_hash, status) "
@@ -447,13 +455,13 @@ def test_json_round_trip_keeps_events_and_link_ids(conn) -> None:
     ids = seed_six(conn)
     result = TrendSummary(
         themes=[
-            TrendTheme(label="A<&>", summary="要約 \"1\"。", item_ids=ids[:3]),
+            TrendTheme(label="A<&>", summary='要約 "1"。', item_ids=ids[:3]),
             TrendTheme(label="B", summary="要約 2。", item_ids=[ids[3]]),
         ]
     )
     section = synthesize_trend(conn, FakeEngine(result), logger)
     assert parse_news_json(section.to_json()) == [
-        ("A<&>", "要約 \"1\"。", ids[:3], ids[:3]),
+        ("A<&>", '要約 "1"。', ids[:3], ids[:3]),
         ("B", "要約 2。", [ids[3]], [ids[3]]),
     ]
     assert "http" not in section.to_json()  # URL は持たず、配信のときに items から引く

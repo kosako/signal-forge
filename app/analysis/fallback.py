@@ -341,8 +341,7 @@ def run_fallback_notice(conn: sqlite3.Connection, run_id: str, cap_usd: float) -
         lines.append(f"・{_STAGE_LABELS[row['stage']]}: {row['calls']} 回{detail}")
     spent = sum(row["cost"] for row in rows)
     lines.append(
-        f"今回 ${spent:.2f} / 今月の予備 ${fallback_cost_this_month(conn):.2f}"
-        f"(上限 ${cap_usd:.2f})"
+        f"今回 ${spent:.2f} / 今月の予備 ${fallback_cost_this_month(conn):.2f}(上限 ${cap_usd:.2f})"
     )
     lines.append("Codex の上限・ログインの状態を確かめてください(runbook §14)")
     return "\n".join(lines)

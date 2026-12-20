@@ -48,9 +48,18 @@ _URL_TRAILING_PUNCT = ".,;:!?'"
 # 閉じ括弧 → 開き括弧(ASCII と全角)。対になっていない閉じ括弧の手前で URL を終える
 # (「（https://…）を読む」)。Wikipedia の `Foo_(bar)` のような URL の中の対になった括弧は残す
 _URL_BRACKETS = {
-    ")": "(", "]": "[", "}": "{",
-    "）": "（", "］": "［", "｝": "｛", "」": "「", "』": "『",
-    "】": "【", "〕": "〔", "〉": "〈", "》": "《",
+    ")": "(",
+    "]": "[",
+    "}": "{",
+    "）": "（",
+    "］": "［",
+    "｝": "｛",
+    "」": "「",
+    "』": "『",
+    "】": "【",
+    "〕": "〔",
+    "〉": "〈",
+    "》": "《",
 }
 # scheme の後ろの authority(最初の `/` `?` `#` まで)。`@` を含めば userinfo 付き
 _URL_AUTHORITY_RE = re.compile(r"https?://([^/?#]*)")
@@ -183,9 +192,7 @@ def _ingest_manual_urls(
         )
         if outcome.outcome == "inserted":
             inserted += 1
-            logger.info(
-                "manual URL 投入", extra={"stage": "poll", "item_id": outcome.item_id}
-            )
+            logger.info("manual URL 投入", extra={"stage": "poll", "item_id": outcome.item_id})
         else:
             known += 1
     return inserted, known
@@ -418,7 +425,11 @@ def _handle_dig_card_reply(
             # 返信先(形は _replied_dig_thread が確かめ済み)も渡す。失敗の知らせへのリプライを
             # 答えられなかった元の質問に結び付けるため(GH#236)
             enqueue_question(
-                conn, dig_result_id, text, message_id, replied_id,
+                conn,
+                dig_result_id,
+                text,
+                message_id,
+                replied_id,
                 discussion_id=discussion[0] if discussion is not None else None,
                 wrap=wrap,
             )
@@ -432,8 +443,15 @@ def _handle_dig_card_reply(
         logger.info("記録済みの感想の再配達を破棄", extra={"stage": "poll", "item_id": item_id})
         return
     logger.info(
-        ("議論のまとめを受け付けた" if wrap else "議論の一手を受け付けた" if discussion else
-         "質問を受け付けた") if accept else "感想を記録",
+        (
+            "議論のまとめを受け付けた"
+            if wrap
+            else "議論の一手を受け付けた"
+            if discussion
+            else "質問を受け付けた"
+        )
+        if accept
+        else "感想を記録",
         extra={"stage": "poll", "item_id": item_id},
     )
     reply(notice)

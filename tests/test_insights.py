@@ -24,9 +24,7 @@ def make_config(tmp_path: Path, **kwargs) -> Config:
     return Config(config_dir=tmp_path, x_signals=XSignalsConfig(**kwargs))
 
 
-def add_signal(
-    conn, kind, tweet_id, *, author_id=None, username=None, days_ago=0, excerpt=None
-):
+def add_signal(conn, kind, tweet_id, *, author_id=None, username=None, days_ago=0, excerpt=None):
     conn.execute(
         "INSERT INTO x_signals (kind, tweet_id, author_id, author_username, text_excerpt, "
         "observed_at) VALUES (?, ?, ?, ?, ?, "
@@ -118,9 +116,7 @@ def test_author_username_last_write_wins_deterministically(conn, tmp_path) -> No
 
 
 def test_render_normalizes_multiline_excerpt(conn, tmp_path) -> None:
-    add_signal(
-        conn, "bookmark", "b1", author_id="u1", username="a", excerpt="1行目\n2行目\n3行目"
-    )
+    add_signal(conn, "bookmark", "b1", author_id="u1", username="a", excerpt="1行目\n2行目\n3行目")
     text = render_insights(conn, make_config(tmp_path), now=NOW)
     assert "1行目 2行目 3行目" in text  # 1 シグナル = 1 行(一覧を崩さない)
 
@@ -128,9 +124,7 @@ def test_render_normalizes_multiline_excerpt(conn, tmp_path) -> None:
 def test_render_empty_and_smoke(conn, tmp_path) -> None:
     config = make_config(tmp_path)
     assert "シグナルなし" in render_insights(conn, config, now=NOW)
-    add_signal(
-        conn, "bookmark", "b1", author_id="u1", username="alice", excerpt="MCP の認可設計"
-    )
+    add_signal(conn, "bookmark", "b1", author_id="u1", username="alice", excerpt="MCP の認可設計")
     add_signal(conn, "like", "l1", author_id="u1", username="alice", excerpt=None)
     text = render_insights(conn, config, now=NOW)
     assert "@alice" in text
@@ -153,9 +147,7 @@ def test_x_insights_cli_is_read_only(tmp_path) -> None:
     apply_migrations(seed, db_path)
     seed.execute("INSERT INTO x_signals (kind, tweet_id) VALUES ('bookmark', 'b1')")
     seed.close()
-    (conf / "config.toml").write_text(
-        f'[storage]\ndb_path = "{db_path}"\n', encoding="utf-8"
-    )
+    (conf / "config.toml").write_text(f'[storage]\ndb_path = "{db_path}"\n', encoding="utf-8")
     before = db_path.read_bytes()
     result = CliRunner().invoke(app, ["x-insights", "--config-dir", str(conf)])
     assert result.exit_code == 0

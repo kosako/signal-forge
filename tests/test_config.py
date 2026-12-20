@@ -351,13 +351,15 @@ def test_load_env_preserves_inner_and_unpaired_quotes(tmp_path: Path) -> None:
     # 剥がすのは「対になった囲みクォート」1組のみ。値に正当に含まれる引用符は壊さない
     env_path = tmp_path / ".env"
     env_path.write_text(
-        "\n".join([
-            "PAIRED=\"abc\"",
-            "UNPAIRED='abc",
-            "TRAILING=abc'",
-            "INNER=a'b\"c",
-            "NESTED='\"abc\"'",
-        ]),
+        "\n".join(
+            [
+                'PAIRED="abc"',
+                "UNPAIRED='abc",
+                "TRAILING=abc'",
+                "INNER=a'b\"c",
+                "NESTED='\"abc\"'",
+            ]
+        ),
         encoding="utf-8",
     )
     env_path.chmod(0o600)
@@ -493,7 +495,7 @@ def test_float_settings_reject_non_finite(tmp_path: Path, bad: str) -> None:
 def test_dig_defaults_and_overrides(tmp_path: Path) -> None:
     assert load_config(write_config(tmp_path, "")).dig.daily_cap == 2  # 設計 06 §3 の既定
     config = load_config(
-        write_config(tmp_path, "[dig]\ndaily_cap = 0\nreasoning_effort = \"high\"\n")
+        write_config(tmp_path, '[dig]\ndaily_cap = 0\nreasoning_effort = "high"\n')
     )
     assert config.dig.daily_cap == 0
     assert config.dig.reasoning_effort == "high"
@@ -518,8 +520,12 @@ def test_collect_and_extract_limits_defaults_and_overrides(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize(
-    "body", ["[collect]\nrss_max_items = 0\n", "[collect]\ntime_budget_s = 0\n",
-             "[extract]\ntime_budget_s = -1\n"],
+    "body",
+    [
+        "[collect]\nrss_max_items = 0\n",
+        "[collect]\ntime_budget_s = 0\n",
+        "[extract]\ntime_budget_s = -1\n",
+    ],
 )
 def test_collect_and_extract_limits_reject_nonpositive(tmp_path: Path, body: str) -> None:
     with pytest.raises(ConfigError, match="正の整数"):
@@ -528,7 +534,7 @@ def test_collect_and_extract_limits_reject_nonpositive(tmp_path: Path, body: str
 
 def test_dig_answer_rejects_bad_values(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match=r"\[dig\].answer_reasoning_effort"):
-        load_config(write_config(tmp_path, "[dig]\nanswer_reasoning_effort = \"ultra\"\n"))
+        load_config(write_config(tmp_path, '[dig]\nanswer_reasoning_effort = "ultra"\n'))
     with pytest.raises(ConfigError, match=r"\[dig\].answer_source_max_chars"):
         load_config(write_config(tmp_path, "[dig]\nanswer_source_max_chars = 0\n"))
     with pytest.raises(ConfigError, match=r"\[dig\].answer_daily_cap"):
@@ -537,7 +543,7 @@ def test_dig_answer_rejects_bad_values(tmp_path: Path) -> None:
 
 def test_dig_rejects_bad_values(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="reasoning_effort"):
-        load_config(write_config(tmp_path, "[dig]\nreasoning_effort = \"ultra\"\n"))
+        load_config(write_config(tmp_path, '[dig]\nreasoning_effort = "ultra"\n'))
     with pytest.raises(ConfigError, match=r"\[dig\].daily_cap"):
         load_config(write_config(tmp_path, "[dig]\ndaily_cap = -1\n"))
     with pytest.raises(ConfigError, match=r"\[dig\].timeout_s"):
@@ -599,7 +605,9 @@ def test_llm_fallback_defaults_and_overrides(tmp_path: Path) -> None:
     )
     config = load_config(tmp_path).llm_fallback
     assert (config.engine, config.model, config.monthly_cap_usd) == (
-        "anthropic-api", "claude-haiku-5-5", 3
+        "anthropic-api",
+        "claude-haiku-5-5",
+        3,
     )
 
 
@@ -628,7 +636,7 @@ def test_analysis_review_defaults_and_overrides(tmp_path: Path) -> None:
     assert (default.input_usd_per_mtok, default.output_usd_per_mtok) == (2.0, 10.0)
     write_config(
         tmp_path,
-        "[analysis_review]\nenabled = true\neffort = \"medium\"\nmonthly_cap_usd = 12.5\n",
+        '[analysis_review]\nenabled = true\neffort = "medium"\nmonthly_cap_usd = 12.5\n',
     )
     config = load_config(tmp_path).analysis_review
     assert (config.enabled, config.effort, config.monthly_cap_usd) == (True, "medium", 12.5)

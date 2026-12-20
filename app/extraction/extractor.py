@@ -82,7 +82,8 @@ def extract_pending(
     stage_deadline = clock() + config.extract.time_budget_s
     deadline = (
         min(stage_deadline, pre_delivery_deadline)
-        if pre_delivery_deadline is not None else stage_deadline
+        if pre_delivery_deadline is not None
+        else stage_deadline
     )
     cut_kind = (
         "extract_deadline"
@@ -90,7 +91,8 @@ def extract_pending(
         else "extract_time"
     )
     limit_label = (
-        "通算期限" if cut_kind == "extract_deadline"
+        "通算期限"
+        if cut_kind == "extract_deadline"
         else f"時間の上限({config.extract.time_budget_s} 秒)"
     )
     # 新しい記事 = 公開日時(無ければ取得日時)の新しい順。時間の上限で打ち切ったとき、鮮度の
@@ -109,8 +111,7 @@ def extract_pending(
         if clock() >= deadline:
             deferred = len(item_ids) - index
             logger.warning(
-                f"extract の段が{limit_label}に達した。"
-                f"残りの {deferred} 件は次の実行へ回す",
+                f"extract の段が{limit_label}に達した。残りの {deferred} 件は次の実行へ回す",
                 extra={"run_id": run_id, "stage": "extract", "extra": {"deferred": deferred}},
             )
             record_budget_cut(conn, cut_kind, deferred=deferred, run_id=run_id)

@@ -125,8 +125,13 @@ def collect_x_signals(
         if not acquired:
             return None
         return _collect_x_signals_locked(
-            conn, config, session, logger, run_id=run_id,
-            backfill_limit=backfill_limit, kinds=kinds,
+            conn,
+            config,
+            session,
+            logger,
+            run_id=run_id,
+            backfill_limit=backfill_limit,
+            kinds=kinds,
         )
 
 
@@ -144,8 +149,8 @@ def _collect_x_signals_locked(
     started_at = started.strftime("%Y-%m-%dT%H:%M:%SZ")
     backfill = backfill_limit is not None
     # 同じ日の実行がすでに読んだぶん(GH#178)。backfill は日次 cap の外なので数えない
-    used_today = 0 if backfill else signal_reads_on(
-        conn, started.astimezone(JST).strftime("%Y-%m-%d")
+    used_today = (
+        0 if backfill else signal_reads_on(conn, started.astimezone(JST).strftime("%Y-%m-%d"))
     )
     me_id = _get_me_id(session)
     totals = {"api_reads": 0, "new_signals": 0}
@@ -221,7 +226,14 @@ def _collect_x_signals_locked(
         raise
     all_failed = bool(outcomes) and all(v == "failed" for v in outcomes.values())
     cost = _record_run(
-        conn, config, totals, includes, errors, failed=all_failed, run_id=run_id, backfill=backfill,
+        conn,
+        config,
+        totals,
+        includes,
+        errors,
+        failed=all_failed,
+        run_id=run_id,
+        backfill=backfill,
         started_at=started_at,
     )
     logger.info(
@@ -468,9 +480,7 @@ def _rollback_page(conn: sqlite3.Connection) -> None:
 
 
 def _load_cursor(conn: sqlite3.Connection, kind: str) -> str | None:
-    row = conn.execute(
-        "SELECT since_id FROM x_signal_cursors WHERE kind = ?", (kind,)
-    ).fetchone()
+    row = conn.execute("SELECT since_id FROM x_signal_cursors WHERE kind = ?", (kind,)).fetchone()
     return row["since_id"] if row else None
 
 
@@ -661,12 +671,13 @@ def _itemize_bookmark(
     item_id = outcome.item_id
     if item_id is None:
         # ignored = UNIQUE 既存(canonical_url か (source_id, external_id))へ合流
-        existing = conn.execute(
-            "SELECT id FROM items WHERE canonical_url = ?", (canonical,)
-        ).fetchone() or conn.execute(
-            "SELECT id FROM items WHERE source_id = ? AND external_id = ?",
-            (source_id, str(tweet["id"])),
-        ).fetchone()
+        existing = (
+            conn.execute("SELECT id FROM items WHERE canonical_url = ?", (canonical,)).fetchone()
+            or conn.execute(
+                "SELECT id FROM items WHERE source_id = ? AND external_id = ?",
+                (source_id, str(tweet["id"])),
+            ).fetchone()
+        )
         if existing is None:  # UNIQUE 衝突源は上の2つのみ(構造上到達しない)
             raise XSignalsError(f"bookmark item の既存行が引けない: {canonical}")
         item_id = existing["id"]
@@ -701,9 +712,7 @@ def _first_external_link(tweet: dict) -> str | None:
 
 def _resolve_live_item(conn: sqlite3.Connection, item_id: int) -> int:
     """duplicate 化された item は dedup 親(live な item)に解決する(2層 dedup は1段)。"""
-    row = conn.execute(
-        "SELECT dup_of_item_id FROM items WHERE id = ?", (item_id,)
-    ).fetchone()
+    row = conn.execute("SELECT dup_of_item_id FROM items WHERE id = ?", (item_id,)).fetchone()
     if row is not None and row["dup_of_item_id"] is not None:
         return row["dup_of_item_id"]
     return item_id

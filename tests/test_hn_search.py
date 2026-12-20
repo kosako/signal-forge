@@ -14,8 +14,16 @@ from tests.test_extraction import make_http
 
 NOW = datetime(2026, 11, 20, 12, 0, 0, tzinfo=UTC)
 SOURCE = Source(
-    id=9, type="rss", name="hn:focus", config='{"mode": "hn_focus"}', cursor=None, enabled=0,
-    last_success_at=None, last_error_at=None, last_error=None, consecutive_failures=0,
+    id=9,
+    type="rss",
+    name="hn:focus",
+    config='{"mode": "hn_focus"}',
+    cursor=None,
+    enabled=0,
+    last_success_at=None,
+    last_error_at=None,
+    last_error=None,
+    consecutive_failures=0,
     created_at="2026-11-20T00:00:00Z",
 )
 

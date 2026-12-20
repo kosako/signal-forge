@@ -104,9 +104,7 @@ def analysis_lock(
     専用ファイルに flock を取る(配信の _delivery_lock と同じ形。接続から DB を引き、メモリ上の
     DB は他のプロセスと共有されないので直列化しない)。
     """
-    db_file = next(
-        (row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), ""
-    )
+    db_file = next((row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), "")
     if not db_file:
         yield
         return
@@ -162,8 +160,18 @@ def analyze_selected(
             break
         chunk_ids = selected_ids[start : start + batch_size]
         chunk_counts = _analyze_chunk(
-            conn, config, engine, profile_body, recent, chunk_ids, logger, run_id,
-            single_budget, clock, pre_delivery_deadline, batch_wait_s,
+            conn,
+            config,
+            engine,
+            profile_body,
+            recent,
+            chunk_ids,
+            logger,
+            run_id,
+            single_budget,
+            clock,
+            pre_delivery_deadline,
+            batch_wait_s,
         )
         counts["analyzed"] += chunk_counts["analyzed"]
         counts["degraded"] += chunk_counts["degraded"]
@@ -302,7 +310,12 @@ def _analyze_chunk(
                 continue
             if analysis is not None:
                 _insert_analysis(
-                    conn, row, analysis, answered_by[row["id"]], hashes[row["id"]], run_id,
+                    conn,
+                    row,
+                    analysis,
+                    answered_by[row["id"]],
+                    hashes[row["id"]],
+                    run_id,
                     degraded=False,
                 )
                 counts["analyzed"] += 1
@@ -395,7 +408,8 @@ def _item_block(row: sqlite3.Row, nonce: str, body_max_chars: int) -> str:
     extraction = _extraction_status(row)
     truncated = (
         f"truncated: 先頭 {body_max_chars} 字のみ (全 {len(sanitized_body)} 字)\n"
-        if extraction != "failed" and len(sanitized_body) > body_max_chars else ""
+        if extraction != "failed" and len(sanitized_body) > body_max_chars
+        else ""
     )
     body = sanitized_body[:body_max_chars]
     meta = " / ".join(

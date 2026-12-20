@@ -380,9 +380,7 @@ def settle_x_read(
 # --- 材料 ---
 
 
-def gather_materials(
-    conn: sqlite3.Connection, request: InvestigationRequest
-) -> list[Material]:
+def gather_materials(conn: sqlite3.Connection, request: InvestigationRequest) -> list[Material]:
     """手元の材料(出来事を報じた記事)。並びは trend の LLM が並べた順(報道・公式が先)。
 
     消えた item は外す。本文は抽出本文(documents)で、無ければ空(題だけの材料)。
@@ -506,10 +504,7 @@ def search_news(
     hosts = {m.host for m in materials}
     # 手元の材料の題も入れる(手元の記事の転載が別の host から来ても、検索の枠を使わない)
     titles = {
-        key
-        for m in materials
-        for key in (_title_key(m.title), _title_key(m.original_title))
-        if key
+        key for m in materials for key in (_title_key(m.title), _title_key(m.original_title)) if key
     }
     searched = False  # どれかの検索が(見つからなくても)答えた
     sent: str | None = None
@@ -544,7 +539,9 @@ def search_news(
                     attempt(
                         # 取得の想定内の失敗は fetch が None で返す。それ以外(外部の応答の想定して
                         # いない壊れ方)は型をログに残して題だけの材料にする
-                        "報道の本文の取得", lambda url=article.url: fetch(http, url), ()
+                        "報道の本文の取得",
+                        lambda url=article.url: fetch(http, url),
+                        (),
                     )
                     if clock() < deadline
                     else None
@@ -652,7 +649,11 @@ def search_x(
 
     def record(status: Literal["ok", "failed"], reads: int) -> None:
         settle_x_read(
-            conn, read_id, status=status, api_reads=reads, unit_price_usd=unit,
+            conn,
+            read_id,
+            status=status,
+            api_reads=reads,
+            unit_price_usd=unit,
             settled_at=clock(),
         )
 
@@ -885,9 +886,7 @@ def generate_investigation(
         raise NoMaterialError("本文のある材料が無い")
     engine = engine_factory(config.dig.reasoning_effort)
     prompt = build_prompt(config, request, materials)
-    draft = complete_with_retry(
-        engine, prompt, InvestigationDraft, timeout_s=config.dig.timeout_s
-    )
+    draft = complete_with_retry(engine, prompt, InvestigationDraft, timeout_s=config.dig.timeout_s)
     draft = clean_draft(draft, materials)
     created = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     name = note_name(request)
@@ -900,9 +899,7 @@ def generate_investigation(
     )
 
 
-def build_prompt(
-    config: Config, request: InvestigationRequest, materials: list[Material]
-) -> str:
+def build_prompt(config: Config, request: InvestigationRequest, materials: list[Material]) -> str:
     nonce = secrets.token_hex(4)
     template = (_PROMPTS_DIR / f"{PROMPT_VERSION}.md").read_text(encoding="utf-8")
     return fill_template(
@@ -962,9 +959,7 @@ def clean_draft(draft: InvestigationDraft, materials: list[Material]) -> Investi
         stance = _without_citations(reaction.stance)
         summary = _without_citations(reaction.summary)
         if sources and stance and summary:
-            reactions.append(
-                InvestigationReaction(stance=stance, summary=summary, sources=sources)
-            )
+            reactions.append(InvestigationReaction(stance=stance, summary=summary, sources=sources))
     return InvestigationDraft(
         title_ja=_without_citations(draft.title_ja),
         what_happened=fields["what_happened"],

@@ -532,9 +532,7 @@ def _validate(path: Path, config: Config) -> None:
         )
     _validate_x_search(path, config)
     # nan/inf は TOML として合法だがスコア計算・順位を壊すため有限値のみ受ける
-    if not (
-        math.isfinite(config.x_signals.half_life_days) and config.x_signals.half_life_days > 0
-    ):
+    if not (math.isfinite(config.x_signals.half_life_days) and config.x_signals.half_life_days > 0):
         raise ConfigError(f"{path}: [x_signals].half_life_days は正の有限値(減衰の半減期)")
     for key, value in (
         ("weight_bookmark", config.x_signals.weight_bookmark),
@@ -542,9 +540,7 @@ def _validate(path: Path, config: Config) -> None:
         ("weight_self_rt", config.x_signals.weight_self_rt),
     ):
         if not (math.isfinite(value) and value >= 0):
-            raise ConfigError(
-                f"{path}: [x_signals].{key} は 0 以上の有限値(負のシグナルは無い)"
-            )
+            raise ConfigError(f"{path}: [x_signals].{key} は 0 以上の有限値(負のシグナルは無い)")
     _validate_focus(path, config.focus)
     if not 1 <= config.weekly.max_questions <= WEEKLY_MAX_QUESTIONS:
         raise ConfigError(
@@ -595,7 +591,7 @@ def _validate(path: Path, config: Config) -> None:
             )
     if config.llm_fallback.engine not in LLM_FALLBACK_ENGINES:
         raise ConfigError(
-            f"{path}: [llm_fallback].engine は \"\"(切り替えない)か anthropic-api: "
+            f'{path}: [llm_fallback].engine は ""(切り替えない)か anthropic-api: '
             f"{config.llm_fallback.engine!r}"
         )
     for section, settings in (
@@ -770,7 +766,11 @@ def _validate_focus(path: Path, focus: FocusConfig) -> None:
         if getattr(focus, key) <= 0:
             raise ConfigError(f"{path}: [focus].{key} は正の整数であること: {getattr(focus, key)}")
     for key in (
-        "weight_tg_useful", "weight_tg_dig", "weight_note", "weight_investigation", "score_bonus"
+        "weight_tg_useful",
+        "weight_tg_dig",
+        "weight_note",
+        "weight_investigation",
+        "score_bonus",
     ):
         value = getattr(focus, key)
         if not (math.isfinite(value) and value >= 0):

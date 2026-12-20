@@ -102,8 +102,7 @@ def test_does_not_upgrade_http_to_https() -> None:
 
 def test_twitter_hosts_unified_to_x() -> None:
     assert (
-        normalize_url("https://mobile.twitter.com/someone/lists")
-        == "https://x.com/someone/lists"
+        normalize_url("https://mobile.twitter.com/someone/lists") == "https://x.com/someone/lists"
     )
 
 

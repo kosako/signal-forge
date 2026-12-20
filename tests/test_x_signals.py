@@ -135,12 +135,14 @@ class FakeSession:
 
 
 def session_with(bookmarks: list, likes: list, self_tweets: list = ()) -> FakeSession:
-    return FakeSession({
-        "users/me": [ME],
-        "/bookmarks": bookmarks,
-        "/liked_tweets": likes,
-        "42/tweets": list(self_tweets),
-    })
+    return FakeSession(
+        {
+            "users/me": [ME],
+            "/bookmarks": bookmarks,
+            "/liked_tweets": likes,
+            "42/tweets": list(self_tweets),
+        }
+    )
 
 
 def rows(conn, kind: str) -> list[sqlite3.Row]:
@@ -160,13 +162,16 @@ def page_tokens(session: FakeSession, key: str) -> list[str | None]:
 
 def test_all_kinds_recorded_with_cost(conn, tmp_path) -> None:
     alice = {"id": "u1", "username": "alice"}
-    rt_source = {"id": "900", "author_id": "u9", "text": "元ツイ本文",
-                 "created_at": "2026-07-12T00:00:00.000Z"}
+    rt_source = {
+        "id": "900",
+        "author_id": "u9",
+        "text": "元ツイ本文",
+        "created_at": "2026-07-12T00:00:00.000Z",
+    }
     session = session_with(
         [page(tw("b1"), tw("b2"), users=[alice])],
         [page(tw("l1"), users=[alice])],
-        [page(rt("1000", "900"), users=[{"id": "u9", "username": "bob"}],
-              ref_tweets=[rt_source])],
+        [page(rt("1000", "900"), users=[{"id": "u9", "username": "bob"}], ref_tweets=[rt_source])],
     )
     totals = collect_x_signals(conn, make_config(tmp_path), session, logger)
     assert totals == {"api_reads": 4, "new_signals": 4}
@@ -235,9 +240,10 @@ def set_x_signals_clock(monkeypatch, utc_time: str) -> dict:
 
 def run_on(monkeypatch, day: str, utc_time: str, run) -> dict[str, int]:
     """UTC の開始時刻を固定して取込を 1 回走らせる。"""
-    assert datetime.fromisoformat(utc_time.replace("Z", "+00:00")).astimezone(JST).strftime(
-        "%Y-%m-%d"
-    ) == day
+    assert (
+        datetime.fromisoformat(utc_time.replace("Z", "+00:00")).astimezone(JST).strftime("%Y-%m-%d")
+        == day
+    )
     set_x_signals_clock(monkeypatch, utc_time)
     return run()
 
@@ -319,7 +325,11 @@ def test_midnight_crossing_records_reads_on_start_day(conn, tmp_path, monkeypatc
             collect_x_signals(conn, config, session, logger, kinds=("bookmark",))
     else:
         collect_x_signals(
-            conn, config, session, logger, kinds=("bookmark",),
+            conn,
+            config,
+            session,
+            logger,
+            kinds=("bookmark",),
             backfill_limit=5 if mode == "backfill" else None,
         )
 
@@ -457,7 +467,11 @@ def test_backfill_records_includes_cost(conn, tmp_path, monkeypatch) -> None:
         [],
     )
     totals = collect_x_signals(
-        conn, make_config(tmp_path, cap=0), session, logger, backfill_limit=100,
+        conn,
+        make_config(tmp_path, cap=0),
+        session,
+        logger,
+        backfill_limit=100,
         kinds=("bookmark",),
     )
     assert totals["api_reads"] == 3
@@ -472,8 +486,12 @@ def test_http_failure_mid_kind_keeps_includes_cost_of_fetched_pages(conn, tmp_pa
     # の費用は残る。後続の kind の費用も足し、api_reads はポストの件数
     alice = {"id": "u1", "username": "alice"}
     session = session_with(
-        [page(tw("b1"), tw("b2"), users=[alice], ref_tweets=[{"id": "900"}], next_token="p2"),
-         500, 500, 500],  # リトライ分も 500
+        [
+            page(tw("b1"), tw("b2"), users=[alice], ref_tweets=[{"id": "900"}], next_token="p2"),
+            500,
+            500,
+            500,
+        ],  # リトライ分も 500
         [page(tw("l1"), users=[alice])],
     )
     totals = collect_x_signals(conn, make_config(tmp_path, cap=10), session, logger)
@@ -500,7 +518,11 @@ def test_backfill_worst_case_cost_per_read_bound(conn, tmp_path) -> None:
         refs += [{"id": f"r{i}", "author_id": f"ra{i}"}, {"id": f"q{i}", "author_id": f"qa{i}"}]
     session = session_with([page(*posts, users=users, ref_tweets=refs)], [])
     collect_x_signals(
-        conn, make_config(tmp_path, cap=0), session, logger, backfill_limit=5,
+        conn,
+        make_config(tmp_path, cap=0),
+        session,
+        logger,
+        backfill_limit=5,
         kinds=("bookmark",),
     )
     run = conn.execute("SELECT * FROM x_signal_runs").fetchone()
@@ -542,15 +564,23 @@ def test_backfill_does_not_use_daily_budget(conn, tmp_path, monkeypatch) -> None
     # like / self_rt が止まらない)
     config = make_config(tmp_path, cap=10)
     backfill = session_with([page(*[tw(f"old_b{i}") for i in range(10)], next_token="more")], [])
-    totals = run_on(monkeypatch, DAY, "2026-10-24T01:00:00Z", lambda: collect_x_signals(
-        conn, config, backfill, logger, backfill_limit=10, kinds=("bookmark",)
-    ))
+    totals = run_on(
+        monkeypatch,
+        DAY,
+        "2026-10-24T01:00:00Z",
+        lambda: collect_x_signals(
+            conn, config, backfill, logger, backfill_limit=10, kinds=("bookmark",)
+        ),
+    )
     assert totals["api_reads"] == 10
     assert signal_reads_on(conn, DAY) == 0  # 通常の取込の使用量に数えない
     normal = session_with([page(tw("b_new"))], [page(*[tw(f"l{i}") for i in range(5)])])
-    totals = run_on(monkeypatch, DAY, "2026-10-24T02:00:00Z", lambda: collect_x_signals(
-        conn, config, normal, logger
-    ))
+    totals = run_on(
+        monkeypatch,
+        DAY,
+        "2026-10-24T02:00:00Z",
+        lambda: collect_x_signals(conn, config, normal, logger),
+    )
     assert totals["api_reads"] == 6  # bookmark 1 + like 5(残り 4 < 5 で self_rt は skip)
     assert [r["tweet_id"] for r in rows(conn, "like")] == [f"l{i}" for i in range(5)]
     runs = conn.execute("SELECT api_reads, backfill FROM x_signal_runs ORDER BY id").fetchall()
@@ -568,17 +598,23 @@ def test_backfill_keeps_own_limit_after_daily_budget_is_used(conn, tmp_path, mon
         ],
         [],
     )
-    run_on(monkeypatch, DAY, "2026-10-24T01:00:00Z", lambda: collect_x_signals(
-        conn, config, used_up, logger
-    ))
+    run_on(
+        monkeypatch,
+        DAY,
+        "2026-10-24T01:00:00Z",
+        lambda: collect_x_signals(conn, config, used_up, logger),
+    )
     assert signal_reads_on(conn, DAY) == 10  # 当日の枠は使い切った
     backfill = session_with(
         [page(*[tw(f"old_b{i}") for i in range(5)], next_token="more")],
         [page(*[tw(f"old_l{i}") for i in range(5)], next_token="more")],
     )
-    totals = run_on(monkeypatch, DAY, "2026-10-24T02:00:00Z", lambda: collect_x_signals(
-        conn, config, backfill, logger, backfill_limit=5
-    ))
+    totals = run_on(
+        monkeypatch,
+        DAY,
+        "2026-10-24T02:00:00Z",
+        lambda: collect_x_signals(conn, config, backfill, logger, backfill_limit=5),
+    )
     assert totals["api_reads"] == 10  # bookmark 5 + like 5(日次 cap の残り 0 に縛られない)
 
 
@@ -681,9 +717,12 @@ def test_self_rt_cursor_persisted_and_used_as_since_id(conn, tmp_path) -> None:
     second = session_with([], [], [page(rt("1100", "901"))])
     collect_x_signals(conn, make_config(tmp_path), second, logger)
     assert calls_to(second, "42/tweets")[0]["since_id"] == "1000"  # 次回は差分だけ読む
-    assert conn.execute(
-        "SELECT since_id FROM x_signal_cursors WHERE kind='self_rt'"
-    ).fetchone()["since_id"] == "1100"
+    assert (
+        conn.execute("SELECT since_id FROM x_signal_cursors WHERE kind='self_rt'").fetchone()[
+            "since_id"
+        ]
+        == "1100"
+    )
 
 
 def test_self_rt_known_source_does_not_stop_paging(conn, tmp_path) -> None:
@@ -699,16 +738,14 @@ def test_self_rt_known_source_does_not_stop_paging(conn, tmp_path) -> None:
     assert page_tokens(session, "42/tweets") == [None, "p2"]  # 2 ページ目は next_token で要求
     assert totals["api_reads"] == 2  # 各ページ 1 件(先頭の読み直しなし)
     assert [r["tweet_id"] for r in rows(conn, "self_rt")] == ["900", "901"]
-    cursor = conn.execute(
-        "SELECT since_id FROM x_signal_cursors WHERE kind='self_rt'"
-    ).fetchone()
+    cursor = conn.execute("SELECT since_id FROM x_signal_cursors WHERE kind='self_rt'").fetchone()
     assert cursor["since_id"] == "300"
 
 
 def self_rt_cursor(conn) -> str:
-    return conn.execute(
-        "SELECT since_id FROM x_signal_cursors WHERE kind='self_rt'"
-    ).fetchone()["since_id"]
+    return conn.execute("SELECT since_id FROM x_signal_cursors WHERE kind='self_rt'").fetchone()[
+        "since_id"
+    ]
 
 
 def test_self_rt_backfill_reads_past_saved_cursor(conn, tmp_path) -> None:
@@ -717,8 +754,12 @@ def test_self_rt_backfill_reads_past_saved_cursor(conn, tmp_path) -> None:
     conn.execute("INSERT INTO x_signal_cursors (kind, since_id) VALUES ('self_rt', '1000')")
     session = session_with([], [], [page(rt("1100", "901"), rt("500", "900"))])
     collect_x_signals(
-        conn, make_config(tmp_path, cap=0), session, logger,
-        backfill_limit=10, kinds=("self_rt",),
+        conn,
+        make_config(tmp_path, cap=0),
+        session,
+        logger,
+        backfill_limit=10,
+        kinds=("self_rt",),
     )
     call = calls_to(session, "42/tweets")[0]
     assert "since_id" not in call
@@ -733,8 +774,12 @@ def test_self_rt_backfill_does_not_move_cursor_back(conn, tmp_path) -> None:
     conn.execute("INSERT INTO x_signal_cursors (kind, since_id) VALUES ('self_rt', '1000')")
     session = session_with([], [], [page(rt("500", "900"))])
     collect_x_signals(
-        conn, make_config(tmp_path, cap=0), session, logger,
-        backfill_limit=10, kinds=("self_rt",),
+        conn,
+        make_config(tmp_path, cap=0),
+        session,
+        logger,
+        backfill_limit=10,
+        kinds=("self_rt",),
     )
     assert [r["tweet_id"] for r in rows(conn, "self_rt")] == ["900"]
     assert self_rt_cursor(conn) == "1000"
@@ -760,8 +805,12 @@ def test_self_rt_cursor_not_moved_back_past_concurrent_advance(conn, tmp_path) -
 
     session.get = get_while_other_run_advances
     collect_x_signals(
-        conn, make_config(tmp_path, cap=0), session, logger,
-        backfill_limit=10, kinds=("self_rt",),
+        conn,
+        make_config(tmp_path, cap=0),
+        session,
+        logger,
+        backfill_limit=10,
+        kinds=("self_rt",),
     )
     assert [r["tweet_id"] for r in rows(conn, "self_rt")] == ["901"]
     assert self_rt_cursor(conn) == "1300"
@@ -971,9 +1020,7 @@ def test_refresh_transport_failure_mid_run_records_reads(conn, tmp_path) -> None
 
 def linked_tw(tweet_id: str, expanded_url: str, text: str = "記事の紹介 https://t.co/x") -> dict:
     tweet = tw(tweet_id, text=text)
-    tweet["entities"] = {
-        "urls": [{"url": "https://t.co/x", "expanded_url": expanded_url}]
-    }
+    tweet["entities"] = {"urls": [{"url": "https://t.co/x", "expanded_url": expanded_url}]}
     return tweet
 
 
@@ -1003,12 +1050,11 @@ def test_bookmark_source_mismatch_stops_itemization(
         (source_type, BOOKMARK_SOURCE_NAME, config, enabled),
     )
     session = session_with([page(tw("b1"))], [])
-    with caplog.at_level(logging.ERROR), pytest.raises(
-        XSignalsError, match="sources の x:bookmark の行が X のブックマーク用でない"
+    with (
+        caplog.at_level(logging.ERROR),
+        pytest.raises(XSignalsError, match="sources の x:bookmark の行が X のブックマーク用でない"),
     ):
-        collect_x_signals(
-            conn, make_config(tmp_path), session, logger, kinds=("bookmark",)
-        )
+        collect_x_signals(conn, make_config(tmp_path), session, logger, kinds=("bookmark",))
 
     assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 0
     assert rows(conn, "bookmark") == []
@@ -1017,7 +1063,9 @@ def test_bookmark_source_mismatch_stops_itemization(
         "SELECT type, config, enabled FROM sources WHERE name = ?", (BOOKMARK_SOURCE_NAME,)
     ).fetchone()
     assert (source["type"], source["config"], source["enabled"]) == (
-        source_type, config, enabled,
+        source_type,
+        config,
+        enabled,
     )
     run = conn.execute("SELECT status, error FROM x_signal_runs").fetchone()
     assert run["status"] == "failed"
@@ -1038,11 +1086,16 @@ def test_bookmark_source_returns_id_for_valid_row(conn, existing) -> None:
     ).fetchone()
     assert source_id == row["id"]
     assert (row["type"], json.loads(row["config"])["mode"], row["enabled"]) == (
-        "x", "bookmark", 0,
+        "x",
+        "bookmark",
+        0,
     )
-    assert conn.execute(
-        "SELECT count(*) FROM sources WHERE name = ?", (BOOKMARK_SOURCE_NAME,)
-    ).fetchone()[0] == 1
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM sources WHERE name = ?", (BOOKMARK_SOURCE_NAME,)
+        ).fetchone()[0]
+        == 1
+    )
 
 
 def test_bookmark_with_link_itemized_as_article(conn, tmp_path) -> None:
@@ -1054,9 +1107,7 @@ def test_bookmark_with_link_itemized_as_article(conn, tmp_path) -> None:
     assert item["canonical_url"] == "https://example.com/post"
     # 本体はリンク先記事: raw_content を持たず extract 段に取得させる
     assert '"raw_content"' not in (item["raw_payload"] or "")
-    source = conn.execute(
-        "SELECT * FROM sources WHERE id = ?", (item["source_id"],)
-    ).fetchone()
+    source = conn.execute("SELECT * FROM sources WHERE id = ?", (item["source_id"],)).fetchone()
     assert source["name"] == "x:bookmark"
     assert source["enabled"] == 0  # collect 対象外(帰属専用)
 
@@ -1074,9 +1125,7 @@ def test_bookmark_without_link_itemized_as_tweet_url(conn, tmp_path) -> None:
 
 def test_bookmark_internal_link_falls_back_to_tweet_url(conn, tmp_path) -> None:
     # 引用など x.com 内リンクだけのツイートは「外部記事」ではない
-    session = session_with(
-        [page(linked_tw("b1", "https://x.com/someone/status/123"))], []
-    )
+    session = session_with([page(linked_tw("b1", "https://x.com/someone/status/123"))], [])
     collect_x_signals(conn, make_config(tmp_path), session, logger)
     item = item_for(conn, "b1")
     assert "/status/b1" in item["canonical_url"]
@@ -1184,9 +1233,7 @@ def test_bookmark_merges_into_existing_item(conn, tmp_path) -> None:
     collect_x_signals(conn, make_config(tmp_path), session, logger)
 
     assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 1
-    linked = conn.execute(
-        "SELECT item_id FROM x_signals WHERE tweet_id = 'b1'"
-    ).fetchone()
+    linked = conn.execute("SELECT item_id FROM x_signals WHERE tweet_id = 'b1'").fetchone()
     assert linked["item_id"] == existing_id
 
 
@@ -1201,9 +1248,7 @@ def rss_item_with_status(conn, url: str, status: str, skip_reason: str | None) -
 
 
 def status_of(conn, item_id: int) -> tuple[str, str | None]:
-    row = conn.execute(
-        "SELECT status, skip_reason FROM items WHERE id = ?", (item_id,)
-    ).fetchone()
+    row = conn.execute("SELECT status, skip_reason FROM items WHERE id = ?", (item_id,)).fetchone()
     return (row["status"], row["skip_reason"])
 
 
@@ -1310,9 +1355,12 @@ def test_bookmark_revive_restores_fresh_full_text_for_extraction(conn, tmp_path)
     assert item["content_hash"] == "sha256:old"
 
     purge_expired(conn, config, logger)
-    assert conn.execute(
-        "SELECT raw_payload FROM items WHERE id = ?", (existing_id,)
-    ).fetchone()["raw_payload"] is not None
+    assert (
+        conn.execute("SELECT raw_payload FROM items WHERE id = ?", (existing_id,)).fetchone()[
+            "raw_payload"
+        ]
+        is not None
+    )
 
     calls: list[str] = []
 
@@ -1343,7 +1391,9 @@ def test_bookmark_revive_does_not_restore_text_into_non_x_item(conn, tmp_path) -
     )
     item = conn.execute("SELECT * FROM items WHERE id = ?", (existing_id,)).fetchone()
     assert (item["status"], item["raw_payload"], item["fetched_at"]) == (
-        "new", None, OLD_FETCHED_AT,
+        "new",
+        None,
+        OLD_FETCHED_AT,
     )
 
 
@@ -1360,22 +1410,24 @@ def test_bookmark_revive_keeps_live_cache(conn, tmp_path) -> None:
     )
     item = conn.execute("SELECT * FROM items WHERE id = ?", (existing_id,)).fetchone()
     assert (item["status"], item["raw_payload"], item["fetched_at"]) == (
-        "new", None, OLD_FETCHED_AT,
+        "new",
+        None,
+        OLD_FETCHED_AT,
     )
 
 
 def test_bookmark_merge_without_revive_does_not_touch_cache(conn, tmp_path) -> None:
     # skip を戻さない合流(blocklist)では本文を書き戻さない(分析の対象に戻らないため)
     existing_id = expired_skipped_x_item(conn, "b1")
-    conn.execute(
-        "UPDATE items SET skip_reason = 'blocklist' WHERE id = ?", (existing_id,)
-    )
+    conn.execute("UPDATE items SET skip_reason = 'blocklist' WHERE id = ?", (existing_id,))
     collect_x_signals(
         conn, make_config(tmp_path), session_with([page(tw("b1", text="全文"))], []), logger
     )
     item = conn.execute("SELECT * FROM items WHERE id = ?", (existing_id,)).fetchone()
     assert (item["status"], item["raw_payload"], item["fetched_at"]) == (
-        "skipped", None, OLD_FETCHED_AT,
+        "skipped",
+        None,
+        OLD_FETCHED_AT,
     )
 
 
@@ -1390,7 +1442,9 @@ def test_bookmark_revive_keeps_existing_payload(conn, tmp_path) -> None:
     )
     item = conn.execute("SELECT * FROM items WHERE id = ?", (existing_id,)).fetchone()
     assert (item["status"], item["raw_payload"], item["fetched_at"]) == (
-        "new", kept, OLD_FETCHED_AT,
+        "new",
+        kept,
+        OLD_FETCHED_AT,
     )
 
 
@@ -1405,9 +1459,12 @@ def test_bookmark_revive_keeps_quiet_alert_of_original_source(conn, tmp_path) ->
     collect_x_signals(
         conn, make_config(tmp_path), session_with([page(tw("b1", text="全文"))], []), logger
     )
-    assert conn.execute(
-        "SELECT raw_payload FROM items WHERE id = ?", (existing_id,)
-    ).fetchone()["raw_payload"] is not None  # 書き戻しの経路を通った
+    assert (
+        conn.execute("SELECT raw_payload FROM items WHERE id = ?", (existing_id,)).fetchone()[
+            "raw_payload"
+        ]
+        is not None
+    )  # 書き戻しの経路を通った
 
     config = Config(config_dir=tmp_path, x=XConfig(enabled=True))
     report = source_health_report(conn, config, today_jst())
@@ -1428,7 +1485,9 @@ def test_bookmark_revive_with_link_keeps_no_text(conn, tmp_path) -> None:
     collect_x_signals(conn, make_config(tmp_path), session, logger)
     item = conn.execute("SELECT * FROM items WHERE id = ?", (existing_id,)).fetchone()
     assert (item["status"], item["raw_payload"], item["fetched_at"]) == (
-        "new", None, OLD_FETCHED_AT,
+        "new",
+        None,
+        OLD_FETCHED_AT,
     )
 
 
@@ -1437,8 +1496,12 @@ def test_backfill_relinks_known_signal_without_item(conn, tmp_path) -> None:
     conn.execute("INSERT INTO x_signals (kind, tweet_id) VALUES ('bookmark', 'b_old')")
     session = session_with([page(linked_tw("b_old", "https://example.com/old"))], [], [])
     collect_x_signals(
-        conn, make_config(tmp_path), session, logger,
-        backfill_limit=10, kinds=("bookmark",),
+        conn,
+        make_config(tmp_path),
+        session,
+        logger,
+        backfill_limit=10,
+        kinds=("bookmark",),
     )
     item = item_for(conn, "b_old")
     assert item is not None
@@ -1447,9 +1510,7 @@ def test_backfill_relinks_known_signal_without_item(conn, tmp_path) -> None:
 
 def test_kinds_filter_reads_only_requested_endpoints(conn, tmp_path) -> None:
     session = session_with([page(tw("b1"))], [page(tw("l1"))], [page(tw("s1"))])
-    totals = collect_x_signals(
-        conn, make_config(tmp_path), session, logger, kinds=("bookmark",)
-    )
+    totals = collect_x_signals(conn, make_config(tmp_path), session, logger, kinds=("bookmark",))
     assert totals["api_reads"] == 1
     assert calls_to(session, "/liked_tweets") == []
     assert calls_to(session, "42/tweets") == []
@@ -1459,18 +1520,17 @@ def test_like_and_self_rt_are_not_itemized(conn, tmp_path) -> None:
     session = session_with([], [page(tw("l1"))], [])
     collect_x_signals(conn, make_config(tmp_path), session, logger)
     assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 0
-    assert conn.execute(
-        "SELECT item_id FROM x_signals WHERE tweet_id = 'l1'"
-    ).fetchone()["item_id"] is None
+    assert (
+        conn.execute("SELECT item_id FROM x_signals WHERE tweet_id = 'l1'").fetchone()["item_id"]
+        is None
+    )
 
 
 # --- 深掘りキューへの自動投入(GH#104) ---
 
 
 def dig_queue_row(conn, item_id):
-    return conn.execute(
-        "SELECT * FROM dig_queue WHERE item_id = ?", (item_id,)
-    ).fetchone()
+    return conn.execute("SELECT * FROM dig_queue WHERE item_id = ?", (item_id,)).fetchone()
 
 
 def test_new_bookmark_enqueued_for_dig(conn, tmp_path) -> None:
@@ -1489,8 +1549,12 @@ def test_backfill_bookmark_not_enqueued(conn, tmp_path) -> None:
     conn.execute("INSERT INTO x_signals (kind, tweet_id) VALUES ('bookmark', 'b_old')")
     session = session_with([page(linked_tw("b_old", "https://example.com/old"))], [], [])
     collect_x_signals(
-        conn, make_config(tmp_path), session, logger,
-        backfill_limit=10, kinds=("bookmark",),
+        conn,
+        make_config(tmp_path),
+        session,
+        logger,
+        backfill_limit=10,
+        kinds=("bookmark",),
     )
     item = item_for(conn, "b_old")
     assert item is not None  # item 化は行う

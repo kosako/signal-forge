@@ -251,7 +251,6 @@ _REVIEWER_ENGINE = AnthropicApiEngine.name
 _SAME_FAMILY_NOTICE = "別の AI のレビューなし(下書きが予備の Claude のため)"
 
 
-
 class TranslationSection(BaseModel):
     """対訳の 1 節(prompts/dig-translate-v002.md)。原文は返させず、段落の番号と訳文だけ(GH#708)。"""
 
@@ -437,9 +436,7 @@ def _run_dig_stage_locked(
     )
 
     # 未公開ノートの書出(過去の中断分を含む)
-    failures.extend(
-        _publish_pending_notes(conn, config, logger, run_id, vault or VaultGuard())
-    )
+    failures.extend(_publish_pending_notes(conn, config, logger, run_id, vault or VaultGuard()))
 
     # 未送信カード(過去の中断分を含む)の送信。Telegram 未設定なら台帳に残す
     if api is not None:
@@ -508,8 +505,16 @@ def run_dig_now(
             )
             return False
         return _run_dig_now_locked(
-            conn, config, engine_factory, api, logger, run_id, review_engine_factory,
-            vault or VaultGuard(), http, x_read,
+            conn,
+            config,
+            engine_factory,
+            api,
+            logger,
+            run_id,
+            review_engine_factory,
+            vault or VaultGuard(),
+            http,
+            x_read,
         )
 
 
@@ -642,9 +647,7 @@ def _run_dig_now_locked(
                 )
             continue
         if dug_today:
-            close_now_request(
-                conn, candidate.item_id, candidate.now_started_at, to_morning=False
-            )
+            close_now_request(conn, candidate.item_id, candidate.now_started_at, to_morning=False)
             logger.info("今日もう掘った item の今すぐの依頼を、作らずに閉じた", extra=log_extra)
             continue
         if not has_material(candidate.body, config) and refetchable(candidate.canonical_url):
@@ -657,23 +660,28 @@ def _run_dig_now_locked(
                     conn, candidate.item_id, candidate.now_started_at, to_morning=False
                 )
                 _notify_now(
-                    config, api, logger, run_id,
+                    config,
+                    api,
+                    logger,
+                    run_id,
                     _NOW_REFETCH_FAILED.format(item_id=candidate.item_id),
                 )
                 continue
             candidate = refetched
         if not has_material(candidate.body, config):
-            close_now_request(
-                conn, candidate.item_id, candidate.now_started_at, to_morning=False
-            )
+            close_now_request(conn, candidate.item_id, candidate.now_started_at, to_morning=False)
             logger.warning("本文が無いため、今すぐの依頼を作らずに閉じた", extra=log_extra)
-            _notify_now(
-                config, api, logger, run_id, _NOW_NO_BODY.format(item_id=candidate.item_id)
-            )
+            _notify_now(config, api, logger, run_id, _NOW_NO_BODY.format(item_id=candidate.item_id))
             continue
         try:
             _dig_one(
-                conn, config, engine_factory, review_engine_factory, candidate, day, logger,
+                conn,
+                config,
+                engine_factory,
+                review_engine_factory,
+                candidate,
+                day,
+                logger,
                 run_id,
             )
         except Exception as e:
@@ -703,9 +711,7 @@ def _run_dig_now_locked(
 
     # 出来事の調査(GH#415)。生成の間は dig.lock を持たない(朝の選定と関わらない)
     failures.extend(
-        _run_investigations(
-            conn, config, engine_factory, api, logger, run_id, vault, http, x_read
-        )
+        _run_investigations(conn, config, engine_factory, api, logger, run_id, vault, http, x_read)
     )
 
     if api is None and (has_unsent_cards(conn) or has_unsent_investigations(conn)):
@@ -745,7 +751,10 @@ def _run_investigations(
             extra={"run_id": run_id, "stage": "dig-now", "extra": {"investigation": request.id}},
         )
         _notify_now(
-            config, api, logger, run_id,
+            config,
+            api,
+            logger,
+            run_id,
             _INVESTIGATE_FAILED.format(date=request.digest_date, index=request.event_index),
         )
         failures.append(f"investigation {request.id}: 前の実行が途中で止まった")
@@ -758,9 +767,7 @@ def _run_investigations(
             materials = gather_materials(conn, request)
             if http is None:
                 http = HttpClient()
-            plan = plan_search(
-                config, engine_factory, request, materials, x=x_read is not None
-            )
+            plan = plan_search(config, engine_factory, request, materials, x=x_read is not None)
             found, search = search_news(config, http, request, materials, plan, logger=logger)
             materials = materials + found
             posts, x = search_x(conn, config, x_read, request, materials, plan, logger=logger)
@@ -779,7 +786,10 @@ def _run_investigations(
                 "本文のある材料が無いため、出来事の調査を作らずに閉じた", extra=log_extra
             )
             _notify_now(
-                config, api, logger, run_id,
+                config,
+                api,
+                logger,
+                run_id,
                 _INVESTIGATE_NO_MATERIAL.format(
                     date=request.digest_date, index=request.event_index
                 ),
@@ -794,14 +804,15 @@ def _run_investigations(
             failures.append(f"investigation {request.id}: {type(e).__name__}")
             close_investigation_failed(conn, request.id, type(e).__name__)
             _notify_now(
-                config, api, logger, run_id,
+                config,
+                api,
+                logger,
+                run_id,
                 _INVESTIGATE_FAILED.format(date=request.digest_date, index=request.event_index),
             )
             continue
         record_generated(conn, request.id, generated)
-        logger.info(
-            f"出来事の調査を作った(材料 {len(materials)} 件)", extra=log_extra
-        )
+        logger.info(f"出来事の調査を作った(材料 {len(materials)} 件)", extra=log_extra)
         failures.extend(_publish_and_send(conn, config, api, logger, run_id, vault))
     return failures
 
@@ -858,8 +869,7 @@ def _digs_on(conn: sqlite3.Connection, day: str) -> int:
     今すぐの依頼で作った分(on_demand)は数えない。朝の 1 日の上限の外にある(GH#388)。
     """
     return conn.execute(
-        "SELECT count(*) AS n FROM dig_results "
-        "WHERE dig_date = ? AND on_demand = 0",
+        "SELECT count(*) AS n FROM dig_results WHERE dig_date = ? AND on_demand = 0",
         (day,),
     ).fetchone()["n"]
 
@@ -1254,9 +1264,7 @@ _DigLockHolder = Literal["stage", "dig-now"]
 
 
 @contextlib.contextmanager
-def _dig_lock(
-    conn: sqlite3.Connection, holder: _DigLockHolder = "stage"
-) -> Iterator[bool]:
+def _dig_lock(conn: sqlite3.Connection, holder: _DigLockHolder = "stage") -> Iterator[bool]:
     """調査段の実行を、同じ台帳を使う実行どうし(朝バッチの dig 段と `intel dig`)で 1 つに絞る
     (GH#196)。取れたら True、別の実行が握っていれば待たずに False。`intel dig-now` は依頼の
     取り出しと、公開・送信の間だけ持つ(GH#388。run_dig_now)。
@@ -1451,9 +1459,7 @@ def _matched_original(original: str, haystack: str, tail: str = "") -> tuple[str
             break
     for candidate in candidates:
         key = _quote_match_key(candidate)
-        if len(key.replace(" ", "")) >= _QUOTE_MIN_CHARS and _at_word_boundary(
-            haystack, key, tail
-        ):
+        if len(key.replace(" ", "")) >= _QUOTE_MIN_CHARS and _at_word_boundary(haystack, key, tail):
             return candidate, key
     return None
 
@@ -1746,8 +1752,7 @@ def _review_callout(review: ReviewOutcome) -> str:
         return "> [!info] 今月のレビュー費用が上限に達したため、レビューなし\n"
     if review.status == "revised":
         head = (
-            f"> [!note]- {who}: 指摘 {count} 件 → "
-            "書き手が 1 回直した(直した版は再確認していない)"
+            f"> [!note]- {who}: 指摘 {count} 件 → 書き手が 1 回直した(直した版は再確認していない)"
         )
     else:  # revise_failed
         head = f"> [!warning]- {who}: 指摘 {count} 件(直すのに失敗。本文は直す前のまま)"
@@ -1814,9 +1819,7 @@ def _translate_body(
                     f"[P{number}] {sanitize_body(unit, nonce)}"
                     for number, unit in enumerate(units, start=1)
                 ),
-                "schema": json.dumps(
-                    TranslationChunk.model_json_schema(), ensure_ascii=False
-                ),
+                "schema": json.dumps(TranslationChunk.model_json_schema(), ensure_ascii=False),
                 "nonce": nonce,
             },
         )
@@ -1840,6 +1843,8 @@ def _translate_body(
 # 見出しは _TRANSLATION_SOURCE_CALLOUT
 _TRANSLATION_TRUNCATED = "> [!warning] 長さ上限により以降の対訳は打ち切り(原典 URL を参照)"
 _TRANSLATION_SOURCE_CALLOUT = "> [!quote]- 原文(英語)"
+
+
 def _source_units(chunk: str) -> tuple[list[str], str]:
     """対訳の入力チャンクを、番号を付けて LLM に渡す段落に分ける。段落と、折りたたみに戻すときの
     つなぎ(空行か改行)を返す。空行の無い本文(抽出本文に多い。GH#237)は行ごとに分ける。"""
@@ -2080,9 +2085,7 @@ def _source_note_translated(
     note = render_frontmatter(frontmatter) + neutralize_untrusted_links(
         neutralize_markdown(
             f"\n> [!info] 全訳(私的利用)。解説と検証は [[{explainer_note_name}]] へ。"
-            "原文は各節の折りたたみを開くと読めます。\n\n"
-            + translation
-            + "\n"
+            "原文は各節の折りたたみを開くと読めます。\n\n" + translation + "\n"
         ),
         allowed,
     )

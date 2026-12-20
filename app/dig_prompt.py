@@ -56,9 +56,7 @@ class DigDraft(BaseModel):
     quotes: list[DigQuote] = Field(default_factory=list)
 
 
-def build_dig_prompt(
-    config: Config, candidate: DigCandidate, source_note_name: str | None
-) -> str:
+def build_dig_prompt(config: Config, candidate: DigCandidate, source_note_name: str | None) -> str:
     nonce = secrets.token_hex(4)
     template = (_PROMPTS_DIR / f"{PROMPT_VERSION}.md").read_text(encoding="utf-8")
     profile = load_interest_profile(config.profile_path).body

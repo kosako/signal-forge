@@ -103,9 +103,14 @@ def _build_template() -> tuple[tempfile.TemporaryDirectory[str], sqlite3.Connect
             "prompt_version, focus_topic_id, profile_line, message_id, sent_at) "
             "VALUES (?, ?, ?, ?, '問い', 'weekly-v002', ?, ?, ?, ?)",
             (
-                q.question_id, weeks[q.question_id], positions[q.question_id],
+                q.question_id,
+                weeks[q.question_id],
+                positions[q.question_id],
                 "focus" if q.topic_id is not None else "interest_shift",
-                q.topic_id, q.profile_line, q.message_id, _iso(START),
+                q.topic_id,
+                q.profile_line,
+                q.message_id,
+                _iso(START),
             ),
         )
     return directory, conn

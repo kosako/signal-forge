@@ -52,9 +52,7 @@ def collection_lock(
     conn: sqlite3.Connection, logger: logging.Logger, *, run_id: str | None, stage: str
 ) -> Iterator[bool]:
     """DB と同じ置き場の collect.lock を段の間だけ取る。競合時は待たずに省く。"""
-    db_file = next(
-        (row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), ""
-    )
+    db_file = next((row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), "")
     if not db_file:  # in-memory DB はプロセス間で共有しない
         yield True
         return
@@ -109,9 +107,14 @@ def collect_all(
         if not acquired:
             return
         _collect_all_locked(
-            conn, connectors() if callable(connectors) else connectors, logger,
-            run_id=run_id, resolve_short=resolve_short, limits=limits,
-            clock=clock, pre_delivery_deadline=pre_delivery_deadline,
+            conn,
+            connectors() if callable(connectors) else connectors,
+            logger,
+            run_id=run_id,
+            resolve_short=resolve_short,
+            limits=limits,
+            clock=clock,
+            pre_delivery_deadline=pre_delivery_deadline,
         )
 
 
@@ -138,7 +141,8 @@ def _collect_all_locked(
     stage_deadline = clock() + limits.time_budget_s
     deadline = (
         min(stage_deadline, pre_delivery_deadline)
-        if pre_delivery_deadline is not None else stage_deadline
+        if pre_delivery_deadline is not None
+        else stage_deadline
     )
     cut_kind = (
         "collect_deadline"
@@ -146,14 +150,12 @@ def _collect_all_locked(
         else "collect_time"
     )
     limit_label = (
-        "通算期限" if cut_kind == "collect_deadline"
-        else f"時間の上限({limits.time_budget_s} 秒)"
+        "通算期限" if cut_kind == "collect_deadline" else f"時間の上限({limits.time_budget_s} 秒)"
     )
 
     def cut(deferred: int) -> None:
         logger.warning(
-            f"collect の段が{limit_label}に達した。"
-            f"残りの {deferred} ソースは次の実行へ回す",
+            f"collect の段が{limit_label}に達した。残りの {deferred} ソースは次の実行へ回す",
             extra={"run_id": run_id, "stage": "collect", "extra": {"deferred": deferred}},
         )
         record_budget_cut(conn, cut_kind, deferred=deferred, run_id=run_id)
@@ -250,9 +252,7 @@ def _collect_source(
             None if result.partial_error is None else _safe_error_text(result.partial_error)
         )
         if ranked_remaining is not None:
-            prepared = _prepare_ranked(
-                conn, source, result.items, max(0, ranked_remaining(conn))
-            )
+            prepared = _prepare_ranked(conn, source, result.items, max(0, ranked_remaining(conn)))
         elif source.type == "rss":
             prepared = _prepare_rss(
                 conn, source, result.items, rss_max_items, resolve_short, deadline, clock
@@ -586,10 +586,13 @@ def _known_without_resolution(
     resolve_short: Callable[[str], str] | None,
 ) -> bool:
     """短縮 URL を解決せずに、保存しても無視されると分かる記事か(取り込み済みなど)。"""
-    if raw.external_id is not None and conn.execute(
-        "SELECT 1 FROM items WHERE source_id = ? AND external_id = ?",
-        (source.id, raw.external_id),
-    ).fetchone():
+    if (
+        raw.external_id is not None
+        and conn.execute(
+            "SELECT 1 FROM items WHERE source_id = ? AND external_id = ?",
+            (source.id, raw.external_id),
+        ).fetchone()
+    ):
         return True
     if _needs_resolution(raw, resolve_short):
         # 解決先は HTTP が要るので、同じソースの同じ記事を前に解決した結果(種別つきの鍵。
@@ -660,9 +663,10 @@ def _url_taken(conn: sqlite3.Connection, canonical: str) -> bool:
 
     正規化できない URL は error の行が生の URL を canonical_url に使う(_store_item)。
     """
-    return conn.execute(
-        "SELECT 1 FROM items WHERE canonical_url = ?", (canonical,)
-    ).fetchone() is not None
+    return (
+        conn.execute("SELECT 1 FROM items WHERE canonical_url = ?", (canonical,)).fetchone()
+        is not None
+    )
 
 
 def _canonical_url(raw: RawItem, resolve_short: Callable[[str], str] | None) -> str | None:

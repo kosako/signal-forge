@@ -25,12 +25,11 @@ from app.http import MAX_RESPONSE_BYTES, HttpClient
 from app.models import Source
 from app.source_health import X_FAILURE_ALERT, source_failure_alerts
 
-FULL_ENV = {k: "v" for k in
-            ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET")}
+FULL_ENV = {
+    k: "v" for k in ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET")
+}
 
-CREDS = XCredentials(
-    api_key="ck", api_secret="cs", access_token="at", access_token_secret="ats"
-)
+CREDS = XCredentials(api_key="ck", api_secret="cs", access_token="at", access_token_secret="ats")
 
 
 @pytest.mark.parametrize("slow", [False, True])
@@ -56,7 +55,9 @@ def test_x_oauth1_response_bounds_stop_one_send(slow: bool) -> None:
 
     session = XApiSession(
         client=httpx.Client(transport=httpx.MockTransport(handler)),
-        credentials=CREDS, sleep=lambda _s: None, clock=lambda: now[0],
+        credentials=CREDS,
+        sleep=lambda _s: None,
+        clock=lambda: now[0],
     )
     with pytest.raises(RetryableError) as excinfo:
         session.get("https://api.twitter.com/2/users/me", {})
@@ -84,8 +85,15 @@ def make_source(**overrides) -> Source:
     return Source(**values)
 
 
-def tweet(tid: str, text: str, *, author="a1", created="2026-07-10T09:00:00.000Z",
-          retweeted=None, in_reply_to=None) -> dict:
+def tweet(
+    tid: str,
+    text: str,
+    *,
+    author="a1",
+    created="2026-07-10T09:00:00.000Z",
+    retweeted=None,
+    in_reply_to=None,
+) -> dict:
     t: dict = {"id": tid, "text": text, "author_id": author, "created_at": created}
     if retweeted is not None:
         t["referenced_tweets"] = [{"type": "retweeted", "id": retweeted}]
@@ -103,8 +111,9 @@ def page(tweets: list[dict], *, next_token=None, users=None) -> dict:
     return body
 
 
-def connector_from(pages: list, *, me_id="me", daily_read_cap=130,
-                   unit_price=0.004, seen=None, reads_used_today=0) -> XConnector:
+def connector_from(
+    pages: list, *, me_id="me", daily_read_cap=130, unit_price=0.004, seen=None, reads_used_today=0
+) -> XConnector:
     """pages[i] = (status, body_dict, headers)。timeline リクエストは pagination_token で
     index を引く(リトライで同 token を再送しても同じ応答 = リトライ安全)。200 応答は
     max_results で data を切り詰めて実 API の挙動を模す。実 API と同じく、expansions を
@@ -178,9 +187,9 @@ def test_pagination_hard_caps_at_daily_read_cap() -> None:
     seen: list[httpx.Request] = []
     p1 = page([tweet(str(500 - i), "t") for i in range(100)], next_token="tok1")
     p2 = page([tweet(str(400 - i), "t") for i in range(100)], next_token="tok2")
-    result = connector_from(
-        [(200, p1, {}), (200, p2, {})], daily_read_cap=130, seen=seen
-    ).fetch(make_source(), {})
+    result = connector_from([(200, p1, {}), (200, p2, {})], daily_read_cap=130, seen=seen).fetch(
+        make_source(), {}
+    )
     assert result.stats.api_reads == 130  # ちょうど cap。超過しない
     timeline = [r for r in seen if "timelines" in str(r.url)]
     assert parse_qs(urlsplit(str(timeline[-1].url)).query)["max_results"] == ["30"]  # 残枠
@@ -243,10 +252,12 @@ def test_retweet_normalizes_to_original() -> None:
 
 def test_self_retweet_marked_in_meta() -> None:
     # 自分の RT は Stage 1 の規則 3 が落とす(設計 03 §2)。他人の RT と区別できるよう meta に残す
-    body = page([
-        tweet("610", "RT @x: ...", author="me", retweeted="43"),
-        tweet("611", "RT @y: ...", author="a1", retweeted="44"),
-    ])
+    body = page(
+        [
+            tweet("610", "RT @x: ...", author="me", retweeted="43"),
+            tweet("611", "RT @y: ...", author="a1", retweeted="44"),
+        ]
+    )
     result = connector_from([(200, body, {})], me_id="me").fetch(make_source(), {})
     metas = {i.external_id: i.meta for i in result.items}
     assert metas["43"] == {"retweet": True, "reply": False, "self_retweet": True}
@@ -254,11 +265,13 @@ def test_self_retweet_marked_in_meta() -> None:
 
 
 def test_reply_to_other_excluded_but_self_reply_kept() -> None:
-    body = page([
-        tweet("700", "他人宛リプライ", in_reply_to="stranger"),
-        tweet("701", "自分宛リプライ", in_reply_to="me"),
-        tweet("702", "通常ポスト"),
-    ])
+    body = page(
+        [
+            tweet("700", "他人宛リプライ", in_reply_to="stranger"),
+            tweet("701", "自分宛リプライ", in_reply_to="me"),
+            tweet("702", "通常ポスト"),
+        ]
+    )
     result = connector_from([(200, body, {})], me_id="me").fetch(make_source(), {})
     assert {i.external_id for i in result.items} == {"701", "702"}  # 他人宛(700)は除外
     assert result.stats.api_reads == 3  # 除外しても読取件数(課金)は3
@@ -299,7 +312,10 @@ def test_5xx_retries_then_recovers_and_resigns() -> None:
 
     conn = XConnector(
         client=httpx.Client(transport=httpx.MockTransport(handler)),
-        credentials=CREDS, daily_read_cap=130, unit_price_usd=0.004, sleep=lambda _s: None,
+        credentials=CREDS,
+        daily_read_cap=130,
+        unit_price_usd=0.004,
+        sleep=lambda _s: None,
     )
     result = conn.fetch(make_source(), {})
     assert calls["n"] == 3  # 初回 + 2 リトライで成功
@@ -325,7 +341,10 @@ def test_auth_error_is_fatal() -> None:
 
     conn = XConnector(
         client=httpx.Client(transport=httpx.MockTransport(handler)),
-        credentials=CREDS, daily_read_cap=130, unit_price_usd=0.004, sleep=lambda _s: None,
+        credentials=CREDS,
+        daily_read_cap=130,
+        unit_price_usd=0.004,
+        sleep=lambda _s: None,
     )
     with pytest.raises(FatalError, match="認証失敗"):
         conn.fetch(make_source(), {})
@@ -390,7 +409,10 @@ def test_transport_error_is_retryable() -> None:
 
     conn = XConnector(
         client=httpx.Client(transport=httpx.MockTransport(handler)),
-        credentials=CREDS, daily_read_cap=130, unit_price_usd=0.004, sleep=lambda _s: None,
+        credentials=CREDS,
+        daily_read_cap=130,
+        unit_price_usd=0.004,
+        sleep=lambda _s: None,
     )
     with pytest.raises(RetryableError, match="接続失敗"):
         conn.fetch(make_source(), {})
@@ -406,13 +428,16 @@ def test_unreadable_second_page_returns_partial_without_retry(content: bytes) ->
             return httpx.Response(200, json={"data": {"id": "me"}})
         if "pagination_token" in request.url.params:
             return httpx.Response(200, content=content)
-        return httpx.Response(200, json=page(
-            [tweet("500", "一つめ"), tweet("499", "二つめ")], next_token="tok1"
-        ))
+        return httpx.Response(
+            200, json=page([tweet("500", "一つめ"), tweet("499", "二つめ")], next_token="tok1")
+        )
 
     conn = XConnector(
         client=httpx.Client(transport=httpx.MockTransport(handler)),
-        credentials=CREDS, daily_read_cap=130, unit_price_usd=0.004, sleep=lambda _s: None,
+        credentials=CREDS,
+        daily_read_cap=130,
+        unit_price_usd=0.004,
+        sleep=lambda _s: None,
     )
     result = conn.fetch(make_source(), {"since_id": "100"})
     assert [item.external_id for item in result.items] == ["500", "499"]
@@ -435,7 +460,10 @@ def test_unreadable_first_page_raises_retryable(content: bytes) -> None:
 
     conn = XConnector(
         client=httpx.Client(transport=httpx.MockTransport(handler)),
-        credentials=CREDS, daily_read_cap=130, unit_price_usd=0.004, sleep=lambda _s: None,
+        credentials=CREDS,
+        daily_read_cap=130,
+        unit_price_usd=0.004,
+        sleep=lambda _s: None,
     )
     with pytest.raises(RetryableError, match="解析") as raised:
         conn.fetch(make_source(), {})
@@ -720,8 +748,12 @@ def test_same_day_rerun_without_budget_keeps_source_failure_state(db, monkeypatc
 
 
 def test_build_x_connector_signs_requests() -> None:
-    env = {"X_API_KEY": "ck", "X_API_SECRET": "cs",
-           "X_ACCESS_TOKEN": "at", "X_ACCESS_TOKEN_SECRET": "ats"}
+    env = {
+        "X_API_KEY": "ck",
+        "X_API_SECRET": "cs",
+        "X_ACCESS_TOKEN": "at",
+        "X_ACCESS_TOKEN_SECRET": "ats",
+    }
     conn = build_x_connector(130, 0.004, env)
     seen: list[httpx.Request] = []
 

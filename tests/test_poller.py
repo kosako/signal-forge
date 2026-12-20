@@ -109,9 +109,7 @@ class FakeApi:
     def answer_callback_query(self, callback_query_id: str, *, text: str | None = None) -> None:
         self.answered.append((callback_query_id, text))
 
-    def edit_message_reply_markup(
-        self, chat_id: int, message_id: int, reply_markup: dict
-    ) -> None:
+    def edit_message_reply_markup(self, chat_id: int, message_id: int, reply_markup: dict) -> None:
         self.edited.append((chat_id, message_id, reply_markup))
 
 
@@ -158,9 +156,7 @@ def stop_before_saving_offset(monkeypatch) -> None:
 
 
 def saved_offset(conn) -> str | None:
-    row = conn.execute(
-        "SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)
-    ).fetchone()
+    row = conn.execute("SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)).fetchone()
     return row["value"] if row else None
 
 
@@ -238,9 +234,7 @@ def test_signal_callback_redelivery_after_insert(
     with caplog.at_level(logging.INFO):
         poll_once(conn, config, api, logger, now_fn=lambda: now)
 
-    rows = conn.execute(
-        "SELECT callback_id FROM signals WHERE kind = ?", (kind,)
-    ).fetchall()
+    rows = conn.execute("SELECT callback_id FROM signals WHERE kind = ?", (kind,)).fetchall()
     assert [row["callback_id"] for row in rows] == ["cb1"]
     assert api.answered == [("cb1", answer), ("cb1", answer)]
     assert len(api.edited) == 1  # 最初は answer 前で止まった。再配達で盤面を更新する
@@ -275,9 +269,7 @@ def test_signal_callback_redelivery_uses_current_board(
             (item,),
         )
     first_update = make_callback_update(item, data=first.format(item=item))
-    second_update = make_callback_update(
-        item, data=second.format(item=item), update_id=2
-    )
+    second_update = make_callback_update(item, data=second.format(item=item), update_id=2)
     api = FakeApi([[first_update, second_update]])
     config = make_config(tmp_path)
     now = datetime(2026, 11, 20, 21, 0, tzinfo=JST)
@@ -306,16 +298,16 @@ def test_signal_callback_redelivery_uses_current_board(
 def test_offset_persisted_and_used_on_next_poll(conn, tmp_path) -> None:
     a = add_item(conn, "https://a/1")
     add_digest(conn, [a])
-    api = FakeApi([
-        [make_callback_update(a, "up", update_id=7)],
-        [],
-    ])
+    api = FakeApi(
+        [
+            [make_callback_update(a, "up", update_id=7)],
+            [],
+        ]
+    )
     config = make_config(tmp_path)
 
     poll_once(conn, config, api, logger)
-    saved = conn.execute(
-        "SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)
-    ).fetchone()
+    saved = conn.execute("SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)).fetchone()
     assert saved["value"] == "8"  # update_id + 1
 
     poll_once(conn, config, api, logger)
@@ -332,9 +324,12 @@ def test_non_owner_callback_discarded_without_response(conn, tmp_path) -> None:
     assert api.answered == []  # 応答も返さない(設計 04 §6)
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 0
     # offset は進む(同じ update を再処理し続けない)
-    assert conn.execute(
-        "SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)
-    ).fetchone()["value"] == "2"
+    assert (
+        conn.execute("SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)).fetchone()[
+            "value"
+        ]
+        == "2"
+    )
 
 
 @pytest.mark.parametrize(
@@ -374,9 +369,12 @@ def test_malformed_from_treated_as_unauthorized(conn, tmp_path, bad_from) -> Non
 
     assert api.answered == []  # 未認可扱いで無応答破棄
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 0
-    assert conn.execute(
-        "SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)
-    ).fetchone()["value"] == "2"  # offset は進む(poison update 化しない)
+    assert (
+        conn.execute("SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)).fetchone()[
+            "value"
+        ]
+        == "2"
+    )  # offset は進む(poison update 化しない)
 
 
 @pytest.mark.parametrize(
@@ -402,9 +400,12 @@ def test_malformed_message_skips_edit_but_records(conn, tmp_path, bad_message) -
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
     assert api.answered == [("cb1", "👍 記録しました")]
     assert api.edited == []
-    assert conn.execute(
-        "SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)
-    ).fetchone()["value"] == "2"
+    assert (
+        conn.execute("SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)).fetchone()[
+            "value"
+        ]
+        == "2"
+    )
 
 
 @pytest.mark.parametrize(
@@ -427,9 +428,12 @@ def test_unexpected_exception_advances_offset(conn, tmp_path, error) -> None:
     api = ExplodingApi([[make_callback_update(a, "up")]])
     poll_once(conn, make_config(tmp_path), api, logger)  # 例外が漏れない
 
-    assert conn.execute(
-        "SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)
-    ).fetchone()["value"] == "2"  # poison update を無限再処理しない
+    assert (
+        conn.execute("SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)).fetchone()[
+            "value"
+        ]
+        == "2"
+    )  # poison update を無限再処理しない
 
 
 def test_item_without_digest_membership_not_recorded(conn, tmp_path) -> None:
@@ -446,10 +450,14 @@ def test_item_without_digest_membership_not_recorded(conn, tmp_path) -> None:
 def test_retap_appends_new_row(conn, tmp_path) -> None:
     a = add_item(conn, "https://a/1")
     add_digest(conn, [a])
-    api = FakeApi([[
-        make_callback_update(a, "up", update_id=1),
-        make_callback_update(a, "no", update_id=2),
-    ]])
+    api = FakeApi(
+        [
+            [
+                make_callback_update(a, "up", update_id=1),
+                make_callback_update(a, "no", update_id=2),
+            ]
+        ]
+    )
 
     poll_once(conn, make_config(tmp_path), api, logger)
 
@@ -568,12 +576,26 @@ def test_plain_text_url_excludes_trailing_punctuation_and_unpaired_brackets(
         # offset・length が bool の text_link は使わない(bool は int の派生型だが不正な範囲)
         (
             "https://example.com/real",
-            [{"type": "text_link", "offset": False, "length": 4, "url": "https://example.com/other"}],
+            [
+                {
+                    "type": "text_link",
+                    "offset": False,
+                    "length": 4,
+                    "url": "https://example.com/other",
+                }
+            ],
             ["https://example.com/real"],
         ),
         (
             "https://example.com/real",
-            [{"type": "text_link", "offset": 0, "length": True, "url": "https://example.com/other"}],
+            [
+                {
+                    "type": "text_link",
+                    "offset": 0,
+                    "length": True,
+                    "url": "https://example.com/other",
+                }
+            ],
             ["https://example.com/real"],
         ),
     ],
@@ -588,10 +610,14 @@ def test_url_taken_from_message_entities(conn, tmp_path, text, entities, expecte
 
 def test_two_different_urls_same_day_both_new(conn, tmp_path) -> None:
     # plan #18 完了条件: 空 content_hash による誤 duplicate 化がない(設計 01 §5〜6)
-    api = FakeApi([[
-        make_message_update("https://example.com/a", update_id=1),
-        make_message_update("https://example.org/b", update_id=2),
-    ]])
+    api = FakeApi(
+        [
+            [
+                make_message_update("https://example.com/a", update_id=1),
+                make_message_update("https://example.org/b", update_id=2),
+            ]
+        ]
+    )
     poll_once(conn, make_config(tmp_path), api, logger)
 
     rows = manual_items(conn)
@@ -600,10 +626,12 @@ def test_two_different_urls_same_day_both_new(conn, tmp_path) -> None:
 
 
 def test_existing_url_replies_already_ingested(conn, tmp_path) -> None:
-    api = FakeApi([
-        [make_message_update("https://example.com/a", update_id=1)],
-        [make_message_update("https://example.com/a?utm_source=tg", update_id=2)],  # 同一正規形
-    ])
+    api = FakeApi(
+        [
+            [make_message_update("https://example.com/a", update_id=1)],
+            [make_message_update("https://example.com/a?utm_source=tg", update_id=2)],  # 同一正規形
+        ]
+    )
     config = make_config(tmp_path)
     poll_once(conn, config, api, logger)
     poll_once(conn, config, api, logger)
@@ -613,9 +641,15 @@ def test_existing_url_replies_already_ingested(conn, tmp_path) -> None:
 
 
 def test_multiple_urls_in_one_message(conn, tmp_path) -> None:
-    api = FakeApi([[make_message_update(
-        "https://example.com/a と https://example.org/b と再掲 https://example.com/a"
-    )]])
+    api = FakeApi(
+        [
+            [
+                make_message_update(
+                    "https://example.com/a と https://example.org/b と再掲 https://example.com/a"
+                )
+            ]
+        ]
+    )
     poll_once(conn, make_config(tmp_path), api, logger)
 
     assert len(manual_items(conn)) == 2  # メッセージ内重複は1件扱い
@@ -623,17 +657,20 @@ def test_multiple_urls_in_one_message(conn, tmp_path) -> None:
 
 
 def test_mixed_new_and_known_urls(conn, tmp_path) -> None:
-    api = FakeApi([
-        [make_message_update("https://example.com/a", update_id=1)],
-        [make_message_update("https://example.com/a https://example.org/b", update_id=2)],
-    ])
+    api = FakeApi(
+        [
+            [make_message_update("https://example.com/a", update_id=1)],
+            [make_message_update("https://example.com/a https://example.org/b", update_id=2)],
+        ]
+    )
     config = make_config(tmp_path)
     poll_once(conn, config, api, logger)
     poll_once(conn, config, api, logger)
 
     assert len(manual_items(conn)) == 2
     assert api.sent[1] == (
-        CHAT_ID, "✅ 1件受け付けました。明朝のダイジェストで分析します(ほか1件は投入済み)"
+        CHAT_ID,
+        "✅ 1件受け付けました。明朝のダイジェストで分析します(ほか1件は投入済み)",
     )
 
 
@@ -664,10 +701,16 @@ def test_invalid_urls_rejected_with_reply(conn, tmp_path, invalid_url) -> None:
 
 
 def test_channel_post_is_ignored(conn, tmp_path) -> None:
-    api = FakeApi([[{
-        "update_id": 1,
-        "channel_post": {"text": "https://example.com/a", "chat": {"id": CHAT_ID}},
-    }]])
+    api = FakeApi(
+        [
+            [
+                {
+                    "update_id": 1,
+                    "channel_post": {"text": "https://example.com/a", "chat": {"id": CHAT_ID}},
+                }
+            ]
+        ]
+    )
     poll_once(conn, make_config(tmp_path), api, logger)
     assert manual_items(conn) == []
     assert api.sent == []
@@ -678,9 +721,12 @@ def test_non_owner_message_discarded_without_reply(conn, tmp_path) -> None:
     poll_once(conn, make_config(tmp_path), api, logger)
     assert manual_items(conn) == []
     assert api.sent == []  # 応答も返さない(設計 04 §6)
-    assert conn.execute(
-        "SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)
-    ).fetchone()["value"] == "2"
+    assert (
+        conn.execute("SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)).fetchone()[
+            "value"
+        ]
+        == "2"
+    )
 
 
 def test_message_with_malformed_chat_still_ingests(conn, tmp_path) -> None:
@@ -704,20 +750,26 @@ def test_update_failure_does_not_kill_batch(conn, tmp_path) -> None:
                 raise DeliveryError("edit 失敗")
             super().edit_message_reply_markup(chat_id, message_id, reply_markup)
 
-    api = EditFailsOnce([[
-        make_callback_update(a, "up", update_id=1),
-        make_callback_update(b, "dig", update_id=2),
-    ]])
+    api = EditFailsOnce(
+        [
+            [
+                make_callback_update(a, "up", update_id=1),
+                make_callback_update(b, "dig", update_id=2),
+            ]
+        ]
+    )
     poll_once(conn, make_config(tmp_path), api, logger)
 
     # 1件目の edit 失敗でも 2件目は処理され、offset も進む
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 2
-    assert conn.execute(
-        "SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)
-    ).fetchone()["value"] == "3"
+    assert (
+        conn.execute("SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)).fetchone()[
+            "value"
+        ]
+        == "3"
+    )
     rows = conn.execute(
-        "SELECT update_id, update_kind, error_class, failure_path, notified_at "
-        "FROM failed_updates"
+        "SELECT update_id, update_kind, error_class, failure_path, notified_at FROM failed_updates"
     ).fetchall()
     assert [tuple(row) for row in rows] == [
         (1, "callback_query", "DeliveryError", "permanent", None)
@@ -747,9 +799,12 @@ def test_repress_not_modified_is_tolerated_without_error(conn, tmp_path, caplog)
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
     assert api.answered == [("cb1", "👍 記録しました")]
     assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
-    assert conn.execute(
-        "SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)
-    ).fetchone()["value"] == "2"  # offset も進む
+    assert (
+        conn.execute("SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)).fetchone()[
+            "value"
+        ]
+        == "2"
+    )  # offset も進む
 
 
 def test_insert_failure_answers_warning(conn, tmp_path) -> None:
@@ -764,9 +819,12 @@ def test_insert_failure_answers_warning(conn, tmp_path) -> None:
 
     assert api.answered == [("cb1", "⚠️ 記録失敗、もう一度")]
     assert api.edited == []  # 記帳できていないので ✓ も付けない
-    assert conn.execute(
-        "SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)
-    ).fetchone()["value"] == "2"  # offset は進む
+    assert (
+        conn.execute("SELECT value FROM telegram_state WHERE key = ?", (OFFSET_KEY,)).fetchone()[
+            "value"
+        ]
+        == "2"
+    )  # offset は進む
 
 
 def test_survey_insert_failure_answers_warning(conn, tmp_path) -> None:
@@ -784,9 +842,7 @@ def test_survey_insert_failure_answers_warning(conn, tmp_path) -> None:
 
 
 def test_corrupt_offset_resets_instead_of_crashing(conn, tmp_path) -> None:
-    conn.execute(
-        "INSERT INTO telegram_state (key, value) VALUES (?, 'garbage')", (OFFSET_KEY,)
-    )
+    conn.execute("INSERT INTO telegram_state (key, value) VALUES (?, 'garbage')", (OFFSET_KEY,))
     api = FakeApi([[]])
     poll_once(conn, make_config(tmp_path), api, logger)  # 落ちない
     assert api.offsets == [None]  # offset なしで再開(at-least-once の安全側)
@@ -810,15 +866,17 @@ def test_run_poller_backs_off_on_failure_and_stops(conn, tmp_path) -> None:
         return calls["n"] > 2  # 2周で停止
 
     run_poller(
-        conn, make_config(tmp_path), FailingApi(), logger,
-        sleep=sleeps.append, should_stop=should_stop,
+        conn,
+        make_config(tmp_path),
+        FailingApi(),
+        logger,
+        sleep=sleeps.append,
+        should_stop=should_stop,
     )
     assert sleeps == [RECONNECT_BACKOFF_S, RECONNECT_BACKOFF_S]
 
 
-def test_run_poller_records_success_at_most_every_five_minutes(
-    conn, tmp_path, monkeypatch
-) -> None:
+def test_run_poller_records_success_at_most_every_five_minutes(conn, tmp_path, monkeypatch) -> None:
     from app.delivery import poller
     from app.delivery.state import get_state
 
@@ -846,10 +904,14 @@ def test_run_poller_records_success_at_most_every_five_minutes(
     monkeypatch.setattr(poller, "set_state", set_state)
     monkeypatch.setattr(poller, "_run_timers", lambda *args, **kwargs: True)
     run_poller(
-        conn, make_config(tmp_path), api, logger,
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
         should_stop=lambda: received == 3,
         now_fn=lambda: times[max(0, received - 1)],
-        answer_worker=FakeWorker(), dig_now_worker=FakeWorker(),
+        answer_worker=FakeWorker(),
+        dig_now_worker=FakeWorker(),
     )
     assert writes == [
         start.isoformat().replace("+00:00", "Z"),
@@ -890,10 +952,14 @@ def test_run_poller_retries_transient_heartbeat_write_without_stopping_receive(
     monkeypatch.setattr(poller, "_run_timers", lambda *args, **kwargs: True)
     with caplog.at_level(logging.WARNING, logger=logger.name):
         run_poller(
-            conn, make_config(tmp_path), api, logger,
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
             should_stop=lambda: received == 2,
             now_fn=lambda: datetime(2026, 10, 20, 0, 0, tzinfo=UTC),
-            answer_worker=FakeWorker(), dig_now_worker=FakeWorker(),
+            answer_worker=FakeWorker(),
+            dig_now_worker=FakeWorker(),
         )
     assert received == attempts == 2
     assert get_state(conn, poller.POLLER_LAST_OK_KEY) is not None
@@ -910,8 +976,12 @@ def test_run_poller_heartbeat_permanent_db_error_still_crashes(conn, tmp_path, m
     monkeypatch.setattr(poller, "_run_timers", lambda *args, **kwargs: True)
     with pytest.raises(sqlite3.OperationalError, match="no such table"):
         run_poller(
-            conn, make_config(tmp_path), FakeApi(), logger,
-            answer_worker=FakeWorker(), dig_now_worker=FakeWorker(),
+            conn,
+            make_config(tmp_path),
+            FakeApi(),
+            logger,
+            answer_worker=FakeWorker(),
+            dig_now_worker=FakeWorker(),
             now_fn=lambda: datetime(2026, 10, 20, 0, 0, tzinfo=UTC),
         )
 
@@ -956,9 +1026,14 @@ def test_invalid_get_updates_does_not_advance_offset_or_success_time(
 
     with caplog.at_level(logging.ERROR, logger=logger.name):
         run_poller(
-            conn, make_config(tmp_path), api, logger,
-            sleep=sleeps.append, should_stop=lambda: calls == 2,
-            answer_worker=FakeWorker(), dig_now_worker=FakeWorker(),
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            sleep=sleeps.append,
+            should_stop=lambda: calls == 2,
+            answer_worker=FakeWorker(),
+            dig_now_worker=FakeWorker(),
         )
 
     assert sleeps == [RECONNECT_BACKOFF_S, RECONNECT_BACKOFF_S]
@@ -979,9 +1054,7 @@ def test_answer_and_edit_accept_bool_result() -> None:
 def test_reaction_keyboard_selected_marks_only_one() -> None:
     markup = reaction_keyboard(9, selected="dig")
     buttons = markup["inline_keyboard"][0]
-    assert [b["text"] for b in buttons] == [
-        "👍 価値あり", "🔖 深掘り ✓", "✅ 既知", "👎 不要"
-    ]
+    assert [b["text"] for b in buttons] == ["👍 価値あり", "🔖 深掘り ✓", "✅ 既知", "👎 不要"]
     assert json.dumps(markup)  # シリアライズ可能
 
 
@@ -999,8 +1072,12 @@ def test_run_poller_backs_off_on_db_lock_instead_of_crashing(conn, tmp_path) -> 
         return calls["n"] > 2
 
     run_poller(
-        conn, make_config(tmp_path), LockedApi(), logger,
-        sleep=sleeps.append, should_stop=should_stop,
+        conn,
+        make_config(tmp_path),
+        LockedApi(),
+        logger,
+        sleep=sleeps.append,
+        should_stop=should_stop,
     )
     assert sleeps == [RECONNECT_BACKOFF_S, RECONNECT_BACKOFF_S]
 
@@ -1051,8 +1128,13 @@ def test_locked_db_while_saving_note_redelivers_the_update(conn, tmp_path, monke
 
     try:
         run_poller(
-            conn, make_config(tmp_path), api, logger,
-            sleep=sleep, should_stop=should_stop, answer_worker=FakeWorker(),
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            sleep=sleep,
+            should_stop=should_stop,
+            answer_worker=FakeWorker(),
             # 内蔵タイマーが DB に書かない時刻(夜アンケート・watchdog の前)
             now_fn=lambda: datetime(2026, 10, 20, 6, 0, tzinfo=JST),
         )
@@ -1085,10 +1167,12 @@ def test_update_failing_transiently_too_often_is_quarantined(
         real_handle_update(conn, config, api, update, logger, **kwargs)
 
     monkeypatch.setattr(poller, "handle_update", handle_update)
-    api = RedeliveringApi([
-        make_message_update("隔離される本文", update_id=1),
-        make_message_update("https://example.com/next", update_id=2),
-    ])
+    api = RedeliveringApi(
+        [
+            make_message_update("隔離される本文", update_id=1),
+            make_message_update("https://example.com/next", update_id=2),
+        ]
+    )
     sleeps: list[float] = []
     calls = {"n": 0}
 
@@ -1098,8 +1182,13 @@ def test_update_failing_transiently_too_often_is_quarantined(
 
     with caplog.at_level(logging.WARNING, logger=logger.name):
         run_poller(
-            conn, make_config(tmp_path), api, logger,
-            sleep=sleeps.append, should_stop=should_stop, answer_worker=FakeWorker(),
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            sleep=sleeps.append,
+            should_stop=should_stop,
+            answer_worker=FakeWorker(),
             now_fn=lambda: datetime(2026, 10, 20, 6, 0, tzinfo=JST),
         )
 
@@ -1131,17 +1220,23 @@ def test_failed_update_recording_boundaries(conn, tmp_path, monkeypatch, caplog)
             raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(poller, "handle_update", fail)
-    api = FakeApi([[
-        {"update_id": 1, "edited_message": {"text": "秘密の本文"}},
-        {"update_id": 2, "message": {"text": "秘密の本文"}},
-    ]])
+    api = FakeApi(
+        [
+            [
+                {"update_id": 1, "edited_message": {"text": "秘密の本文"}},
+                {"update_id": 2, "message": {"text": "秘密の本文"}},
+            ]
+        ]
+    )
     with pytest.raises(sqlite3.OperationalError, match="locked"):
         poll_once(conn, make_config(tmp_path), api, logger)
     assert saved_offset(conn) == "2"
     rows = conn.execute("SELECT * FROM failed_updates").fetchall()
     assert len(rows) == 1
     assert (rows[0]["update_id"], rows[0]["update_kind"], rows[0]["error_class"]) == (
-        1, "message", "ValueError"
+        1,
+        "message",
+        "ValueError",
     )
     assert "秘密の本文" not in repr(dict(rows[0]))
 
@@ -1183,8 +1278,15 @@ def test_run_poller_timer_db_error_boundary(conn, tmp_path, monkeypatch, error, 
     timer_calls: list[datetime] = []
 
     def run_due_timers(
-        conn, config, api, logger, now, *, unrecorded_read_confirms=None,
-        unrecorded_backlog_messages=None, now_fn=None,
+        conn,
+        config,
+        api,
+        logger,
+        now,
+        *,
+        unrecorded_read_confirms=None,
+        unrecorded_backlog_messages=None,
+        now_fn=None,
     ):
         timer_calls.append(now)
         raise sqlite3.OperationalError(error)
@@ -1200,8 +1302,13 @@ def test_run_poller_timer_db_error_boundary(conn, tmp_path, monkeypatch, error, 
 
     def run() -> None:
         run_poller(
-            conn, make_config(tmp_path), api, logger,
-            sleep=sleeps.append, should_stop=should_stop, answer_worker=FakeWorker(),
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            sleep=sleeps.append,
+            should_stop=should_stop,
+            answer_worker=FakeWorker(),
             clock=lambda: 0.0,  # 再試行の間隔は過ぎない
         )
 
@@ -1242,9 +1349,9 @@ def add_delivered_item(conn, url: str, *, message_id: int) -> int:
 
 def test_reply_to_item_message_records_note_not_urls(conn, tmp_path) -> None:
     item_id = add_delivered_item(conn, "https://a/article", message_id=500)
-    api = FakeApi([[
-        make_reply_update("これ試したい。https://tool.example と組み合わせると良さそう", 500)
-    ]])
+    api = FakeApi(
+        [[make_reply_update("これ試したい。https://tool.example と組み合わせると良さそう", 500)]]
+    )
     poll_once(conn, make_config(tmp_path), api, logger)
 
     rows = conn.execute("SELECT * FROM item_notes").fetchall()
@@ -1330,7 +1437,10 @@ def test_card_reply_is_recorded_and_queued_for_answer(conn, tmp_path) -> None:
     assert (note["item_id"], note["note"]) == (item_id, "ユースケースがいまいちわからん")
     q = conn.execute("SELECT * FROM dig_questions").fetchone()
     assert (q["dig_result_id"], q["question"], q["question_message_id"], q["status"]) == (
-        dig_id, "ユースケースがいまいちわからん", 81, "pending"
+        dig_id,
+        "ユースケースがいまいちわからん",
+        81,
+        "pending",
     )
     assert api.sent == [(CHAT_ID, "📝 記録しました。返事を作っています(数分かかることがあります)")]
     assert worker.kicks == 1
@@ -1350,7 +1460,8 @@ def test_reply_to_answer_continues_the_same_card(conn, tmp_path) -> None:
 
     rows = conn.execute("SELECT dig_result_id, question FROM dig_questions ORDER BY id").fetchall()
     assert [(r["dig_result_id"], r["question"]) for r in rows] == [
-        (dig_id, "最初"), (dig_id, "続けての質問")
+        (dig_id, "最初"),
+        (dig_id, "続けての質問"),
     ]
     assert conn.execute("SELECT item_id FROM item_notes").fetchone()[0] == item_id
     assert worker.kicks == 1
@@ -1371,11 +1482,15 @@ def test_reply_to_failure_notice_is_linked_to_the_failed_question(conn, tmp_path
         (dig_id,),
     ).lastrowid
     conn.commit()
-    api = FakeApi([[
-        card_reply("もう一度", 951, message_id=82, update_id=1),
-        card_reply("返事への質問", 950, message_id=83, update_id=2),
-        card_reply("カードへの質問", 700, message_id=84, update_id=3),
-    ]])
+    api = FakeApi(
+        [
+            [
+                card_reply("もう一度", 951, message_id=82, update_id=1),
+                card_reply("返事への質問", 950, message_id=83, update_id=2),
+                card_reply("カードへの質問", 700, message_id=84, update_id=3),
+            ]
+        ]
+    )
 
     poll_once(conn, answer_config(tmp_path), api, logger, answer_worker=FakeWorker())
 
@@ -1383,7 +1498,9 @@ def test_reply_to_failure_notice_is_linked_to_the_failed_question(conn, tmp_path
         "SELECT question, retry_of FROM dig_questions WHERE question_message_id >= 82 ORDER BY id"
     ).fetchall()
     assert [(r["question"], r["retry_of"]) for r in rows] == [
-        ("もう一度", failed_id), ("返事への質問", None), ("カードへの質問", None)
+        ("もう一度", failed_id),
+        ("返事への質問", None),
+        ("カードへの質問", None),
     ]
 
 
@@ -1425,8 +1542,12 @@ def test_daily_cap_counts_by_jst_day(conn, tmp_path, earlier_created_at, accepte
     now = datetime(2026, 10, 18, 0, 0, 30, tzinfo=JST)
 
     poll_once(
-        conn, answer_config(tmp_path, cap=1), api, logger,
-        now_fn=lambda: now, answer_worker=worker,
+        conn,
+        answer_config(tmp_path, cap=1),
+        api,
+        logger,
+        now_fn=lambda: now,
+        answer_worker=worker,
     )
 
     count = conn.execute("SELECT count(*) FROM dig_questions").fetchone()[0]
@@ -1582,8 +1703,13 @@ def test_run_poller_sweeps_answers_each_cycle(conn, tmp_path, fail_updates) -> N
         return calls["n"] > 2  # 2周で停止
 
     run_poller(
-        conn, make_config(tmp_path), FailingApi() if fail_updates else FakeApi(), logger,
-        sleep=lambda _s: None, should_stop=should_stop, answer_worker=worker,
+        conn,
+        make_config(tmp_path),
+        FailingApi() if fail_updates else FakeApi(),
+        logger,
+        sleep=lambda _s: None,
+        should_stop=should_stop,
+        answer_worker=worker,
         dig_now_worker=dig_now_worker,
     )
     assert worker.sweeps == 2
@@ -1591,13 +1717,21 @@ def test_run_poller_sweeps_answers_each_cycle(conn, tmp_path, fail_updates) -> N
 
 
 @pytest.mark.parametrize("active_worker", ["answer", "dig-now"])
-@pytest.mark.parametrize("running,pending,expected", [
-    (True, True, 5),
-    (True, False, LONG_POLL_S),
-    (False, True, LONG_POLL_S),
-])
+@pytest.mark.parametrize(
+    "running,pending,expected",
+    [
+        (True, True, 5),
+        (True, False, LONG_POLL_S),
+        (False, True, LONG_POLL_S),
+    ],
+)
 def test_run_poller_shortens_wait_only_for_running_worker_with_pending_work(
-    conn, tmp_path, active_worker, running, pending, expected,
+    conn,
+    tmp_path,
+    active_worker,
+    running,
+    pending,
+    expected,
 ) -> None:
     class TimeoutApi(FakeApi):
         def __init__(self):
@@ -1622,8 +1756,13 @@ def test_run_poller_shortens_wait_only_for_running_worker_with_pending_work(
         return calls > 1
 
     run_poller(
-        conn, make_config(tmp_path), api, logger, should_stop=should_stop,
-        answer_worker=answer_worker, dig_now_worker=dig_now_worker,
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
+        should_stop=should_stop,
+        answer_worker=answer_worker,
+        dig_now_worker=dig_now_worker,
     )
     assert api.timeouts == [expected]
 
@@ -1636,9 +1775,13 @@ def test_run_poller_uses_normal_wait_when_pending_check_fails(conn, tmp_path) ->
     worker = FailingWorker()
     api = FakeApi()
     run_poller(
-        conn, make_config(tmp_path), api, logger,
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
         should_stop=lambda: bool(api.offsets),
-        answer_worker=worker, dig_now_worker=FakeWorker(),
+        answer_worker=worker,
+        dig_now_worker=FakeWorker(),
     )
     assert api.offsets == [None]
 
@@ -1668,9 +1811,14 @@ def test_run_poller_retries_reception_after_short_wait_failure(conn, tmp_path) -
         return calls > 2
 
     run_poller(
-        conn, make_config(tmp_path), api, logger,
-        should_stop=should_stop, sleep=sleeps.append,
-        answer_worker=worker, dig_now_worker=FakeWorker(),
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
+        should_stop=should_stop,
+        sleep=sleeps.append,
+        answer_worker=worker,
+        dig_now_worker=FakeWorker(),
     )
     assert api.timeouts == [5, 5]
     assert worker.sweeps == 2
@@ -1685,11 +1833,15 @@ def test_reply_outside_item_ledger_falls_back_to_url_flow(conn, tmp_path) -> Non
         (digest_id,),
     )
     conn.commit()
-    api = FakeApi([[
-        make_reply_update("感想のつもり", 999, update_id=1),  # 台帳に無い message_id
-        make_reply_update("   ", 400, update_id=2),  # 空白のみ → 従来フロー
-        make_reply_update("https://example.com/a", 999, update_id=3),  # 台帳外 + URL
-    ]])
+    api = FakeApi(
+        [
+            [
+                make_reply_update("感想のつもり", 999, update_id=1),  # 台帳に無い message_id
+                make_reply_update("   ", 400, update_id=2),  # 空白のみ → 従来フロー
+                make_reply_update("https://example.com/a", 999, update_id=3),  # 台帳外 + URL
+            ]
+        ]
+    )
     poll_once(conn, make_config(tmp_path), api, logger)
 
     assert conn.execute("SELECT count(*) FROM item_notes").fetchone()[0] == 0
@@ -1711,11 +1863,17 @@ def test_reply_with_malformed_reply_to_is_url_flow(conn, tmp_path) -> None:
         (second,),
     )
     conn.commit()
-    api = FakeApi([[
-        make_reply_update("感想テキスト", "500", update_id=1),  # 文字列(SQLite 型親和で一致しうる)
-        # bool は int の派生型で ID 1 に一致しうる(Codex should)。素通りさせない
-        make_reply_update("感想テキスト", True, update_id=2),
-    ]])
+    api = FakeApi(
+        [
+            [
+                make_reply_update(
+                    "感想テキスト", "500", update_id=1
+                ),  # 文字列(SQLite 型親和で一致しうる)
+                # bool は int の派生型で ID 1 に一致しうる(Codex should)。素通りさせない
+                make_reply_update("感想テキスト", True, update_id=2),
+            ]
+        ]
+    )
     poll_once(conn, make_config(tmp_path), api, logger)
 
     assert conn.execute("SELECT count(*) FROM item_notes").fetchone()[0] == 0
@@ -1759,10 +1917,12 @@ def test_reply_to_header_records_digest_note(conn, tmp_path) -> None:
     assert rows[0]["exported_at"] is None
     assert conn.execute("SELECT count(*) FROM item_notes").fetchone()[0] == 0
     assert manual_items(conn) == []  # URL フローに落ちない
-    assert api.sent == [(
-        CHAT_ID,
-        "📝 ダイジェストへの感想を記録しました。明朝の export で Daily ノートに反映します",
-    )]
+    assert api.sent == [
+        (
+            CHAT_ID,
+            "📝 ダイジェストへの感想を記録しました。明朝の export で Daily ノートに反映します",
+        )
+    ]
 
 
 def test_reply_to_message_replaced_by_force_records_note(conn, tmp_path) -> None:
@@ -1787,16 +1947,21 @@ def test_reply_to_message_replaced_by_force_records_note(conn, tmp_path) -> None
     assert json.loads(row["item_ids"]) == [kept]  # dropped は再選抜で外れた
     deliver_digest(conn, narrowed, recorder.api(), digest_id, logger)  # 104・105 を送り直す
 
-    api = FakeApi([[
-        make_reply_update("外れた記事への感想", 103, update_id=1),
-        make_reply_update("置換の前のヘッダへの感想", 101, update_id=2),
-        make_reply_update("送り直した記事への感想", 105, update_id=3),
-    ]])
+    api = FakeApi(
+        [
+            [
+                make_reply_update("外れた記事への感想", 103, update_id=1),
+                make_reply_update("置換の前のヘッダへの感想", 101, update_id=2),
+                make_reply_update("送り直した記事への感想", 105, update_id=3),
+            ]
+        ]
+    )
     poll_once(conn, config, api, logger)
 
     notes = conn.execute("SELECT item_id, note FROM item_notes ORDER BY id").fetchall()
     assert [tuple(r) for r in notes] == [
-        (dropped, "外れた記事への感想"), (kept, "送り直した記事への感想"),
+        (dropped, "外れた記事への感想"),
+        (kept, "送り直した記事への感想"),
     ]
     digest_notes = conn.execute("SELECT digest_id, note FROM digest_notes").fetchall()
     assert [tuple(r) for r in digest_notes] == [(digest_id, "置換の前のヘッダへの感想")]
@@ -1862,7 +2027,9 @@ def test_dig_reply_registers_request_with_angle(conn, tmp_path) -> None:
 
     row = conn.execute("SELECT * FROM dig_queue WHERE item_id = ?", (item,)).fetchone()
     assert (row["status"], row["source"], row["angle"]) == (
-        "queued", "request", "承認フローの観点で",
+        "queued",
+        "request",
+        "承認フローの観点で",
     )
     assert row["requested_at"] is not None
     assert api.sent == [(CHAT_ID, f"🔍 {item} を登録しました(観点: 承認フローの観点で)")]
@@ -1944,7 +2111,9 @@ def test_redelivered_dig_reply_is_applied_once(conn, tmp_path, monkeypatch) -> N
     assert api.offsets == [None, None]  # first が再配達された
     row = conn.execute("SELECT * FROM dig_queue WHERE item_id = ?", (item,)).fetchone()
     assert (row["status"], row["requested_at"], row["angle"]) == (
-        "done", "2026-07-19T00:00:00Z", "観点Aで",
+        "done",
+        "2026-07-19T00:00:00Z",
+        "観点Aで",
     )
     assert api.sent == [(CHAT_ID, f"🔍 {item} を登録しました(観点: 観点Aで)")]
     assert saved_offset(conn) == "10"
@@ -2015,11 +2184,12 @@ def test_dig_reply_ack_escapes_html_in_angle(conn, tmp_path) -> None:
 
     row = conn.execute("SELECT angle FROM dig_queue WHERE item_id = ?", (item,)).fetchone()
     assert row["angle"] == angle
-    assert api.sent == [(
-        CHAT_ID,
-        f"🔍 {item} を登録しました"
-        "(観点: R&amp;D と &lt;b&gt;A&lt;B&lt;/b&gt; の観点で)",
-    )]
+    assert api.sent == [
+        (
+            CHAT_ID,
+            f"🔍 {item} を登録しました(観点: R&amp;D と &lt;b&gt;A&lt;B&lt;/b&gt; の観点で)",
+        )
+    ]
 
 
 def test_dig_reply_ack_shows_retained_angle_on_bare_rerequest(conn, tmp_path) -> None:
@@ -2039,16 +2209,16 @@ def test_dig_reply_ack_shows_retained_angle_on_bare_rerequest(conn, tmp_path) ->
 
     row = conn.execute("SELECT * FROM dig_queue WHERE item_id = ?", (item,)).fetchone()
     assert (row["status"], row["angle"]) == ("queued", "旧<観点>&")
-    assert api.sent == [(
-        CHAT_ID,
-        f"🔍 {item} を登録しました(前回の観点を引き継ぎ: 旧&lt;観点&gt;&amp;)\n"
-        f"🔍 {fresh} を登録しました(観点なし)",
-    )]
+    assert api.sent == [
+        (
+            CHAT_ID,
+            f"🔍 {item} を登録しました(前回の観点を引き継ぎ: 旧&lt;観点&gt;&amp;)\n"
+            f"🔍 {fresh} を登録しました(観点なし)",
+        )
+    ]
 
 
-def test_dig_reply_ack_with_many_long_retained_angles_fits_message_limit(
-    conn, tmp_path
-) -> None:
+def test_dig_reply_ack_with_many_long_retained_angles_fits_message_limit(conn, tmp_path) -> None:
     # GH#228 の Codex must: 長い観点を引き継ぐ item を何件もまとめて再指定しても、確認の
     # 返信が Telegram の 1 通の上限を超えない(観点は表示だけ切り詰め、行単位で複数通に分ける)
     from app.delivery.poller import DIG_ACK_ANGLE_MAX_CHARS, DIG_ACK_MAX_CHARS
@@ -2077,13 +2247,17 @@ def test_dig_reply_ack_with_many_long_retained_angles_fits_message_limit(
     lines = [line for _, message in api.sent for line in message.split("\n")]
     shown = escape_and_truncate(long_angle, DIG_ACK_ANGLE_MAX_CHARS)
     assert shown.endswith("…")
-    assert lines == [
-        f"🔍 {item} を登録しました(前回の観点を引き継ぎ: {shown})" for item in items
-    ]
+    assert lines == [f"🔍 {item} を登録しました(前回の観点を引き継ぎ: {shown})" for item in items]
 
 
-def dig_button(dig_id: int, code: str, *, card_message_id: int = 700, update_id: int = 1,
-               chat_id: int = CHAT_ID) -> dict:
+def dig_button(
+    dig_id: int,
+    code: str,
+    *,
+    card_message_id: int = 700,
+    update_id: int = 1,
+    chat_id: int = CHAT_ID,
+) -> dict:
     return {
         "update_id": update_id,
         "callback_query": {
@@ -2217,9 +2391,9 @@ def test_dig_card_keyboard_has_read_and_dismiss_row(read, dismissed, row) -> Non
         5, "https://a.example/1", with_requests=True, read=read, dismissed=dismissed
     )
     assert keyboard["inline_keyboard"][1] == row
-    assert dig_card_keyboard(
-        5, None, with_requests=False, read=read, dismissed=dismissed
-    ) == {"inline_keyboard": [row]}
+    assert dig_card_keyboard(5, None, with_requests=False, read=read, dismissed=dismissed) == {
+        "inline_keyboard": [row]
+    }
 
 
 TRANSLATION = {"text": "🇯🇵 和訳", "callback_data": "d:5:j"}
@@ -2230,7 +2404,8 @@ def test_dig_card_keyboard_has_translation_button_only_when_asked() -> None:
     # しない設定(詳しくが無い)でも付ける
     keyboard = dig_card_keyboard(5, "https://a.example/1", with_requests=True, translation=True)
     assert keyboard["inline_keyboard"][0][1:] == [
-        {"text": "📖 詳しく", "callback_data": "d:5:m"}, TRANSLATION,
+        {"text": "📖 詳しく", "callback_data": "d:5:m"},
+        TRANSLATION,
     ]
     assert dig_card_keyboard(5, None, with_requests=False, translation=True) == {
         "inline_keyboard": [[TRANSLATION], [READ]]
@@ -2264,11 +2439,13 @@ def test_translation_button_sends_japanese_as_replies_once(conn, tmp_path) -> No
     # 前に返す。二重押し・再配達では送り直さない。返事をしない設定でも送る(LLM を呼ばない)
     _item_id, dig_id = add_translated_card(conn)
     config = answer_config(tmp_path, cap=0)
-    api = FakeApi([
-        [dig_button(dig_id, "j")],
-        [dig_button(dig_id, "j", update_id=2)],
-        [dig_button(dig_id, "j")],  # 同じ callback の再配達
-    ])
+    api = FakeApi(
+        [
+            [dig_button(dig_id, "j")],
+            [dig_button(dig_id, "j", update_id=2)],
+            [dig_button(dig_id, "j")],  # 同じ callback の再配達
+        ]
+    )
     for _ in range(3):
         poll_once(conn, config, api, logger)
 
@@ -2277,7 +2454,9 @@ def test_translation_button_sends_japanese_as_replies_once(conn, tmp_path) -> No
     ]
     assert api.replies_to == [700]
     assert api.answered == [
-        ("cb1", TRANSLATION_SENDING), ("cb2", TRANSLATION_SENT), ("cb1", TRANSLATION_SENT),
+        ("cb1", TRANSLATION_SENDING),
+        ("cb2", TRANSLATION_SENT),
+        ("cb1", TRANSLATION_SENT),
     ]
     assert translation_sent_at(conn, dig_id) is not None
     assert api.edited == []  # 盤面は変えない
@@ -2312,7 +2491,8 @@ def test_translation_send_failure_leaves_it_unsent(conn, tmp_path) -> None:
     retry = FakeApi([[dig_button(dig_id, "j", update_id=2)]])
     poll_once(conn, answer_config(tmp_path), retry, logger)
     assert [text.split("\n", 1)[0] for _, text in retry.sent] == [
-        "<b>🇯🇵 和訳 1/2</b>", "<b>🇯🇵 和訳 2/2</b>",
+        "<b>🇯🇵 和訳 1/2</b>",
+        "<b>🇯🇵 和訳 2/2</b>",
     ]
     assert translation_sent_at(conn, dig_id) is not None
 
@@ -2330,7 +2510,8 @@ def test_translation_failure_notice_is_sent_when_possible(conn, tmp_path) -> Non
     poll_once(conn, answer_config(tmp_path), api, logger)
 
     assert api.sent[-1] == (
-        CHAT_ID, "⚠️ 和訳を送りきれませんでした。もう一度 🇯🇵 和訳を押してください"
+        CHAT_ID,
+        "⚠️ 和訳を送りきれませんでした。もう一度 🇯🇵 和訳を押してください",
     )
     assert api.replies_to == [700, 700]
     assert translation_sent_at(conn, dig_id) is None
@@ -2389,11 +2570,13 @@ def test_translation_button_without_text_or_on_other_message(conn, tmp_path) -> 
     # メッセージがそのカードでなければ送らない(callback_data だけを信じない)
     _item_id, expired = add_dig_card(conn)
     _item_id, translated = add_translated_card(conn, message_id=701)
-    api = FakeApi([
-        [dig_button(expired, "j")],
-        [dig_button(translated, "j", update_id=2, card_message_id=700)],
-        [dig_button(translated, "j", update_id=3, card_message_id=701, chat_id=CHAT_ID + 1)],
-    ])
+    api = FakeApi(
+        [
+            [dig_button(expired, "j")],
+            [dig_button(translated, "j", update_id=2, card_message_id=700)],
+            [dig_button(translated, "j", update_id=3, card_message_id=701, chat_id=CHAT_ID + 1)],
+        ]
+    )
     for _ in range(3):
         poll_once(conn, answer_config(tmp_path), api, logger)
 
@@ -2409,15 +2592,21 @@ def test_translation_button_without_text_or_on_other_message(conn, tmp_path) -> 
 @pytest.mark.parametrize("arg", ["²", "99999999999999999999"])
 def test_callback_with_non_ascii_or_huge_number_is_discarded(conn, tmp_path, arg) -> None:
     # 番号は ASCII の数字で SQLite の整数に収まるものだけ。外れたら不正形式として破棄する
-    api = FakeApi([[{
-        "update_id": 1,
-        "callback_query": {
-            "id": "cb1",
-            "from": {"id": OWNER_ID},
-            "data": f"d:{arg}:j",
-            "message": {"message_id": 700, "chat": {"id": CHAT_ID}},
-        },
-    }]])
+    api = FakeApi(
+        [
+            [
+                {
+                    "update_id": 1,
+                    "callback_query": {
+                        "id": "cb1",
+                        "from": {"id": OWNER_ID},
+                        "data": f"d:{arg}:j",
+                        "message": {"message_id": 700, "chat": {"id": CHAT_ID}},
+                    },
+                }
+            ]
+        ]
+    )
     poll_once(conn, answer_config(tmp_path), api, logger)
 
     assert api.answered == [("cb1", None)]
@@ -2469,8 +2658,11 @@ def test_read_button_records_read_and_undo(conn, tmp_path) -> None:
     assert pending_dig_items(conn) == []
     assert api.answered == [("cb1", "✅ 読んだにしました(夜の一覧から外れます)")]
     assert api.edited == [
-        (CHAT_ID, 700, dig_card_keyboard(dig_id, "https://a/dig/700", with_requests=True,
-                                         read=True)),
+        (
+            CHAT_ID,
+            700,
+            dig_card_keyboard(dig_id, "https://a/dig/700", with_requests=True, read=True),
+        ),
     ]
 
     api = FakeApi([[dig_button(dig_id, "u", update_id=2)]])
@@ -2488,11 +2680,15 @@ def test_read_button_twice_or_undo_first_writes_nothing_new(conn, tmp_path) -> N
     # 再配達・二重押し・古い盤面: 最新の記録と同じ値は書かない。読んでいないのに取り消しても
     # no は書かない(🔖 なら、その夜の追い掛けが来なくなる)
     item_id, dig_id = add_dig_card(conn)
-    api = FakeApi([[
-        dig_button(dig_id, "u"),
-        dig_button(dig_id, "r", update_id=2),
-        dig_button(dig_id, "r", update_id=3),
-    ]])
+    api = FakeApi(
+        [
+            [
+                dig_button(dig_id, "u"),
+                dig_button(dig_id, "r", update_id=2),
+                dig_button(dig_id, "r", update_id=3),
+            ]
+        ]
+    )
 
     poll_once(conn, answer_config(tmp_path, cap=0), api, logger)
 
@@ -2503,27 +2699,35 @@ def test_read_button_twice_or_undo_first_writes_nothing_new(conn, tmp_path) -> N
         ("cb3", "✅ 読んだにしてあります"),
     ]
     # 返事をしない設定でも記録でき、盤面は読んだの行だけ
-    assert api.edited[-1][2] == dig_card_keyboard(dig_id, "https://a/dig/700",
-                                                  with_requests=False, read=True)
+    assert api.edited[-1][2] == dig_card_keyboard(
+        dig_id, "https://a/dig/700", with_requests=False, read=True
+    )
 
 
 def test_read_callback_redelivery_after_undo_does_not_write(conn, tmp_path) -> None:
     _item_id, dig_id = add_dig_card(conn)
-    api = FakeApi([[
-        dig_button(dig_id, "r"),
-        dig_button(dig_id, "u", update_id=2),
-        dig_button(dig_id, "r"),
-        dig_button(dig_id, "r", update_id=3),
-    ]])
+    api = FakeApi(
+        [
+            [
+                dig_button(dig_id, "r"),
+                dig_button(dig_id, "u", update_id=2),
+                dig_button(dig_id, "r"),
+                dig_button(dig_id, "r", update_id=3),
+            ]
+        ]
+    )
     poll_once(conn, answer_config(tmp_path), api, logger)
 
     assert [value for _, value, _ in followups(conn)] == ["yes", "no", "yes"]
     assert api.edited[2][2] == dig_card_keyboard(
         dig_id, "https://a/dig/700", with_requests=True, read=False
     )
-    assert [tuple(row) for row in conn.execute(
-        "SELECT callback_id, kind FROM processed_callbacks ORDER BY callback_id"
-    )] == [("cb1", "dig_read"), ("cb2", "dig_read"), ("cb3", "dig_read")]
+    assert [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT callback_id, kind FROM processed_callbacks ORDER BY callback_id"
+        )
+    ] == [("cb1", "dig_read"), ("cb2", "dig_read"), ("cb3", "dig_read")]
 
 
 def test_read_callback_ledger_failure_rolls_back_read(conn, tmp_path) -> None:
@@ -2541,9 +2745,10 @@ def test_read_callback_ledger_failure_rolls_back_read(conn, tmp_path) -> None:
     conn.commit()
     poll_once(conn, answer_config(tmp_path), FakeApi([[dig_button(dig_id, "r")]]), logger)
     assert [value for _, value, _ in followups(conn)] == ["yes"]
-    assert conn.execute(
-        "SELECT kind FROM processed_callbacks WHERE callback_id = 'cb1'"
-    ).fetchone()[0] == "dig_read"
+    assert (
+        conn.execute("SELECT kind FROM processed_callbacks WHERE callback_id = 'cb1'").fetchone()[0]
+        == "dig_read"
+    )
 
 
 def test_read_button_uses_the_bookmark_reaction_day(conn, tmp_path) -> None:
@@ -2611,8 +2816,11 @@ def test_dismiss_button_records_dismissal_and_undo(conn, tmp_path, mark) -> None
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == signals_before
     assert api.answered == [("cb1", "👎 不要にしました(夜の一覧に載りません)")]
     assert api.edited == [
-        (CHAT_ID, 700, dig_card_keyboard(dig_id, "https://a/dig/700", with_requests=True,
-                                         dismissed=True)),
+        (
+            CHAT_ID,
+            700,
+            dig_card_keyboard(dig_id, "https://a/dig/700", with_requests=True, dismissed=True),
+        ),
     ]
 
     api = FakeApi([[dig_button(dig_id, "y", update_id=2)]])
@@ -2630,11 +2838,15 @@ def test_dismiss_button_records_dismissal_and_undo(conn, tmp_path, mark) -> None
 def test_dismiss_button_twice_or_undo_first_writes_nothing_new(conn, tmp_path) -> None:
     # 再配達・二重押し・古い盤面: 今の状態と同じなら書かない。返事をしない設定でも記録できる
     item_id, dig_id = add_dig_card(conn)
-    api = FakeApi([[
-        dig_button(dig_id, "y"),
-        dig_button(dig_id, "x", update_id=2),
-        dig_button(dig_id, "x", update_id=3),
-    ]])
+    api = FakeApi(
+        [
+            [
+                dig_button(dig_id, "y"),
+                dig_button(dig_id, "x", update_id=2),
+                dig_button(dig_id, "x", update_id=3),
+            ]
+        ]
+    )
 
     poll_once(conn, answer_config(tmp_path, cap=0), api, logger)
 
@@ -2644,27 +2856,33 @@ def test_dismiss_button_twice_or_undo_first_writes_nothing_new(conn, tmp_path) -
         ("cb2", "👎 不要にしました(夜の一覧に載りません)"),
         ("cb3", "👎 不要にしてあります"),
     ]
-    assert api.edited[-1][2] == dig_card_keyboard(dig_id, "https://a/dig/700",
-                                                  with_requests=False, dismissed=True)
+    assert api.edited[-1][2] == dig_card_keyboard(
+        dig_id, "https://a/dig/700", with_requests=False, dismissed=True
+    )
 
 
 def test_dismiss_callback_redelivery_after_undo_does_not_write(conn, tmp_path) -> None:
     item_id, dig_id = add_dig_card(conn)
-    api = FakeApi([[
-        dig_button(dig_id, "x"),
-        dig_button(dig_id, "y", update_id=2),
-        dig_button(dig_id, "x"),
-        dig_button(dig_id, "x", update_id=3),
-    ]])
+    api = FakeApi(
+        [
+            [
+                dig_button(dig_id, "x"),
+                dig_button(dig_id, "y", update_id=2),
+                dig_button(dig_id, "x"),
+                dig_button(dig_id, "x", update_id=3),
+            ]
+        ]
+    )
     poll_once(conn, answer_config(tmp_path), api, logger)
 
     assert dismissals(conn) == [(item_id, dig_id)]
     assert api.edited[2][2] == dig_card_keyboard(
         dig_id, "https://a/dig/700", with_requests=True, dismissed=False
     )
-    assert [row["callback_id"] for row in conn.execute(
-        "SELECT callback_id FROM processed_callbacks ORDER BY callback_id"
-    )] == ["cb1", "cb2", "cb3"]
+    assert [
+        row["callback_id"]
+        for row in conn.execute("SELECT callback_id FROM processed_callbacks ORDER BY callback_id")
+    ] == ["cb1", "cb2", "cb3"]
 
 
 def test_read_and_dismiss_buttons_keep_each_others_state(conn, tmp_path) -> None:
@@ -2672,11 +2890,15 @@ def test_read_and_dismiss_buttons_keep_each_others_state(conn, tmp_path) -> None
     # 一覧には戻らないので、そう知らせる
     item_id, dig_id = add_dig_card(conn)
     add_bookmark(conn, item_id)
-    api = FakeApi([[
-        dig_button(dig_id, "x"),
-        dig_button(dig_id, "r", update_id=2),
-        dig_button(dig_id, "u", update_id=3),
-    ]])
+    api = FakeApi(
+        [
+            [
+                dig_button(dig_id, "x"),
+                dig_button(dig_id, "r", update_id=2),
+                dig_button(dig_id, "u", update_id=3),
+            ]
+        ]
+    )
 
     poll_once(conn, answer_config(tmp_path), api, logger)
 
@@ -2687,7 +2909,8 @@ def test_read_and_dismiss_buttons_keep_each_others_state(conn, tmp_path) -> None
         dig_card_keyboard(dig_id, url, with_requests=True, dismissed=True),
     ]
     assert api.answered[2] == (
-        "cb3", "↩️ 読んだを取り消しました(不要にしてあるので、一覧には載りません)"
+        "cb3",
+        "↩️ 読んだを取り消しました(不要にしてあるので、一覧には載りません)",
     )
     assert pending_dig_items(conn) == []
 
@@ -2711,11 +2934,15 @@ def test_dismiss_button_passes_a_requeued_item(conn, tmp_path) -> None:
     tomorrow = (datetime.now(JST) + timedelta(days=1)).date().isoformat()
     assert [c.item_id for c in next_morning_plan(conn, config, tomorrow)] == [item_id]
 
-    api = FakeApi([[
-        dig_button(dig_id, "x"),
-        dig_button(dig_id, "x", update_id=2),
-        dig_button(dig_id, "y", update_id=3),
-    ]])
+    api = FakeApi(
+        [
+            [
+                dig_button(dig_id, "x"),
+                dig_button(dig_id, "x", update_id=2),
+                dig_button(dig_id, "y", update_id=3),
+            ]
+        ]
+    )
     poll_once(conn, config, api, logger)
 
     assert api.answered == [
@@ -2763,8 +2990,11 @@ def test_discuss_button_opens_one_discussion(conn, tmp_path) -> None:
 
     assert discussions(conn) == [(dig_id, 1)]
     assert api.answered == [
-        ("cb1", "💬 議論を始めました。カードか返事にリプライしてください。"
-                "終えるときは「まとめて」と送ってください"),
+        (
+            "cb1",
+            "💬 議論を始めました。カードか返事にリプライしてください。"
+            "終えるときは「まとめて」と送ってください",
+        ),
         ("cb2", "💬 議論中です。リプライで続け、終えるときは「まとめて」と送ってください"),
     ]
     assert api.edited == []  # 盤面は変えない
@@ -2793,11 +3023,13 @@ def test_reply_in_discussion_is_a_turn_and_wrap_closes_it(conn, tmp_path) -> Non
     item_id, dig_id = add_dig_card(conn)
     api, worker = FakeApi([[dig_button(dig_id, "t")]]), FakeWorker()
     poll_once(conn, answer_config(tmp_path), api, logger, answer_worker=worker)
-    api = RedeliveringApi([
-        card_reply("費用が本質では", 700, message_id=81, update_id=2),
-        card_reply("まとめて", 700, message_id=82, update_id=3),
-        card_reply("別の質問", 700, message_id=83, update_id=4),
-    ])
+    api = RedeliveringApi(
+        [
+            card_reply("費用が本質では", 700, message_id=81, update_id=2),
+            card_reply("まとめて", 700, message_id=82, update_id=3),
+            card_reply("別の質問", 700, message_id=83, update_id=4),
+        ]
+    )
 
     poll_once(conn, answer_config(tmp_path), api, logger, answer_worker=worker)
 
@@ -2805,7 +3037,9 @@ def test_reply_in_discussion_is_a_turn_and_wrap_closes_it(conn, tmp_path) -> Non
         "SELECT question, discussion_id IS NOT NULL, discussion_wrap FROM dig_questions ORDER BY id"
     ).fetchall()
     assert [tuple(r) for r in queued] == [
-        ("費用が本質では", 1, 0), ("まとめて", 1, 1), ("別の質問", 0, 0)
+        ("費用が本質では", 1, 0),
+        ("まとめて", 1, 1),
+        ("別の質問", 0, 0),
     ]
     assert discussions(conn) == [(dig_id, 0)]
     assert [text for _, text in api.sent] == [
@@ -2823,11 +3057,13 @@ def test_wrap_is_accepted_over_the_daily_cap(conn, tmp_path) -> None:
     # 1 日の上限を超えた日も、まとめは受ける(議論を閉じられなくならないように)
     _item_id, dig_id = add_dig_card(conn)
     poll_once(conn, answer_config(tmp_path, cap=1), FakeApi([[dig_button(dig_id, "t")]]), logger)
-    api = RedeliveringApi([
-        card_reply("一手目", 700, message_id=81, update_id=2),
-        card_reply("二手目", 700, message_id=82, update_id=3),
-        card_reply("まとめて", 700, message_id=83, update_id=4),
-    ])
+    api = RedeliveringApi(
+        [
+            card_reply("一手目", 700, message_id=81, update_id=2),
+            card_reply("二手目", 700, message_id=82, update_id=3),
+            card_reply("まとめて", 700, message_id=83, update_id=4),
+        ]
+    )
 
     poll_once(conn, answer_config(tmp_path, cap=1), api, logger)
 
@@ -2872,7 +3108,11 @@ def reaction_press(item_id: int, code: str, *, update_id: int, markup: dict) -> 
 
 
 def digest_now_press(
-    item_id: int, *, update_id: int = 1, message_id: object = 55, chat_id: object = CHAT_ID,
+    item_id: int,
+    *,
+    update_id: int = 1,
+    message_id: object = 55,
+    chat_id: object = CHAT_ID,
     markup: dict | None = None,
 ) -> dict:
     update = make_callback_update(item_id, update_id=update_id, data=f"g:{item_id}:n")
@@ -2895,9 +3135,7 @@ def test_digest_now_button_accepts_request(conn, tmp_path) -> None:
     assert row["backlog_op_question_id"] is None  # 未消化一覧への操作ではない
     assert api.answered == [("cb1", f"⚡ {item} を今すぐ掘ります。数分でカードが届きます")]
     assert worker.kicks == 1
-    assert api.edited == [
-        (CHAT_ID, 55, reaction_keyboard(item, with_now=True, now_marked=True))
-    ]
+    assert api.edited == [(CHAT_ID, 55, reaction_keyboard(item, with_now=True, now_marked=True))]
     kinds = conn.execute("SELECT count(*) FROM signals WHERE item_id = ?", (item,)).fetchone()
     assert kinds[0] == 0  # 反応(KPI)には書かない
 
@@ -2907,11 +3145,13 @@ def test_digest_now_board_keeps_reaction_check(conn, tmp_path) -> None:
     [item] = add_digest_item_messages(conn)
     config = make_config(tmp_path)
     sent = reaction_keyboard(item, with_now=True)
-    api = FakeApi([
-        [reaction_press(item, "up", update_id=1, markup=sent)],
-        [digest_now_press(item, update_id=2)],
-        [reaction_press(item, "dig", update_id=3, markup=sent)],
-    ])
+    api = FakeApi(
+        [
+            [reaction_press(item, "up", update_id=1, markup=sent)],
+            [digest_now_press(item, update_id=2)],
+            [reaction_press(item, "dig", update_id=3, markup=sent)],
+        ]
+    )
     for _ in range(3):
         poll_once(conn, config, api, logger, dig_now_worker=FakeWorker())
 
@@ -2977,8 +3217,9 @@ def test_digest_now_button_refused_when_dig_is_off(conn, tmp_path) -> None:
 def test_digest_now_button_without_body_answers_and_writes_nothing(conn, tmp_path) -> None:
     [item] = add_digest_item_messages(conn, body=None)
     # 本文の無い記事のうち断るのは、リンク先から取り直せない X の投稿そのもの(GH#446)
-    conn.execute("UPDATE items SET canonical_url = 'https://x.com/i/web/status/9' WHERE id = ?",
-                 (item,))
+    conn.execute(
+        "UPDATE items SET canonical_url = 'https://x.com/i/web/status/9' WHERE id = ?", (item,)
+    )
     worker = FakeWorker()
     api = FakeApi([[digest_now_press(item)]])
 
@@ -3021,8 +3262,12 @@ def add_header_with_buttons(conn, labels=("障害", "人事", "決算"), *, sour
     trend = json.dumps(
         {
             "events": [
-                {"label": label, "summary": f"{label}の要約", "item_ids": [a],
-                 "source_ids": [a] if sources else []}
+                {
+                    "label": label,
+                    "summary": f"{label}の要約",
+                    "item_ids": [a],
+                    "source_ids": [a] if sources else [],
+                }
                 for label in labels
             ]
         },
@@ -3038,12 +3283,15 @@ def add_header_with_buttons(conn, labels=("障害", "人事", "決算"), *, sour
 
 
 def investigate_press(
-    digest_id: int, number: int, *, update_id: int = 1, message_id: object = HEADER_MESSAGE_ID,
-    chat_id: object = CHAT_ID, data: str | None = None,
+    digest_id: int,
+    number: int,
+    *,
+    update_id: int = 1,
+    message_id: object = HEADER_MESSAGE_ID,
+    chat_id: object = CHAT_ID,
+    data: str | None = None,
 ) -> dict:
-    update = make_callback_update(
-        0, update_id=update_id, data=data or f"e:{digest_id}:{number}"
-    )
+    update = make_callback_update(0, update_id=update_id, data=data or f"e:{digest_id}:{number}")
     message = update["callback_query"]["message"]
     message.update({"message_id": message_id, "chat": {"id": chat_id}})
     return update
@@ -3080,8 +3328,11 @@ def test_investigate_button_requests_the_event_and_starts_dig_now(conn, tmp_path
     assert worker.kicks == 1
     # 押した出来事のボタンに ✓ を付ける
     assert api.edited == [
-        (CHAT_ID, HEADER_MESSAGE_ID,
-         investigate_keyboard(digest_id, entries_of(conn, digest_id), marked={2}))
+        (
+            CHAT_ID,
+            HEADER_MESSAGE_ID,
+            investigate_keyboard(digest_id, entries_of(conn, digest_id), marked={2}),
+        )
     ]
     assert api.edited[0][2]["inline_keyboard"][0][1]["text"] == "🔎 2 ✓"
 
@@ -3092,8 +3343,12 @@ def test_investigate_button_pressed_again_is_answered_without_a_second_request(
     digest_id = add_header_with_buttons(conn)
     worker = FakeWorker()
     config = make_config(tmp_path)
-    api = FakeApi([[investigate_press(digest_id, 1, update_id=1)],
-                   [investigate_press(digest_id, 1, update_id=2)]])
+    api = FakeApi(
+        [
+            [investigate_press(digest_id, 1, update_id=1)],
+            [investigate_press(digest_id, 1, update_id=2)],
+        ]
+    )
     for _ in range(2):
         poll_once(conn, config, api, logger, dig_now_worker=worker)
 
@@ -3114,38 +3369,49 @@ def test_investigate_buttons_with_same_label_are_separate(conn, tmp_path) -> Non
         "SELECT generation_key, event_index, label FROM news_investigations ORDER BY id"
     ).fetchall()
     assert [tuple(row) for row in rows] == [
-        ("header:1", 1, "同じ見出し"), ("header:1", 2, "同じ見出し")
+        ("header:1", 1, "同じ見出し"),
+        ("header:1", 2, "同じ見出し"),
     ]
     assert [button["text"] for button in first.edited[0][2]["inline_keyboard"][0]] == [
-        "🔎 1 ✓", "🔎 2"
+        "🔎 1 ✓",
+        "🔎 2",
     ]
     assert [button["text"] for button in second.edited[0][2]["inline_keyboard"][0]] == [
-        "🔎 1 ✓", "🔎 2 ✓"
+        "🔎 1 ✓",
+        "🔎 2 ✓",
     ]
 
 
 def test_investigation_after_replacement_uses_new_header_generation(conn, tmp_path) -> None:
     digest_id = add_header_with_buttons(conn, labels=("同じ見出し",))
     config = make_config(tmp_path)
-    poll_once(conn, config, FakeApi([[investigate_press(digest_id, 1, update_id=1)]]),
-              logger, dig_now_worker=FakeWorker())
+    poll_once(
+        conn,
+        config,
+        FakeApi([[investigate_press(digest_id, 1, update_id=1)]]),
+        logger,
+        dig_now_worker=FakeWorker(),
+    )
     conn.execute(
-        "UPDATE digest_messages SET superseded_at = '2026-11-14T00:00:00Z' "
-        "WHERE digest_id = ?", (digest_id,),
+        "UPDATE digest_messages SET superseded_at = '2026-11-14T00:00:00Z' WHERE digest_id = ?",
+        (digest_id,),
     )
     old = conn.execute(
         "SELECT news_json FROM digest_messages WHERE digest_id = ?", (digest_id,)
     ).fetchone()[0]
     conn.execute(
-        "INSERT INTO digest_messages (digest_id, message_id, news_json) "
-        "VALUES (?, 55, ?)", (digest_id, old),
+        "INSERT INTO digest_messages (digest_id, message_id, news_json) VALUES (?, 55, ?)",
+        (digest_id, old),
     )
     api = FakeApi([[investigate_press(digest_id, 1, update_id=2, message_id=55)]])
     poll_once(conn, config, api, logger, dig_now_worker=FakeWorker())
 
-    assert [(row[0], row[1]) for row in conn.execute(
-        "SELECT generation_key, event_index FROM news_investigations ORDER BY id"
-    )] == [("header:1", 1), ("header:2", 1)]
+    assert [
+        (row[0], row[1])
+        for row in conn.execute(
+            "SELECT generation_key, event_index FROM news_investigations ORDER BY id"
+        )
+    ] == [("header:1", 1), ("header:2", 1)]
     assert api.answered == [("cb2", "🔎 1 件目を調べます。数分でカードが届きます")]
 
 
@@ -3155,8 +3421,9 @@ def test_investigate_button_redelivery_does_not_reopen_a_failed_request(conn, tm
     digest_id = add_header_with_buttons(conn)
     worker = FakeWorker()
     config = make_config(tmp_path)
-    poll_once(conn, config, FakeApi([[investigate_press(digest_id, 1)]]), logger,
-              dig_now_worker=worker)
+    poll_once(
+        conn, config, FakeApi([[investigate_press(digest_id, 1)]]), logger, dig_now_worker=worker
+    )
     conn.execute("UPDATE news_investigations SET status = 'failed'")
 
     redelivered = FakeApi([[investigate_press(digest_id, 1, update_id=1)]])
@@ -3181,8 +3448,10 @@ def test_investigate_button_reads_the_snapshot_of_the_pressed_header(conn, tmp_p
     digest_id = add_header_with_buttons(conn)
     conn.execute(
         "UPDATE digests SET trend_json = ? WHERE id = ?",
-        (json.dumps({"events": [{"label": "別の出来事", "summary": "s", "item_ids": [1]}]}),
-         digest_id),
+        (
+            json.dumps({"events": [{"label": "別の出来事", "summary": "s", "item_ids": [1]}]}),
+            digest_id,
+        ),
     )
     conn.execute("UPDATE digest_messages SET superseded_at = '2026-11-14T00:00:00Z'")
     api = FakeApi([[investigate_press(digest_id, 3)]])
@@ -3240,11 +3509,14 @@ def test_investigate_button_for_an_event_without_sources(conn, tmp_path) -> None
 def test_investigate_button_resends_a_made_but_unsent_card(conn, tmp_path) -> None:
     digest_id = add_header_with_buttons(conn)
     config = make_config(tmp_path)
-    poll_once(conn, config, FakeApi([[investigate_press(digest_id, 1)]]), logger,
-              dig_now_worker=FakeWorker())
-    conn.execute(
-        "UPDATE news_investigations SET status = 'done', note_name = 'n', card_text = 'c'"
+    poll_once(
+        conn,
+        config,
+        FakeApi([[investigate_press(digest_id, 1)]]),
+        logger,
+        dig_now_worker=FakeWorker(),
     )
+    conn.execute("UPDATE news_investigations SET status = 'done', note_name = 'n', card_text = 'c'")
     worker = FakeWorker()
     api = FakeApi([[investigate_press(digest_id, 1, update_id=2)]])
     poll_once(conn, config, api, logger, dig_now_worker=worker)
@@ -3328,17 +3600,23 @@ def test_focus_restore_button_returns_the_topic_to_candidates(conn, tmp_path) ->
         "WHERE id = ?",
         (a,),
     )
-    api = FakeApi([[focus_press(digest_id, 1, restore=True)],
-                   [focus_press(digest_id, 1, restore=True, update_id=2)]])
+    api = FakeApi(
+        [
+            [focus_press(digest_id, 1, restore=True)],
+            [focus_press(digest_id, 1, restore=True, update_id=2)],
+        ]
+    )
 
     poll_once(conn, make_config(tmp_path), api, logger)
     assert topic_status(conn, a) == ("candidate", 0)
     assert api.answered == [("cb1", "↩️ 戻しました。次の朝から重みで決めます")]
     assert api.edited[0][2] == {
-        "inline_keyboard": [[
-            {"text": "🎯 外す: A", "callback_data": f"t:{digest_id}:1"},
-            {"text": "🎯 外す: B", "callback_data": f"t:{digest_id}:2"},
-        ]]
+        "inline_keyboard": [
+            [
+                {"text": "🎯 外す: A", "callback_data": f"t:{digest_id}:1"},
+                {"text": "🎯 外す: B", "callback_data": f"t:{digest_id}:2"},
+            ]
+        ]
     }
 
     poll_once(conn, make_config(tmp_path), api, logger)

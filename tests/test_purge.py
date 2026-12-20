@@ -66,9 +66,9 @@ def test_processed_callbacks_older_than_thirty_days_are_purged(conn, tmp_path) -
     counts = purge_expired(conn, Config(config_dir=tmp_path), logger)
 
     assert counts["processed_callbacks_deleted"] == 1
-    assert [row["callback_id"] for row in conn.execute(
-        "SELECT callback_id FROM processed_callbacks"
-    )] == ["recent"]
+    assert [
+        row["callback_id"] for row in conn.execute("SELECT callback_id FROM processed_callbacks")
+    ] == ["recent"]
 
 
 def test_card_translations_older_than_cache_ttl_are_nullified(conn, tmp_path) -> None:
@@ -85,9 +85,12 @@ def test_card_translations_older_than_cache_ttl_are_nullified(conn, tmp_path) ->
     counts = purge_expired(conn, Config(config_dir=tmp_path), logger)
 
     assert counts["translations_nullified"] == 1
-    assert [tuple(row) for row in conn.execute(
-        "SELECT note_name, translation_ja, translation_sent_at FROM dig_results ORDER BY id"
-    )] == [("n31", None, "2026-07-01T00:00:00Z"), ("n29", "和訳", None)]
+    assert [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT note_name, translation_ja, translation_sent_at FROM dig_results ORDER BY id"
+        )
+    ] == [("n31", None, "2026-07-01T00:00:00Z"), ("n29", "和訳", None)]
 
 
 def test_raw_payload_nullified_by_source_ttl(conn, tmp_path) -> None:
@@ -119,11 +122,17 @@ def test_raw_payload_ttl_counts_from_cached_at(conn, tmp_path) -> None:
     # 全文を書き戻した payload は cached_at から TTL を数える(fetched_at は初回の取込の
     # 時刻のまま。GH#332)。cached_at の無い行は従来どおり fetched_at
     revived = add_item(
-        conn, "https://x/r", source_id=3, fetched_days_ago=30,
+        conn,
+        "https://x/r",
+        source_id=3,
+        fetched_days_ago=30,
         payload=json.dumps({"raw_content": "x", "cached_at": utc_iso()}),
     )
     revived_old = add_item(
-        conn, "https://x/o", source_id=3, fetched_days_ago=30,
+        conn,
+        "https://x/o",
+        source_id=3,
+        fetched_days_ago=30,
         payload='{"raw_content": "x", "cached_at": "2020-01-01T00:00:00Z"}',
     )
     plain_old = add_item(conn, "https://x/p", source_id=3, fetched_days_ago=30)
@@ -170,15 +179,21 @@ def test_raw_payload_with_malformed_cached_at_is_purged(conn, tmp_path, cached_a
     if cached_at == "+1 day":
         cached_at = utc_iso(timedelta(days=1))
     item = add_item(
-        conn, "https://x/m", source_id=3, fetched_days_ago=1,
+        conn,
+        "https://x/m",
+        source_id=3,
+        fetched_days_ago=1,
         payload=json.dumps({"raw_content": "x", "cached_at": cached_at}),
     )
     long_ttl = RetentionConfig(cache_ttl_days=36500, x_cache_ttl_days=36500)
     counts = purge_expired(conn, Config(config_dir=tmp_path, retention=long_ttl), logger)
     assert counts["raw_payload_nullified"] == 1
-    assert conn.execute(
-        "SELECT raw_payload FROM items WHERE id = ?", (item,)
-    ).fetchone()["raw_payload"] is None
+    assert (
+        conn.execute("SELECT raw_payload FROM items WHERE id = ?", (item,)).fetchone()[
+            "raw_payload"
+        ]
+        is None
+    )
 
 
 def test_cached_at_with_hour_24_within_ttl_is_purged(conn, tmp_path) -> None:
@@ -189,13 +204,21 @@ def test_cached_at_with_hour_24_within_ttl_is_purged(conn, tmp_path) -> None:
     bad = []
     for days in range(1, 7):
         day = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%d")
-        bad.append(add_item(
-            conn, f"https://x/h{days}", source_id=3, fetched_days_ago=1,
-            payload=json.dumps({"raw_content": "x", "cached_at": f"{day}T24:30:00Z"}),
-        ))
+        bad.append(
+            add_item(
+                conn,
+                f"https://x/h{days}",
+                source_id=3,
+                fetched_days_ago=1,
+                payload=json.dumps({"raw_content": "x", "cached_at": f"{day}T24:30:00Z"}),
+            )
+        )
     yesterday = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d")
     good = add_item(
-        conn, "https://x/g", source_id=3, fetched_days_ago=30,
+        conn,
+        "https://x/g",
+        source_id=3,
+        fetched_days_ago=30,
         payload=json.dumps({"raw_content": "x", "cached_at": f"{yesterday}T00:30:00Z"}),
     )
     purge_expired(conn, Config(config_dir=tmp_path), logger)
