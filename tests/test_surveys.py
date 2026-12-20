@@ -1548,8 +1548,9 @@ def test_dig_backlog_includes_x_bookmarks(conn, tmp_path) -> None:
 # --- 未消化一覧の深掘り指定動線(GH#104) ---
 
 
-def test_dig_backlog_uses_item_ids_and_reply_hint(conn, tmp_path) -> None:
-    # 番号は表示位置の連番でなく item id(リプライ指定の安定性。設計 06 §2)
+def test_dig_backlog_uses_item_ids_without_reply_hint(conn, tmp_path) -> None:
+    # 番号は表示位置の連番でなく item id(リプライ指定の安定性。設計 06 §2)。リプライでの指定の
+    # 案内は出さない(GH#710。リプライの受け付けは残す)
     now = jst_now("21:30")
     yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
     silence_watchdog(conn)
@@ -1561,8 +1562,8 @@ def test_dig_backlog_uses_item_ids_and_reply_hint(conn, tmp_path) -> None:
 
     backlog = next(t for _, t in api.sent if "まだ読んでいない記事" in t)
     assert f"{item}. " in backlog  # item id が行頭の番号
-    assert f"「{item} を◯◯の観点で」" in backlog  # 実在 id でリプライ例を示す
-    assert f"「{item} はパス」" in backlog
+    assert "リプライで指定" not in backlog
+    assert "を◯◯の観点で" not in backlog
 
 
 def test_dig_backlog_message_id_recorded_in_ledger(conn, tmp_path) -> None:
@@ -1631,13 +1632,13 @@ def backlog_line(text: str, item_id: int) -> str:
 @pytest.mark.parametrize(
     ("case", "expected_count", "expected_old_ids", "expected_digest"),
     [
-        ("small", 1, [()], "e77815fc263c7e3d5f89f0a828df1dd08fe8694b173f6861d79ebb265e76583b"),
-        ("planned", 1, [()], "a7bf2cab105dc6ecea5aa1f9cc6b3430fe549d77d99518dfe1b711ec067e75db"),
-        ("boundary", 1, [()], "7e06aaf5913234702b86f4c6f7762dbd3d0172420af53b2c7fe4c1c5ac0f30e8"),
-        ("old", 1, [(21, 22)], "6ec52099c280d0c067c9b9624da2375ded6fd1928547256b5a118a05605508ae"),
+        ("small", 1, [()], "70338d3346bb46b7c0f4a7355fe1edfbd4ed3a367366e671aef5198cd8ac89fe"),
+        ("planned", 1, [()], "b183c1e3336ff17b2fe5afd97a832e27f91c04833bf4b11faf7c1e5a23903420"),
+        ("boundary", 1, [()], "a760491c76da8efb05d9b40557dcce109d8cb7768c6873cf4cc924a1646ffde9"),
+        ("old", 1, [(21, 22)], "0f6b664310562e31d2021a1b9cfa497f50a70fe37210dffe623943a58224ecfe"),
         (
             "split", 5, [(), (), (), (31, 32), ()],
-            "9ea1e6b218340524a790ce2c011ee4e967c9336ec5cd536b603ab26795904efa",
+            "7761bd340b39dd9250dc84d8679fb8e99410da71a8470b658ff1ebe1ebad0dfb",
         ),
     ],
 )
@@ -1647,6 +1648,8 @@ def test_dig_backlog_render_matches_before_refactor(
     # 各 digest は分割前の _dig_backlog_text の本文・全ボタン・古い記事 ID から固定した。
     # 一覧から消える操作の案内の括弧の中を GH#706 で直したので、案内を含む 4 件は固定し直した
     # (旧の文に戻すと旧の digest と一致することを確かめた)。
+    # GH#710 で予定の行の ⏭️ 外すと、リプライでの指定の案内の行を外したので、5 件とも固定し直した
+    # (前の出力からその 2 つを除くと、新しい出力と一致することを確かめた)。
     def row(item_id, *, title=None):
         return {
             "item_id": item_id,
@@ -1824,7 +1827,8 @@ def test_dig_backlog_adds_plan_rows_outside_bookmarks(conn, tmp_path) -> None:
 
 
 def test_dig_backlog_sent_with_plan_only_and_reply_accepts_plan_id(conn, tmp_path) -> None:
-    # 🔖 の一覧が空でも予定があれば送り、予定の行の番号はリプライで指定できる
+    # 🔖 の一覧が空でも予定があれば送り、予定の行の番号はリプライで指定できる(案内は出さないが、
+    # リプライの受け付けは残す。GH#710)
     now = jst_now("21:30")
     silence_watchdog(conn)
     redig = add_item(conn, "https://a/redig", title="調べ直しの記事")
@@ -1841,7 +1845,7 @@ def test_dig_backlog_sent_with_plan_only_and_reply_accepts_plan_id(conn, tmp_pat
     backlog = texts[position]
     assert "(1件)" in backlog
     assert backlog_line(backlog, redig).startswith(f"{redig}. 🗓 明朝 ")
-    assert f"「{redig} を◯◯の観点で」" in backlog  # リプライ例は予定の行の id
+    assert "リプライで指定" not in backlog
     message_id = 900 + position + 1
     assert conn.execute(
         "SELECT 1 FROM dig_backlog_messages WHERE message_id = ?", (message_id,)
@@ -1888,12 +1892,11 @@ def test_dig_backlog_caveat_lines(conn, tmp_path) -> None:
     none_planned = send_backlog(conn, config_with_cap(tmp_path, 2), now)
     assert swap_note not in none_planned
     lines = none_planned.splitlines()
-    # 注記は行の後に空行で区切って置き、最後に消化のしかた(GH#398)。リプライの案内は最後
-    assert lines[-5:-2] == [
+    # 注記は行の後に空行で区切って置き、最後に消化のしかた(GH#398)。リプライの案内は出さない
+    # (GH#710)
+    assert lines[-3:] == [
         "", "残り 2 件は明朝のダイジェストの上位から選びます", DIG_BACKLOG_READ_NOTE
     ]
-    assert lines[-2] == ""
-    assert lines[-1].startswith("↩️ ")
 
 
 def test_dig_backlog_unchanged_when_daily_cap_zero(conn, tmp_path) -> None:
@@ -1912,11 +1915,8 @@ def test_dig_backlog_unchanged_when_daily_cap_zero(conn, tmp_path) -> None:
 
     assert backlog == (
         "🔖 まだ読んでいない記事(1件)\n"
-        f'{item}. <a href="https://a/fresh">候補記事</a>\n'
-        "\n"
-        f"↩️ このメッセージへのリプライで指定: 「{item} を◯◯の観点で」= "
-        f"朝の深掘りに登録 / 「{item} はパス」= 深掘り対象から外す"
-    )
+        f'{item}. <a href="https://a/fresh">候補記事</a>'
+    )  # リプライでの指定の案内は出さない(GH#710)
 
 
 def test_dig_backlog_plan_only_not_sent_when_daily_cap_zero(conn, tmp_path) -> None:
@@ -2022,9 +2022,10 @@ def test_dig_backlog_splits_many_plan_rows_into_messages(conn, tmp_path) -> None
     joined = "\n".join(backlog)
     for item in planned:
         assert sum(line.startswith(f"{item}. 🗓 明朝 ") for line in joined.splitlines()) == 1
-    assert all("↩️ " not in t for t in backlog[:-1])  # 案内と注記は最後の 1 通
-    assert "↩️ " in backlog[-1]
+    # 注記は最後の 1 通。リプライでの指定の案内は出さない(GH#710)
+    assert all("入れ替わることがあります" not in t for t in backlog[:-1])
     assert "入れ替わることがあります" in backlog[-1]
+    assert all("リプライで指定" not in t for t in backlog)
     recorded = {row["message_id"] for row in conn.execute("SELECT * FROM dig_backlog_messages")}
     assert recorded == {900 + i + 1 for i in positions}
     assert any("深掘りした?" in t for t in texts[positions[-1] + 1 :])  # 追い掛けは一覧の後
@@ -2148,21 +2149,42 @@ def dismiss_button(item_id: int, *, dismissed: bool = False) -> dict:
 def plan_buttons(
     item_id: int,
     *,
+    skip: bool = False,
     passed: bool = False,
     now: bool = False,
     read: bool | None = None,
     dismissed: bool = False,
 ) -> list[dict]:
-    """明朝の予定の行のボタン(⚡ 今すぐ・⏭️ 外す・✅ 読んだ・👎 不要。GH#349・GH#388・GH#409)。
+    """明朝の予定の行のボタン(⚡ 今すぐ・✅ 読んだ・👎 不要。GH#388・GH#409)。
 
-    read = None はカードの無い行(✅ 読んだを付けない)。
+    read = None はカードの無い行(✅ 読んだを付けない)。skip = True は、⏭️ 外す(GH#349)の付いた
+    前の一覧の行(GH#710 で新しい一覧には付けない)。passed はその ⏭️ に付く ✓。
     """
     return [
         _button(f"⚡ {item_id} を今すぐ", f"b:{item_id}:n", now),
-        _button(f"⏭️ {item_id} を外す", f"b:{item_id}:p", passed),
+        *([_button(f"⏭️ {item_id} を外す", f"b:{item_id}:p", passed)] if skip else []),
         *([] if read is None else [read_button(item_id, read=read)]),
         dismiss_button(item_id, dismissed=dismissed),
     ]
+
+
+def with_skip(markup: dict, *item_ids: int) -> dict:
+    """GH#710 より前に送った一覧の盤面にする。item_ids の行の ⚡ 今すぐの後ろに ⏭️ 外すを足す。
+
+    前の一覧の予定の行は ⚡ 今すぐ・⏭️ 外す・✅ 読んだ・👎 不要の順だった。押された 1 通の盤面に
+    その行の ⏭️ があれば、poller は今までどおり受け付ける。
+    """
+    rows = []
+    for row in markup["inline_keyboard"]:
+        row = list(row)
+        for item_id in item_ids:
+            if any(b.get("callback_data", "").startswith(f"b:{item_id}:") for b in row):
+                position = next(
+                    (i + 1 for i, b in enumerate(row) if b["callback_data"] == f"b:{item_id}:n"), 0
+                )
+                row.insert(position, _button(f"⏭️ {item_id} を外す", f"b:{item_id}:p", False))
+        rows.append(row)
+    return {"inline_keyboard": rows}
 
 
 def now_buttons(
@@ -2212,9 +2234,10 @@ def queue_row(conn, item_id: int) -> sqlite3.Row:
     return conn.execute("SELECT * FROM dig_queue WHERE item_id = ?", (item_id,)).fetchone()
 
 
-def test_skip_buttons_only_on_plan_rows(conn, tmp_path) -> None:
-    # skip は「明朝」の行ごとに 1 つ。⏳ 待ちの行は今すぐだけ(GH#388)、⚠️ 本文なしの行には付けない。
-    # 👎 不要はどの行にも付く(本文の無い行も一覧から消せる。GH#409)
+def test_plan_rows_have_no_skip_button(conn, tmp_path) -> None:
+    # 「明朝」の行に ⏭️ 外すは付けない(GH#710。使われず、👎 不要が予定からも外す)。⏳ 待ちの行は
+    # 今すぐだけ(GH#388)、⚠️ 本文なしの行には付けない。👎 不要はどの行にも付く(本文の無い行も
+    # 一覧から消せる。GH#409)
     silence_watchdog(conn)
     first = add_queued_bookmark(conn, "https://a/1", enqueued_at="2026-07-03T00:00:00Z")
     second = add_queued_bookmark(conn, "https://a/2", enqueued_at="2026-07-02T00:00:00Z")
@@ -2233,6 +2256,7 @@ def test_skip_buttons_only_on_plan_rows(conn, tmp_path) -> None:
             now_buttons(waiting),
         ]
     }
+    assert skip_ids(markup) == []
     biggest = 2**63 - 1  # SQLite の id の最大でも callback_data は 64 バイト以内(設計 04 §3)
     assert len(f"b:{biggest}:p".encode()) <= 64
     assert len(f"b:{biggest}:n".encode()) <= 64
@@ -2270,8 +2294,9 @@ def test_skip_buttons_follow_rows_when_list_is_split(conn, tmp_path) -> None:
 
     assert len(messages) >= 2
     for _, text, markup in messages:
-        assert skip_ids(markup) == planned_ids_in(text)
-    assert sorted(i for _, _, markup in messages for i in skip_ids(markup)) == sorted(planned)
+        assert now_ids(markup) == planned_ids_in(text)
+        assert skip_ids(markup) == []  # GH#710
+    assert sorted(i for _, _, markup in messages for i in now_ids(markup)) == sorted(planned)
     assert all(markup is not None for _, _, markup in messages[:-1])
 
 
@@ -2292,19 +2317,19 @@ def test_skip_buttons_per_message_are_capped(conn, tmp_path) -> None:
 
     messages = sent_backlog(conn, config_with_cap(tmp_path, count))
 
-    # 予定の行は ⚡ 今すぐ・⏭️ 外す・👎 不要の 3 つ(GH#388・GH#409)なので、1 通に上限の 3 分の 1 の
-    # 行まで
-    per_message = DIG_BACKLOG_MAX_BUTTONS // 3
-    assert [len(skip_ids(markup)) for _, _, markup in messages] == (
+    # 予定の行は ⚡ 今すぐ・👎 不要の 2 つ(GH#388・GH#409。⏭️ 外すは GH#710 で外した)なので、
+    # 1 通に上限の半分の行まで
+    per_message = DIG_BACKLOG_MAX_BUTTONS // 2
+    assert [len(now_ids(markup)) for _, _, markup in messages] == (
         [per_message] * (count // per_message) + [count % per_message]
     )
     assert all(button_count(markup) <= DIG_BACKLOG_MAX_BUTTONS for _, _, markup in messages)
     for _, text, markup in messages:
-        assert skip_ids(markup) == planned_ids_in(text)
-    assert sorted(i for _, _, markup in messages for i in skip_ids(markup)) == sorted(planned)
+        assert now_ids(markup) == planned_ids_in(text)
+    assert sorted(i for _, _, markup in messages for i in now_ids(markup)) == sorted(planned)
     assert messages[0][1].startswith(f"🔖 まだ読んでいない記事({count}件)\n")
     assert all(t.startswith("🔖 まだ読んでいない記事(続き)\n") for _, t, _ in messages[1:])
-    assert "↩️ " in messages[-1][1]
+    assert all("リプライで指定" not in t for _, t, _ in messages)
 
 
 def add_question(conn) -> int:
@@ -2338,6 +2363,7 @@ def test_skip_button_passes_like_reply(conn, tmp_path) -> None:
     question_id = add_question(conn)
     config = config_with_cap(tmp_path, 2)
     [(message_id, text, markup)] = sent_backlog(conn, config)
+    markup = with_skip(markup, by_button, by_reply)  # GH#710 より前の一覧
     assert planned_ids_in(text) == [by_button, by_reply]
 
     api = FakeApi([
@@ -2364,7 +2390,9 @@ def test_skip_button_passes_like_reply(conn, tmp_path) -> None:
         ("cb1", f"⏭️ {by_button} を外しました(戻すときは一覧へ「{by_button} も」とリプライ)")
     ]
     assert api.edited == [(CHAT_ID, message_id, {
-        "inline_keyboard": [plan_buttons(by_button, passed=True), plan_buttons(by_reply)]
+        "inline_keyboard": [
+            plan_buttons(by_button, skip=True, passed=True), plan_buttons(by_reply, skip=True)
+        ]
     })]
 
     set_state(conn, STATE_SURVEY_SENT, "")  # 次の夜の一覧には ⏭️ パスで残る
@@ -2379,6 +2407,7 @@ def test_skip_button_keeps_checks_and_is_idempotent_and_undoable(conn, tmp_path)
     second = add_queued_bookmark(conn, "https://a/2", enqueued_at="2026-07-01T00:00:00Z")
     config = config_with_cap(tmp_path, 2)
     [(message_id, _, markup)] = sent_backlog(conn, config)
+    markup = with_skip(markup, first, second)  # GH#710 より前の一覧
 
     api = FakeApi([
         [skip_press(first, message_id, markup, update_id=1)],
@@ -2483,6 +2512,7 @@ def test_skip_button_for_item_out_of_queue_writes_nothing(
     item = add_queued_bookmark(conn, "https://a/1", enqueued_at="2026-07-01T00:00:00Z")
     config = config_with_cap(tmp_path, 2)
     [(message_id, _, markup)] = sent_backlog(conn, config)
+    markup = with_skip(markup, item)  # GH#710 より前の一覧
     if status is None:
         conn.execute("DELETE FROM dig_queue")
     else:
@@ -2504,6 +2534,7 @@ def test_redelivered_skip_press_is_safe(conn, tmp_path, monkeypatch) -> None:
     item = add_queued_bookmark(conn, "https://a/1", enqueued_at="2026-07-01T00:00:00Z")
     config = config_with_cap(tmp_path, 2)
     [(message_id, _, markup)] = sent_backlog(conn, config)
+    markup = with_skip(markup, item)  # GH#710 より前の一覧
     api = RedeliveringApi([skip_press(item, message_id, markup, update_id=7)])
     stop_before_saving_offset(monkeypatch)
 
@@ -2525,6 +2556,7 @@ def test_skip_button_db_failure_answers_warning(conn, tmp_path, monkeypatch) -> 
     item = add_queued_bookmark(conn, "https://a/1", enqueued_at="2026-07-01T00:00:00Z")
     config = config_with_cap(tmp_path, 2)
     [(message_id, _, markup)] = sent_backlog(conn, config)
+    markup = with_skip(markup, item)  # GH#710 より前の一覧
 
     def locked(conn, instructions):
         raise sqlite3.OperationalError("database is locked")
@@ -2587,7 +2619,7 @@ def test_now_buttons_on_rows_that_can_be_dug(conn, tmp_path) -> None:
     [(_, text, markup)] = sent_backlog(conn, config_with_cap(tmp_path, 1))
 
     assert planned_ids_in(text) == [planned]
-    assert skip_ids(markup) == [planned]
+    assert skip_ids(markup) == []  # GH#710
     assert sorted(now_ids(markup)) == sorted([planned, waiting, rows["plain"]])
     assert markup["inline_keyboard"][0] == plan_buttons(planned)
 
@@ -2678,6 +2710,7 @@ def test_skip_after_now_cancels_request(conn, tmp_path) -> None:
     item = add_queued_bookmark(conn, "https://a/1", enqueued_at="2026-07-01T00:00:00Z")
     config = config_with_cap(tmp_path, 2)
     [(message_id, _, markup)] = sent_backlog(conn, config)
+    markup = with_skip(markup, item)  # GH#710 より前の一覧
 
     api = FakeApi([
         [now_press(item, message_id, markup, update_id=1)],
@@ -2688,7 +2721,7 @@ def test_skip_after_now_cancels_request(conn, tmp_path) -> None:
 
     row = queue_row(conn, item)
     assert (row["status"], row["now_requested_at"]) == ("passed", None)
-    assert api.edited[-1][2] == {"inline_keyboard": [plan_buttons(item, passed=True)]}
+    assert api.edited[-1][2] == {"inline_keyboard": [plan_buttons(item, skip=True, passed=True)]}
 
 
 @pytest.mark.parametrize(
@@ -2792,7 +2825,7 @@ def test_now_button_db_failure_answers_warning(conn, tmp_path, monkeypatch) -> N
 
 def test_no_now_button_on_rows_dug_today(conn, tmp_path) -> None:
     # 今日もう掘った item は、押しても受け付けない(同じ日に 2 回は掘らない)のでボタンを付けない。
-    # 調べ直しで明朝の予定に戻った行は ⏭️ 外すだけ
+    # 調べ直しで明朝の予定に戻った行は 👎 不要だけ(⏭️ 外すは GH#710 で外した)
     silence_watchdog(conn)
     now = jst_now("21:30")
     planned = add_queued_bookmark(
@@ -2811,7 +2844,7 @@ def test_no_now_button_on_rows_dug_today(conn, tmp_path) -> None:
     [(_, text, markup)] = sent_backlog(conn, config_with_cap(tmp_path, 1), now)
 
     assert planned_ids_in(text) == [planned]  # 明朝は翌日なので予定になる(掘り直し)
-    assert now_ids(markup) == [] and skip_ids(markup) == [planned]
+    assert now_ids(markup) == [] and skip_ids(markup) == []
 
 
 def test_redelivered_now_press_after_request_closed_is_not_new(conn, tmp_path) -> None:

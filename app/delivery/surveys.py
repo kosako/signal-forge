@@ -97,7 +97,7 @@ DIG_BACKLOG_OLD_BULK = "b:0:z"  # 「古い記事をまとめて不要」のボ�
 # 上から。下の行は、上の行が一覧から外れると次の夜から上がってくる
 DIG_BACKLOG_BUTTON_ROWS = 5
 # 今すぐのボタンを付ける行の状態(本文があり、掘り終えておらず、パスもしていない。GH#388)。
-# 明朝の予定の行(planned)は skip のボタンと並べる
+# 明朝の予定の行(planned)の今すぐは、この状態によらず付ける
 DIG_NOW_STATES: frozenset[DigState | None] = frozenset({"planned", "waiting", None})
 # 一覧から消える操作の案内(GH#398・GH#409)。深掘りの段が動いているときだけ、注記の最後に置く。
 # カードへのリプライは、返事をしない設定・返事の上限を超えた日は感想として残るだけで take に
@@ -287,7 +287,9 @@ class BacklogButtons(NamedTuple):
     """未消化一覧の 1 行のボタン。
 
     now = ⚡ 今すぐ(GH#388)、skip = ⏭️ 外す(明朝の予定の行。GH#349)、read = ✅ 読んだ(カードを
-    送ったことがある行)、dismiss = 👎 不要(どの行にも。GH#409)。
+    送ったことがある行)、dismiss = 👎 不要(どの行にも。GH#409)。新しく送る一覧には skip を
+    付けない(GH#710。使われず、👎 不要が予定からも外す)。skip は、既に送った一覧の盤面を、
+    押されたメッセージのボタンから作り直すときに残すためにある。
     """
 
     item_id: int
@@ -1008,15 +1010,17 @@ def _dig_backlog_text(
     今までの一覧のまま(`[dig].daily_cap = 0`)。
     予定の行には上限が無い(`[dig].daily_cap` に上限が無い)ので、可視の長さが 1 通の上限
     (DIG_BACKLOG_TEXT_MAX_CHARS)を超えるときは行の単位で複数通に分ける。見出しは 1 通目、
-    注記とリプライの案内は最後の 1 通に置き、2 通目以降には続きの見出しを付ける(GH#349)。
+    注記は最後の 1 通に置き、2 通目以降には続きの見出しを付ける(GH#349)。リプライでの指定の
+    案内は出さない(GH#710。リプライでの指定は今までどおり受け付ける)。
     with_buttons なら行のボタンを、その行を載せた 1 通に付ける(他の 1 通の行のボタンは付けない。
     1 通のボタンは DIG_BACKLOG_MAX_BUTTONS 個まで)。ボタンを付けるのは予定の行と、残りの行の
     上から DIG_BACKLOG_BUTTON_ROWS 件だけ(GH#411)。それより下の行は本文だけで、ボタンの無い行が
-    あるときは注記で、ボタンを付けた行の数を知らせる。予定の行は ⚡ 今すぐと ⏭️ 外す(GH#349)、
-    残りの行は状態が DIG_NOW_STATES のときだけ ⚡ 今すぐ(GH#388)。dug_today(今日もう掘った)の
-    行には今すぐを付けない。carded(深掘りカードを送ったことがある)の行には ✅ 読んだを、ボタンを
-    付けるどの行にも 👎 不要を付ける(GH#409)。read_marked・dismissed(読んだ・不要にしてある)の
-    行のボタンには ✓ を付ける(押すと取り消す)。ボタンの無い 1 通はボタンなし。
+    あるときは注記で、ボタンを付けた行の数を知らせる。予定の行は ⚡ 今すぐ(⏭️ 外すは GH#710 で
+    外した)、残りの行は状態が DIG_NOW_STATES のときだけ ⚡ 今すぐ(GH#388)。dug_today(今日
+    もう掘った)の行には今すぐを付けない。carded(深掘りカードを送ったことがある)の行には
+    ✅ 読んだを、ボタンを付けるどの行にも 👎 不要を付ける(GH#409)。read_marked・dismissed
+    (読んだ・不要にしてある)の行のボタンには ✓ を付ける(押すと取り消す)。ボタンの無い 1 通は
+    ボタンなし。
     ⚡ 今すぐは、上の行より下でも、今すぐ掘れる行に付ける(GH#446。✅ と 👎 は上の行だけ)。今すぐ
     掘れる = 状態が DIG_NOW_STATES、または本文が消えていても(no_body)リンク先から取り直せる
     (refetchable。`intel dig-now` が取り直す)行で、今日もう掘っていないもの。
@@ -1070,7 +1074,7 @@ def _backlog_entries(
         BacklogEntry(
             row, "planned",
             BacklogButtons(
-                row["item_id"], now=row["item_id"] not in dug_today, skip=True,
+                row["item_id"], now=row["item_id"] not in dug_today, skip=False,
                 read=row["item_id"] in carded, dismiss=True,
             ) if with_buttons else None,
         )
@@ -1164,12 +1168,10 @@ def _format_backlog_lines(
         notes.append("⚠️ 本文なしの行でも ⚡ があれば、リンク先から本文を取り直して掘ります")
     if with_buttons:
         notes.append(DIG_BACKLOG_READ_NOTE)
-    example_id = (planned or shown)[0].row["item_id"]
-    hint = (
-        f"↩️ このメッセージへのリプライで指定: 「{example_id} を◯◯の観点で」= "
-        f"朝の深掘りに登録 / 「{example_id} はパス」= 深掘り対象から外す"
-    )
-    lines.append(BacklogLine("\n".join(["", *(notes + [""] if notes else []), hint])))
+    # リプライでの指定(「{id} を◯◯の観点で」「{id} はパス」)の案内は出さない(GH#710。ほとんど
+    # 使われず、その場で頼むときは ⚡ 今すぐが使われていた)。リプライの受け付けは残す
+    if notes:
+        lines.append(BacklogLine("\n".join(["", *notes])))
     return lines
 
 
