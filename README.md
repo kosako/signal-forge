@@ -232,10 +232,12 @@ uv run intel doctor
 uv sync                # dev 依存(pytest・ruff)も入る
 uv run pytest
 uv run ruff check .
+uv run ruff format .   # 整形をそろえる(CI は --check でずれを見つける)
 ```
 
-- CI は GitHub Actions で、PR と main への push ごとに pytest と ruff を走らせる(secret は使わない)。job の `test` は merge に必須の check。手元でも PR ごとに同じ 2 つを走らせる。
-- CI の手順と ruff の共通の規則は [engineering-catalog](https://github.com/kosako/engineering-catalog) の組み合わせ `python-uv` から取り込む(`.copier-answers.yml` に取り込んだ版がある)。部品 `python-uv-ci` の pin は Dependabot が上げ、template で置いた file(`ci.yml`・`dependabot.yml`・`ruff-base.toml`)は `copier update` で上げる。ruff のこの repo の事情は、`pyproject.toml` に `extend-` で始まる設定で足す。
+- CI は GitHub Actions で、PR と main への push ごとに pytest と ruff(lint と整形の検査)を走らせる(secret は使わない)。job の `test` は merge に必須の check。手元でも PR ごとに同じ検査を走らせる。型の検査(mypy)は見送っていて、理由と見直す時期は `.github/engineering-catalog.yaml` にある。
+- CI の手順と ruff の共通の規則は [engineering-catalog](https://github.com/kosako/engineering-catalog) の組み合わせ `python-uv` から取り込む(`.copier-answers.yml` に取り込んだ版がある)。部品 `python-uv-ci` の pin は Dependabot が上げ、template で置いた file(`ci.yml`・`dependabot.yml`・`ruff-base.toml`)は `copier update` で上げる。lint のこの repo の事情は、`pyproject.toml` に `extend-` で始まる設定で足す。整形の対象から外す file は、`[tool.ruff.format]` の `exclude` に書く(今は Markdown だけ)。
+- 整形の commit は `.git-blame-ignore-revs` に書く(整形のほかの変更も入った commit は、その中身も comment に書く)。GitHub の blame の画面は自動で飛ばす。手元の `git blame` でも飛ばすときは、一度だけ `git config blame.ignoreRevsFile .git-blame-ignore-revs` を実行する。
 - 流れは GitHub Issue → 小さな PR → 相互レビュー → merge。コードを書いた AI とは別の AI がレビューし、must がゼロになったら merge する。migration を含む PR は「バックアップ → 適用 → doctor」をレビュー項目に入れる([設計 05 §9](docs/design/05-ops-runtime.md))。
 
 repo 固有の決まり:

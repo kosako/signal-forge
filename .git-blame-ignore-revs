@@ -1,0 +1,7 @@
+# git blame で飛ばす commit(整形だけの変更)。GitHub の blame の画面は、この file を自動で読む。
+# 手元では、一度だけ `git config blame.ignoreRevsFile .git-blame-ignore-revs` を実行する。
+
+# コードの整形を ruff format でそろえる(GH#461)
+# この commit は、pyproject.toml の [tool.ruff.format](整形の対象から Markdown を外す設定)も足している。
+# その行の履歴を見るときは、飛ばす指定を空にする: git blame --ignore-revs-file '' -- pyproject.toml
+961fa71d4013142fc9887df12c1df28d2d5ce458

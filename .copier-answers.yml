@@ -1,4 +1,6 @@
 # Copier が書く file。手で直さない。どの template のどの版を当てたかの記録で、copier update が読む。
-_commit: v0.1.0
+_commit: v0.3.0
 _src_path: gh:kosako/engineering-catalog
+format_check: true
 template: python-uv
+type_check: false
