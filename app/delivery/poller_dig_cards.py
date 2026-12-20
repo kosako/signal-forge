@@ -370,10 +370,10 @@ _DIG_TRANSLATION_ANSWERS = {
 _DIG_TRANSLATION_FAILED = "⚠️ 和訳を送りきれませんでした。もう一度 🇯🇵 和訳を押してください"
 
 
-# 和訳を送り終えたのに印を書けなかったカード(DB のロック競合など)。poller が持ち、次に同じ
-# カードの和訳が押されたら、送り直さずに印だけを書き直す(poller が止まると失われ、その後の
-# 押下は頭から送る = 無配信より二重送信)
-_TRANSLATIONS_SENT_UNRECORDED: set[int] = set()
+# 和訳を送り終えたのに印を書けなかったカード(DB のロック競合など)と、送り終えた時刻。poller が
+# 持ち、次に同じカードの和訳が押されたら、送り直さずに印だけをその時刻で書き直す(poller が
+# 止まると失われ、その後の押下は頭から送る = 無配信より二重送信)
+_TRANSLATIONS_SENT_UNRECORDED: dict[int, str] = {}
 
 
 def _record_dig_translation(
@@ -404,8 +404,9 @@ def _record_dig_translation(
         return
     log_extra = {"stage": "poll", "item_id": card["item_id"]}
     if dig_result_id in _TRANSLATIONS_SENT_UNRECORDED:
-        if _mark_translation_sent(conn, dig_result_id, callback_id, logger, log_extra):
-            _TRANSLATIONS_SENT_UNRECORDED.discard(dig_result_id)
+        sent_at = _TRANSLATIONS_SENT_UNRECORDED[dig_result_id]
+        if _mark_translation_sent(conn, dig_result_id, callback_id, sent_at, logger, log_extra):
+            del _TRANSLATIONS_SENT_UNRECORDED[dig_result_id]
         api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["sent"])
         return
     try:
@@ -447,8 +448,9 @@ def _record_dig_translation(
                 chat_id, _DIG_TRANSLATION_FAILED, reply_to_message_id=row["message_id"]
             )
         return
-    if not _mark_translation_sent(conn, dig_result_id, callback_id, logger, log_extra):
-        _TRANSLATIONS_SENT_UNRECORDED.add(dig_result_id)
+    sent_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # 送り終えた時刻
+    if not _mark_translation_sent(conn, dig_result_id, callback_id, sent_at, logger, log_extra):
+        _TRANSLATIONS_SENT_UNRECORDED[dig_result_id] = sent_at
         return
     logger.info(f"和訳を送った({len(messages)} 通)", extra=log_extra)
 
@@ -457,17 +459,19 @@ def _mark_translation_sent(
     conn: sqlite3.Connection,
     dig_result_id: int,
     callback_id: str,
+    sent_at: str,
     logger: logging.Logger,
     log_extra: dict,
 ) -> bool:
-    """和訳を送り終えた印(translation_sent_at)と callback の再配達の印を書く。書けたら True。"""
+    """和訳を送り終えた印(translation_sent_at = sent_at)と callback の再配達の印を書く。書けたら
+    True。"""
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute(
                 "UPDATE dig_results SET translation_sent_at = ?"
                 " WHERE id = ? AND translation_sent_at IS NULL",
-                (datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), dig_result_id),
+                (sent_at, dig_result_id),
             )
             if not _processed_callback_exists(conn, callback_id):
                 _mark_processed_callback(conn, callback_id, "dig_translation")

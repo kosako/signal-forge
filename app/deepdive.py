@@ -1788,11 +1788,12 @@ def _translate_body(
     japanese: list[str] = []
     for index, chunk in enumerate(chunks, start=1):
         nonce = secrets.token_hex(4)
+        prompt_chunk = sanitize_body(chunk, nonce)
         prompt = fill_template(
             template,
             {
                 "part": f"{index}/{len(chunks)}",
-                "chunk": sanitize_body(chunk, nonce),
+                "chunk": prompt_chunk,
                 "schema": json.dumps(
                     TranslationChunk.model_json_schema(), ensure_ascii=False
                 ),
@@ -1803,7 +1804,7 @@ def _translate_body(
             engine, prompt, TranslationChunk, timeout_s=config.dig.timeout_s
         )
         markdown, text = _verified_translation_markdown(
-            result.markdown.strip(), chunk, index, len(chunks)
+            result.markdown.strip(), chunk, index, len(chunks), prompt_chunk=prompt_chunk
         )
         parts.append(markdown)
         if text:
@@ -1811,7 +1812,8 @@ def _translate_body(
     markdown = "\n\n".join(parts)
     if truncated:
         markdown += f"\n\n{_TRANSLATION_TRUNCATED}\n"
-        japanese.append(TRANSLATION_TRUNCATED_NOTE)
+        if japanese:  # 訳文が無ければ和訳も無い(注記だけを送らない)
+            japanese.append(TRANSLATION_TRUNCATED_NOTE)
     return TranslatedBody(markdown, "\n\n".join(japanese))
 
 
@@ -1836,18 +1838,23 @@ def _quote_block(lines: list[str], start: int) -> tuple[list[str], int]:
 
 
 def _verified_translation_markdown(
-    markdown: str, chunk: str, index: int, total: int
+    markdown: str, chunk: str, index: int, total: int, *, prompt_chunk: str | None = None
 ) -> tuple[str, str]:
     """LLM の原文欄を入力チャンクと照合し、食い違えば原文欄だけを作り直す。
 
     返すのは、ノートに書く markdown と、原文欄を除いた訳文(カードの 🇯🇵 和訳。GH#708)。原文欄の
-    後に空行を挟んで引用の段が続き、その文が入力チャンクにあるときは、原文欄の続きとみなす(LLM が
-    原文の段落の間に空行を入れて欄を割った形。訳文の中の引用は入力チャンクに無いので残る)。
-    続きを読んだときは、原文欄を入力チャンクから作り直す(ノートでも欄の外に原文を残さない)。
+    後に空行を挟んで引用の段が続き、それまでに読んだ原文の続きがちょうどその段の文になるときは、
+    原文欄の続きとみなす(LLM が原文の段落の間に空行を入れて欄を割った形)。照らすのは空白を除いた
+    文で、相手は入力チャンクと、LLM に渡した形(prompt_chunk。sanitize_body が境界の文字列を
+    除いたもの)の両方。原文を読み終えた後の引用や、続きに当たらない引用は訳文として残す。続きを
+    読んだときと、渡した形にだけ合ったときは、原文欄を入力チャンクから作り直す(ノートでも欄の外に
+    原文を残さない)。
     """
     lines = markdown.splitlines(keepends=True)
     chunk_key = re.sub(r"\s+", "", chunk)
-    quoted: list[str] = []
+    prompt_key = re.sub(r"\s+", "", prompt_chunk) if prompt_chunk is not None else chunk_key
+    source_keys = {chunk_key, prompt_key}
+    quoted_key = ""
     kept: list[str] = []
     removed = 0
     continued = False
@@ -1859,7 +1866,7 @@ def _verified_translation_markdown(
             continue
         removed += 1
         block, line_index = _quote_block(lines, line_index + 1)
-        quoted.extend(block)
+        quoted_key += re.sub(r"\s+", "", "".join(block))
         while True:
             ahead = line_index
             while ahead < len(lines) and not lines[ahead].strip():
@@ -1867,16 +1874,18 @@ def _verified_translation_markdown(
             if ahead == line_index:
                 break
             block, end = _quote_block(lines, ahead)
-            block_key = re.sub(r"\s+", "", "".join(block))
-            if not block_key or block_key not in chunk_key:
+            following = quoted_key + re.sub(r"\s+", "", "".join(block))
+            if following == quoted_key or not any(
+                key.startswith(following) for key in source_keys
+            ):
                 break
-            quoted.extend(block)
+            quoted_key = following
             line_index = end
             continued = True
     rest = "".join(kept).strip()
     japanese = re.sub(r"\n{3,}", "\n\n", rest)
 
-    if removed and not continued and re.sub(r"\s+", "", "".join(quoted)) == chunk_key:
+    if removed and not continued and quoted_key == chunk_key:
         return markdown, japanese
 
     logging.getLogger("intel").info(

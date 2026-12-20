@@ -18,6 +18,7 @@ from app.delivery.telegram import (
     translation_messages,
     visible_length,
 )
+from app.prompting import sanitize_body
 
 SOURCE = "> [!quote]- 原文(英語)"
 CUT_NOTE = "(長いので、ここまでにしました。続きは PC の Obsidian の対訳ノートにあります)"
@@ -39,6 +40,35 @@ def test_callout_split_by_blank_line_does_not_leak_english() -> None:
     assert note == f"{SOURCE}\n> First.\n> \n> Second.\n\n訳文\n\n> 訳の中の引用"
 
 
+def test_quote_after_the_whole_source_is_kept_as_japanese() -> None:
+    # 原文を読み終えた後の引用は、文が原文にあっても訳文として残す(日本語を引用する英語の記事)
+    chunk = "The example is 「こんにちは。」."
+    markdown = f"{SOURCE}\n> {chunk}\n\n> こんにちは。\n\nこれが例です。"
+    note, japanese = _verified_translation_markdown(markdown, chunk, 1, 1)
+    assert japanese == "> こんにちは。\n\nこれが例です。"
+    assert note == markdown
+
+
+def test_continuation_matches_the_text_given_to_the_llm() -> None:
+    # LLM に渡すときは境界の文字列(DATA-)を除くので、欄の続きはその形とも照らす。ノートの欄は
+    # 元の入力から作り直す
+    chunk = "First.\n\nWe fixed DATA-123."
+    markdown = f"{SOURCE}\n> First.\n\n> We fixed 123.\n\n修正しました。"
+    note, japanese = _verified_translation_markdown(
+        markdown, chunk, 1, 1, prompt_chunk=sanitize_body(chunk, "nonce")
+    )
+    assert japanese == "修正しました。"
+    assert note == f"{SOURCE}\n> First.\n> \n> We fixed DATA-123.\n\n修正しました。"
+
+
+def test_quote_that_does_not_continue_the_source_is_kept() -> None:
+    # 続きに当たらない引用(原文の後ろの部分だけ、など)は欄の続きとみなさない
+    chunk = "First.\n\nSecond.\n\nThird."
+    markdown = f"{SOURCE}\n> First.\n\n> Third.\n\n訳文"
+    _note, japanese = _verified_translation_markdown(markdown, chunk, 1, 1)
+    assert japanese == "> Third.\n\n訳文"
+
+
 def test_mismatched_callout_is_rebuilt_and_japanese_kept() -> None:
     markdown = f"{SOURCE}\n> Altered words.\n\n訳文"
     note, japanese = _verified_translation_markdown(markdown, "Real words.", 1, 1)
@@ -57,6 +87,31 @@ def test_translate_body_appends_truncation_note_to_japanese(tmp_path, monkeypatc
     assert result.japanese.endswith(f"訳文\n\n{TRANSLATION_TRUNCATED_NOTE}")
     assert "原文" not in result.japanese and "Real words" not in result.japanese
     assert "長さ上限により以降の対訳は打ち切り" in result.markdown
+
+
+def test_translate_body_compares_with_the_text_given_to_the_llm(tmp_path, monkeypatch) -> None:
+    # _translate_body は LLM に渡した形(sanitize_body の結果)を照合に渡す
+    monkeypatch.setattr(
+        "app.deepdive.complete_with_retry",
+        lambda *args, **kwargs: TranslationChunk(
+            markdown=f"{SOURCE}\n> First.\n\n> We fixed 123.\n\n修正しました。"
+        ),
+    )
+    result = _translate_body(
+        Config(config_dir=tmp_path), lambda _effort: None, "First.\n\nWe fixed DATA-123."
+    )
+    assert result.japanese == "修正しました。"
+    assert "> We fixed DATA-123." in result.markdown
+
+
+def test_translate_body_without_japanese_has_no_truncation_note(tmp_path, monkeypatch) -> None:
+    # 訳文が無ければ和訳も無い(打ち切りの注記だけを和訳にしない。ボタンも付かない)
+    config = replace(Config(config_dir=tmp_path), dig=DigConfig(translation_max_chars=20))
+    monkeypatch.setattr(
+        "app.deepdive.complete_with_retry",
+        lambda *args, **kwargs: TranslationChunk(markdown=f"{SOURCE}\n> x"),
+    )
+    assert _translate_body(config, lambda _effort: None, "Real words. " * 10).japanese == ""
 
 
 def test_translation_messages_escape_and_bold_headings() -> None:

@@ -2371,13 +2371,17 @@ def test_translation_mark_failure_is_retried_without_resending(conn, tmp_path, m
     try:
         poll_once(conn, answer_config(tmp_path), api, logger)
         assert translation_sent_at(conn, dig_id) is None
+        assert dig_id in poller_dig_cards._TRANSLATIONS_SENT_UNRECORDED
+        # 書き直す印は、押し直した時刻ではなく送り終えた時刻(持っている値)にする
+        sent_at = "2026-12-01T00:00:00Z"
+        poller_dig_cards._TRANSLATIONS_SENT_UNRECORDED[dig_id] = sent_at
         poll_once(conn, answer_config(tmp_path), api, logger)
     finally:
         poller_dig_cards._TRANSLATIONS_SENT_UNRECORDED.clear()
 
     assert len(api.sent) == 1
     assert api.answered == [("cb1", TRANSLATION_SENDING), ("cb2", TRANSLATION_SENT)]
-    assert translation_sent_at(conn, dig_id) is not None
+    assert translation_sent_at(conn, dig_id) == sent_at  # 送り終えた時刻のまま
 
 
 def test_translation_button_without_text_or_on_other_message(conn, tmp_path) -> None:
