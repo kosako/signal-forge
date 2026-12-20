@@ -1,0 +1,56 @@
+schema_version: 1
+selection:
+  fit: >-
+    X や RSS の記事を、毎朝 1 回の batch で日本語のダイジェストにまとめる、個人用の道具。
+    手元で常時動いている Mac の 1 台で、朝の batch と、Telegram の常駐の受信を動かす。
+    Python の project で、依存は uv、lint は ruff、test は pytest なので、組み合わせ python-uv がそのまま合う。
+  technologies:
+    - id: sqlite
+      why: >-
+        手元の 1 台で完結させる方針のため。記事・分析・配信の記録の正本を SQLite にまとめ、
+        朝の batch と受信の process は、SQLite だけを介してやりとりする。
+      alternatives: >-
+        初期の構想で、個人用で 1 台なら SQLite で足り、運用が軽くバックアップしやすいとし、
+        PostgreSQL やベクトル DB は初期には過剰とした。記事を既製の RSS reader(Miniflux)に置き、
+        分析の結果・フィードバック・配信の履歴を SQLite に置く案は、正本が 2 つに分かれるので採らなかった。
+      review_when: 別の machine から、同じデータに書き込む process が要ることになったとき。
+      detail: docs/plans/intelligence_service_handoff.md
+    - id: telegram-bot-api
+      why: >-
+        通知と操作の UI を自作せず、スマホで受けて、ボタンで返すため。
+        long polling で受けるので、受信の port を開けずに済む。
+      alternatives: >-
+        webhook は、外に公開する受信の port が要るので採らなかった。操作する面は、Obsidian や
+        Claude のスマホアプリ、signal-forge の中の専用のアプリと比べ、当面は Telegram にした。
+        操作するアプリは、ほかの個人のサービスも束ねる別の project で作ると決めている。
+      review_when: 操作するアプリを、別の project で作り始めるとき。
+      detail: docs/adr/0005-operation-surface-separate-app.md
+    - id: launchd-batch
+      why: >-
+        すでにある、常時動いている Mac で動かすため。朝の batch は時刻で起動し、受信は常駐させる。
+      alternatives: >-
+        初期の構想で、アプリの中に常駐のスケジューラを持たせるより、OS のスケジューラで CLI を
+        定期実行する方が単純とした。受信は、周期の実行でまとめて取り込む方式と比べ、常駐にした。
+        ボタンへの応答が約 10 秒で失効するため。
+      review_when: Mac ではない server に移すと決めたとき。
+      detail: docs/design/00-architecture.md
+    - id: obsidian
+      why: >-
+        ためる層と読む UI を自作せず、Obsidian の vault に書き出すため。
+        深掘りの知見も、同じ vault にためる。
+      alternatives: >-
+        専用の読書 UI を先に作る案は、作って保守する面が増えるので延期した。その後、
+        操作するアプリは signal-forge の外の別の project で作ると決め、知見の置き場は Obsidian のままにした。
+      review_when: 操作するアプリで、ノートを読めるようになったとき。
+      detail: docs/adr/0004-deepdive-in-agent-obsidian-substrate.md
+    - id: pydantic
+      why: >-
+        LLM の出力を、決めた形の JSON に限るため。形を pydantic の class で書き、そこから作った
+        JSON Schema を LLM に渡す。主の Codex CLI には prompt に入れて渡し、Claude API には
+        構造化出力として渡す。返った JSON は、どちらも同じ class で検証する。
+        URL やコマンドを表せる欄を形に置かず、外から来る指示への守りにもしている。
+      alternatives: >-
+        ほかの検証の道具と比べた記録は、残っていない。
+      review_when: LLM の出力の形を、JSON Schema で渡せないエンジンに替えるとき。
+      detail: docs/design/03-analysis-ranking.md
+exceptions: []
