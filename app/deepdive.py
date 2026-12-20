@@ -62,9 +62,9 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Literal, NamedTuple
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.analysis.llm import (
     DEFAULT_TIMEOUT_S,
@@ -77,6 +77,7 @@ from app.config import Config
 from app.delivery.state import get_state, set_state
 from app.delivery.surveys import has_dig_backlog_message, pending_dig_items
 from app.delivery.telegram import (
+    TRANSLATION_TRUNCATED_NOTE,
     TelegramApi,
     escape_and_truncate,
     escape_text,
@@ -144,7 +145,7 @@ from app.jst import today_jst
 from app.prompting import fill_template, sanitize, sanitize_body
 from app.vault_guard import VaultGuard
 
-TRANSLATE_PROMPT_VERSION = "dig-translate-v001"
+TRANSLATE_PROMPT_VERSION = "dig-translate-v002"
 # レビューには手引きを入れない(GH#381)。元記事との食い違いだけを見る役で、文の書き方を指摘の
 # 対象にしない(手引きを渡すと、書き方の好みが事実の指摘に混ざりうる)
 # 別系統の AI のレビュー(GH#153)。v002 は引用の一言を指摘しないものに足した(GH#394)
@@ -251,10 +252,26 @@ _SAME_FAMILY_NOTICE = "別の AI のレビューなし(下書きが予備の Cla
 
 
 
-class TranslationChunk(BaseModel):
-    """対訳チャンクの構造化出力(prompts/dig-translate-v001.md)。"""
+class TranslationSection(BaseModel):
+    """対訳の 1 節(prompts/dig-translate-v002.md)。原文は返させず、段落の番号と訳文だけ(GH#708)。"""
 
-    markdown: str = Field(min_length=1)
+    paragraphs: list[int] = Field(min_length=1)  # 節に入る原文の段落の番号(1 始まり)
+    heading: str = Field(max_length=200)  # 節の見出しの訳(無ければ空文字)
+    translation: str  # 節の訳文(原文は書き写さない。見出しだけの節では空文字)
+
+    @model_validator(mode="after")
+    def _heading_or_translation(self) -> TranslationSection:
+        # 見出しだけの節(チャンクの境目で見出しの段落が 1 つだけ残ったときなど)は許し、
+        # 見出しも訳文も空白だけの節は許さない
+        if not self.heading.strip() and not self.translation.strip():
+            raise ValueError("見出しか訳文のどちらかが要る")
+        return self
+
+
+class TranslationChunk(BaseModel):
+    """対訳チャンクの構造化出力(prompts/dig-translate-v002.md)。"""
+
+    sections: list[TranslationSection] = Field(min_length=1)
 
 
 class ReviewFinding(BaseModel):
@@ -1093,13 +1110,14 @@ def _dig_one(
     is_tweet_body = _is_tweet_url(candidate.canonical_url)
     source_note_name: str | None = None
     source_note_body: str | None = None
+    translation_ja: str | None = None  # カードの 🇯🇵 和訳で送る日本語(GH#708)
     if not is_tweet_body:
         if _is_japanese_source(candidate):
             source_note_name = f"{date_prefix}-{candidate.item_id}-原文-{slug}"
             source_note_body = _source_note_ja(candidate, note_name)
         else:
             source_note_name = f"{date_prefix}-{candidate.item_id}-対訳-{slug}"
-            source_note_body = _source_note_translated(
+            source_note_body, translation_ja = _source_note_translated(
                 config, engine_factory, candidate, note_name
             )
 
@@ -1138,9 +1156,9 @@ def _dig_one(
             """
             INSERT INTO dig_results
               (item_id, run_id, note_name, source_note_name, angle, card_text,
-               note_markdown, source_note_markdown,
+               note_markdown, source_note_markdown, translation_ja,
                review_status, review_findings, review_cost_usd, on_demand, dig_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 candidate.item_id,
@@ -1151,6 +1169,7 @@ def _dig_one(
                 card_text,
                 note_body,
                 source_note_body,
+                translation_ja,
                 review.status if review is not None else None,
                 review_findings,
                 review.cost_usd if review is not None else 0.0,
@@ -1762,26 +1781,39 @@ def _review_card_line(review: ReviewOutcome) -> str:
     return "🧪 今月のレビュー費用が上限に達したため未レビュー"  # skipped
 
 
+class TranslatedBody(NamedTuple):
+    """対訳の生成結果。markdown はノートに書く対訳(原文の折りたたみを含む)、japanese は原文の
+    折りたたみを除いた訳文で、カードの 🇯🇵 和訳で送る(GH#708。訳文が無ければ空)。"""
+
+    markdown: str
+    japanese: str
+
+
 def _translate_body(
     config: Config, engine_factory: Callable[[str], LLMEngine], body: str
-) -> str:
+) -> TranslatedBody:
     """本文を段落境界(上限を超える段落は改行・文の境界など)でチャンク化し、対訳 markdown を
-    順に生成して連結する。"""
+    順に生成して連結する。LLM には段落の番号と訳文だけを返させ、原文の折りたたみは入力から
+    作る(GH#708)。訳文だけの文(カードの 🇯🇵 和訳)も同じ結果から作る。"""
     engine = engine_factory(_TRANSLATE_EFFORT)
-    truncated = ""
-    if len(body) > config.dig.translation_max_chars:
+    truncated = len(body) > config.dig.translation_max_chars
+    if truncated:
         body = body[: config.dig.translation_max_chars]
-        truncated = "\n\n> [!warning] 長さ上限により以降の対訳は打ち切り(原典 URL を参照)\n"
     chunks = _split_paragraphs(body, _TRANSLATE_CHUNK_CHARS)
     template = (_PROMPTS_DIR / f"{TRANSLATE_PROMPT_VERSION}.md").read_text(encoding="utf-8")
     parts: list[str] = []
+    japanese: list[str] = []
     for index, chunk in enumerate(chunks, start=1):
         nonce = secrets.token_hex(4)
+        units, joiner = _source_units(chunk)
         prompt = fill_template(
             template,
             {
                 "part": f"{index}/{len(chunks)}",
-                "chunk": sanitize_body(chunk, nonce),
+                "chunk": "\n\n".join(
+                    f"[P{number}] {sanitize_body(unit, nonce)}"
+                    for number, unit in enumerate(units, start=1)
+                ),
                 "schema": json.dumps(
                     TranslationChunk.model_json_schema(), ensure_ascii=False
                 ),
@@ -1791,51 +1823,77 @@ def _translate_body(
         result = complete_with_retry(
             engine, prompt, TranslationChunk, timeout_s=config.dig.timeout_s
         )
-        parts.append(
-            _verified_translation_markdown(result.markdown.strip(), chunk, index, len(chunks))
+        markdown, text = _translation_chunk_markdown(units, joiner, result, index, len(chunks))
+        parts.append(markdown)
+        if text:
+            japanese.append(text)
+    markdown = "\n\n".join(parts)
+    if truncated:
+        markdown += f"\n\n{_TRANSLATION_TRUNCATED}\n"
+        if japanese:  # 訳文が無ければ和訳も無い(注記だけを送らない)
+            japanese.append(TRANSLATION_TRUNCATED_NOTE)
+    return TranslatedBody(markdown, "\n\n".join(japanese))
+
+
+# 対訳を長さの上限で打ち切ったときの注記(ノートの callout)。和訳で送るときの文は
+# TRANSLATION_TRUNCATED_NOTE(送るときに最後の 1 通に必ず載せる。GH#708)。原文の折りたたみの
+# 見出しは _TRANSLATION_SOURCE_CALLOUT
+_TRANSLATION_TRUNCATED = "> [!warning] 長さ上限により以降の対訳は打ち切り(原典 URL を参照)"
+_TRANSLATION_SOURCE_CALLOUT = "> [!quote]- 原文(英語)"
+def _source_units(chunk: str) -> tuple[list[str], str]:
+    """対訳の入力チャンクを、番号を付けて LLM に渡す段落に分ける。段落と、折りたたみに戻すときの
+    つなぎ(空行か改行)を返す。空行の無い本文(抽出本文に多い。GH#237)は行ごとに分ける。"""
+    units = [unit.strip("\n") for unit in re.split(r"\n[ \t]*\n", chunk) if unit.strip()]
+    joiner = "\n\n"
+    if len(units) == 1 and "\n" in units[0]:
+        units = [line for line in units[0].split("\n") if line.strip()]
+        joiner = "\n"
+    return (units or [chunk]), joiner
+
+
+def _source_callout(texts: list[str], joiner: str) -> str:
+    """原文の折りたたみ(入力の段落から作る。LLM の出力は使わない)。"""
+    return f"{_TRANSLATION_SOURCE_CALLOUT}\n" + "\n".join(
+        f"> {line}" for line in joiner.join(texts).split("\n")
+    )
+
+
+def _translation_chunk_markdown(
+    units: list[str], joiner: str, result: TranslationChunk, index: int, total: int
+) -> tuple[str, str]:
+    """1 チャンクの対訳 markdown(ノート)と、訳文だけの文(カードの 🇯🇵 和訳)を作る(GH#708)。
+
+    節ごとに「見出しの訳 → その節の原文の折りたたみ → 訳文」を並べる(設計 06 §5.2 の形)。原文は
+    入力の段落から作り、LLM に書き写させない。節の段落の番号が、全段落をちょうど 1 回ずつ順に
+    並べたものでなければ(抜け・重なり・順序の乱れ)、原文の折りたたみをチャンクの頭に 1 つに
+    まとめ、その後に訳文を並べる(原文は欠けず、訳文と混ざらない)。
+    """
+    sections = [
+        (" ".join(section.heading.split()), section.translation.strip(), section.paragraphs)
+        for section in result.sections
+    ]
+    japanese = "\n\n".join(
+        part
+        for heading, text, _ in sections
+        for part in (f"## {heading}" if heading else "", text)
+        if part
+    )
+    order = [number for _, _, numbers in sections for number in numbers]
+    if order != list(range(1, len(units) + 1)):
+        logging.getLogger("intel").info(
+            "対訳の段落の番号が原文と合わないので、原文の折りたたみを 1 つにまとめた: chunk=%d/%d",
+            index,
+            total,
+            extra={"stage": "dig"},
         )
-    return "\n\n".join(parts) + truncated
-
-
-def _verified_translation_markdown(
-    markdown: str, chunk: str, index: int, total: int
-) -> str:
-    """LLM の原文欄を入力チャンクと照合し、食い違えば原文欄だけを作り直す。"""
-    lines = markdown.splitlines(keepends=True)
-    quoted: list[str] = []
-    kept: list[str] = []
-    removed = 0
-    line_index = 0
-    while line_index < len(lines):
-        if lines[line_index].strip() != "> [!quote]- 原文(英語)":
-            kept.append(lines[line_index])
-            line_index += 1
-            continue
-        removed += 1
-        line_index += 1
-        while line_index < len(lines):
-            quote = re.match(r"^[ \t]*>[ \t]?", lines[line_index])
-            if quote is None:
-                break
-            quoted.append(lines[line_index][quote.end() :])
-            line_index += 1
-
-    if removed and re.sub(r"\s+", "", "".join(quoted)) == re.sub(
-        r"\s+", "", chunk
-    ):
-        return markdown
-
-    logging.getLogger("intel").info(
-        "対訳原文の callout を置換: chunk=%d/%d removed=%d",
-        index,
-        total,
-        removed,
-        extra={"stage": "dig"},
-    )
-    original = "> [!quote]- 原文(英語)\n" + "\n".join(
-        f"> {line}" for line in chunk.split("\n")
-    )
-    return f"{original}\n\n{''.join(kept).strip()}"
+        return f"{_source_callout(units, joiner)}\n\n{japanese}", japanese
+    parts = []
+    for heading, text, numbers in sections:
+        source = _source_callout([units[number - 1] for number in numbers], joiner)
+        parts.append(
+            "\n\n".join(part for part in (f"## {heading}" if heading else "", source, text) if part)
+        )
+    return "\n\n".join(parts), japanese
 
 
 def _split_paragraphs(text: str, chunk_chars: int) -> list[str]:
@@ -2003,9 +2061,10 @@ def _source_note_translated(
     engine_factory: Callable[[str], LLMEngine],
     candidate: DigCandidate,
     explainer_note_name: str,
-) -> str:
-    """非日本語ソースの対訳ノート(日本語地の文 + 原文折りたたみ。設計 06 §5.2)。"""
-    translation = _translate_body(config, engine_factory, candidate.body or "")
+) -> tuple[str, str | None]:
+    """非日本語ソースの対訳ノート(日本語地の文 + 原文折りたたみ。設計 06 §5.2)と、カードの
+    🇯🇵 和訳で送る日本語の文(GH#708。原文の折りたたみを除いた訳文。無ければ None)。"""
+    translation, japanese = _translate_body(config, engine_factory, candidate.body or "")
     frontmatter = {
         "id": candidate.item_id,
         "kind": "deepdive-source",
@@ -2018,7 +2077,7 @@ def _source_note_translated(
     }
     # 対訳は LLM の出力で、原文の節も含む(GH#377)
     allowed = source_urls(candidate.body or "") | {candidate.canonical_url}
-    return render_frontmatter(frontmatter) + neutralize_untrusted_links(
+    note = render_frontmatter(frontmatter) + neutralize_untrusted_links(
         neutralize_markdown(
             f"\n> [!info] 全訳(私的利用)。解説と検証は [[{explainer_note_name}]] へ。"
             "原文は各節の折りたたみを開くと読めます。\n\n"
@@ -2027,6 +2086,7 @@ def _source_note_translated(
         ),
         allowed,
     )
+    return note, japanese or None
 
 
 def _card_text(

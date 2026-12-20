@@ -345,7 +345,8 @@ collect と extraction は DB 経由でのみ受け渡す(設計 00 §3)ため�
   2. `raw_payload` の NULL 化は **documents から独立して**行う: 本文キャッシュの取得時刻 + TTL <= now の**全行**(documents の有無・status を問わない。duplicate・skipped・抽出未実行の行も対象)の `raw_payload` を NULL 化。TTL はソース別(X: `x_cache_ttl_days` / RSS・manual: `cache_ttl_days`)。理由: documents.expires_at 起点にすると documents 行を持たない items が purge から漏れる。特に X は full_text の無期限残存が本文非保持ポリシー違反になる(恒久保存は `analyses.summary` + メタ + URL のみ)。TTL 超過残存は doctor #11 が同じ条件で検査する(設計 05 §2)。取得時刻は payload の `cached_at` があればそれ、無ければ `items.fetched_at`。`cached_at` が異常な値(文字列でない・`%Y-%m-%dT%H:%M:%SZ` の形の実在する日時でない・未来)なら、`fetched_at` が新しくても期限切れとして扱い NULL 化する(X の本文を長く残す向きに外さない)。実在する日時かは、SQLite の日時の関数で正規化を強いた値(修飾子 `'+0 days'`)との一致で見る(時の 24・2/30・平年の 2/29 は繰り上がり、時の 25・分や秒の 60・月日の 00 は NULL になって一致しない)。`cached_at` は TTL 切れの skip 済みの X の投稿をブックマークで戻し、今回の全文を書き戻したときだけ付く(書き戻した本文を古い時刻で直ちに消さないため。設計 02 §2。GH#332)。`fetched_at` は初回の取込の時刻として動かさない(週次の健康診断の新着の判定と 24h dedup が使う)
   3. `short_url_resolutions` の 30 日より前の行を消す(フィードに残る期間を超えたら既知の判定に要らない。消しても次に解決し直すだけ。GH#340)。中身は URL だけで本文を含まないので、X の本文非保持ポリシーの対象ではない(短縮 URL と解決先の URL は `items.url` / `canonical_url` にも残る)
   4. `processed_callbacks` の 30 日より前の行を消す。同じ callback の再配達期間より十分長く保つ(GH#654)。
-  5. 削除行と NULL 化行の合算が 1,000 行を超えた回は `VACUUM`(NULL 化も大きな空きを生むため合算で判定)。理由: auto_vacuum のブートストラップ順序の罠を避け、DB は高々百 MB 級なので都度 VACUUM で十分。
+  5. 深掘りカードの 🇯🇵 和訳の文(`dig_results.translation_ja`。GH#708)は、カードを作った時刻(`created_at`)から `cache_ttl_days` を過ぎたら NULL にする。和訳は日本語以外の Web 記事の本文から作った文なので、記事の本文と同じ期間だけ持つ(対訳の全文は vault の対訳ノートに残る)。カードの行と送った印は残す。
+  6. 削除行と NULL 化行の合算が 1,000 行を超えた回は `VACUUM`(NULL 化も大きな空きを生むため合算で判定)。理由: auto_vacuum のブートストラップ順序の罠を避け、DB は高々百 MB 級なので都度 VACUUM で十分。
 
 ## 7. signals の表現(4ボタン+夜アンケート+追い掛け)
 
@@ -385,10 +386,10 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 - `dig_backlog_messages` は一覧メッセージの message_id 台帳(リプライ先と skip・今すぐのボタンの押されたメッセージの認識。owner DM 限定のため message_id 単独で一意 = digest_messages と同じ前提)。`old_item_ids`(migration 047。GH#449)は、その 1 通の古い記事の枠に載せた item の id(JSON の配列。枠の無い 1 通は NULL)で、「まとめて不要」の対象にする(設計 06 §2)
 - `read_confirm_messages`(migration 030。GH#399)は、週 1 回の読んだのまとめ確認(設計 04 §4)の 1 通ごとの台帳。`message_id`(主キー。owner DM 限定のため単独で一意)・`sent_date`(JST)・`item_ids`(載せた item の id の JSON 配列。載せた順)。ボタンを受け付けるときに、押されたメッセージがまとめ確認であることと、押された item が載せたものであることを確かめ、盤面をこの順で作り直す
 - `dig_dismissals`(migration 031。GH#403)は、深掘りカードの 👎 不要(設計 06 §5.3)と、夜の一覧の行の 👎 不要(設計 06 §2。GH#409)の台帳。`item_id`(主キー。1 item に 1 行)・`dig_result_id`(押したカード。NULL = 一覧の行から押した。カードの無い記事も不要にできるよう、migration 033 で NOT NULL を外した)・`dismissed_at`(UTC)。行のある item は、未消化一覧(設計 04 §4)と日曜の読んだのまとめ確認に載せない。取り消すと行を消す(今の状態だけを持ち、履歴は持たない)。反応(signals)には書かないので、🔖 の数・ソースの健康診断・KPI 06 の数え方は変わらない(ユーザーの判断。2026-11-11)
-- `processed_callbacks`(migration 056。GH#654)は、深掘りカードの読んだ・不要、まとめて読んだ、未消化一覧の読んだ・不要・古い記事のまとめて不要、週の問いの答えを処理した callback の台帳。`callback_id`(主キー)・`kind`・`processed_at`(UTC)。状態の書き込みと同じ transaction で追加し、同じ id の再配達では状態を書き換えない。purge は 30 日より前の行を消す。反応・夜アンケート・追い掛けは `signals.callback_id`、今すぐの深掘りと出来事の調査は各台帳の id で判定する。
+- `processed_callbacks`(migration 056。GH#654)は、深掘りカードの読んだ・不要・和訳(和訳は送り終えた後に書く。GH#708)、まとめて読んだ、未消化一覧の読んだ・不要・古い記事のまとめて不要、週の問いの答えを処理した callback の台帳。`callback_id`(主キー)・`kind`・`processed_at`(UTC)。状態の書き込みと同じ transaction で追加し、同じ id の再配達では状態を書き換えない。purge は 30 日より前の行を消す。反応・夜アンケート・追い掛けは `signals.callback_id`、今すぐの深掘りと出来事の調査は各台帳の id で判定する。
 - `dig_backlog_replies`(migration 026。GH#335)は、指定を反映したリプライの `chat_id`・`message_id` の台帳(主キーは組。message_id は chat 単位)。poller は指定を反映した後に offset を保存するので、その間に止まると同じ update が再配達される。指定をやり直すと `requested_at` が動き、生成中の深掘りの compare-and-set が外れ、掘り終えた `done` の行も `queued` に戻る。poller は記帳(`INSERT ... ON CONFLICT DO NOTHING`)と指定の反映を同じトランザクションで行い、記帳済みなら反映も確認の返信もしない(感想の migration 019 と同じ形。設計 04 §1)。本人が別のメッセージで指定し直したときは受け付ける。番号が無く案内だけを返したリプライは記帳しない
 
-### 深掘り実行結果(dig_results・migration 010・017・029・049。GH#105 / GH#153 / GH#388 / GH#481 / 設計 06 §4〜5)
+### 深掘り実行結果(dig_results・migration 010・017・029・049・057。GH#105 / GH#153 / GH#388 / GH#481 / GH#708 / 設計 06 §4〜5)
 
 朝の調査段の実行台帳(1 実行 = 1 行)。LLM 生成物(ノート本文・カード文)を先に
 ここへ **write-ahead** し、ファイル公開(`published_at`)→ カード送信(`message_id`)を
@@ -397,6 +398,7 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 
 - `note_name` / `source_note_name` = 解説 / 原文・対訳ノートのファイル名(拡張子なし。`source_note_name` NULL = ツイート本文のみ等でソースノート無し)
 - `note_markdown` / `source_note_markdown` = 公開までの本文一時保持。公開時に NULL 化して台帳を軽く保つ(恒久保存はノート側 = ADR 0004)。既存ファイルは公開時に上書きしない(公開済みノートの take 保護)
+- `translation_ja`(migration 057。GH#708) = カードの 🇯🇵 和訳で送る日本語の文。日本語以外の Web 記事の対訳(LLM の出力)から、原文の折りたたみ(`> [!quote]- 原文(英語)` とその引用の行)を除き、長さの上限で打ち切った注記を文に直したもの。`source_note_markdown` と同じ write-ahead で記帳し、公開の後も残す(削除ジョブ 5. が本文の保存の期間で NULL にする)。日本語の記事・X の投稿だけの item・対訳の無い行は NULL。`translation_sent_at` = 和訳を送り終えた時刻(UTC)。同じカードの和訳を 2 回送らないための印で、NULL = 送っていない
 - `card_text` = 概要カードの確定送信文(再送時に LLM を呼ばず同一文を送る)。`message_id` NULL = 未送信(公開済みの行だけ次回 run / `intel dig` が送る)。送信後は `message_id` → item のリプライ帰属(GH#106 の take 記録)に使う(owner DM 限定のため message_id 単独で引ける)
 - `item_id` は UNIQUE にしない(done → リプライ再指定で別の日に再実行できる。ノート名は実行日プレフィクスで衝突しない)
 - `dig_date`(migration 049。GH#481) = 候補を選び、ノート名にも使った JST 暦日。朝の日次上限と同じ item の同日重複判定はこの列で数える。`on_demand` = 1 の行は日次上限に数えない。既存行は `date(created_at, '+9 hours')` で埋める。`created_at` は実際の記帳時刻として残す

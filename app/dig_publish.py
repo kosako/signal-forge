@@ -324,20 +324,22 @@ def _send_pending_cards(
     """
     failures: list[str] = []
     rows = conn.execute(
-        "SELECT r.id, r.item_id, r.card_text, i.canonical_url FROM dig_results r "
+        "SELECT r.id, r.item_id, r.card_text, i.canonical_url,"
+        " r.translation_ja IS NOT NULL AS has_translation FROM dig_results r "
         "JOIN items i ON i.id = r.item_id "
         "WHERE r.message_id IS NULL AND r.published_at IS NOT NULL ORDER BY r.id"
     ).fetchall()
     for row in rows:
         # 🔗 元記事 / 📖 詳しく(GH#141。スマホの Telegram で完結させる)と ✅ 読んだ(GH#398)。
         # 💬 話すと 👎 不要は付けない(GH#706)。掘り直したカードでは今の状態を出し、不要にして
-        # ある item なら ↩️ 不要を取り消すも付ける
+        # ある item なら ↩️ 不要を取り消すも付ける。対訳の日本語があれば 🇯🇵 和訳も(GH#708)
         keyboard = dig_card_keyboard(
             row["id"],
             row["canonical_url"],
             with_requests=config.dig.answer_daily_cap > 0,
             read=is_read(conn, row["item_id"]),
             dismissed=is_dismissed(conn, row["item_id"]),
+            translation=bool(row["has_translation"]),
         )
         try:
             message_id = api.send_message(

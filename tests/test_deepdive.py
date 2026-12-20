@@ -38,6 +38,7 @@ from app.deepdive import (
     DigReview,
     ReviewFinding,
     TranslationChunk,
+    TranslationSection,
     _revise_draft,
     _select_candidates,
     _select_from_digest,
@@ -169,7 +170,9 @@ class ScriptedEngine:
                 for_world="議論の重心を動かす論考です",
                 note_markdown="## 概要\n\n### あなたにとって\n\n…\n\n## 骨子\n\n1. …",
             )
-        return TranslationChunk(markdown="## 対訳\n\n> [!quote]- 原文(英語)\n> …\n\n訳文")
+        return TranslationChunk(sections=[
+            TranslationSection(paragraphs=[1], heading="対訳", translation="訳文")
+        ])
 
 
 class FakeApi:
@@ -303,6 +306,10 @@ def test_dig_happy_path_en_article(conn, config) -> None:
     assert result["message_id"] == 901
     assert result["published_at"] is not None
     assert result["note_markdown"] is None  # 公開後は本文列を持たない(軽量化)
+    # 🇯🇵 和訳で送る日本語の文は、原文の折りたたみを除いて公開の後も残す(GH#708)
+    assert "訳文" in result["translation_ja"]
+    assert "原文(英語)" not in result["translation_ja"]
+    assert not any(line.startswith(">") for line in result["translation_ja"].splitlines())
     queue = conn.execute("SELECT status FROM dig_queue WHERE item_id = ?", (item,)).fetchone()
     assert queue["status"] == "done"
 
@@ -315,6 +322,9 @@ def test_dig_happy_path_en_article(conn, config) -> None:
     assert "あなたにとって" in card and "世の中にとって" in card
     assert f"SignalForge/DeepDive/{explainer}" in card
     assert "(対訳あり)" in card
+    assert {"text": "🇯🇵 和訳", "callback_data": f"d:{result['id']}:j"} in (
+        api.markups[0]["inline_keyboard"][0]
+    )  # GH#708
 
     # effort: 解説 = config(medium)/ 対訳 = low
     assert "medium" in engines and "low" in engines
@@ -392,6 +402,9 @@ def test_source_note_fetched_is_body_extraction_date(conn, config, language, kin
     source = next(deepdive_dir(config).glob(f"20260722-{item}-{kind}-*.md"))
     front = yaml.safe_load(source.read_text(encoding="utf-8").split("---\n", 2)[1])
     assert front["fetched"] == "2026-07-19"
+    # 🇯🇵 和訳の文は対訳を作った記事だけに残す(日本語の記事には無い。GH#708)
+    translation = conn.execute("SELECT translation_ja FROM dig_results").fetchone()[0]
+    assert (translation is not None) is (kind == "対訳")
 
 
 def test_dig_tweet_body_has_no_source_note(conn, config) -> None:
@@ -1758,122 +1771,78 @@ def test_translate_body_keeps_each_chunk_within_limit(config) -> None:
 
     _translate_body(config, make_factory(engines), body)
 
-    chunks = [
+    blocks = [
         re.search(r"<<<DATA-(\w+)\n(.*)\nDATA-\1>>>", prompt, re.S).group(2)
         for _, prompt in engines["low"].prompts
     ]
+    chunks = ["\n".join(re.findall(r"^\[P\d+\] (.*)$", block, re.M)) for block in blocks]
     assert len(chunks) == 4
     assert all(len(chunk) <= _TRANSLATE_CHUNK_CHARS for chunk in chunks)
-    assert "".join(chunks) == body
+    assert "\n".join(chunks) == body
 
 
-@pytest.mark.parametrize(
-    ("markdown", "unchanged", "removed"),
-    [
-        (
-            "## 対訳\n\n> [!quote]- 原文(英語)\n> Alpha beta.\n>\n> Gamma delta.\n\n訳文",
-            True,
-            0,
-        ),
-        (
-            "## 対訳\n\n> [!quote]- 原文(英語)\n  > Alpha  beta.\n> Gamma\tdelta.\n\n訳文",
-            True,
-            0,
-        ),
-        (
-            "## 前半\n\n> [!quote]- 原文(英語)\n> Alpha beta.\n\n前半の訳文"
-            "\n\n## 後半\n\n> [!quote]- 原文(英語)\n> Gamma delta.\n\n後半の訳文",
-            True,
-            0,
-        ),
-        (
-            "## 対訳\n\n> [!quote]- 原文(英語)\n> Alpha zeta.\n> Gamma delta.\n\n訳文",
-            False,
-            1,
-        ),
-        (
-            "## 対訳\n\n> [!quote]- 原文(英語)\n> Alpha beta.\n\n訳文",
-            False,
-            1,
-        ),
-        ("## 対訳\n\n訳文", False, 0),
-        (
-            "## 対訳\n\n> [!quote]- 原文(英語)\n> Alpha zeta.\n\n訳文"
-            "\n\n> [!quote]- 原文(英語)\n> Gamma delta.\n\n続きの訳文",
-            False,
-            2,
-        ),
-    ],
-)
-def test_translate_body_verifies_original_callouts(
-    config, monkeypatch, caplog, markdown: str, unchanged: bool, removed: int
+def sections(*items: tuple[list[int], str, str]) -> TranslationChunk:
+    return TranslationChunk(sections=[
+        TranslationSection(paragraphs=numbers, heading=heading, translation=text)
+        for numbers, heading, text in items
+    ])
+
+
+def test_translate_body_builds_source_callouts_from_input(config, monkeypatch) -> None:
+    # GH#708: LLM には段落の番号付きの本文を渡し、番号と訳文だけを返させる。原文の折りたたみは
+    # 入力の段落から作る(LLM の書いた原文は使わない)
+    prompts: list[str] = []
+
+    def complete(engine, prompt, schema, timeout_s=None):
+        prompts.append(prompt)
+        return sections(([1, 2], "結果", "訳 1"), ([3], "", "訳 2"))
+
+    monkeypatch.setattr(deepdive, "complete_with_retry", complete)
+    result = _translate_body(config, make_factory({}), "Results\n\nAlpha beta.\n\nGamma delta.")
+
+    assert "[P1] Results\n\n[P2] Alpha beta.\n\n[P3] Gamma delta." in prompts[0]
+    assert result.markdown == (
+        "## 結果\n\n> [!quote]- 原文(英語)\n> Results\n> \n> Alpha beta.\n\n訳 1"
+        "\n\n> [!quote]- 原文(英語)\n> Gamma delta.\n\n訳 2"
+    )
+    assert result.japanese == "## 結果\n\n訳 1\n\n訳 2"
+
+
+@pytest.mark.parametrize("numbers", [[[2], [1]], [[1]], [[1, 2], [2]], [[1], [3]]])
+def test_translate_body_folds_source_once_when_numbers_do_not_match(
+    config, monkeypatch, caplog, numbers
 ) -> None:
-    body = "Alpha beta.\n\nGamma delta."
+    # 段落の番号が全段落を 1 回ずつ順に並べたものでなければ(順序の乱れ・抜け・重なり・範囲の外)、
+    # 原文の折りたたみをチャンクの頭に 1 つにまとめる。原文は欠けず、訳文と混ざらない
     monkeypatch.setattr(
         deepdive,
         "complete_with_retry",
-        lambda *args, **kwargs: TranslationChunk(markdown=markdown),
-    )
-
-    intel_logger = logging.getLogger("intel")
-    monkeypatch.setattr(intel_logger, "handlers", [caplog.handler])
-    monkeypatch.setattr(intel_logger, "propagate", False)
-    with caplog.at_level(logging.INFO, logger="intel"):
-        actual = _translate_body(config, make_factory({}), body)
-
-    if unchanged:
-        assert actual == markdown
-        assert not caplog.records
-    else:
-        assert actual.startswith(
-            "> [!quote]- 原文(英語)\n> Alpha beta.\n> \n> Gamma delta.\n\n"
-        )
-        assert "訳文" in actual
-        assert actual.endswith("続きの訳文" if "続きの訳文" in markdown else "訳文")
-        assert "Alpha zeta." not in actual
-        assert actual.count("> [!quote]- 原文(英語)") == 1
-        assert len(caplog.records) == 1
-        assert f"removed={removed}" in caplog.records[0].getMessage()
-        assert "chunk=1/1" in caplog.records[0].getMessage()
-        assert "Alpha" not in caplog.records[0].getMessage()
-
-
-def test_translate_body_replacement_logs_to_intel(config, monkeypatch, caplog) -> None:
-    source = "Private source words."
-    output = "> [!quote]- 原文(英語)\n> Altered source words.\n\n訳文"
-    monkeypatch.setattr(
-        deepdive,
-        "complete_with_retry",
-        lambda *args, **kwargs: TranslationChunk(markdown=output),
+        lambda *args, **kwargs: sections(*[(n, "", f"訳 {i}") for i, n in enumerate(numbers)]),
     )
     intel_logger = logging.getLogger("intel")
     monkeypatch.setattr(intel_logger, "handlers", [caplog.handler])
     monkeypatch.setattr(intel_logger, "propagate", False)
-
     with caplog.at_level(logging.INFO, logger="intel"):
-        _translate_body(config, make_factory({}), source)
+        result = _translate_body(config, make_factory({}), "Private alpha.\n\nPrivate beta.")
 
+    joined = "\n\n".join(f"訳 {i}" for i in range(len(numbers)))
+    assert result.markdown == (
+        f"> [!quote]- 原文(英語)\n> Private alpha.\n> \n> Private beta.\n\n{joined}"
+    )
+    assert result.japanese == joined
     assert len(caplog.records) == 1
-    record = caplog.records[0]
-    assert record.name == "intel"
-    assert record.levelno == logging.INFO
-    assert record.stage == "dig"
-    assert "chunk=1/1 removed=1" in record.getMessage()
-    assert source not in record.getMessage()
-    assert "Altered source words." not in record.getMessage()
+    assert "chunk=1/1" in caplog.records[0].getMessage()
+    assert "Private" not in caplog.records[0].getMessage()  # 原文をログに出さない
 
 
-def test_translate_body_preserves_source_quote_marker(config, monkeypatch) -> None:
-    markdown = "> [!quote]- 原文(英語)\n> > Alpha beta.\n> Gamma delta.\n\n訳文"
+def test_translate_body_splits_lines_when_no_blank_lines(config, monkeypatch) -> None:
+    # 空行の無い本文(抽出本文に多い。GH#237)は行ごとに番号を付け、折りたたみは改行でつなぐ
     monkeypatch.setattr(
-        deepdive,
-        "complete_with_retry",
-        lambda *args, **kwargs: TranslationChunk(markdown=markdown),
+        deepdive, "complete_with_retry", lambda *args, **kwargs: sections(([1, 2], "", "訳文"))
     )
-
     assert _translate_body(
         config, make_factory({}), "> Alpha beta.\nGamma delta."
-    ) == markdown
+    ).markdown == "> [!quote]- 原文(英語)\n> > Alpha beta.\n> Gamma delta.\n\n訳文"
 
 
 @pytest.mark.parametrize("answer_daily_cap", [20, 0])
@@ -3075,9 +3044,9 @@ class EmbeddingEngine(ScriptedEngine):
         result = super().complete_structured(prompt, schema, timeout_s)
         if schema is DigDraft:
             return result.model_copy(update={"note_markdown": UNTRUSTED_MARKDOWN})
-        return TranslationChunk(
-            markdown=f"## 対訳\n\n> [!quote]- 原文(英語)\n> <img src=x>\n\n{UNTRUSTED_MARKDOWN}"
-        )
+        return TranslationChunk(sections=[
+            TranslationSection(paragraphs=[1], heading="対訳", translation=UNTRUSTED_MARKDOWN)
+        ])
 
 
 def test_explainer_and_translation_notes_have_no_remote_embed(conn, config) -> None:
@@ -3117,10 +3086,12 @@ def test_explainer_and_translation_keep_only_source_links(conn, config, monkeypa
         "title_ja": "題", "writer_stance": "立場", "for_you": "関係", "for_world": "影響",
         "note_markdown": markdown,
     })
-    monkeypatch.setattr(deepdive, "_translate_body", lambda *_: markdown)
+    monkeypatch.setattr(
+        deepdive, "_translate_body", lambda *_: deepdive.TranslatedBody(markdown, "訳")
+    )
     notes = (
         deepdive._explainer_note(candidate, draft, None),
-        deepdive._source_note_translated(config, lambda _: None, candidate, "解説"),
+        deepdive._source_note_translated(config, lambda _: None, candidate, "解説")[0],
     )
     for note in notes:
         assert "[元記事](https://blog.example/post)" in note
