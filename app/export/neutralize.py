@@ -27,7 +27,7 @@ Obsidian はノートを開くだけで、それらの参照先(外部のホス�
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
@@ -280,8 +280,11 @@ _REFERENCE = re.compile(
 )
 # 裸の URL。スキームの長さを 32 文字までに限り、探す時間を入力の長さに比例させる(GH#701)
 _BARE_URL = re.compile(r"(?<![\w/])[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s<>\"'`]+")
-# 描画した文の中で、URL として読まれうる並び(確かめと _disarm が使う)
-_URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s<>\"'`]+")
+# 描画した文の中で URL として読まれうる並びの、スキームの字と、`://` の後ろの続き(_text_urls)
+_SCHEME_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-"
+)
+_URL_TAIL = re.compile(r"[^\s<>\"'`]+")
 _URL_END_PUNCT = ".,;:!?)}]。、」』】"
 _URL_PAIRS = {")": "(", "]": "[", "}": "{"}
 _LINK_FENCE = re.compile(r"^ {0,3}(?P<marks>`{3,}|~{3,})(?P<info>.*)$")
@@ -451,8 +454,31 @@ def _inline_unsafe(tokens: list[Token], keys: set[_UrlKey]) -> bool:
     return False
 
 
+def _text_urls(text: str) -> Iterator[tuple[int, int, str]]:
+    """文の中の `スキーム://…` を、(始まり, 終わり, URL) で返す。
+
+    スキームは `://` の直前のスキームの字の並び全体(英字で始まる所から)で、長さは限らない。
+    1 つの URL の中にある `://`(Web アーカイブの URL など)は、その URL の一部として読み飛ばす
+    (裸の URL をリンクにする描画側も、左から 1 つのリンクにする)。どの字も 1 回ずつしか読まない。
+    """
+    covered = 0  # ここより前の `://` は、前の URL の中
+    colon = text.find("://")
+    while colon >= 0:
+        if colon >= covered:
+            start = colon
+            while start > 0 and text[start - 1] in _SCHEME_CHARS:
+                start -= 1
+            while start < colon and not text[start].isalpha():
+                start += 1
+            tail = _URL_TAIL.match(text, colon + 3)
+            if start < colon and tail is not None:
+                yield start, tail.end(), text[start : tail.end()]
+                covered = tail.end()
+        colon = text.find("://", colon + 1)
+
+
 def _has_untrusted_url(text: str, keys: set[_UrlKey]) -> bool:
-    return any(_url_key(_trim_url(m[0])) not in keys for m in _URL_IN_TEXT.finditer(text))
+    return any(_url_key(_trim_url(url)) not in keys for _, _, url in _text_urls(text))
 
 
 def _disarm(
@@ -470,12 +496,13 @@ def _disarm(
         if every_url:
             row = row.replace("://", "&#58;//")
         else:
-            row = _URL_IN_TEXT.sub(
-                lambda m: (
-                    m[0] if _url_key(_trim_url(m[0])) in keys else m[0].replace("://", "&#58;//")
-                ),
-                row,
-            )
+            pieces = []
+            pos = 0
+            for start, end, url in _text_urls(row):
+                if _url_key(_trim_url(url)) not in keys:
+                    pieces += [row[pos:start], url.replace("://", "&#58;//")]
+                    pos = end
+            row = "".join([*pieces, row[pos:]])
         rows[index] = row.replace("[", "&#91;").replace("<", "&lt;")
     return "\n".join(rows)
 
@@ -498,13 +525,15 @@ def _filter_lines(text: str, keys: set[_UrlKey], targets: set[int]) -> str:
         parts: list[str] = []
         pos = 0
         for start, end in [*spans, (len(line), len(line))]:
-            parts.append(
-                _filter_links(
-                    line[pos:start], keys, fence, line[pos - 1 : pos], line[start : start + 1],
-                    line_start=pos == 0,
-                )
+            segment = line[pos:start]
+            filtered = _filter_links(
+                segment, keys, fence, line[pos - 1 : pos], line[start : start + 1],
+                line_start=pos == 0,
             )
-            parts.append(line[start:end])
+            # 直した所の前後で、バッククォートの並びがつながらないようにする(元の文では、コードの
+            # 区切りと隣の部分の字がともにバッククォートになることはない)
+            _join(parts, filtered, made=filtered != segment)
+            _join(parts, line[start:end], made=filtered != segment)
             pos = end
         result.append("".join(parts))
     return "\n".join(result)
@@ -580,59 +609,61 @@ def _filter_links(
         return f'{reference["prefix"]}[{reference["label"]}] {code}{suffix}'
     links = _LinkScanner(text) if "](" in text else None
     out: list[str] = []
+    made = False  # 直前に足したのが、直して作った字か
     pos = 0
     while pos < len(text):
         ch = text[pos]
+        piece, changed, step = ch, False, 1
         if ch in "[!\\":
             wiki = _WIKILINK.match(text, pos)
+            link = None if wiki is not None or links is None else links.match(pos)
             if wiki is not None:
-                out.append(wiki[0])
-                pos = wiki.end()
-                continue
-            link = links.match(pos) if links is not None else None
-            if link is not None:
+                piece, step = wiki[0], len(wiki[0])
+            elif link is not None:
                 end, label, url = link
                 if _allowed(url, keys):
-                    out.append(text[pos:end])
+                    piece = text[pos:end]
                 else:
-                    out.append(
-                        _filter_links(
-                            label, keys, fence, _last(out, before), _char(text, end, after)
-                        )
-                    )
-                pos = end
-                continue
-        elif ch == "<":
-            auto = _AUTOLINK.match(text, pos)
-            if auto is not None:
-                url = auto[0][1:-1]
-                if not fence or _allowed(url, keys):
-                    out.append(auto[0])
-                else:
-                    out.append(
-                        _as_code(url, fence, _last(out, before), _char(text, auto.end(), after))
-                    )
-                pos = auto.end()
-                continue
-        elif ch.isascii() and ch.isalpha():
-            bare = _BARE_URL.match(text, pos)
-            if bare is not None:
-                url = _trim_url(bare[0])
-                already_wrapped = (
-                    pos > 0 and text[pos - 1] == "`"
-                    and bare.end() < len(text) and text[bare.end()] == "`"
-                )
-                if not fence or already_wrapped or _allowed(url, keys):
-                    out.append(url)
-                else:
-                    out.append(
-                        _as_code(url, fence, _last(out, before), _char(text, pos + len(url), after))
-                    )
-                pos += len(url)
-                continue
-        out.append(ch)
-        pos += 1
+                    last = out[-1][-1] if out else before
+                    piece = _filter_links(label, keys, fence, last, _char(text, end, after))
+                    changed = True
+                step = end - pos
+        elif ch == "<" and (auto := _AUTOLINK.match(text, pos)) is not None:
+            url = auto[0][1:-1]
+            piece, step = auto[0], len(auto[0])
+            if fence and not _allowed(url, keys):
+                last = out[-1][-1] if out else before
+                piece = _as_code(url, fence, last, _char(text, auto.end(), after))
+                changed = True
+        elif ch.isascii() and ch.isalpha() and (bare := _BARE_URL.match(text, pos)) is not None:
+            url = _trim_url(bare[0])
+            piece, step = url, len(url)
+            already_wrapped = (
+                pos > 0 and text[pos - 1] == "`"
+                and bare.end() < len(text) and text[bare.end()] == "`"
+            )
+            if fence and not already_wrapped and not _allowed(url, keys):
+                last = out[-1][-1] if out else before
+                piece = _as_code(url, fence, last, _char(text, pos + len(url), after))
+                changed = True
+        if _join(out, piece, made=made or changed):
+            made = changed
+        pos += step
     return "".join(out)
+
+
+def _join(out: list[str], piece: str, *, made: bool) -> bool:
+    """out に piece を足す。空なら足さない(out の最後の字を定数時間で読めるように)。
+
+    made(直して作った字と隣り合う)なら、out の最後と piece の最初がともにバッククォートのとき、
+    間に空白を挟む。並びがつながると、インラインのコードの区切りが変わる。足したら True。
+    """
+    if not piece:
+        return False
+    if made and out and out[-1].endswith("`") and piece.startswith("`"):
+        out.append(" ")
+    out.append(piece)
+    return True
 
 
 class _LinkScanner:
@@ -718,11 +749,6 @@ class _LinkScanner:
 def _char(text: str, index: int, outside: str) -> str:
     """text の index の字。範囲の外なら outside(text の後ろの字)。"""
     return text[index] if index < len(text) else outside
-
-
-def _last(out: list[str], outside: str) -> str:
-    """出力の最後の字(直前に包んだ区切りとの隣り合いを見る)。出力が空なら outside。"""
-    return next((piece[-1] for piece in reversed(out) if piece), outside)
 
 
 def _as_code(url: str, fence: int = 1, before: str = "", after: str = "") -> str:

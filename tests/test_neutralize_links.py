@@ -45,6 +45,7 @@ _PARSERS = tuple(
 )
 _SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
 _URL_TAIL = re.compile(r"[^\s<>\"'`]+")
+_URL_START = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://")
 
 
 class _Targets(HTMLParser):
@@ -72,20 +73,27 @@ def _keys(allowed: Iterable[str]) -> set[tuple[str, ...]]:
 
 
 def _bare(text: str, keys: set[tuple[str, ...]]) -> list[str]:
-    """文の中の `スキーム://…` のうち、許していないもの。スキームの長さは限らない。"""
+    """文の中の `スキーム://…` のうち、許していないもの。
+
+    スキームは `://` の前のスキームの字の並び全体(長さは限らない)。URL は空白などで区切られる
+    並びの左から読み、URL の中の `://` は、その URL の一部とする(裸の URL を左から 1 つの
+    リンクにする描画側に合わせる)。
+    """
     found = []
-    for colon in (m.start() for m in re.finditer("://", text)):
+    pos = 0
+    while (colon := text.find("://", pos)) >= 0:
         start = colon
         while start > 0 and text[start - 1] in _SCHEME_CHARS:
             start -= 1
-        while start < colon and not text[start].isalpha():
-            start += 1  # スキームは英字で始まる
+        head = _URL_START.search(text, start, colon + 3)  # スキームは英字で始まる
         tail = _URL_TAIL.match(text, colon + 3)
-        if start == colon or tail is None:
+        if head is None or tail is None:
+            pos = colon + 1
             continue
-        url = text[start : tail.end()]
+        url = text[head.start() : tail.end()]
         if neutralize._url_key(neutralize._trim_url(url)) not in keys:
             found.append(url)
+        pos = tail.end()
     return found
 
 
@@ -219,6 +227,24 @@ def test_long_backtick_run_does_not_grow_output_quadratically() -> None:
     assert len(result) < 3 * len(source)
 
 
+def test_long_scheme_is_read_whole() -> None:
+    # スキームの末尾だけを読むと `https` に見えるが、全体は許していないスキーム
+    _check("a" + "1" * 27 + "https://ok.example/", _ALLOWED)
+
+
+def test_url_inside_allowed_url_is_left_as_is() -> None:
+    # 許した URL の中の `://` は、その URL の一部(Web アーカイブの URL など)
+    allowed = {"https://archive.example/web/2026/https://other.example/a"}
+    source = "保存: https://archive.example/web/2026/https://other.example/a と [t](https://bad.example/)"
+    result = _check(source, allowed)
+    assert "https://archive.example/web/2026/https://other.example/a" in result
+
+
+def test_empty_label_between_wrapped_url_and_code_keeps_spans_apart() -> None:
+    assert _check("<https://a.example/>[](x)`code`") == "`https://a.example/` `code`"
+    assert _check("`a`[](https://bad.example/)`b`") == "`a` `b`"
+
+
 def test_output_just_under_verify_limit_is_stable() -> None:
     # 直して上限を超えたら、確かめずに全体を直す(2 回目も同じ結果になる)
     limit = neutralize._VERIFY_MAX_CHARS
@@ -318,11 +344,14 @@ _BAD = " https://bad.example/"
         # 候補ごとに同じ空白を読み直さない
         lambda n: "[" * n + "](" + " " * n + "x" + _BAD,
         lambda n: "x" + "`" * n + _BAD * n,
+        lambda n: "[](x)" * n + _BAD,
+        lambda n: "https://a.example/" * n + _BAD,
     ],
 )
 def test_link_filter_time_grows_linearly(make: Callable[[int], str]) -> None:
-    small = _seconds(lambda: neutralize_untrusted_links(make(500), set()))
-    large = _seconds(lambda: neutralize_untrusted_links(make(4000), set()))
+    # 大きい方も上限(100,000 字)に収まる回数にし、同じ処理の時間を比べる
+    small = _seconds(lambda: neutralize_untrusted_links(make(450), set()))
+    large = _seconds(lambda: neutralize_untrusted_links(make(3600), set()))
     assert large < 20 * small + 0.05  # 8 倍の入力。2 乗なら 64 倍になる
 
 
@@ -334,6 +363,7 @@ def test_link_filter_time_grows_linearly(make: Callable[[int], str]) -> None:
         lambda n: "[x](a" * n + _BAD,
         lambda n: "[" * n + _BAD,
         lambda n: "x" + "`" * n + _BAD * n,
+        lambda n: "[](x)" * n + _BAD,  # 空の label を出力に足さない
     ],
 )
 def test_shape_filter_time_grows_linearly(make: Callable[[int], str]) -> None:
