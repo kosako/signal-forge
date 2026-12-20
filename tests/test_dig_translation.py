@@ -75,9 +75,34 @@ def test_source_is_compared_with_the_text_given_to_the_llm() -> None:
     assert japanese(whole, chunk, prompt_chunk) == "修正しました。\n\n> 訳の引用"
 
 
+def test_source_callout_with_full_width_parentheses_is_recognized() -> None:
+    markdown = "> [!quote]- 原文（英語）\n> Sales rose.\n\n売上が伸びた。"
+    assert japanese(markdown, "Sales rose.") == "売上が伸びた。"
+
+
+def test_source_line_without_quote_mark_after_the_callout_is_dropped() -> None:
+    # 原文の途中で引用の記号が抜けた形。欄が一致しないので、欄の外の段のうち文が入力にある段を除く
+    markdown = f"{SOURCE}\n> Sales rose.\nCosts fell.\n\n売上が伸び、費用が下がった。"
+    assert japanese(markdown, "Sales rose.\nCosts fell.") == "売上が伸び、費用が下がった。"
+
+
+def test_empty_quote_line_separates_source_from_translated_quote() -> None:
+    # 空の引用の行で原文と訳文の引用がつながった形。空の引用の行を段の区切りにする
+    markdown = (
+        f"{SOURCE}\n> She said:\n\n> Leave now.\n>\n> 今すぐ出て。\n\nと彼女は言った。"
+    )
+    assert japanese(markdown, "She said:\n\nLeave now.") == "> 今すぐ出て。\n\nと彼女は言った。"
+
+
+def test_quote_line_followed_by_translation_line_is_split() -> None:
+    # 引用の行のすぐ後に空行なしで訳文が続く形。引用の行とそうでない行の切り替わりで段を分ける
+    markdown = f"{SOURCE}\n> She said:\n\n> Leave now.\n今すぐ出て、と彼女は言った。"
+    assert japanese(markdown, "She said:\n\nLeave now.") == "今すぐ出て、と彼女は言った。"
+
+
 def test_known_limit_quotes_in_a_mismatched_chunk() -> None:
     # 設計 06 §5.3 に書いた限界: 欄が入力と一致しないチャンクでは、文が原文にそのままある訳文の
-    # 中の引用も除き、LLM が書き換えた原文が欄の外の引用にあると残る
+    # 段も除き、LLM が書き換えた原文や、原文と訳文が 1 つの段に混ざる形は残る
     chunk = "Intro.\n\nShe said 「はい」.\n\nOutro."
     markdown = f"{SOURCE}\n> Intro.\n\n> はい\n\n> Outr0.\n\n訳文"
     assert japanese(markdown, chunk) == "> Outr0.\n\n訳文"

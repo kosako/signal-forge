@@ -1821,57 +1821,74 @@ def _translate_body(
 _TRANSLATION_TRUNCATED = "> [!warning] 長さ上限により以降の対訳は打ち切り(原典 URL を参照)"
 _TRANSLATION_SOURCE_CALLOUT = "> [!quote]- 原文(英語)"
 _QUOTE_LINE_RE = re.compile(r"^[ \t]*>[ \t]?")
+# 和訳の文を取り出すときに原文の欄の見出しとみなす行。決まった形(_TRANSLATION_SOURCE_CALLOUT)に
+# 加えて、括弧の全角・半角や空白の違いも見分ける(ノートの照合は決まった形のまま)
+_SOURCE_CALLOUT_LOOSE_RE = re.compile(
+    r"^[ \t]*>[ \t]*\[!quote\][-+]?[ \t]*原文[ \t]*[(（][ \t]*英語[ \t]*[)）][ \t]*$"
+)
+_HEADING_MARK_RE = re.compile(r"^#{1,6}[ \t]*")
 
 
 def _translation_japanese(markdown: str, chunk: str, prompt_chunk: str) -> str:
     """LLM の対訳(1 チャンク)から、カードの 🇯🇵 和訳で送る訳文を取り出す(GH#708)。
 
     ノートに書く対訳(_verified_translation_markdown)とは別に作り、ノートは変えない。原文の欄
-    (決まった見出しの行と、続く引用の行)はいつも除く。チャンクの原文の欄をつなげた文(空白を
-    除く)が、入力チャンクか LLM に渡した形(prompt_chunk。sanitize_body が境界の文字列を除いた
-    もの)と一致すれば、欄の外はすべて訳文として残す(訳文の中の引用も残る)。一致しないときは、
-    LLM が原文を欄の外にも書いた(欄を空行で割った・見出しを欄に入れなかったなど)とみて、欄の外の
-    引用の段のうち、文が入力か渡した形にあるものを除く。
+    (見出しの行と、続く引用の行)はいつも除く。チャンクの原文の欄をつなげた文(空白を除く)が、
+    入力チャンクか LLM に渡した形(prompt_chunk。sanitize_body が境界の文字列を除いたもの)と
+    一致すれば、欄の外はすべて訳文として残す(訳文の中の引用も残る)。一致しないときは、LLM が
+    欄の書き方を崩した(欄を空行で割った・引用の記号を落とした・見出しを欄に入れなかったなど)と
+    みて、欄の外を段に分け、文が入力か渡した形にある段を除く。段の区切りは、空行、空の引用の行、
+    引用の行とそうでない行の切り替わり。
 
-    限界(Telegram の和訳だけ。ノートは変わらない): 一致しないチャンクでは、文が原文にそのまま
-    ある訳文の中の引用も除く。LLM が書き換えた原文が欄の外の引用にあると、和訳に残る。
+    限界(Telegram の和訳だけ。ノートは変わらない。ユーザーの判断): 欄が一致しないチャンクでは、
+    文が原文にそのままある訳文の段も除き、原文と訳文が 1 つの段に混ざる形や、LLM が書き換えた
+    原文は和訳に残りうる。欄が一致するチャンクでは、欄の外に原文は残らない。
     """
     source_keys = {re.sub(r"\s+", "", chunk), re.sub(r"\s+", "", prompt_chunk)}
     lines = markdown.splitlines()
     callout: list[str] = []
-    outside: list[tuple[bool, str]] = []  # (引用の行か, 行)
+    outside: list[str] = []
     index = 0
     while index < len(lines):
-        if lines[index].strip() == _TRANSLATION_SOURCE_CALLOUT:
+        if _SOURCE_CALLOUT_LOOSE_RE.match(lines[index]):
             index += 1
             while index < len(lines) and (quote := _QUOTE_LINE_RE.match(lines[index])):
                 callout.append(lines[index][quote.end() :])
                 index += 1
             continue
-        outside.append((_QUOTE_LINE_RE.match(lines[index]) is not None, lines[index]))
+        outside.append(lines[index])
         index += 1
-    kept: list[str] = []
     if re.sub(r"\s+", "", "".join(callout)) in source_keys:
-        kept = [line for _, line in outside]
+        kept = outside
     else:
-        position = 0
-        while position < len(outside):
-            is_quote, line = outside[position]
-            if not is_quote:
-                kept.append(line)
-                position += 1
-                continue
-            end = position
-            while end < len(outside) and outside[end][0]:
-                end += 1
-            block = [text for _, text in outside[position:end]]
-            block_key = re.sub(
-                r"\s+", "", "".join(_QUOTE_LINE_RE.sub("", text) for text in block)
+        kept = []
+        for unit in _translation_units(outside):
+            key = re.sub(
+                r"\s+",
+                "",
+                "".join(_HEADING_MARK_RE.sub("", _QUOTE_LINE_RE.sub("", line)) for line in unit),
             )
-            if not block_key or not any(block_key in key for key in source_keys):
-                kept.extend(block)
-            position = end
+            if not key or not any(key in source for source in source_keys):
+                kept.extend(unit)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
+
+def _translation_units(lines: list[str]) -> list[list[str]]:
+    """欄の外の行を段に分ける。空行と空の引用の行は、空行 1 つの段(区切り)にする。"""
+    units: list[list[str]] = []
+    previous_quote: bool | None = None
+    for line in lines:
+        quote = _QUOTE_LINE_RE.match(line)
+        if not line.strip() or (quote is not None and not line[quote.end() :].strip()):
+            units.append([""])  # 空の引用の行も空行にする(段を除いた後に > だけの行を残さない)
+            previous_quote = None
+            continue
+        is_quote = quote is not None
+        if previous_quote is None or previous_quote != is_quote:
+            units.append([])
+        units[-1].append(line)
+        previous_quote = is_quote
+    return units
 
 
 def _verified_translation_markdown(
