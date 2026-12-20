@@ -253,7 +253,9 @@ def test_materials_keep_order_kind_and_skip_missing_items(conn) -> None:
     # 消えた item は外して番号を詰める
     gone = replace(claimed, item_ids=(999999, *claimed.item_ids))
     assert [(m.number, m.item_id) for m in gather_materials(conn, gone)] == [
-        (1, report), (2, tv), (3, post)
+        (1, report),
+        (2, tv),
+        (3, post),
     ]
 
 
@@ -361,14 +363,16 @@ def test_removed_fact_sentences_leave_no_card_or_note_heading(conn) -> None:
         replace(base, number=2, kind="searched_post", url="https://x.com/i/web/status/2"),
     ]
     draft = clean_draft(
-        DRAFT.model_copy(update={
-            "what_happened": "残す[1]。消す[2]。",
-            "background": "検索だけ[2]。",
-            "impact": "根拠なし。",
-            "coverage": "",
-            "reactions": [],
-            "unknowns": [],
-        }),
+        DRAFT.model_copy(
+            update={
+                "what_happened": "残す[1]。消す[2]。",
+                "background": "検索だけ[2]。",
+                "impact": "根拠なし。",
+                "coverage": "",
+                "reactions": [],
+                "unknowns": [],
+            }
+        ),
         materials,
     )
     assert draft.what_happened == "残す[1]。"
@@ -392,9 +396,16 @@ def test_card_escapes_and_lists_cited_materials(conn) -> None:
     claimed = claim_investigation(conn)
     materials = gather_materials(conn, claimed)
     draft = clean_draft(
-        DRAFT.model_copy(update={"title_ja": "題<b>", "what_happened": "<起きた>[2]。",
-                                 "background": "", "impact": "影響[4]。", "coverage": "",
-                                 "reactions": []}),
+        DRAFT.model_copy(
+            update={
+                "title_ja": "題<b>",
+                "what_happened": "<起きた>[2]。",
+                "background": "",
+                "impact": "影響[4]。",
+                "coverage": "",
+                "reactions": [],
+            }
+        ),
         materials,
     )
     card = render_card(claimed, draft, materials)
@@ -438,8 +449,15 @@ def test_card_with_every_field_full_stays_within_telegram_limit(conn) -> None:
         for i in range(4)
     ]
     posts = [
-        replace(materials[0], number=13 + i, item_id=None, kind="searched_post", host="x.com",
-                url=f"https://x.com/i/web/status/{i + 1}", title="😀" * 60)
+        replace(
+            materials[0],
+            number=13 + i,
+            item_id=None,
+            kind="searched_post",
+            host="x.com",
+            url=f"https://x.com/i/web/status/{i + 1}",
+            title="😀" * 60,
+        )
         for i in range(20)
     ]
     reacted = draft.model_copy(
@@ -480,7 +498,12 @@ def test_note_has_sections_materials_and_safe_markdown(conn) -> None:
     assert note.startswith("---\nkind: investigation\n")
     assert "event_index: 1" in note and "materials: 3" in note
     headings = (
-        "何が起きたか", "経緯と原因", "影響", "報じ方の違い", "X の反応", "まだ分からないこと"
+        "何が起きたか",
+        "経緯と原因",
+        "影響",
+        "報じ方の違い",
+        "X の反応",
+        "まだ分からないこと",
     )
     for heading in headings:
         assert f"\n## {heading}\n" in note
@@ -496,13 +519,15 @@ def test_note_keeps_only_material_links(conn) -> None:
     claimed = claim_investigation(conn)
     materials = gather_materials(conn, claimed)
     materials[0] = replace(materials[0], body="参照 https://source.example/context")
-    draft = DRAFT.model_copy(update={
-        "what_happened": (
-            "[材料](https://forest.example/m365) "
-            "[本文](https://source.example/context) "
-            "[追加](https://invented.example/link)"
-        ),
-    })
+    draft = DRAFT.model_copy(
+        update={
+            "what_happened": (
+                "[材料](https://forest.example/m365) "
+                "[本文](https://source.example/context) "
+                "[追加](https://invented.example/link)"
+            ),
+        }
+    )
     note = render_note(claimed, draft, materials, "2026-11-14T00:00:00Z")
     assert "[材料](https://forest.example/m365)" in note
     assert "[本文](https://source.example/context)" in note
@@ -517,16 +542,47 @@ def test_note_uses_url_as_searched_post_link_text(conn) -> None:
     [base, *_] = gather_materials(conn, claimed)
     post_body = "検索した投稿の本文はノートに残さない。続きの文も保存しない。"
     materials = [
-        replace(base, number=1, kind="article", title="記事の題",
-                host="article.example", url="https://article.example/1"),
-        replace(base, number=2, kind="post", title="手元の投稿の題",
-                host="x.com", url="https://x.com/i/web/status/2"),
-        replace(base, number=3, kind="news", title="報道の題",
-                host="news.example", url="https://news.example/3"),
-        replace(base, number=4, kind="headline", title="報道の見出し",
-                host="headlines.example", url="https://headlines.example/4"),
-        replace(base, number=5, kind="searched_post", title=post_body[:60], body=post_body,
-                host="x.com", url="https://x.com/i/web/status/5"),
+        replace(
+            base,
+            number=1,
+            kind="article",
+            title="記事の題",
+            host="article.example",
+            url="https://article.example/1",
+        ),
+        replace(
+            base,
+            number=2,
+            kind="post",
+            title="手元の投稿の題",
+            host="x.com",
+            url="https://x.com/i/web/status/2",
+        ),
+        replace(
+            base,
+            number=3,
+            kind="news",
+            title="報道の題",
+            host="news.example",
+            url="https://news.example/3",
+        ),
+        replace(
+            base,
+            number=4,
+            kind="headline",
+            title="報道の見出し",
+            host="headlines.example",
+            url="https://headlines.example/4",
+        ),
+        replace(
+            base,
+            number=5,
+            kind="searched_post",
+            title=post_body[:60],
+            body=post_body,
+            host="x.com",
+            url="https://x.com/i/web/status/5",
+        ),
     ]
 
     note = render_note(claimed, DRAFT, materials, "2026-11-14T00:00:00Z")
@@ -666,12 +722,16 @@ def test_news_query_is_checked_before_sending(raw, cleaned) -> None:
 
 
 def test_query_grounding_matches_phrases_and_ascii_boundaries() -> None:
-    assert _ground_query(
-        'AI "Microsoft 365" outage', "mail microsoft 365 障害", 'AI "Microsoft 365" outage'
-    ) == '"Microsoft 365"'
-    assert _ground_query(
-        '"Microsoft 365" outage', "microsoft outage 365", '"Microsoft 365" outage'
-    ) == "outage"
+    assert (
+        _ground_query(
+            'AI "Microsoft 365" outage', "mail microsoft 365 障害", 'AI "Microsoft 365" outage'
+        )
+        == '"Microsoft 365"'
+    )
+    assert (
+        _ground_query('"Microsoft 365" outage', "microsoft outage 365", '"Microsoft 365" outage')
+        == "outage"
+    )
     assert _ground_query('"AI"', "mail", '"AI"') == ""
     assert _ground_query("Microsoft 365", "microsoft と 365", '"Microsoft 365"') == ""
     assert _ground_query("ＡＩ 障害", "ai の障害", "ＡＩ 障害") == "ＡＩ 障害"
@@ -686,7 +746,10 @@ def test_search_drops_unrelated_words_and_skips_empty_queries(conn, config) -> N
         return []
 
     found, outcome = search_news(
-        on, object(), claimed, materials,
+        on,
+        object(),
+        claimed,
+        materials,
         SearchPlan(news_query="Microsoft invented", news_query_ja="関係ない"),
         search=search,
     )
@@ -694,7 +757,10 @@ def test_search_drops_unrelated_words_and_skips_empty_queries(conn, config) -> N
     assert outcome.query == "Microsoft"
     sent.clear()
     found, outcome = search_news(
-        on, object(), claimed, materials,
+        on,
+        object(),
+        claimed,
+        materials,
         SearchPlan(news_query="invented", news_query_ja="関係ない"),
         search=search,
     )
@@ -707,9 +773,13 @@ def test_search_drops_unrelated_words_and_skips_empty_queries(conn, config) -> N
         return []
 
     _, outcome = search_news(
-        on, object(), claimed, materials,
+        on,
+        object(),
+        claimed,
+        materials,
         SearchPlan(news_query="invented", news_query_ja="Microsoft 関係ない 障害"),
-        search=search, headlines=headlines,
+        search=search,
+        headlines=headlines,
     )
     assert fallback == ["Microsoft 障害"] and outcome.query == "Microsoft 障害"
     note = render_note(claimed, DRAFT, materials, "2026-11-14T00:00:00Z", outcome)
@@ -720,12 +790,20 @@ def test_x_skips_when_no_event_words_remain(conn, config) -> None:
     on, claimed, materials = search_inputs(conn, config)
     called = []
     found, outcome = search_x(
-        conn, on, lambda *args, **kwargs: called.append((args, kwargs)),
-        claimed, materials, SearchPlan(news_query="", x_query="unrelated"),
+        conn,
+        on,
+        lambda *args, **kwargs: called.append((args, kwargs)),
+        claimed,
+        materials,
+        SearchPlan(news_query="", x_query="unrelated"),
     )
     assert found == [] and outcome == XOutcome("none") and called == []
     _, outcome = search_x(
-        conn, on, x_reader([]), claimed, materials,
+        conn,
+        on,
+        x_reader([]),
+        claimed,
+        materials,
         SearchPlan(news_query="", x_query="Microsoft unrelated"),
     )
     assert outcome.query == "Microsoft"
@@ -780,8 +858,13 @@ def test_search_adds_distinct_reports_after_local_materials(conn, config) -> Non
 
     fetched = {"https://a.example/1": "A の本文", "https://d.example/1": None}
     found, outcome = search_news(
-        on, object(), claimed, materials, PLAN,
-        search=search, fetch=lambda http, url: fetched.get(url, "本文"),
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
+        search=search,
+        fetch=lambda http, url: fetched.get(url, "本文"),
     )
     assert queries == ['"Microsoft 365"']
     assert [(m.number, m.kind, m.host, m.item_id, m.body) for m in found] == [
@@ -797,7 +880,11 @@ def test_search_skips_reprints_of_local_materials(conn, config) -> None:
     # 手元の記事の転載(別の host・同じ題)は検索の枠を使わない
     on, claimed, materials = search_inputs(conn, config, news_articles=1)
     found, outcome = search_news(
-        on, object(), claimed, materials, PLAN,
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
         search=lambda *a, **k: [
             gdelt("https://reprint.example/1", "Microsoft 365 の障害"),  # 手元の [1] と同じ題
             gdelt("https://other.example/1", "別の報道"),
@@ -822,14 +909,20 @@ def test_search_skips_reprints_by_original_title_of_translated_local_article(con
     claimed = claim_investigation(conn)
     materials = gather_materials(conn, claimed)
     assert (materials[0].title, materials[0].original_title) == (
-        "マイクロソフトの障害が長引く", "Microsoft outage drags on"
+        "マイクロソフトの障害が長引く",
+        "Microsoft outage drags on",
     )
     on = Config(
-        config_dir=config.config_dir, dig=config.dig,
+        config_dir=config.config_dir,
+        dig=config.dig,
         investigate=InvestigateConfig(news_articles=1),
     )
     found, _ = search_news(
-        on, object(), claimed, materials, PLAN,
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
         search=lambda *a, **k: [
             gdelt("https://reprint.example/1", "Microsoft outage drags on"),
             gdelt("https://other.example/1", "Outage enters second day"),
@@ -849,10 +942,15 @@ def test_search_stops_fetching_after_the_time_budget(conn, config) -> None:
         return "本文"
 
     found, _ = search_news(
-        on, object(), claimed, materials, PLAN,
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
         search=lambda *a, **k: [gdelt("https://a.example/", "A"), gdelt("https://b.example/", "B")],
         headlines=lambda *a, **k: pytest.fail("GDELT で足りたら予備は使わない"),
-        fetch=fetch, clock=lambda: next(ticks),
+        fetch=fetch,
+        clock=lambda: next(ticks),
     )
     assert fetched == ["https://a.example/"]
     assert [m.body for m in found] == ["本文", ""]
@@ -860,7 +958,10 @@ def test_search_stops_fetching_after_the_time_budget(conn, config) -> None:
 
 def headline(url: str, title: str, outlet_host: str) -> NewsHeadline:
     return NewsHeadline(
-        url=url, title=title, outlet="媒体", outlet_host=outlet_host,
+        url=url,
+        title=title,
+        outlet="媒体",
+        outlet_host=outlet_host,
         published_at="2026-11-13T20:43:24Z",
     )
 
@@ -885,8 +986,14 @@ def test_google_news_headlines_when_gdelt_fails(conn, config) -> None:
         ]
 
     found, outcome = search_news(
-        on, object(), claimed, materials, PLAN,
-        search=search, headlines=headlines, fetch=lambda *a: pytest.fail("見出しの本文は取らない"),
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
+        search=search,
+        headlines=headlines,
+        fetch=lambda *a: pytest.fail("見出しの本文は取らない"),
     )
     # Google ニュースの before はその日を含まないので、digest の日の 2 日後まで
     # (当日の報道を外さない)
@@ -909,7 +1016,11 @@ def test_google_news_headlines_when_gdelt_fails(conn, config) -> None:
 def test_google_news_when_gdelt_finds_nothing_usable(conn, config) -> None:
     on, claimed, materials = search_inputs(conn, config)
     found, outcome = search_news(
-        on, object(), claimed, materials, PLAN,
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
         search=lambda *a, **k: [gdelt("https://forest.example/x", "手元と同じ host")],
         headlines=lambda *a, **k: [headline("https://news.google.com/a", "見出し", "n.example")],
         fetch=lambda *a: "本文",
@@ -944,8 +1055,13 @@ def test_search_failures_keep_local_materials_only(
         return call
 
     found, outcome = search_news(
-        on, object(), claimed, materials, plan,
-        search=answer(gdelt_result), headlines=answer(google_result),
+        on,
+        object(),
+        claimed,
+        materials,
+        plan,
+        search=answer(gdelt_result),
+        headlines=answer(google_result),
     )
     assert found == [] and outcome == SearchOutcome(status, query, 3, 0)
 
@@ -974,8 +1090,13 @@ def test_unexpected_errors_in_search_and_fetch_do_not_stop_investigation(conn, c
         raise ValueError("Invalid IPv6 URL")
 
     found, outcome = search_news(
-        on, object(), claimed, materials, PLAN,
-        search=lambda *a, **k: [gdelt("https://a.example/1", "A")], fetch=fetch,
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
+        search=lambda *a, **k: [gdelt("https://a.example/1", "A")],
+        fetch=fetch,
     )
     assert [(m.host, m.body) for m in found] == [("a.example", "")]  # 題だけの材料で続ける
     assert outcome.status == "ok"
@@ -984,8 +1105,13 @@ def test_unexpected_errors_in_search_and_fetch_do_not_stop_investigation(conn, c
         raise ValueError("壊れた応答")
 
     found, outcome = search_news(
-        on, object(), claimed, materials, PLAN,
-        search=broken, headlines=broken,
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
+        search=broken,
+        headlines=broken,
     )
     assert found == [] and outcome.status == "failed"
 
@@ -998,7 +1124,11 @@ def test_search_off_does_not_call_llm(conn, config) -> None:
     off_x = replace(on, investigate=replace(on.investigate, x_posts=0))
     assert plan_search(off_x, factory(engine), claimed, materials, x=True) is None
     found, outcome = search_news(
-        on, object(), claimed, materials, PLAN,
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
         search=lambda *a, **k: pytest.fail("検索しない"),
     )
     assert (found, outcome, engine.plans) == ([], SearchOutcome("off", None, 3, 0), [])
@@ -1052,10 +1182,16 @@ def test_card_and_note_show_material_breakdown(conn, config) -> None:
 GDELT_BODY = json.dumps(
     {
         "articles": [
-            {"url": "https://wire.example/m365", "title": "Microsoft outage drags on",
-             "seendate": "20261113T004500Z"},
-            {"url": "https://tech.example/m365", "title": "Microsoft 365 caught a bug",
-             "seendate": "20261113T180000Z"},
+            {
+                "url": "https://wire.example/m365",
+                "title": "Microsoft outage drags on",
+                "seendate": "20261113T004500Z",
+            },
+            {
+                "url": "https://tech.example/m365",
+                "title": "Microsoft 365 caught a bug",
+                "seendate": "20261113T180000Z",
+            },
         ]
     }
 )
@@ -1095,8 +1231,11 @@ def test_dig_now_investigation_uses_gdelt_reports(conn, config) -> None:
     seed_event(conn)
     request(conn)
     on = Config(
-        config_dir=config.config_dir, obsidian=config.obsidian, telegram=config.telegram,
-        dig=config.dig, investigate=InvestigateConfig(news_articles=5),
+        config_dir=config.config_dir,
+        obsidian=config.obsidian,
+        telegram=config.telegram,
+        dig=config.dig,
+        investigate=InvestigateConfig(news_articles=5),
     )
     engine = DraftEngine()
     api = FakeApi()
@@ -1116,12 +1255,13 @@ def test_dig_now_investigation_falls_back_to_google_news(conn, config) -> None:
     seed_event(conn)
     request(conn)
     on = Config(
-        config_dir=config.config_dir, obsidian=config.obsidian, telegram=config.telegram,
-        dig=config.dig, investigate=InvestigateConfig(news_articles=5),
+        config_dir=config.config_dir,
+        obsidian=config.obsidian,
+        telegram=config.telegram,
+        dig=config.dig,
+        investigate=InvestigateConfig(news_articles=5),
     )
-    engine = DraftEngine(
-        draft=DRAFT.model_copy(update={"coverage": "日経は復旧を伝えた[4]。"})
-    )
+    engine = DraftEngine(draft=DRAFT.model_copy(update={"coverage": "日経は復旧を伝えた[4]。"}))
     api = FakeApi()
     run_dig_now(conn, on, factory(engine), api, logger, http=gdelt_http(status=429))
     [prompt] = engine.prompts
@@ -1147,8 +1287,11 @@ def test_dig_now_investigation_survives_broken_redirect_of_a_report(conn, config
     seed_event(conn)
     request(conn)
     on = Config(
-        config_dir=config.config_dir, obsidian=config.obsidian, telegram=config.telegram,
-        dig=config.dig, investigate=InvestigateConfig(news_articles=5),
+        config_dir=config.config_dir,
+        obsidian=config.obsidian,
+        telegram=config.telegram,
+        dig=config.dig,
+        investigate=InvestigateConfig(news_articles=5),
     )
     engine = DraftEngine()
     api = FakeApi()
@@ -1166,8 +1309,11 @@ def test_dig_now_investigation_survives_every_search_failure(conn, config) -> No
     seed_event(conn)
     request(conn)
     on = Config(
-        config_dir=config.config_dir, obsidian=config.obsidian, telegram=config.telegram,
-        dig=config.dig, investigate=InvestigateConfig(news_articles=5),
+        config_dir=config.config_dir,
+        obsidian=config.obsidian,
+        telegram=config.telegram,
+        dig=config.dig,
+        investigate=InvestigateConfig(news_articles=5),
     )
     api = FakeApi()
     http = gdelt_http(status=400, google_status=404)
@@ -1226,8 +1372,14 @@ def test_x_posts_are_added_after_materials_and_recorded(conn, config) -> None:
     assert (query, max_results) == ("Microsoft 365 障害", 20)
     assert start < end
     assert [(m.number, m.kind, m.host, m.item_id, m.url, m.body) for m in found] == [
-        (4, "searched_post", "x.com", None, "https://x.com/i/web/status/7",
-         "仕事にならない\n朝から"),
+        (
+            4,
+            "searched_post",
+            "x.com",
+            None,
+            "https://x.com/i/web/status/7",
+            "仕事にならない\n朝から",
+        ),
         (5, "searched_post", "x.com", None, "https://x.com/i/web/status/8", "長い" * 50),
     ]
     assert found[0].title == "仕事にならない 朝から"  # 本文の先頭を 1 行に
@@ -1364,21 +1516,32 @@ def test_x_failures_are_recorded_and_keep_local_materials(conn, config, caplog) 
     )
     assert (found, outcome) == ([], XOutcome("failed", "Microsoft 365 障害"))
     found, outcome = search_x(
-        conn, on, x_reader(error=XPostsError("応答が JSON でない", api_reads=20)), claimed,
-        materials, PLAN,
+        conn,
+        on,
+        x_reader(error=XPostsError("応答が JSON でない", api_reads=20)),
+        claimed,
+        materials,
+        PLAN,
     )
     assert outcome.status == "failed"
     with caplog.at_level(logging.WARNING, logger=logger.name):
         found, outcome = search_x(
-            conn, on, x_reader(error=ValueError("壊れた https://secret.example")), claimed,
-            materials, PLAN, logger=logger,
+            conn,
+            on,
+            x_reader(error=ValueError("壊れた https://secret.example")),
+            claimed,
+            materials,
+            PLAN,
+            logger=logger,
         )
     assert outcome.status == "failed"
     # 想定外の失敗は型だけをログに残し、課金されたか分からないので上限の件数を数える
     assert "出来事の調査の X の検索で想定外の失敗: ValueError" in caplog.text
     assert "secret.example" not in caplog.text
     assert [(status, reads) for _, _, status, reads, _ in x_ledger(conn)] == [
-        ("failed", 0), ("failed", 20), ("failed", 20)
+        ("failed", 0),
+        ("failed", 20),
+        ("failed", 20),
     ]
 
 
@@ -1405,8 +1568,13 @@ def test_x_is_not_read_for_an_old_digest(conn, config) -> None:
     claimed = claim_investigation(conn)
     on = replace(config, investigate=InvestigateConfig(news_articles=0))
     found, outcome = search_x(
-        conn, on, x_reader(error=AssertionError("読まない")), claimed,
-        gather_materials(conn, claimed), PLAN, now=datetime(2026, 11, 14, tzinfo=UTC),
+        conn,
+        on,
+        x_reader(error=AssertionError("読まない")),
+        claimed,
+        gather_materials(conn, claimed),
+        PLAN,
+        now=datetime(2026, 11, 14, tzinfo=UTC),
     )
     assert (found, outcome) == ([], XOutcome("expired"))
 
@@ -1416,8 +1584,12 @@ def test_card_links_every_shown_reaction_number_first(conn, config) -> None:
     # 出す 5 件で切る
     on, claimed, materials = search_inputs(conn, config)
     found, _ = search_x(
-        conn, on, x_reader([x_post(100 + i, f"投稿 {i}") for i in range(20)]), claimed,
-        materials, PLAN,
+        conn,
+        on,
+        x_reader([x_post(100 + i, f"投稿 {i}") for i in range(20)]),
+        claimed,
+        materials,
+        PLAN,
     )
     assert [m.number for m in found] == list(range(4, 24))
     draft = DRAFT.model_copy(
@@ -1497,7 +1669,11 @@ def test_dig_now_investigation_reads_x_reactions(conn, config) -> None:
     api = FakeApi()
     sent: list[tuple] = []
     run_dig_now(
-        conn, on, factory(engine), api, logger,
+        conn,
+        on,
+        factory(engine),
+        api,
+        logger,
         x_read=x_reader([x_post(7, "朝から Outlook が開かない")], sent=sent),
     )
     assert status_of(conn)["status"] == "done"

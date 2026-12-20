@@ -46,9 +46,7 @@ def add_plain_item(conn: sqlite3.Connection, url: str) -> int:
 
 
 def queue_row(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
-    return conn.execute(
-        "SELECT * FROM dig_queue WHERE item_id = ?", (item_id,)
-    ).fetchone()
+    return conn.execute("SELECT * FROM dig_queue WHERE item_id = ?", (item_id,)).fetchone()
 
 
 # --- parse_dig_reply ---
@@ -56,9 +54,7 @@ def queue_row(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
 
 def test_parse_request_with_angle() -> None:
     result = parse_dig_reply("3664 を app-server の観点で", {3664})
-    assert result == [
-        DigInstruction(3664, "request", angle="app-server の観点で")
-    ]
+    assert result == [DigInstruction(3664, "request", angle="app-server の観点で")]
 
 
 def test_parse_pass_variants() -> None:
@@ -79,9 +75,7 @@ def test_parse_multiple_instructions_in_spoken_style() -> None:
 def test_parse_ignores_numbers_not_in_candidates() -> None:
     # 観点本文中の数字(GPT-5 の 5)を命令に誤検出しない(設計 06 §2)
     result = parse_dig_reply("3669 を GPT-5.6 移行の観点で", {3669})
-    assert result == [
-        DigInstruction(3669, "request", angle="GPT-5.6 移行の観点で")
-    ]
+    assert result == [DigInstruction(3669, "request", angle="GPT-5.6 移行の観点で")]
 
 
 def test_parse_unknown_id_yields_nothing() -> None:
@@ -90,24 +84,18 @@ def test_parse_unknown_id_yields_nothing() -> None:
 
 def test_parse_same_id_last_instruction_wins() -> None:
     text = "3664 はパス。やっぱり 3664 を検証の観点で"
-    assert parse_dig_reply(text, {3664}) == [
-        DigInstruction(3664, "request", angle="検証の観点で")
-    ]
+    assert parse_dig_reply(text, {3664}) == [DigInstruction(3664, "request", angle="検証の観点で")]
 
 
 def test_parse_pass_word_inside_angle_is_not_pass() -> None:
     result = parse_dig_reply("3664 クリティカルパスの観点で", {3664})
-    assert result == [
-        DigInstruction(3664, "request", angle="クリティカルパスの観点で")
-    ]
+    assert result == [DigInstruction(3664, "request", angle="クリティカルパスの観点で")]
 
 
 def test_parse_keeps_particle_like_word_heads() -> None:
     # 「はてな」の「は」を助詞と誤認して剥がさない(助詞剥がしは区切りが続くときだけ)
     result = parse_dig_reply("3664 はてなブックマーク動向の観点で", {3664})
-    assert result == [
-        DigInstruction(3664, "request", angle="はてなブックマーク動向の観点で")
-    ]
+    assert result == [DigInstruction(3664, "request", angle="はてなブックマーク動向の観点で")]
 
 
 def test_parse_filler_before_next_number_not_mixed_into_previous() -> None:
@@ -177,7 +165,9 @@ def test_request_creates_row_with_angle_and_requested_at(conn) -> None:
     apply_instructions(conn, [DigInstruction(item, "request", angle="検証の観点")])
     row = queue_row(conn, item)
     assert (row["status"], row["source"], row["angle"]) == (
-        "queued", "request", "検証の観点",
+        "queued",
+        "request",
+        "検証の観点",
     )
     assert row["requested_at"] is not None
 
@@ -388,8 +378,10 @@ def test_now_request_refusals_write_nothing(conn, config, setup, outcome) -> Non
             "VALUES (?, 'n', 'カード', '2026-07-21T21:40:00Z', '2026-07-22')",
             (item,),
         )
-    columns = "item_id, status, source, angle, requested_at, updated_at, now_requested_at, " \
+    columns = (
+        "item_id, status, source, angle, requested_at, updated_at, now_requested_at, "
         "now_started_at, backlog_op_question_id"
+    )
     before = [tuple(row) for row in conn.execute(f"SELECT {columns} FROM dig_queue")]
 
     assert press_now(conn, config, item, callback_id="cb-x") == outcome
@@ -464,7 +456,9 @@ def test_pass_cancels_now_request_but_keeps_started_mark(conn, config) -> None:
 
     row = queue_row(conn, item)
     assert (row["status"], row["now_requested_at"], row["now_started_at"]) == (
-        "queued", None, candidate.now_started_at,
+        "queued",
+        None,
+        candidate.now_started_at,
     )
     assert claim_now_request(conn) is None  # 依頼は取り消し済み
     assert has_now_requests(conn)  # 印の残った行は dig-now を起こす(止まっていれば片付ける)
@@ -479,7 +473,9 @@ def test_pass_before_claim_cancels_request(conn, config) -> None:
 
     row = queue_row(conn, item)
     assert (row["status"], row["now_requested_at"], row["now_started_at"]) == (
-        "passed", None, None,
+        "passed",
+        None,
+        None,
     )
     assert not has_now_requests(conn)
 
@@ -541,7 +537,9 @@ def test_close_now_request_only_closes_same_claim(conn, config) -> None:
 
     row = queue_row(conn, item)
     assert (row["status"], row["now_requested_at"], row["now_started_at"]) == (
-        "queued", None, None,
+        "queued",
+        None,
+        None,
     )
     assert row["requested_at"] is not None  # 明朝の深掘りの ①(リプライ指定)へ回した
 

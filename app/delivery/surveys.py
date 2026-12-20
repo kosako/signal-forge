@@ -146,36 +146,42 @@ def _mark(text: str, is_selected: bool) -> str:
 def q1_keyboard(date_compact: str, *, selected: str | None = None) -> dict:
     """質問1(巡回した?)。selected は y|n(✓ 反映用。設計 04 §3)。"""
     return {
-        "inline_keyboard": [[
-            {"text": _mark("はい", selected == "y"), "callback_data": f"q1:{date_compact}:y"},
-            {"text": _mark("いいえ", selected == "n"), "callback_data": f"q1:{date_compact}:n"},
-        ]]
+        "inline_keyboard": [
+            [
+                {"text": _mark("はい", selected == "y"), "callback_data": f"q1:{date_compact}:y"},
+                {"text": _mark("いいえ", selected == "n"), "callback_data": f"q1:{date_compact}:n"},
+            ]
+        ]
     }
 
 
 def q2_keyboard(date_compact: str, *, selected: str | None = None) -> dict:
     """質問2(読了時間)。selected は分数文字列。"""
     return {
-        "inline_keyboard": [[
-            {
-                "text": _mark(f"{minutes}分", selected == minutes),
-                "callback_data": f"q2:{date_compact}:{minutes}",
-            }
-            for minutes in READ_MIN_CHOICES
-        ]]
+        "inline_keyboard": [
+            [
+                {
+                    "text": _mark(f"{minutes}分", selected == minutes),
+                    "callback_data": f"q2:{date_compact}:{minutes}",
+                }
+                for minutes in READ_MIN_CHOICES
+            ]
+        ]
     }
 
 
 def weekly_keyboard(question_id: int, *, selected: str | None = None) -> dict:
     """週の仮説の問い(GH#440)。selected は yes|no|unsure(✓ 反映用)。"""
     return {
-        "inline_keyboard": [[
-            {
-                "text": _mark(ANSWER_LABELS[value], selected == value),
-                "callback_data": f"w:{question_id}:{code}",
-            }
-            for code, value in ANSWER_CODES.items()
-        ]]
+        "inline_keyboard": [
+            [
+                {
+                    "text": _mark(ANSWER_LABELS[value], selected == value),
+                    "callback_data": f"w:{question_id}:{code}",
+                }
+                for code, value in ANSWER_CODES.items()
+            ]
+        ]
     }
 
 
@@ -187,13 +193,15 @@ PROPOSAL_LABELS = {"applied": "✅ 足す", "declined": "やめる"}
 def proposal_keyboard(proposal_id: int, *, selected: str | None = None) -> dict:
     """関心プロファイルに足す案(GH#440 の 2 本目)。selected は applied|declined(✓ 反映用)。"""
     return {
-        "inline_keyboard": [[
-            {
-                "text": _mark(PROPOSAL_LABELS[status], selected == status),
-                "callback_data": f"p:{proposal_id}:{code}",
-            }
-            for code, status in PROPOSAL_CODES.items()
-        ]]
+        "inline_keyboard": [
+            [
+                {
+                    "text": _mark(PROPOSAL_LABELS[status], selected == status),
+                    "callback_data": f"p:{proposal_id}:{code}",
+                }
+                for code, status in PROPOSAL_CODES.items()
+            ]
+        ]
     }
 
 
@@ -203,12 +211,14 @@ def proposal_text(position: int, section: str, line: str) -> str:
     行は切らずに全文を出す(承認で足すのは、この行の写しそのもの。作るときに 1 行に潰して 60 字まで
     に限っているので、escape しても Telegram の上限に届かない)。
     """
-    return "\n".join([
-        f"📝 関心のメモに足す案(今週の仮説 {position})",
-        f"「{SECTION_LABELS[section]}」の節に、次の 1 行を足します。",
-        f"- {escape_text(line)}",
-        "足すのは「✅ 足す」を押したときだけです。",
-    ])
+    return "\n".join(
+        [
+            f"📝 関心のメモに足す案(今週の仮説 {position})",
+            f"「{SECTION_LABELS[section]}」の節に、次の 1 行を足します。",
+            f"- {escape_text(line)}",
+            "足すのは「✅ 足す」を押したときだけです。",
+        ]
+    )
 
 
 # 今の重点で X の検索の枠を入れ替える案(GH#433 の 6 本目。設計 04 §3・§4)。
@@ -227,10 +237,12 @@ def focus_x_keyboard(
 ) -> dict:
     """案のボタン。status は台帳の状態(proposed・approved・declined・reverted・expired)。"""
     if status == "approved":
-        rows = [[
-            {"text": f"✓ {slot} と入れ替え中", "callback_data": f"x:{proposal_id}:{slot}"},
-            {"text": "↩️ 元に戻す", "callback_data": f"x:{proposal_id}:r"},
-        ]]
+        rows = [
+            [
+                {"text": f"✓ {slot} と入れ替え中", "callback_data": f"x:{proposal_id}:{slot}"},
+                {"text": "↩️ 元に戻す", "callback_data": f"x:{proposal_id}:r"},
+            ]
+        ]
     elif status == "declined":
         rows = [[{"text": "入れない ✓", "callback_data": f"x:{proposal_id}:n"}]]
     elif status == "reverted":
@@ -276,10 +288,12 @@ def focus_x_text(row: Mapping, slots: Sequence[str], activated_at: str | None) -
 def followup_keyboard(item_id: int, *, selected: str | None = None) -> dict:
     """🔖追い掛け(深掘りした?)。selected は y|n。"""
     return {
-        "inline_keyboard": [[
-            {"text": _mark("はい", selected == "y"), "callback_data": f"f:{item_id}:y"},
-            {"text": _mark("いいえ", selected == "n"), "callback_data": f"f:{item_id}:n"},
-        ]]
+        "inline_keyboard": [
+            [
+                {"text": _mark("はい", selected == "y"), "callback_data": f"f:{item_id}:y"},
+                {"text": _mark("いいえ", selected == "n"), "callback_data": f"f:{item_id}:n"},
+            ]
+        ]
     }
 
 
@@ -323,35 +337,41 @@ def backlog_keyboard(
     for row in rows:
         buttons = []
         if row.now:
-            buttons.append({
-                "text": _mark(f"⚡ {row.item_id} を今すぐ", row.item_id in now_marked),
-                "callback_data": f"b:{row.item_id}:n",
-            })
+            buttons.append(
+                {
+                    "text": _mark(f"⚡ {row.item_id} を今すぐ", row.item_id in now_marked),
+                    "callback_data": f"b:{row.item_id}:n",
+                }
+            )
         if row.skip:
-            buttons.append({
-                "text": _mark(f"⏭️ {row.item_id} を外す", row.item_id in passed),
-                "callback_data": f"b:{row.item_id}:p",
-            })
+            buttons.append(
+                {
+                    "text": _mark(f"⏭️ {row.item_id} を外す", row.item_id in passed),
+                    "callback_data": f"b:{row.item_id}:p",
+                }
+            )
         if row.read:
             is_read = row.item_id in read
-            buttons.append({
-                "text": _mark(f"✅ {row.item_id} を読んだ", is_read),
-                "callback_data": f"b:{row.item_id}:{'u' if is_read else 'r'}",
-            })
+            buttons.append(
+                {
+                    "text": _mark(f"✅ {row.item_id} を読んだ", is_read),
+                    "callback_data": f"b:{row.item_id}:{'u' if is_read else 'r'}",
+                }
+            )
         if row.dismiss:
             is_dismissed = row.item_id in dismissed
-            buttons.append({
-                "text": _mark(f"👎 {row.item_id} は不要", is_dismissed),
-                "callback_data": f"b:{row.item_id}:{'y' if is_dismissed else 'x'}",
-            })
+            buttons.append(
+                {
+                    "text": _mark(f"👎 {row.item_id} は不要", is_dismissed),
+                    "callback_data": f"b:{row.item_id}:{'y' if is_dismissed else 'x'}",
+                }
+            )
         keyboard.append(buttons)
     return {"inline_keyboard": keyboard}
 
 
 @contextmanager
-def _isolate_timer(
-    name: str, failures: list[Exception], logger: logging.Logger
-) -> Iterator[None]:
+def _isolate_timer(name: str, failures: list[Exception], logger: logging.Logger) -> Iterator[None]:
     try:
         yield
     except Exception as error:
@@ -400,9 +420,7 @@ def run_due_timers(
             and get_state(conn, STATE_SURVEY_SENT) != today
         ):
             set_state(conn, STATE_SURVEY_SENT, today)
-            send_evening_survey(
-                conn, config, api, logger, now, unrecorded_backlog_messages
-            )
+            send_evening_survey(conn, config, api, logger, now, unrecorded_backlog_messages)
     with _isolate_timer("watchdog", failures, logger):
         if (
             _is_due(now, config.telegram.watchdog_time)
@@ -495,20 +513,22 @@ def _notify_failed_updates(
     for row in rows:
         counts[row["update_kind"]] += 1
     labels = {
-        "callback_query": "ボタン", "message": "メッセージ",
+        "callback_query": "ボタン",
+        "message": "メッセージ",
         "other": "その他",
     }
     first = datetime.strptime(rows[0]["failed_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     last = datetime.strptime(rows[-1]["failed_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     lines = [f"⚠️ 処理できなかった操作が {len(rows)} 件あります。"]
     lines.extend(f"{labels[kind]}: {count} 件" for kind, count in counts.items() if count)
-    lines.extend((
-        f"最初: {first.astimezone(JST):%Y-%m-%d %H:%M} JST",
-        f"最後: {last.astimezone(JST):%Y-%m-%d %H:%M} JST",
-        "ボタンはもう一度押し、URL やリプライは"
-        "もう一度送ってください。",
-        "詳しくは runbook §19 を参照してください。",
-    ))
+    lines.extend(
+        (
+            f"最初: {first.astimezone(JST):%Y-%m-%d %H:%M} JST",
+            f"最後: {last.astimezone(JST):%Y-%m-%d %H:%M} JST",
+            "ボタンはもう一度押し、URL やリプライはもう一度送ってください。",
+            "詳しくは runbook §19 を参照してください。",
+        )
+    )
     api.send_message(
         _require_chat_id(config),
         escape_and_truncate("\n".join(lines), FAILED_UPDATE_TEXT_MAX_CHARS),
@@ -692,12 +712,14 @@ def read_confirm_keyboard(item_ids: Sequence[int], read: Collection[int]) -> dic
     読んだにする(c:{id}:r)。全部(c:0:a)は、載せた item のうち読んでいないものを読んだにする。
     """
     buttons = [
-        {"text": _mark(f"✅ {item_id}", item_id in read),
-         "callback_data": f"c:{item_id}:{'u' if item_id in read else 'r'}"}
+        {
+            "text": _mark(f"✅ {item_id}", item_id in read),
+            "callback_data": f"c:{item_id}:{'u' if item_id in read else 'r'}",
+        }
         for item_id in item_ids
     ]
     rows = [
-        buttons[i:i + READ_CONFIRM_BUTTONS_PER_ROW]
+        buttons[i : i + READ_CONFIRM_BUTTONS_PER_ROW]
         for i in range(0, len(buttons), READ_CONFIRM_BUTTONS_PER_ROW)
     ]
     all_read = bool(item_ids) and all(item_id in read for item_id in item_ids)
@@ -878,8 +900,10 @@ def _parse_old_cursor(cursor: str | None) -> tuple[str, int] | None:
         return None
     marked_at, sep, item_id = cursor.partition("\t")
     # 時刻は台帳の 🔖 の時刻の形(UTC の 'YYYY-MM-DDTHH:MM:SSZ')だけを受け、実在する日時かも確かめる
-    if not sep or not _CURSOR_TIME.fullmatch(marked_at) or not re.fullmatch(
-        r"[0-9]{1,18}", item_id
+    if (
+        not sep
+        or not _CURSOR_TIME.fullmatch(marked_at)
+        or not re.fullmatch(r"[0-9]{1,18}", item_id)
     ):
         return None
     try:
@@ -951,11 +975,10 @@ def _dig_backlog_message(
     rest = [row for row in backlog if row["item_id"] not in planned_ids]
     # 古い記事の枠(GH#449): 新しい側の行に入らず、🔖 から backlog_old_min_days を過ぎた未読から、
     # 前の夜の続きを古い順に選ぶ。数は溜まり具合で決める(old_rows_count)
-    cutoff = ((now or datetime.now(UTC)) - timedelta(days=config.dig.backlog_old_min_days))
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=config.dig.backlog_old_min_days)
     cutoff_stamp = cutoff.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     old_pool = [
-        row for row in rest[DIG_BACKLOG_MAX_ITEMS:]
-        if (row["marked_at"] or "")[:20] < cutoff_stamp
+        row for row in rest[DIG_BACKLOG_MAX_ITEMS:] if (row["marked_at"] or "")[:20] < cutoff_stamp
     ]
     old_rows = pick_old_rows(
         old_pool,
@@ -1072,11 +1095,17 @@ def _backlog_entries(
 
     planned = [
         BacklogEntry(
-            row, "planned",
+            row,
+            "planned",
             BacklogButtons(
-                row["item_id"], now=row["item_id"] not in dug_today, skip=False,
-                read=row["item_id"] in carded, dismiss=True,
-            ) if with_buttons else None,
+                row["item_id"],
+                now=row["item_id"] not in dug_today,
+                skip=False,
+                read=row["item_id"] in carded,
+                dismiss=True,
+            )
+            if with_buttons
+            else None,
         )
         for row in plan_rows
     ]
@@ -1087,8 +1116,11 @@ def _backlog_entries(
         if with_buttons:
             if position < DIG_BACKLOG_BUTTON_ROWS:
                 buttons = BacklogButtons(
-                    item_id, now=now_ok(item_id), skip=False,
-                    read=item_id in carded, dismiss=True,
+                    item_id,
+                    now=now_ok(item_id),
+                    skip=False,
+                    read=item_id in carded,
+                    dismiss=True,
                 )
             elif now_ok(item_id):
                 buttons = BacklogButtons(item_id, now=True, skip=False)
@@ -1098,9 +1130,14 @@ def _backlog_entries(
         item_id = row["item_id"]
         buttons = (
             BacklogButtons(
-                item_id, now=now_ok(item_id), skip=False,
-                read=item_id in carded, dismiss=True,
-            ) if with_buttons else None
+                item_id,
+                now=now_ok(item_id),
+                skip=False,
+                read=item_id in carded,
+                dismiss=True,
+            )
+            if with_buttons
+            else None
         )
         old.append(BacklogEntry(row, states.get(item_id), buttons))
     return planned, shown, old
@@ -1119,36 +1156,45 @@ def _format_backlog_lines(
     lines = [BacklogLine(f"{DIG_BACKLOG_TITLE}({len(planned) + total_rows}件)")]
     for entry in planned:
         row = entry.row
-        lines.append(BacklogLine(
-            f"{row['item_id']}. {DIG_STATE_MARKS['planned']} "
-            f"{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}", entry.buttons,
-        ))
+        lines.append(
+            BacklogLine(
+                f"{row['item_id']}. {DIG_STATE_MARKS['planned']} "
+                f"{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}",
+                entry.buttons,
+            )
+        )
     for entry in shown:
         row = entry.row
         label = DIG_STATE_MARKS.get(entry.state) if entry.state is not None else None
         mark = f"{label} " if label is not None else ""
-        lines.append(BacklogLine(
-            f"{row['item_id']}. {mark}{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}",
-            entry.buttons,
-        ))
+        lines.append(
+            BacklogLine(
+                f"{row['item_id']}. {mark}{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}",
+                entry.buttons,
+            )
+        )
     if total_rows > DIG_BACKLOG_MAX_ITEMS:
         lines.append(BacklogLine(f"(他 {total_rows - DIG_BACKLOG_MAX_ITEMS} 件)"))
     if old:
-        lines.append(BacklogLine(
-            f"\n🗂 古い記事(🔖 から {old_min_days} 日を過ぎた {old_total} 件のうち、古い順に "
-            f"{len(old)} 件。毎晩入れ替わります)"
-        ))
+        lines.append(
+            BacklogLine(
+                f"\n🗂 古い記事(🔖 から {old_min_days} 日を過ぎた {old_total} 件のうち、古い順に "
+                f"{len(old)} 件。毎晩入れ替わります)"
+            )
+        )
         for position, entry in enumerate(old):
             row = entry.row
             label = DIG_STATE_MARKS.get(entry.state) if entry.state is not None else None
             mark = f"{label} " if label is not None else ""
-            lines.append(BacklogLine(
-                f"{row['item_id']}. {mark}{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}"
-                f"(🔖 {_jst_month_day(row['marked_at'])})",
-                entry.buttons,
-                row["item_id"] if with_buttons else None,
-                with_buttons and position == len(old) - 1,
-            ))
+            lines.append(
+                BacklogLine(
+                    f"{row['item_id']}. {mark}{_linked_title(row, DIG_BACKLOG_TITLE_MAX_CHARS)}"
+                    f"(🔖 {_jst_month_day(row['marked_at'])})",
+                    entry.buttons,
+                    row["item_id"] if with_buttons else None,
+                    with_buttons and position == len(old) - 1,
+                )
+            )
     # 夜の予定は確約ではない(GH#349。設計 06 §2)。② は新しい順なので、朝の x_signals 段が
     # 取り込む新しい 🔖 が押し出しうる。③ は朝の digest で決まるので件数だけ示す
     notes = []
@@ -1182,7 +1228,8 @@ def _pack_backlog_lines(
 ) -> list[BacklogMessage]:
     counted = {
         index: (line.buttons.count if line.buttons else 0) + int(line.bulk)
-        for index, line in enumerate(lines) if line.buttons is not None or line.bulk
+        for index, line in enumerate(lines)
+        if line.buttons is not None or line.bulk
     }
     groups = pack_line_groups(
         [line.text for line in lines],
@@ -1206,9 +1253,11 @@ def _pack_backlog_lines(
         bulk = any(lines[index].bulk for index in group)
         if keyboard is not None and bulk and old_ids:
             keyboard["inline_keyboard"].append(
-                [old_bulk_button(len(old_ids), done=all(
-                    i in dismissed or i in read_marked for i in old_ids
-                ))]
+                [
+                    old_bulk_button(
+                        len(old_ids), done=all(i in dismissed or i in read_marked for i in old_ids)
+                    )
+                ]
             )
         messages.append(BacklogMessage(text, keyboard, old_ids if bulk else ()))
     return messages
@@ -1295,7 +1344,8 @@ def notify_run_failure(
         )
         # 送信成功後に記録(失敗した日は次の再走で再通知できる)
         set_state(
-            conn, STATE_RUN_FAILURE_NOTIFIED_STAGES,
+            conn,
+            STATE_RUN_FAILURE_NOTIFIED_STAGES,
             json.dumps({"date": today, "stages": sorted(notified_stages | new_stages)}),
         )
     except Exception as e:
@@ -1338,9 +1388,7 @@ def _followup_targets(conn: sqlite3.Connection, dig_date: str) -> list[sqlite3.R
     ).fetchall()
 
 
-def has_dig_backlog_message(
-    backlog: Sequence[sqlite3.Row], plan: Sequence[DigCandidate]
-) -> bool:
+def has_dig_backlog_message(backlog: Sequence[sqlite3.Row], plan: Sequence[DigCandidate]) -> bool:
     """未読 🔖 または明朝の予定があれば、夜の一覧を送る。"""
     return bool(backlog or plan)
 
@@ -1409,16 +1457,19 @@ def on_backlog(conn: sqlite3.Connection, item_id: int) -> bool:
     言い分けるのに使う(予定の行だけで載った item は、🔖 もブックマークも無いので戻らない)。
     一覧と同じ候補条件で、指定した item が載るかだけを調べる。
     """
-    return conn.execute(
-        f"""
+    return (
+        conn.execute(
+            f"""
         {_PENDING_DIG_ITEMS_MARKED_SQL}
         SELECT 1
         {_PENDING_DIG_ITEMS_FROM_SQL}
           AND items.id = ?
         LIMIT 1
         """,
-        (item_id,),
-    ).fetchone() is not None
+            (item_id,),
+        ).fetchone()
+        is not None
+    )
 
 
 def _watchdog_problems(
@@ -1466,8 +1517,7 @@ def _watchdog_problems(
         )
     types = ["rss", "x"] if config.x.enabled else ["rss"]
     problems.extend(
-        f"{alert}。直すか sources.enabled=0 で止めるまで毎朝通知します。"
-        "調べ方は runbook §12"
+        f"{alert}。直すか sources.enabled=0 で止めるまで毎朝通知します。調べ方は runbook §12"
         for alert in source_health.zero_yield_alerts(conn, types, today)
     )
     return problems

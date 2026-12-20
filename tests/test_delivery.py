@@ -68,24 +68,44 @@ def add_item(
         "VALUES (?, ?, ?, '課題直結', 80, 'new', ?, ?, ?, 'codex-cli', 'm', 'analyze-v001', "
         "?, ?, ?)",
         (
-            item_id, title_ja, summary, reason, implication, degraded, f"sha256:{url}",
-            extraction_failed, source_language,
+            item_id,
+            title_ja,
+            summary,
+            reason,
+            implication,
+            degraded,
+            f"sha256:{url}",
+            extraction_failed,
+            source_language,
         ),
     )
     return item_id
 
 
 def add_digest(
-    conn, item_ids, *, status="ok", trend_markdown=None, bookmark_item_ids=None, trend_json=None,
+    conn,
+    item_ids,
+    *,
+    status="ok",
+    trend_markdown=None,
+    bookmark_item_ids=None,
+    trend_json=None,
     focus_json=None,
 ) -> int:
     return conn.execute(
         "INSERT INTO digests (digest_date, markdown, item_ids, item_count, status, "
         "trend_markdown, bookmark_item_ids, trend_json, focus_json) "
         "VALUES (?, '# md', ?, ?, ?, ?, ?, ?, ?)",
-        (today_jst(), json.dumps(item_ids), len(item_ids), status, trend_markdown,
-         json.dumps(bookmark_item_ids) if bookmark_item_ids is not None else None, trend_json,
-         focus_json),
+        (
+            today_jst(),
+            json.dumps(item_ids),
+            len(item_ids),
+            status,
+            trend_markdown,
+            json.dumps(bookmark_item_ids) if bookmark_item_ids is not None else None,
+            trend_json,
+            focus_json,
+        ),
     ).lastrowid
 
 
@@ -141,8 +161,12 @@ class ApiRecorder:
             status = self._fail_statuses.pop(0)
             if status == 429:
                 return httpx.Response(
-                    429, json={"ok": False, "description": "Too Many Requests",
-                               "parameters": {"retry_after": self._retry_after}},
+                    429,
+                    json={
+                        "ok": False,
+                        "description": "Too Many Requests",
+                        "parameters": {"retry_after": self._retry_after},
+                    },
                 )
             return httpx.Response(status, json={"ok": False, "description": f"err {status}"})
         if request.url.path.endswith("/sendMessage"):
@@ -156,9 +180,7 @@ class ApiRecorder:
 
     def api(self, sleeps: list[float] | None = None) -> TelegramApi:
         sleep = sleeps.append if sleeps is not None else (lambda _s: None)
-        return TelegramApi(
-            "test-token", transport=httpx.MockTransport(self.handler), sleep=sleep
-        )
+        return TelegramApi("test-token", transport=httpx.MockTransport(self.handler), sleep=sleep)
 
     def texts(self) -> list[str]:
         return [r["text"] for r in self.requests]
@@ -189,8 +211,10 @@ class AcceptedTimeoutRecorder:
 
     def api(self) -> TelegramApi:
         return TelegramApi(
-            "test-token", transport=httpx.MockTransport(self.handler),
-            sleep=self.sleep, clock=lambda: 0.0,
+            "test-token",
+            transport=httpx.MockTransport(self.handler),
+            sleep=self.sleep,
+            clock=lambda: 0.0,
         )
 
 
@@ -211,19 +235,18 @@ def test_delivers_header_and_items_and_marks_sent(conn, tmp_path) -> None:
     row = conn.execute("SELECT delivery_status, sent_at FROM digests").fetchone()
     assert row["delivery_status"] == "sent"
     assert row["sent_at"] is not None
-    ledger = conn.execute(
-        "SELECT item_id, message_id FROM digest_messages ORDER BY id"
-    ).fetchall()
-    assert [(r["item_id"], r["message_id"]) for r in ledger] == [
-        (None, 101), (a, 102), (b, 103)
-    ]
+    ledger = conn.execute("SELECT item_id, message_id FROM digest_messages ORDER BY id").fetchall()
+    assert [(r["item_id"], r["message_id"]) for r in ledger] == [(None, 101), (a, 102), (b, 103)]
 
 
 def test_item_message_format_source_link_date_summary_implication(conn, tmp_path) -> None:
     a = add_item(
-        conn, "https://a/1",
-        title="タイトル", published_at="2026-07-04T10:00:00Z",
-        summary="要約1文目。", implication="再提案の材料になる。",
+        conn,
+        "https://a/1",
+        title="タイトル",
+        published_at="2026-07-04T10:00:00Z",
+        summary="要約1文目。",
+        implication="再提案の材料になる。",
     )
     digest_id = add_digest(conn, [a])
     recorder = ApiRecorder()
@@ -237,7 +260,10 @@ def test_item_message_format_source_link_date_summary_implication(conn, tmp_path
     markup = json.loads(recorder.requests[1]["reply_markup"])
     buttons = markup["inline_keyboard"][0]
     assert [b["callback_data"] for b in buttons] == [
-        f"s:{a}:up", f"s:{a}:dig", f"s:{a}:knw", f"s:{a}:no"
+        f"s:{a}:up",
+        f"s:{a}:dig",
+        f"s:{a}:knw",
+        f"s:{a}:no",
     ]
     assert all(len(b["callback_data"].encode()) <= 64 for b in buttons)
 
@@ -277,8 +303,11 @@ def test_item_message_has_dig_now_button_when_body_is_enough(conn, tmp_path, dai
 
 def test_html_escaping_of_title_and_url(conn, tmp_path) -> None:
     a = add_item(
-        conn, 'https://a/1?q="x"&y=<z>',
-        title="<b>タグ入り & タイトル</b>", summary="要約 <s>", implication="示唆 & 例",
+        conn,
+        'https://a/1?q="x"&y=<z>',
+        title="<b>タグ入り & タイトル</b>",
+        summary="要約 <s>",
+        implication="示唆 & 例",
     )
     digest_id = add_digest(conn, [a])
     recorder = ApiRecorder()
@@ -305,8 +334,11 @@ def test_title_ja_preferred_in_item_text(conn, tmp_path) -> None:
 def test_recommendation_reason_shown_between_summary_and_implication(conn, tmp_path) -> None:
     # どの角度で推薦したか(analyses.recommendation_reason)を 🎯 行で出す(GH#90)
     a = add_item(
-        conn, "https://a/1",
-        summary="要約。", reason="すぐ試せる <Tips> & 手順", implication="示唆。",
+        conn,
+        "https://a/1",
+        summary="要約。",
+        reason="すぐ試せる <Tips> & 手順",
+        implication="示唆。",
     )
     digest_id = add_digest(conn, [a])
     recorder = ApiRecorder()
@@ -325,8 +357,12 @@ def test_recommendation_reason_shown_between_summary_and_implication(conn, tmp_p
 )
 def test_recommendation_reason_line_omitted(conn, tmp_path, reason, degraded) -> None:
     a = add_item(
-        conn, "https://a/1",
-        summary="要約。", reason=reason, implication="示唆。", degraded=degraded,
+        conn,
+        "https://a/1",
+        summary="要約。",
+        reason=reason,
+        implication="示唆。",
+        degraded=degraded,
     )
     digest_id = add_digest(conn, [a])
     recorder = ApiRecorder()
@@ -339,8 +375,11 @@ def test_recommendation_reason_line_omitted(conn, tmp_path, reason, degraded) ->
 
 def test_long_summary_truncated_but_title_url_implication_kept(conn, tmp_path) -> None:
     a = add_item(
-        conn, "https://a/1",
-        summary="あ" * 3000, reason="理由は残る。", implication="示唆は残る。",
+        conn,
+        "https://a/1",
+        summary="あ" * 3000,
+        reason="理由は残る。",
+        implication="示唆は残る。",
     )
     digest_id = add_digest(conn, [a])
     recorder = ApiRecorder()
@@ -357,8 +396,12 @@ def test_extraction_failed_item_shows_note_and_keeps_reason(conn, tmp_path) -> N
     # GH#240: 本文を読めず見出しだけで作った分析は、ソース行の次に印を出す。LLM は正常に
     # 答えているので degraded ではなく、🎯 の行(GH#90)はそのまま出す。ヘッダは通常のまま
     a = add_item(
-        conn, "https://a/1",
-        summary="見出しからの要約。", reason="理由。", implication="示唆。", extraction_failed=1,
+        conn,
+        "https://a/1",
+        summary="見出しからの要約。",
+        reason="理由。",
+        implication="示唆。",
+        extraction_failed=1,
     )
     digest_id = add_digest(conn, [a])
     recorder = ApiRecorder()
@@ -408,9 +451,13 @@ def test_normal_item_has_no_extraction_note(conn, tmp_path) -> None:
 def test_extraction_note_not_on_degraded_item(conn, tmp_path) -> None:
     # degraded(LLM の失敗でタイトルのみ)は分析が無いので、本文の印も 🎯 も出さない(GH#240)
     a = add_item(
-        conn, "https://a/1",
-        summary="タイトル", reason="LLM 分析失敗のため degraded 記録",
-        implication="分析なし(タイトルのみ)", degraded=1, extraction_failed=1,
+        conn,
+        "https://a/1",
+        summary="タイトル",
+        reason="LLM 分析失敗のため degraded 記録",
+        implication="分析なし(タイトルのみ)",
+        degraded=1,
+        extraction_failed=1,
     )
     digest_id = add_digest(conn, [a], status="degraded")
     recorder = ApiRecorder()
@@ -422,8 +469,11 @@ def test_extraction_note_not_on_degraded_item(conn, tmp_path) -> None:
 def test_long_summary_with_extraction_note_stays_within_limit(conn, tmp_path) -> None:
     # 印の行も削らない行として予算に入れ、超過は要約で吸収する(1 通 1000 字。設計 04 §2)
     a = add_item(
-        conn, "https://a/1",
-        summary="あ" * 3000, reason="理由は残る。", implication="示唆は残る。",
+        conn,
+        "https://a/1",
+        summary="あ" * 3000,
+        reason="理由は残る。",
+        implication="示唆は残る。",
         extraction_failed=1,
     )
     digest_id = add_digest(conn, [a])
@@ -457,8 +507,10 @@ def test_truncation_never_splits_html_entity(conn, tmp_path) -> None:
 def test_truncation_boundary_chars_stay_wellformed(conn, tmp_path, boundary_char) -> None:
     # budget 境界の直前に entity 化される文字を1つ置く
     a = add_item(
-        conn, "https://a/1",
-        summary="あ" * 890 + boundary_char + "い" * 200, implication="",
+        conn,
+        "https://a/1",
+        summary="あ" * 890 + boundary_char + "い" * 200,
+        implication="",
     )
     digest_id = add_digest(conn, [a])
     recorder = ApiRecorder()
@@ -513,7 +565,7 @@ def test_header_news_section_links_reports_by_host(conn, tmp_path) -> None:
     # GH#413: 今日の IT ニュースは出来事ごとに見出し・要約・報道元のリンク(items の正規 URL、
     # 文字は host 名)を出す。見出しと要約は escape し、URL は属性として escape する
     a = add_item(conn, "https://a/1")
-    report = add_item(conn, "https://www.news.example/m365?a=1&b=\"2\"")
+    report = add_item(conn, 'https://www.news.example/m365?a=1&b="2"')
     post = add_item(conn, "https://x.com/i/web/status/1")
     digest_id = add_digest(
         conn,
@@ -794,8 +846,12 @@ def test_ledger_write_failure_retries_record_without_resending(conn, tmp_path) -
     sleeps: list[float] = []
 
     sent = deliver_digest(
-        FlakyLedgerConn(conn, fail=2), make_config(tmp_path), recorder.api(), digest_id,
-        logger, sleep=sleeps.append,
+        FlakyLedgerConn(conn, fail=2),
+        make_config(tmp_path),
+        recorder.api(),
+        digest_id,
+        logger,
+        sleep=sleeps.append,
     )
 
     assert sent == 2
@@ -830,7 +886,11 @@ def test_ledger_write_failure_that_persists_logs_message_id_and_stops(
         pytest.raises(DeliveryError, match="message_id=101"),
     ):
         deliver_digest(
-            flaky, make_config(tmp_path), recorder.api(), digest_id, logger,
+            flaky,
+            make_config(tmp_path),
+            recorder.api(),
+            digest_id,
+            logger,
             sleep=lambda _s: None,
         )
 
@@ -948,15 +1008,11 @@ def test_digest_read_timeout_after_acceptance_records_retry_response(conn, tmp_p
     assert recorder.accepted[0]["text"] != recorder.accepted[1]["text"]
     assert recorder.accepted[3]["text"] != recorder.accepted[1]["text"]
     assert recorder.events == ["accepted", "accepted", "sleep", "accepted", "accepted"]
-    ledger = conn.execute(
-        "SELECT item_id, message_id FROM digest_messages ORDER BY id"
-    ).fetchall()
+    ledger = conn.execute("SELECT item_id, message_id FROM digest_messages ORDER BY id").fetchall()
     assert [tuple(row) for row in ledger] == [(None, 101), (a, 103), (b, 104)]
 
 
-def test_digest_accepted_read_timeouts_exhaust_retries_without_ledger_row(
-    conn, tmp_path
-) -> None:
+def test_digest_accepted_read_timeouts_exhaust_retries_without_ledger_row(conn, tmp_path) -> None:
     a = add_item(conn, "https://a/1")
     digest_id = add_digest(conn, [a])
     recorder = AcceptedTimeoutRecorder({2, 3, 4, 5})
@@ -968,9 +1024,7 @@ def test_digest_accepted_read_timeouts_exhaust_retries_without_ledger_row(
     assert len(recorder.accepted) == 5
     assert all(payload == recorder.accepted[1] for payload in recorder.accepted[2:])
     assert len(recorder.sleeps) == 3
-    ledger = conn.execute(
-        "SELECT item_id, message_id FROM digest_messages ORDER BY id"
-    ).fetchall()
+    ledger = conn.execute("SELECT item_id, message_id FROM digest_messages ORDER BY id").fetchall()
     assert [tuple(row) for row in ledger] == [(None, 101)]
 
     # 台帳に無い通は再走で送られる。先に届いた 4 通は取り消せない。
@@ -1073,7 +1127,7 @@ def test_invalid_published_at_drops_date_but_delivers(conn, tmp_path) -> None:
 
 def test_escape_helpers() -> None:
     assert escape_text("a<b>&c") == "a&lt;b&gt;&amp;c"
-    assert escape_attr('a"b\'c&') == "a&quot;b&#x27;c&amp;"
+    assert escape_attr("a\"b'c&") == "a&quot;b&#x27;c&amp;"
 
 
 def test_huge_title_is_truncated_and_delivery_succeeds(conn, tmp_path) -> None:
@@ -1109,9 +1163,17 @@ def test_huge_title_is_truncated_and_delivery_succeeds(conn, tmp_path) -> None:
         ("<b> </b>", "empty"),
     ],
     ids=[
-        "4096-ok", "4097-long", "tag-4096-ok", "tag-4097-long", "href-not-counted",
-        "charref-4096-ok", "charref-4097-long", "emoji-4096-units-ok", "emoji-4097-units-long",
-        "empty", "blank-in-tag",
+        "4096-ok",
+        "4097-long",
+        "tag-4096-ok",
+        "tag-4097-long",
+        "href-not-counted",
+        "charref-4096-ok",
+        "charref-4097-long",
+        "emoji-4096-units-ok",
+        "emoji-4097-units-long",
+        "empty",
+        "blank-in-tag",
     ],
 )
 def test_telegram_text_error_bounds(text, error) -> None:
@@ -1142,8 +1204,7 @@ def test_header_with_every_section_full_stays_within_telegram_limit(conn, tmp_pa
     from app.analysis.trend import TrendSummary, TrendTheme, _section
 
     links = [
-        add_item(conn, f"https://{'h' * 60}.{'d' * 60}.{i}.example/" + "p" * 2000)
-        for i in range(5)
+        add_item(conn, f"https://{'h' * 60}.{'d' * 60}.{i}.example/" + "p" * 2000) for i in range(5)
     ]
     rows = {
         row["id"]: {"item_id": row["id"], "canonical_url": row["canonical_url"]}
@@ -1152,8 +1213,7 @@ def test_header_with_every_section_full_stays_within_telegram_limit(conn, tmp_pa
     news = _section(
         TrendSummary(
             themes=[
-                TrendTheme(label="😀" * 40, summary="😀" * 300, item_ids=links)
-                for _ in range(10)
+                TrendTheme(label="😀" * 40, summary="😀" * 300, item_ids=links) for _ in range(10)
             ]
         ),
         rows,
@@ -1253,7 +1313,9 @@ def test_send_message_always_disables_link_preview(tmp_path) -> None:
     api.send_message(CHAT_ID, "通常 https://example.com/a")
     api.send_message(CHAT_ID, "返事", reply_to_message_id=55)
     api.send_message(
-        CHAT_ID, "ボタン付き", reply_markup={"inline_keyboard": [[{"text": "x", "url": "https://b/"}]]}
+        CHAT_ID,
+        "ボタン付き",
+        reply_markup={"inline_keyboard": [[{"text": "x", "url": "https://b/"}]]},
     )
 
     assert len(recorder.requests) == 3
@@ -1292,8 +1354,12 @@ def test_header_has_investigate_buttons_and_keeps_the_news_snapshot(conn, tmp_pa
     trend = json.dumps(
         {
             "events": [
-                {"label": f"出来事 {n}", "summary": "s", "item_ids": [report],
-                 "source_ids": [report]}
+                {
+                    "label": f"出来事 {n}",
+                    "summary": "s",
+                    "item_ids": [report],
+                    "source_ids": [report],
+                }
                 for n in range(1, 6)
             ]
             + [{"label": "材料なし", "summary": "s", "item_ids": [], "source_ids": []}]
@@ -1391,8 +1457,11 @@ def add_focus_topics(conn, *names: str, dismissed: tuple[str, ...] = ()) -> list
         ids.append(
             conn.execute(
                 "INSERT INTO focus_topics (name, status, dismissed_at) VALUES (?, ?, ?)",
-                (name, "dismissed" if name in dismissed else "active",
-                 "2026-11-20T00:00:00Z" if name in dismissed else None),
+                (
+                    name,
+                    "dismissed" if name in dismissed else "active",
+                    "2026-11-20T00:00:00Z" if name in dismissed else None,
+                ),
             ).lastrowid
         )
     return ids
@@ -1405,14 +1474,20 @@ def test_header_has_focus_buttons_after_investigate_buttons(conn, tmp_path) -> N
 
     report = add_item(conn, "https://news.example/1")
     trend = json.dumps(
-        {"events": [{"label": "出来事", "summary": "s", "item_ids": [report],
-                     "source_ids": [report]}]},
+        {
+            "events": [
+                {"label": "出来事", "summary": "s", "item_ids": [report], "source_ids": [report]}
+            ]
+        },
         ensure_ascii=False,
     )
     ids = add_focus_topics(conn, "A", "とても長い話題の名前ですよ", "C", dismissed=("C",))
     focus = focus_to_json(
-        [FocusEntry(ids[0], "A", 3), FocusEntry(ids[1], "とても長い話題の名前ですよ", 2),
-         FocusEntry(ids[2], "C", 2)]
+        [
+            FocusEntry(ids[0], "A", 3),
+            FocusEntry(ids[1], "とても長い話題の名前ですよ", 2),
+            FocusEntry(ids[2], "C", 2),
+        ]
     )
     digest_id = add_digest(conn, [report], trend_json=trend, focus_json=focus)
     recorder = ApiRecorder()
@@ -1421,8 +1496,10 @@ def test_header_has_focus_buttons_after_investigate_buttons(conn, tmp_path) -> N
     assert json.loads(recorder.requests[0]["reply_markup"]) == {
         "inline_keyboard": [
             [{"text": "🔎 1", "callback_data": f"e:{digest_id}:1"}],
-            [{"text": "🎯 外す: A", "callback_data": f"t:{digest_id}:1"},
-             {"text": "🎯 外す: とても長い話題の名前で…", "callback_data": f"t:{digest_id}:2"}],
+            [
+                {"text": "🎯 外す: A", "callback_data": f"t:{digest_id}:1"},
+                {"text": "🎯 外す: とても長い話題の名前で…", "callback_data": f"t:{digest_id}:2"},
+            ],
             [{"text": "↩️ 戻す: C", "callback_data": f"u:{digest_id}:3"}],
         ]
     }

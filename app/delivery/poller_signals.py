@@ -217,9 +217,10 @@ def _signal_callback_exists(
     conn: sqlite3.Connection, callback_id: str, logger: logging.Logger
 ) -> bool | None:
     try:
-        exists = conn.execute(
-            "SELECT 1 FROM signals WHERE callback_id = ?", (callback_id,)
-        ).fetchone() is not None
+        exists = (
+            conn.execute("SELECT 1 FROM signals WHERE callback_id = ?", (callback_id,)).fetchone()
+            is not None
+        )
     except sqlite3.Error as e:
         logger.error(f"signals callback 確認失敗: {type(e).__name__}: {e}", extra={"stage": "poll"})
         return None

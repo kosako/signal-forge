@@ -27,9 +27,7 @@ _TRACKING_PARAMS = frozenset(
 
 # u1 手順3: X のホストの別名。ブックマークの内部リンクの判定(connectors/x_signals)も
 # 同じ集合を使う(GH#232)。www つきは GH#232 から(それより前の行は遡及しない)
-X_HOSTS = frozenset(
-    {"x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"}
-)
+X_HOSTS = frozenset({"x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"})
 _X_STATUS_PATH = re.compile(r"^/(?:[A-Za-z0-9_]+|i/web)/status(?:es)?/(\d+)")
 
 _URL_IN_TEXT = re.compile(r"https?://\S+")

@@ -694,9 +694,7 @@ class HttpClient:
                 httpx.URL(location)
             except httpx.InvalidURL:
                 raise _unfollowable(url, hop + 1, "httpx が URL として受けない") from None
-            permanently_moved = permanently_moved or (
-                response.status_code in _PERMANENT_REDIRECTS
-            )
+            permanently_moved = permanently_moved or (response.status_code in _PERMANENT_REDIRECTS)
             current = _resolve_reference(current, location)
         raise UnfollowableUrlError(
             f"リダイレクトが {MAX_REDIRECTS} 回を超過(ループ疑い): {url[:80]}"

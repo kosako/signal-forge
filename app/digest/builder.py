@@ -76,18 +76,35 @@ def generate_digest(
     """
     if not force:
         return _generate_digest(
-            conn, config, logger, run_id=run_id, force=False,
-            news=news, focus=focus, focus_items=focus_items, hold_if_empty=hold_if_empty,
+            conn,
+            config,
+            logger,
+            run_id=run_id,
+            force=False,
+            news=news,
+            focus=focus,
+            focus_items=focus_items,
+            hold_if_empty=hold_if_empty,
             digest_date=digest_date,
         )
     # 当日の行があるかはロックの中で読む(取る前に読むと、待つ間に変わった状態で置換しうる)
     with delivery_lock(
-        conn, logger, run_id=run_id, stage="digest",
+        conn,
+        logger,
+        run_id=run_id,
+        stage="digest",
         wait_message="配信が実行中のため、終わるのを待ってから置換する",
     ):
         return _generate_digest(
-            conn, config, logger, run_id=run_id, force=True,
-            news=news, focus=focus, focus_items=focus_items, hold_if_empty=hold_if_empty,
+            conn,
+            config,
+            logger,
+            run_id=run_id,
+            force=True,
+            news=news,
+            focus=focus,
+            focus_items=focus_items,
+            hold_if_empty=hold_if_empty,
             digest_date=digest_date,
         )
 
@@ -160,7 +177,8 @@ def _generate_digest(
                 # 今の重点に当たる記事の点を足す(GH#433)。digest に出す重点の話題のものだけ
                 focus_ids = {entry.topic_id for entry in focus or []}
                 ranked = rank_for_digest(
-                    conn, config,
+                    conn,
+                    config,
                     focus_items={
                         item_id: topic_id
                         for item_id, topic_id in (focus_items or {}).items()
@@ -186,7 +204,11 @@ def _generate_digest(
             # 今の重点は分析に依存しない(興味シグナルから作る)ので、degraded 配信でも付ける
             focus_json = focus_to_json(focus) if focus else None
             markdown = _render_markdown(
-                digest_date, ranked, degraded=degraded_digest, news=section, bookmarks=bookmarks,
+                digest_date,
+                ranked,
+                degraded=degraded_digest,
+                news=section,
+                bookmarks=bookmarks,
                 focus=focus,
             )
             # trend_markdown はリンクを含まないプレーンテキスト、trend_json は出来事とリンクの

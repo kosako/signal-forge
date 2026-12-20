@@ -77,8 +77,7 @@ class NewsSection:
                         "summary": event.summary,
                         "item_ids": [link.item_id for link in event.links],
                         # 材料の記事。無ければリンクの記事を材料とみなす(読む側と同じ規則)
-                        "source_ids": list(event.sources)
-                        or [link.item_id for link in event.links],
+                        "source_ids": list(event.sources) or [link.item_id for link in event.links],
                     }
                     for event in self.events
                 ]
@@ -141,9 +140,7 @@ class FocusEntry(NamedTuple):
 
 
 def focus_to_json(entries: list[FocusEntry]) -> str:
-    return json.dumps(
-        {"topics": [entry._asdict() for entry in entries]}, ensure_ascii=False
-    )
+    return json.dumps({"topics": [entry._asdict() for entry in entries]}, ensure_ascii=False)
 
 
 def parse_focus_json(text: str | None) -> list[FocusEntry] | None:

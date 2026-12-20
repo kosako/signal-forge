@@ -186,16 +186,19 @@ def export_pending_notes(
     """
     if config.obsidian.vault_path is None:
         raise ExportError("[obsidian].vault_path が未設定(宿題 H4)。export できない")
-    if not conn.execute(
-        "SELECT 1 FROM item_notes "
-        "JOIN digest_messages ON digest_messages.item_id = item_notes.item_id "
-        "JOIN digests ON digests.id = digest_messages.digest_id "
-        "WHERE item_notes.exported_at IS NULL LIMIT 1"
-    ).fetchone() and not conn.execute(
-        "SELECT 1 FROM digest_notes "
-        "JOIN digests ON digests.id = digest_notes.digest_id "
-        "WHERE digest_notes.exported_at IS NULL LIMIT 1"
-    ).fetchone():
+    if (
+        not conn.execute(
+            "SELECT 1 FROM item_notes "
+            "JOIN digest_messages ON digest_messages.item_id = item_notes.item_id "
+            "JOIN digests ON digests.id = digest_messages.digest_id "
+            "WHERE item_notes.exported_at IS NULL LIMIT 1"
+        ).fetchone()
+        and not conn.execute(
+            "SELECT 1 FROM digest_notes "
+            "JOIN digests ON digests.id = digest_notes.digest_id "
+            "WHERE digest_notes.exported_at IS NULL LIMIT 1"
+        ).fetchone()
+    ):
         return
     items_dir = folder_dir(config, "Items")
     daily_dir = folder_dir(config, "Daily")
@@ -370,9 +373,7 @@ def _stalled_message(reason: str) -> str:
 
 def _export_lock_path(conn: sqlite3.Connection) -> Path | None:
     """この接続の DB の隣のロックファイル(メモリ上の DB は別の実行と共有しないので None)。"""
-    db_file = next(
-        (row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), ""
-    )
+    db_file = next((row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), "")
     if not db_file:
         return None
     db_path = Path(db_file)
@@ -458,8 +459,7 @@ def _daily_note_content(
     }
     links_section = "\n\n## ノート\n" + "\n".join(wikilinks) if wikilinks else ""
     notes = conn.execute(
-        "SELECT note, created_at FROM digest_notes WHERE digest_id = ? "
-        "ORDER BY created_at, id",
+        "SELECT note, created_at FROM digest_notes WHERE digest_id = ? ORDER BY created_at, id",
         (digest["id"],),
     ).fetchall()
     notes_section = "".join(
@@ -475,8 +475,7 @@ def _daily_wikilinks(
     item_ids = _digest_item_ids(digest)
     rows = _load_items(conn, item_ids) if item_ids else []
     return [
-        f"[[{_item_note_target(existing_notes, row, digest['digest_date'])[0]}]]"
-        for row in rows
+        f"[[{_item_note_target(existing_notes, row, digest['digest_date'])[0]}]]" for row in rows
     ]
 
 

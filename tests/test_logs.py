@@ -116,9 +116,7 @@ def test_oversized_launchd_log_replaces_previous_generation(
     assert log_dir.stat().st_mode & 0o777 == 0o700
 
 
-def test_launchd_log_at_limit_is_untouched(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_launchd_log_at_limit_is_untouched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(logs, "MAX_LAUNCHD_LOG_BYTES", 8)
     current = tmp_path / "morning-launchd.log"
     previous = tmp_path / "morning-launchd.log.1"

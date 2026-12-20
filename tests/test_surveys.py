@@ -92,9 +92,9 @@ def test_failed_update_notice_groups_once_and_sends_next_day(conn, tmp_path) -> 
     _add_failed_update(conn, 3, "message", "2026-10-20T00:00:00Z")
     run_due_timers(conn, config, api, logger, now)
     assert len(api.sent) == 1
-    pending = conn.execute(
-        "SELECT notified_at FROM failed_updates WHERE update_id = 3"
-    ).fetchone()[0]
+    pending = conn.execute("SELECT notified_at FROM failed_updates WHERE update_id = 3").fetchone()[
+        0
+    ]
     assert pending is None
 
     run_due_timers(conn, config, api, logger, now + timedelta(days=1))
@@ -241,12 +241,16 @@ def test_survey_callback_data_carries_date() -> None:
     date_compact = "20261122"
     q1_buttons = q1_keyboard(date_compact)["inline_keyboard"][0]
     assert [b["callback_data"] for b in q1_buttons] == [
-        f"q1:{date_compact}:y", f"q1:{date_compact}:n"
+        f"q1:{date_compact}:y",
+        f"q1:{date_compact}:n",
     ]
     q2_buttons = q2_keyboard(date_compact)["inline_keyboard"][0]
     assert [b["callback_data"] for b in q2_buttons] == [
-        f"q2:{date_compact}:5", f"q2:{date_compact}:10", f"q2:{date_compact}:15",
-        f"q2:{date_compact}:20", f"q2:{date_compact}:30",
+        f"q2:{date_compact}:5",
+        f"q2:{date_compact}:10",
+        f"q2:{date_compact}:15",
+        f"q2:{date_compact}:20",
+        f"q2:{date_compact}:30",
     ]
     assert all(len(b["callback_data"].encode()) <= 64 for b in q1_buttons + q2_buttons)
 
@@ -426,12 +430,16 @@ def test_dig_backlog_follows_latest_followup_answer(conn, tmp_path) -> None:
     add_dig_reaction(conn, back, older)
     gone = add_item(conn, "https://a/gone", title="いいえからはいへ")
     add_dig_reaction(conn, gone, older)
-    api = FakeApi([[
-        make_callback_update(0, update_id=1, data=f"f:{back}:y"),
-        make_callback_update(0, update_id=2, data=f"f:{back}:n"),
-        make_callback_update(0, update_id=3, data=f"f:{gone}:n"),
-        make_callback_update(0, update_id=4, data=f"f:{gone}:y"),
-    ]])
+    api = FakeApi(
+        [
+            [
+                make_callback_update(0, update_id=1, data=f"f:{back}:y"),
+                make_callback_update(0, update_id=2, data=f"f:{back}:n"),
+                make_callback_update(0, update_id=3, data=f"f:{gone}:n"),
+                make_callback_update(0, update_id=4, data=f"f:{gone}:y"),
+            ]
+        ]
+    )
     poll_once(conn, make_config(tmp_path), api, logger)
     assert [a for a in api.answered if a[1] != "🔖 記録しました"] == []
 
@@ -572,8 +580,15 @@ def test_notify_run_failure_sends_only_for_new_stages_that_day(conn, tmp_path) -
     assert notify_run_failure(conn, config, api, ["collect", "digest"], "01RUN", logger)
     assert not notify_run_failure(conn, config, api, ["collect"], "01RUN2", logger)
     assert notify_run_failure(
-        conn, config, api, ["collect", "deliver"], "01RUN3", logger,
-        deliver_date="2026-10-23", digest_held=True, digest_held_date=today_jst(),
+        conn,
+        config,
+        api,
+        ["collect", "deliver"],
+        "01RUN3",
+        logger,
+        deliver_date="2026-10-23",
+        digest_held=True,
+        digest_held_date=today_jst(),
     )
     assert not notify_run_failure(conn, config, api, ["deliver"], "01RUN4", logger)
 
@@ -585,7 +600,8 @@ def test_notify_run_failure_sends_only_for_new_stages_that_day(conn, tmp_path) -
     assert "今日のダイジェストを作れませんでした" in api.sent[1][1]
     assert "`intel deliver --date 2026-10-23`" in api.sent[1][1]
     assert json.loads(get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES)) == {
-        "date": today_jst(), "stages": ["collect", "deliver", "digest"],
+        "date": today_jst(),
+        "stages": ["collect", "deliver", "digest"],
     }
     assert "ダイジェストを作れませんでした" not in api.sent[0][1]
 
@@ -602,16 +618,15 @@ def test_notify_run_failure_resets_stages_next_day(conn, tmp_path, monkeypatch) 
     assert len(api.sent) == 2
     assert "新しく失敗" not in api.sent[1][1]
     assert json.loads(get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES)) == {
-        "date": "2026-10-24", "stages": ["analyze"],
+        "date": "2026-10-24",
+        "stages": ["analyze"],
     }
 
 
 def test_notify_run_failure_keeps_legacy_day_suppressed(conn, tmp_path) -> None:
     set_state(conn, STATE_RUN_FAILURE_NOTIFIED, today_jst())
     api = FakeApi()
-    assert not notify_run_failure(
-        conn, make_config(tmp_path), api, ["deliver"], "01RUN", logger
-    )
+    assert not notify_run_failure(conn, make_config(tmp_path), api, ["deliver"], "01RUN", logger)
     assert api.sent == []
     assert get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES) is None
 
@@ -624,7 +639,12 @@ def test_notify_run_failure_tells_resend_by_date_of_failed_delivery(
     monkeypatch.setattr("app.delivery.surveys.today_jst", lambda: "2026-10-24")
     api = FakeApi()
     notify_run_failure(
-        conn, make_config(tmp_path), api, ["deliver"], "01RUN", logger,
+        conn,
+        make_config(tmp_path),
+        api,
+        ["deliver"],
+        "01RUN",
+        logger,
         deliver_date="2026-10-23",
     )
 
@@ -660,12 +680,24 @@ def test_notify_run_failure_tells_same_day_rerun_when_digest_held(conn, tmp_path
     config = make_config(tmp_path)
     today = today_jst()
     notify_run_failure(
-        conn, config, api, ["analyze"], "01RUN", logger,
-        digest_held=True, digest_held_date=today,
+        conn,
+        config,
+        api,
+        ["analyze"],
+        "01RUN",
+        logger,
+        digest_held=True,
+        digest_held_date=today,
     )
     notify_run_failure(
-        conn, config, api, ["analyze"], "01RUN2", logger,
-        digest_held=True, digest_held_date=today,
+        conn,
+        config,
+        api,
+        ["analyze"],
+        "01RUN2",
+        logger,
+        digest_held=True,
+        digest_held_date=today,
     )
 
     ((_, text),) = api.sent
@@ -676,14 +708,17 @@ def test_notify_run_failure_tells_same_day_rerun_when_digest_held(conn, tmp_path
     )
 
 
-def test_notify_run_failure_uses_today_when_held_date_missing(
-    conn, tmp_path, monkeypatch
-) -> None:
+def test_notify_run_failure_uses_today_when_held_date_missing(conn, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("app.delivery.surveys.today_jst", lambda: "2026-10-26")
     api = FakeApi()
 
     assert notify_run_failure(
-        conn, make_config(tmp_path), api, ["analyze"], "01RUN", logger,
+        conn,
+        make_config(tmp_path),
+        api,
+        ["analyze"],
+        "01RUN",
+        logger,
         digest_held=True,
     )
 
@@ -702,8 +737,15 @@ def test_notify_run_failure_explains_held_digest_after_midnight(
     api = FakeApi()
 
     notify_run_failure(
-        conn, make_config(tmp_path), api, ["analyze", "deliver"], "01RUN", logger,
-        digest_held=True, digest_held_date="2026-10-25", deliver_date="2026-10-25",
+        conn,
+        make_config(tmp_path),
+        api,
+        ["analyze", "deliver"],
+        "01RUN",
+        logger,
+        digest_held=True,
+        digest_held_date="2026-10-25",
+        deliver_date="2026-10-25",
     )
 
     ((_, text),) = api.sent
@@ -738,9 +780,7 @@ def test_notify_run_failure_retries_new_stage_after_send_error(conn, tmp_path) -
     api = FakeApi()
     assert notify_run_failure(conn, config, api, ["collect"], "01RUN", logger)
     assert not notify_run_failure(conn, config, FailingApi(), ["deliver"], "01RUN2", logger)
-    assert json.loads(get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES))["stages"] == [
-        "collect"
-    ]
+    assert json.loads(get_state(conn, STATE_RUN_FAILURE_NOTIFIED_STAGES))["stages"] == ["collect"]
     assert notify_run_failure(conn, config, api, ["deliver"], "01RUN3", logger)
     assert len(api.sent) == 2
 
@@ -940,9 +980,7 @@ def test_watchdog_combines_digest_and_source_problems(conn, tmp_path) -> None:
 
 def test_watchdog_combines_zero_yield_with_digest_and_x_failure(conn, tmp_path) -> None:
     now = WATCHDOG_DUE
-    source_id = conn.execute(
-        "INSERT INTO sources (type, name) VALUES ('rss', 'daily<&')"
-    ).lastrowid
+    source_id = conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'daily<&')").lastrowid
     for offset in range(3, 31):
         day = now - timedelta(days=offset)
         at = day.replace(hour=0, minute=0).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -981,9 +1019,7 @@ def test_watchdog_combines_zero_yield_with_digest_and_x_failure(conn, tmp_path) 
 
 def test_watchdog_skips_zero_yield_x_when_x_disabled(conn, tmp_path) -> None:
     now = WATCHDOG_DUE
-    source_id = conn.execute(
-        "INSERT INTO sources (type, name) VALUES ('x', 'x:daily')"
-    ).lastrowid
+    source_id = conn.execute("INSERT INTO sources (type, name) VALUES ('x', 'x:daily')").lastrowid
     for offset in range(24):
         day = now - timedelta(days=offset)
         at = day.replace(hour=0, minute=0).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -996,8 +1032,12 @@ def test_watchdog_skips_zero_yield_x_when_x_disabled(conn, tmp_path) -> None:
             conn.execute(
                 "INSERT INTO items (source_id, url, canonical_url, content_hash, fetched_at) "
                 "VALUES (?, ?, ?, 'hash', ?)",
-                (source_id, f"https://example.test/x/{offset}",
-                 f"https://example.test/x/{offset}", at),
+                (
+                    source_id,
+                    f"https://example.test/x/{offset}",
+                    f"https://example.test/x/{offset}",
+                    at,
+                ),
             )
     add_sent_watchdog_digest(conn, now)
     api = FakeApi()
@@ -1302,10 +1342,7 @@ def test_followup_after_dig_corrected_to_noise_rejected(conn, tmp_path) -> None:
 
     poll_once(conn, make_config(tmp_path), api, logger)
 
-    assert (
-        conn.execute("SELECT count(*) FROM signals WHERE kind='followup_dig'").fetchone()[0]
-        == 0
-    )
+    assert conn.execute("SELECT count(*) FROM signals WHERE kind='followup_dig'").fetchone()[0] == 0
     assert api.answered == [
         ("cb1", "今は 🔖 の付いた記事ではありません。記事の反応ボタンで 🔖 を付け直せます")
     ]
@@ -1326,10 +1363,7 @@ def test_followup_multiday_dig_with_latest_correction_rejected(conn, tmp_path) -
 
     poll_once(conn, make_config(tmp_path), api, logger)
 
-    assert (
-        conn.execute("SELECT count(*) FROM signals WHERE kind='followup_dig'").fetchone()[0]
-        == 0
-    )
+    assert conn.execute("SELECT count(*) FROM signals WHERE kind='followup_dig'").fetchone()[0] == 0
     assert api.answered == [
         ("cb1", "今は 🔖 の付いた記事ではありません。記事の反応ボタンで 🔖 を付け直せます")
     ]
@@ -1347,7 +1381,10 @@ def test_survey_deadline_boundary(conn, tmp_path) -> None:
 
     api = FakeApi([[make_callback_update(0, data=f"q2:{date_compact}:10", update_id=2)]])
     poll_once(
-        conn, make_config(tmp_path), api, logger,
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
         now_fn=lambda: at_noon + timedelta(seconds=1),
     )
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1  # 増えない
@@ -1375,8 +1412,12 @@ def test_run_poller_fires_timers_each_cycle(conn, tmp_path) -> None:
         return calls["n"] > 2
 
     run_poller(
-        conn, make_config(tmp_path), api, logger,
-        should_stop=should_stop, now_fn=lambda: jst_now("21:30"),
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
+        should_stop=should_stop,
+        now_fn=lambda: jst_now("21:30"),
     )
     # タイマーが動いた(夜の送信の state と、朝の未生成を知らせる watchdog)
     assert get_state(conn, STATE_SURVEY_SENT) == jst_now("21:30").strftime("%Y-%m-%d")
@@ -1402,8 +1443,12 @@ def test_run_poller_passes_clock_to_weekly_timers(conn, tmp_path, monkeypatch) -
         return stops > 1
 
     run_poller(
-        conn, make_config(tmp_path), api, logger,
-        should_stop=should_stop, now_fn=now_fn,
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
+        should_stop=should_stop,
+        now_fn=now_fn,
     )
 
     assert reads >= 2
@@ -1459,13 +1504,16 @@ def test_run_poller_keeps_receiving_while_notification_keeps_failing(conn, tmp_p
         calls["n"] += 1
         return calls["n"] > 3
 
-    api = SendFailingApi(
-        [[make_callback_update(item_id, "up")], []], cycle=lambda: calls["n"]
-    )
+    api = SendFailingApi([[make_callback_update(item_id, "up")], []], cycle=lambda: calls["n"])
     sleeps: list[float] = []
     run_poller(
-        conn, make_config(tmp_path), api, logger,
-        sleep=sleeps.append, should_stop=should_stop, answer_worker=FakeWorker(),
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
+        sleep=sleeps.append,
+        should_stop=should_stop,
+        answer_worker=FakeWorker(),
         now_fn=lambda: WATCHDOG_DUE,
         clock=lambda: calls["n"] * TIMER_RETRY_S,  # 毎周期、再試行の間隔が過ぎている
     )
@@ -1492,9 +1540,15 @@ def test_run_poller_retries_failed_notification_at_own_interval(conn, tmp_path) 
     api = SendFailingApi(cycle=lambda: cycle["i"], fail_first=1)
     sleeps: list[float] = []
     run_poller(
-        conn, make_config(tmp_path), api, logger,
-        sleep=sleeps.append, should_stop=should_stop, answer_worker=FakeWorker(),
-        now_fn=lambda: WATCHDOG_DUE, clock=lambda: elapsed[cycle["i"]],
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
+        sleep=sleeps.append,
+        should_stop=should_stop,
+        answer_worker=FakeWorker(),
+        now_fn=lambda: WATCHDOG_DUE,
+        clock=lambda: elapsed[cycle["i"]],
     )
 
     assert api.attempt_cycles == [0, 3]  # 失敗した周期と、間隔が過ぎた周期だけ試した
@@ -1637,7 +1691,9 @@ def backlog_line(text: str, item_id: int) -> str:
         ("boundary", 1, [()], "a760491c76da8efb05d9b40557dcce109d8cb7768c6873cf4cc924a1646ffde9"),
         ("old", 1, [(21, 22)], "0f6b664310562e31d2021a1b9cfa497f50a70fe37210dffe623943a58224ecfe"),
         (
-            "split", 5, [(), (), (), (31, 32), ()],
+            "split",
+            5,
+            [(), (), (), (31, 32), ()],
             "7761bd340b39dd9250dc84d8679fb8e99410da71a8470b658ff1ebe1ebad0dfb",
         ),
     ],
@@ -1853,9 +1909,9 @@ def test_dig_backlog_sent_with_plan_only_and_reply_accepts_plan_id(conn, tmp_pat
 
     poll_once(conn, config, FakeApi([[make_reply_update(f"{redig} はパス", message_id)]]), logger)
 
-    status = conn.execute(
-        "SELECT status FROM dig_queue WHERE item_id = ?", (redig,)
-    ).fetchone()["status"]
+    status = conn.execute("SELECT status FROM dig_queue WHERE item_id = ?", (redig,)).fetchone()[
+        "status"
+    ]
     assert status == "passed"
 
 
@@ -1895,7 +1951,9 @@ def test_dig_backlog_caveat_lines(conn, tmp_path) -> None:
     # 注記は行の後に空行で区切って置き、最後に消化のしかた(GH#398)。リプライの案内は出さない
     # (GH#710)
     assert lines[-3:] == [
-        "", "残り 2 件は明朝のダイジェストの上位から選びます", DIG_BACKLOG_READ_NOTE
+        "",
+        "残り 2 件は明朝のダイジェストの上位から選びます",
+        DIG_BACKLOG_READ_NOTE,
     ]
 
 
@@ -1914,8 +1972,7 @@ def test_dig_backlog_unchanged_when_daily_cap_zero(conn, tmp_path) -> None:
     backlog = send_backlog(conn, config_with_cap(tmp_path, 0), now)
 
     assert backlog == (
-        "🔖 まだ読んでいない記事(1件)\n"
-        f'{item}. <a href="https://a/fresh">候補記事</a>'
+        f'🔖 まだ読んでいない記事(1件)\n{item}. <a href="https://a/fresh">候補記事</a>'
     )  # リプライでの指定の案内は出さない(GH#710)
 
 
@@ -2084,7 +2141,6 @@ def test_dig_backlog_plans_item_dug_today_and_requested_again(conn, tmp_path) ->
     assert backlog_line(backlog, item).startswith(f"{item}. 🗓 明朝 ")
 
 
-
 # --- 未消化一覧の skip のボタン(GH#349。設計 06 §2・04 §3) ---
 
 
@@ -2102,9 +2158,7 @@ def sent_backlog(conn, config: Config, now: datetime | None = None):
 def planned_ids_in(text: str) -> list[int]:
     """1 通の本文の明朝の予定の行の番号(載せた順)。"""
     return [
-        int(line.split(".", 1)[0])
-        for line in text.splitlines()
-        if re.match(r"\d+\. 🗓 明朝 ", line)
+        int(line.split(".", 1)[0]) for line in text.splitlines() if re.match(r"\d+\. 🗓 明朝 ", line)
     ]
 
 
@@ -2252,7 +2306,9 @@ def test_plan_rows_have_no_skip_button(conn, tmp_path) -> None:
     assert "⚠️ 本文なし " in backlog_line(text, no_body)
     assert markup == {
         "inline_keyboard": [
-            plan_buttons(first), plan_buttons(second), [dismiss_button(no_body)],
+            plan_buttons(first),
+            plan_buttons(second),
+            [dismiss_button(no_body)],
             now_buttons(waiting),
         ]
     }
@@ -2352,11 +2408,15 @@ def test_skip_button_passes_like_reply(conn, tmp_path) -> None:
     # 未消化は変えないので、次の夜の一覧に ⏭️ パスで残る。盤面は押したボタンに ✓
     silence_watchdog(conn)
     by_button = add_queued_bookmark(
-        conn, "https://a/1", enqueued_at="2026-07-01T00:00:00Z",
+        conn,
+        "https://a/1",
+        enqueued_at="2026-07-01T00:00:00Z",
         requested_at="2026-07-04T00:00:00Z",
     )
     by_reply = add_queued_bookmark(
-        conn, "https://a/2", enqueued_at="2026-07-01T00:00:00Z",
+        conn,
+        "https://a/2",
+        enqueued_at="2026-07-01T00:00:00Z",
         requested_at="2026-07-03T00:00:00Z",
     )
     conn.execute("UPDATE dig_queue SET angle = '運用の観点'")
@@ -2366,34 +2426,48 @@ def test_skip_button_passes_like_reply(conn, tmp_path) -> None:
     markup = with_skip(markup, by_button, by_reply)  # GH#710 より前の一覧
     assert planned_ids_in(text) == [by_button, by_reply]
 
-    api = FakeApi([
-        [skip_press(by_button, message_id, markup, update_id=1)],
-        [make_reply_update(f"{by_reply} はパス", message_id, update_id=2)],
-    ])
+    api = FakeApi(
+        [
+            [skip_press(by_button, message_id, markup, update_id=1)],
+            [make_reply_update(f"{by_reply} はパス", message_id, update_id=2)],
+        ]
+    )
     poll_once(conn, config, api, logger)
     poll_once(conn, config, api, logger)
 
     button_row, reply_row = queue_row(conn, by_button), queue_row(conn, by_reply)
     assert (button_row["status"], button_row["angle"], button_row["requested_at"]) == (
-        "passed", "運用の観点", "2026-07-04T00:00:00Z",
+        "passed",
+        "運用の観点",
+        "2026-07-04T00:00:00Z",
     )
     assert (reply_row["status"], reply_row["angle"], reply_row["requested_at"]) == (
-        "passed", "運用の観点", "2026-07-03T00:00:00Z",
+        "passed",
+        "運用の観点",
+        "2026-07-03T00:00:00Z",
     )
     assert button_row["backlog_op_question_id"] == question_id
     assert reply_row["backlog_op_question_id"] == question_id
-    kinds = {row["kind"] for row in conn.execute(
-        "SELECT kind FROM signals WHERE item_id = ?", (by_button,)
-    )}
+    kinds = {
+        row["kind"]
+        for row in conn.execute("SELECT kind FROM signals WHERE item_id = ?", (by_button,))
+    }
     assert kinds == {"reaction"}  # signals には書かない
     assert api.answered == [
         ("cb1", f"⏭️ {by_button} を外しました(戻すときは一覧へ「{by_button} も」とリプライ)")
     ]
-    assert api.edited == [(CHAT_ID, message_id, {
-        "inline_keyboard": [
-            plan_buttons(by_button, skip=True, passed=True), plan_buttons(by_reply, skip=True)
-        ]
-    })]
+    assert api.edited == [
+        (
+            CHAT_ID,
+            message_id,
+            {
+                "inline_keyboard": [
+                    plan_buttons(by_button, skip=True, passed=True),
+                    plan_buttons(by_reply, skip=True),
+                ]
+            },
+        )
+    ]
 
     set_state(conn, STATE_SURVEY_SENT, "")  # 次の夜の一覧には ⏭️ パスで残る
     [(_, next_text, _)] = sent_backlog(conn, config)
@@ -2409,20 +2483,20 @@ def test_skip_button_keeps_checks_and_is_idempotent_and_undoable(conn, tmp_path)
     [(message_id, _, markup)] = sent_backlog(conn, config)
     markup = with_skip(markup, first, second)  # GH#710 より前の一覧
 
-    api = FakeApi([
-        [skip_press(first, message_id, markup, update_id=1)],
-        [skip_press(second, message_id, markup, update_id=2)],
-        [skip_press(first, message_id, markup, update_id=3)],
-    ])
+    api = FakeApi(
+        [
+            [skip_press(first, message_id, markup, update_id=1)],
+            [skip_press(second, message_id, markup, update_id=2)],
+            [skip_press(first, message_id, markup, update_id=3)],
+        ]
+    )
     for _ in range(3):
         poll_once(conn, config, api, logger)
 
     assert queue_row(conn, first)["status"] == "passed"
     assert queue_row(conn, second)["status"] == "passed"
     assert api.answered[2] == ("cb3", f"⏭️ {first} は外し済みです")
-    board = [
-        BacklogButtons(item, now=True, skip=True, dismiss=True) for item in (first, second)
-    ]
+    board = [BacklogButtons(item, now=True, skip=True, dismiss=True) for item in (first, second)]
     both_checked = backlog_keyboard(board, passed={first, second})
     assert [markup for _, _, markup in api.edited] == [
         backlog_keyboard(board, passed={first}),
@@ -2506,9 +2580,7 @@ def test_skip_button_without_message_is_rejected(conn, tmp_path) -> None:
         (None, "⚠️ この番号は深掘りのキューにありません"),  # 偽造・壊れた data
     ],
 )
-def test_skip_button_for_item_out_of_queue_writes_nothing(
-    conn, tmp_path, status, answered
-) -> None:
+def test_skip_button_for_item_out_of_queue_writes_nothing(conn, tmp_path, status, answered) -> None:
     silence_watchdog(conn)
     item = add_queued_bookmark(conn, "https://a/1", enqueued_at="2026-07-01T00:00:00Z")
     config = config_with_cap(tmp_path, 2)
@@ -2642,9 +2714,13 @@ def test_now_button_accepts_request_and_kicks_worker(conn, tmp_path) -> None:
     assert (row["status"], row["updated_at"]) == (before["status"], before["updated_at"])
     assert api.answered == [("cb1", f"⚡ {waiting} を今すぐ掘ります。数分でカードが届きます")]
     assert worker.kicks == 1
-    assert api.edited == [(CHAT_ID, message_id, {
-        "inline_keyboard": [plan_buttons(planned), now_buttons(waiting, now=True)]
-    })]
+    assert api.edited == [
+        (
+            CHAT_ID,
+            message_id,
+            {"inline_keyboard": [plan_buttons(planned), now_buttons(waiting, now=True)]},
+        )
+    ]
 
 
 def test_now_button_twice_answers_accepted_once(conn, tmp_path) -> None:
@@ -2655,10 +2731,12 @@ def test_now_button_twice_answers_accepted_once(conn, tmp_path) -> None:
     [(message_id, _, markup)] = sent_backlog(conn, config)
     worker = FakeWorker()
 
-    api = FakeApi([
-        [now_press(item, message_id, markup, update_id=1)],
-        [now_press(item, message_id, markup, update_id=2)],
-    ])
+    api = FakeApi(
+        [
+            [now_press(item, message_id, markup, update_id=1)],
+            [now_press(item, message_id, markup, update_id=2)],
+        ]
+    )
     poll_once(conn, config, api, logger, dig_now_worker=worker)
     poll_once(conn, config, api, logger, dig_now_worker=worker)
 
@@ -2683,10 +2761,12 @@ def test_now_button_answer_shows_requests_ahead(conn, tmp_path) -> None:
     first, second, third = items
 
     presses = [first, second, third, third]
-    api = FakeApi([
-        [now_press(item, message_id, markup, update_id=index)]
-        for index, item in enumerate(presses, start=1)
-    ])
+    api = FakeApi(
+        [
+            [now_press(item, message_id, markup, update_id=index)]
+            for index, item in enumerate(presses, start=1)
+        ]
+    )
     for _ in presses:
         poll_once(conn, config, api, logger, dig_now_worker=worker)
     conn.execute(  # 先頭を作り始めた(作っている途中も前の件に数える)
@@ -2713,10 +2793,12 @@ def test_skip_after_now_cancels_request(conn, tmp_path) -> None:
     [(message_id, _, markup)] = sent_backlog(conn, config)
     markup = with_skip(markup, item)  # GH#710 より前の一覧
 
-    api = FakeApi([
-        [now_press(item, message_id, markup, update_id=1)],
-        [skip_press(item, message_id, markup, update_id=2)],
-    ])
+    api = FakeApi(
+        [
+            [now_press(item, message_id, markup, update_id=1)],
+            [skip_press(item, message_id, markup, update_id=2)],
+        ]
+    )
     poll_once(conn, config, api, logger, dig_now_worker=FakeWorker())
     poll_once(conn, config, api, logger, dig_now_worker=FakeWorker())
 
@@ -2830,7 +2912,9 @@ def test_no_now_button_on_rows_dug_today(conn, tmp_path) -> None:
     silence_watchdog(conn)
     now = jst_now("21:30")
     planned = add_queued_bookmark(
-        conn, "https://a/1", enqueued_at="2026-07-03T00:00:00Z",
+        conn,
+        "https://a/1",
+        enqueued_at="2026-07-03T00:00:00Z",
         requested_at="2026-07-03T00:00:00Z",
     )
     waiting = add_queued_bookmark(conn, "https://a/2", enqueued_at="2026-07-02T00:00:00Z")
@@ -2838,8 +2922,11 @@ def test_no_now_button_on_rows_dug_today(conn, tmp_path) -> None:
         conn.execute(
             "INSERT INTO dig_results (item_id, note_name, card_text, created_at, dig_date) "
             "VALUES (?, 'n', 'カード', ?, ?)",
-            (item, jst_to_created_at(now.strftime("%Y-%m-%d"), "06:45:00"),
-             now.strftime("%Y-%m-%d")),
+            (
+                item,
+                jst_to_created_at(now.strftime("%Y-%m-%d"), "06:45:00"),
+                now.strftime("%Y-%m-%d"),
+            ),
         )
 
     [(_, text, markup)] = sent_backlog(conn, config_with_cap(tmp_path, 1), now)
@@ -2885,15 +2972,15 @@ def add_note(conn, item_id: int, note: str = "感想") -> None:
 def add_bookmarked(conn, url: str, observed_at: str, *, title: str = "記事") -> int:
     item_id = add_item(conn, url, title=title)
     conn.execute(
-        "INSERT INTO x_signals (kind, tweet_id, item_id, observed_at) "
-        "VALUES ('bookmark', ?, ?, ?)",
+        "INSERT INTO x_signals (kind, tweet_id, item_id, observed_at) VALUES ('bookmark', ?, ?, ?)",
         (url, item_id, observed_at),
     )
     return item_id
 
 
-def confirm_button(data: str, *, message_id: int = 901, chat_id: int = CHAT_ID,
-                   update_id: int = 1) -> dict:
+def confirm_button(
+    data: str, *, message_id: int = 901, chat_id: int = CHAT_ID, update_id: int = 1
+) -> dict:
     update = make_callback_update(0, data=data, update_id=update_id)
     update["callback_query"]["message"] = {"message_id": message_id, "chat": {"id": chat_id}}
     return update
@@ -2945,7 +3032,8 @@ def test_read_confirm_lists_unread_items_with_notes_on_sunday(conn, tmp_path) ->
 
 
 @pytest.mark.parametrize(
-    "now", [SUNDAY - timedelta(days=1), SUNDAY.replace(hour=20)]  # 土曜 / 夜の時刻の前
+    "now",
+    [SUNDAY - timedelta(days=1), SUNDAY.replace(hour=20)],  # 土曜 / 夜の時刻の前
 )
 def test_read_confirm_not_sent_other_times(conn, tmp_path, now) -> None:
     only_read_confirm_due(conn, now)
@@ -2973,8 +3061,7 @@ def test_read_confirm_skipped_without_candidates(conn, tmp_path) -> None:
 def test_read_confirm_caps_rows_and_buttons(conn, tmp_path) -> None:
     only_read_confirm_due(conn, SUNDAY)
     ids = [
-        add_bookmarked(conn, f"https://c/{n}", f"2026-10-24T00:{59 - n:02d}:00Z")
-        for n in range(17)
+        add_bookmarked(conn, f"https://c/{n}", f"2026-10-24T00:{59 - n:02d}:00Z") for n in range(17)
     ]
     for item_id in ids:
         add_note(conn, item_id)
@@ -2989,9 +3076,10 @@ def test_read_confirm_caps_rows_and_buttons(conn, tmp_path) -> None:
     assert [len(row) for row in keyboard] == [3, 3, 3, 3, 3, 1]
     assert keyboard[0][0] == {"text": f"✅ {ids[0]}", "callback_data": f"c:{ids[0]}:r"}
     assert keyboard[-1] == [{"text": "✅ 全部読んだにする", "callback_data": "c:0:a"}]
-    assert json.loads(
-        conn.execute("SELECT item_ids FROM read_confirm_messages").fetchone()[0]
-    ) == ids[:15]
+    assert (
+        json.loads(conn.execute("SELECT item_ids FROM read_confirm_messages").fetchone()[0])
+        == ids[:15]
+    )
 
 
 def sent_read_confirm(conn, tmp_path) -> tuple[int, int]:
@@ -3017,11 +3105,13 @@ def test_read_confirm_row_button_marks_and_undoes(conn, tmp_path) -> None:
     assert api.answered == [("cb1", f"✅ {a} を読んだにしました(夜の一覧から外れます)")]
     assert api.edited == [(CHAT_ID, 901, read_confirm_keyboard([a, b], {a}))]
     assert api.edited[0][2]["inline_keyboard"][0][0] == {
-        "text": f"✅ {a} ✓", "callback_data": f"c:{a}:u"
+        "text": f"✅ {a} ✓",
+        "callback_data": f"c:{a}:u",
     }
 
-    api = FakeApi([[confirm_button(f"c:{a}:u", update_id=2), confirm_button(f"c:{a}:u",
-                                                                              update_id=3)]])
+    api = FakeApi(
+        [[confirm_button(f"c:{a}:u", update_id=2), confirm_button(f"c:{a}:u", update_id=3)]]
+    )
     poll_once(conn, make_config(tmp_path), api, logger)
 
     assert latest_followups(conn) == {a: "no"}
@@ -3062,37 +3152,47 @@ def test_read_confirm_all_button_marks_every_listed_item(conn, tmp_path) -> None
 
 def test_read_confirm_callback_redelivery_after_undo_skips_all_rows(conn, tmp_path) -> None:
     a, b = sent_read_confirm(conn, tmp_path)
-    api = FakeApi([[
-        confirm_button("c:0:a"),
-        confirm_button(f"c:{a}:u", update_id=2),
-        confirm_button(f"c:{b}:u", update_id=3),
-        confirm_button("c:0:a"),
-        confirm_button("c:0:a", update_id=4),
-    ]])
+    api = FakeApi(
+        [
+            [
+                confirm_button("c:0:a"),
+                confirm_button(f"c:{a}:u", update_id=2),
+                confirm_button(f"c:{b}:u", update_id=3),
+                confirm_button("c:0:a"),
+                confirm_button("c:0:a", update_id=4),
+            ]
+        ]
+    )
     poll_once(conn, make_config(tmp_path), api, logger)
 
-    rows = [tuple(row) for row in conn.execute(
-        "SELECT item_id, value FROM signals WHERE kind = 'followup_dig' ORDER BY id"
-    )]
-    assert rows == [(a, "yes"), (b, "yes"), (a, "no"), (b, "no"),
-                    (a, "yes"), (b, "yes")]
+    rows = [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT item_id, value FROM signals WHERE kind = 'followup_dig' ORDER BY id"
+        )
+    ]
+    assert rows == [(a, "yes"), (b, "yes"), (a, "no"), (b, "no"), (a, "yes"), (b, "yes")]
     assert api.edited[3][2] == read_confirm_keyboard([a, b], set())
 
 
 def test_read_confirm_row_redelivery_after_undo_skips_row(conn, tmp_path) -> None:
     a, b = sent_read_confirm(conn, tmp_path)
-    api = FakeApi([[
-        confirm_button(f"c:{a}:r"),
-        confirm_button(f"c:{a}:u", update_id=2),
-        confirm_button(f"c:{a}:r"),
-        confirm_button(f"c:{a}:r", update_id=3),
-    ]])
+    api = FakeApi(
+        [
+            [
+                confirm_button(f"c:{a}:r"),
+                confirm_button(f"c:{a}:u", update_id=2),
+                confirm_button(f"c:{a}:r"),
+                confirm_button(f"c:{a}:r", update_id=3),
+            ]
+        ]
+    )
     poll_once(conn, make_config(tmp_path), api, logger)
 
     assert latest_followups(conn) == {a: "yes"}
-    assert conn.execute(
-        "SELECT count(*) FROM signals WHERE kind = 'followup_dig'"
-    ).fetchone()[0] == 3
+    assert (
+        conn.execute("SELECT count(*) FROM signals WHERE kind = 'followup_dig'").fetchone()[0] == 3
+    )
     assert api.edited[2][2] == read_confirm_keyboard([a, b], set())
 
 
@@ -3191,9 +3291,7 @@ def test_backlog_record_failure_retries_after_midnight_with_buttons(conn, tmp_pa
 
     try:
         with pytest.raises(sqlite3.OperationalError, match="locked"):
-            run_due_timers(
-                conn, config, api, logger, now, unrecorded_backlog_messages=unrecorded
-            )
+            run_due_timers(conn, config, api, logger, now, unrecorded_backlog_messages=unrecorded)
         assert get_state(conn, STATE_SURVEY_SENT) == "2026-11-30"
         assert [sent.message_id for sent in unrecorded] == [901]
         assert unrecorded[0].sent_date == "2026-11-30"
@@ -3206,7 +3304,11 @@ def test_backlog_record_failure_retries_after_midnight_with_buttons(conn, tmp_pa
         api.release()
 
     run_due_timers(
-        conn, config, api, logger, now + timedelta(hours=3),
+        conn,
+        config,
+        api,
+        logger,
+        now + timedelta(hours=3),
         unrecorded_backlog_messages=unrecorded,
     )
 
@@ -3273,11 +3375,15 @@ def test_run_poller_carries_unrecorded_backlog_into_next_cycle(conn, tmp_path) -
 
     try:
         run_poller(
-            conn, config, api, logger,
+            conn,
+            config,
+            api,
+            logger,
             should_stop=should_stop,
             now_fn=lambda: now if cycles == 1 else now + timedelta(hours=3),
             clock=lambda: cycles * TIMER_RETRY_S,
-            answer_worker=FakeWorker(), dig_now_worker=FakeWorker(),
+            answer_worker=FakeWorker(),
+            dig_now_worker=FakeWorker(),
         )
     finally:
         if not api.released:
@@ -3356,9 +3462,9 @@ def test_read_confirm_ignores_card_questions(conn, tmp_path) -> None:
     run_due_timers(conn, make_config(tmp_path), api, logger, SUNDAY)
 
     assert api.sent[0][1].startswith("📝 感想を書いた未消化(1件)")
-    assert json.loads(
-        conn.execute("SELECT item_ids FROM read_confirm_messages").fetchone()[0]
-    ) == [noted]
+    assert json.loads(conn.execute("SELECT item_ids FROM read_confirm_messages").fetchone()[0]) == [
+        noted
+    ]
 
 
 def test_read_confirm_and_backlog_skip_dismissed_items(conn, tmp_path) -> None:
@@ -3381,9 +3487,9 @@ def test_read_confirm_and_backlog_skip_dismissed_items(conn, tmp_path) -> None:
     assert [row["item_id"] for row in pending_dig_items(conn)] == [kept]
     run_due_timers(conn, make_config(tmp_path), api, logger, SUNDAY)
 
-    assert json.loads(
-        conn.execute("SELECT item_ids FROM read_confirm_messages").fetchone()[0]
-    ) == [kept]
+    assert json.loads(conn.execute("SELECT item_ids FROM read_confirm_messages").fetchone()[0]) == [
+        kept
+    ]
 
 
 def test_read_confirm_undo_on_a_dismissed_item_says_it_stays_off(conn, tmp_path) -> None:
@@ -3396,14 +3502,13 @@ def test_read_confirm_undo_on_a_dismissed_item_says_it_stays_off(conn, tmp_path)
     ).lastrowid
     conn.execute("INSERT INTO dig_dismissals (item_id, dig_result_id) VALUES (?, ?)", (a, dig_id))
     conn.commit()
-    api = FakeApi([[
-        confirm_button(f"c:{a}:r"), confirm_button(f"c:{a}:u", update_id=2)
-    ]])
+    api = FakeApi([[confirm_button(f"c:{a}:r"), confirm_button(f"c:{a}:u", update_id=2)]])
 
     poll_once(conn, make_config(tmp_path), api, logger)
 
     assert api.answered[1] == (
-        "cb2", f"↩️ {a} の読んだを取り消しました(不要にしてあるので、一覧には載りません)"
+        "cb2",
+        f"↩️ {a} の読んだを取り消しました(不要にしてあるので、一覧には載りません)",
     )
     assert [row["item_id"] for row in pending_dig_items(conn)] == [b]
 
@@ -3439,12 +3544,16 @@ def test_backlog_callback_redelivery_after_undo_does_not_write(conn, tmp_path, k
     config = config_with_cap(tmp_path, 2)
     [(message_id, _, markup)] = sent_backlog(conn, config)
     start, undo = ("r", "u") if kind == "read" else ("x", "y")
-    api = FakeApi([[
-        backlog_press(f"b:{item}:{start}", message_id, markup),
-        backlog_press(f"b:{item}:{undo}", message_id, markup, update_id=2),
-        backlog_press(f"b:{item}:{start}", message_id, markup),
-        backlog_press(f"b:{item}:{start}", message_id, markup, update_id=3),
-    ]])
+    api = FakeApi(
+        [
+            [
+                backlog_press(f"b:{item}:{start}", message_id, markup),
+                backlog_press(f"b:{item}:{undo}", message_id, markup, update_id=2),
+                backlog_press(f"b:{item}:{start}", message_id, markup),
+                backlog_press(f"b:{item}:{start}", message_id, markup, update_id=3),
+            ]
+        ]
+    )
     poll_once(conn, config, api, logger)
 
     if kind == "read":
@@ -3453,15 +3562,19 @@ def test_backlog_callback_redelivery_after_undo_does_not_write(conn, tmp_path, k
             button for row in api.edited[2][2]["inline_keyboard"] for button in row
         ]
     else:
-        assert conn.execute(
-            "SELECT count(*) FROM dig_dismissals WHERE item_id = ?", (item,)
-        ).fetchone()[0] == 1
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM dig_dismissals WHERE item_id = ?", (item,)
+            ).fetchone()[0]
+            == 1
+        )
         assert dismiss_button(item) in [
             button for row in api.edited[2][2]["inline_keyboard"] for button in row
         ]
-    assert [row["callback_id"] for row in conn.execute(
-        "SELECT callback_id FROM processed_callbacks ORDER BY callback_id"
-    )] == ["cb1", "cb2", "cb3"]
+    assert [
+        row["callback_id"]
+        for row in conn.execute("SELECT callback_id FROM processed_callbacks ORDER BY callback_id")
+    ] == ["cb1", "cb2", "cb3"]
 
 
 def followups(conn, item_id: int) -> list[tuple[str, str]]:
@@ -3574,11 +3687,13 @@ def test_backlog_read_button_records_like_the_card_and_can_be_undone(conn, tmp_p
     config = config_with_cap(tmp_path, 2)
     [(message_id, _, markup)] = sent_backlog(conn, config)
 
-    api = FakeApi([
-        [backlog_press(f"b:{item}:r", message_id, markup, update_id=1)],
-        [backlog_press(f"b:{item}:r", message_id, markup, update_id=1)],  # 再配達
-        [backlog_press(f"b:{item}:r", message_id, markup, update_id=2)],  # 二重押し
-    ])
+    api = FakeApi(
+        [
+            [backlog_press(f"b:{item}:r", message_id, markup, update_id=1)],
+            [backlog_press(f"b:{item}:r", message_id, markup, update_id=1)],  # 再配達
+            [backlog_press(f"b:{item}:r", message_id, markup, update_id=2)],  # 二重押し
+        ]
+    )
     for _ in range(3):
         poll_once(conn, config, api, logger)
 
@@ -3614,23 +3729,25 @@ def test_backlog_dismiss_button_hides_an_item_without_a_card(conn, tmp_path) -> 
     api = FakeApi([[backlog_press(f"b:{item}:x", message_id, markup, update_id=1)]])
     poll_once(conn, config, api, logger)
 
-    assert [tuple(row) for row in conn.execute(
-        "SELECT item_id, dig_result_id FROM dig_dismissals"
-    )] == [(item, None)]
-    assert conn.execute(
-        "SELECT count(*) FROM signals WHERE item_id = ?", (item,)
-    ).fetchone()[0] == 0
+    assert [
+        tuple(row) for row in conn.execute("SELECT item_id, dig_result_id FROM dig_dismissals")
+    ] == [(item, None)]
+    assert (
+        conn.execute("SELECT count(*) FROM signals WHERE item_id = ?", (item,)).fetchone()[0] == 0
+    )
     assert listed_ids(conn) == [kept]
     assert api.answered == [("cb1", f"👎 {item} を不要にしました(夜の一覧から外れます)")]
     edited = api.edited[0][2]
     assert dismiss_button(item, dismissed=True) in edited["inline_keyboard"][0]
     assert dismiss_button(kept) in edited["inline_keyboard"][1]
 
-    again = FakeApi([
-        [backlog_press(f"b:{item}:x", message_id, markup, update_id=2)],
-        [backlog_press(f"b:{item}:y", message_id, edited, update_id=3)],
-        [backlog_press(f"b:{item}:y", message_id, edited, update_id=4)],
-    ])
+    again = FakeApi(
+        [
+            [backlog_press(f"b:{item}:x", message_id, markup, update_id=2)],
+            [backlog_press(f"b:{item}:y", message_id, edited, update_id=3)],
+            [backlog_press(f"b:{item}:y", message_id, edited, update_id=4)],
+        ]
+    )
     for _ in range(3):
         poll_once(conn, config, again, logger)
 
@@ -3676,13 +3793,15 @@ def test_backlog_undo_says_when_the_other_mark_keeps_it_off(conn, tmp_path) -> N
     config = config_with_cap(tmp_path, 2)
     [(message_id, _, markup)] = sent_backlog(conn, config)
 
-    api = FakeApi([
-        [backlog_press(f"b:{item}:r", message_id, markup, update_id=1)],
-        [backlog_press(f"b:{item}:x", message_id, markup, update_id=2)],
-        [backlog_press(f"b:{item}:y", message_id, markup, update_id=3)],
-        [backlog_press(f"b:{item}:x", message_id, markup, update_id=4)],
-        [backlog_press(f"b:{item}:u", message_id, markup, update_id=5)],
-    ])
+    api = FakeApi(
+        [
+            [backlog_press(f"b:{item}:r", message_id, markup, update_id=1)],
+            [backlog_press(f"b:{item}:x", message_id, markup, update_id=2)],
+            [backlog_press(f"b:{item}:y", message_id, markup, update_id=3)],
+            [backlog_press(f"b:{item}:x", message_id, markup, update_id=4)],
+            [backlog_press(f"b:{item}:u", message_id, markup, update_id=5)],
+        ]
+    )
     for _ in range(5):
         poll_once(conn, config, api, logger)
 
@@ -3755,9 +3874,12 @@ def test_backlog_plan_rows_show_current_read_and_dismiss_marks(conn, tmp_path) -
     [(message_id, text, markup)] = sent_backlog(conn, config)
 
     assert planned_ids_in(text) == [dismissed, read]
-    assert markup == {"inline_keyboard": [
-        plan_buttons(dismissed, dismissed=True), plan_buttons(read, read=True),
-    ]}
+    assert markup == {
+        "inline_keyboard": [
+            plan_buttons(dismissed, dismissed=True),
+            plan_buttons(read, read=True),
+        ]
+    }
     undo = FakeApi([[backlog_press(f"b:{dismissed}:y", message_id, markup, update_id=1)]])
     poll_once(conn, config, undo, logger)
     assert queue_row(conn, dismissed)["status"] == "queued"  # 予定は外さない
@@ -3776,12 +3898,14 @@ def test_backlog_answers_do_not_claim_a_plan_only_row_leaves_or_returns(conn, tm
     [(message_id, text, markup)] = sent_backlog(conn, config)
     assert planned_ids_in(text) == [item]
 
-    api = FakeApi([
-        [backlog_press(f"b:{item}:r", message_id, markup, update_id=1)],
-        [backlog_press(f"b:{item}:u", message_id, markup, update_id=2)],
-        [backlog_press(f"b:{item}:x", message_id, markup, update_id=3)],
-        [backlog_press(f"b:{item}:y", message_id, markup, update_id=4)],
-    ])
+    api = FakeApi(
+        [
+            [backlog_press(f"b:{item}:r", message_id, markup, update_id=1)],
+            [backlog_press(f"b:{item}:u", message_id, markup, update_id=2)],
+            [backlog_press(f"b:{item}:x", message_id, markup, update_id=3)],
+            [backlog_press(f"b:{item}:y", message_id, markup, update_id=4)],
+        ]
+    )
     for _ in range(4):
         poll_once(conn, config, api, logger)
 
@@ -3811,8 +3935,9 @@ def test_backlog_buttons_only_on_plan_rows_and_the_newest_rows(conn, tmp_path) -
         for i in range(2)
     ]
     newest_first = [
-        add_bookmarked(conn, f"https://x.com/i/web/status/{100 + i}",
-                       f"2026-10-24T{23 - i:02d}:00:00Z")
+        add_bookmarked(
+            conn, f"https://x.com/i/web/status/{100 + i}", f"2026-10-24T{23 - i:02d}:00:00Z"
+        )
         for i in range(17)
     ]
     config = config_with_cap(tmp_path, 2, backlog_old_max_rows=0)  # 古い記事の枠は別の test
@@ -3839,22 +3964,23 @@ def test_backlog_buttons_only_on_plan_rows_and_the_newest_rows(conn, tmp_path) -
     assert conn.execute("SELECT count(*) FROM dig_dismissals").fetchone()[0] == 0
 
 
-def test_now_button_also_on_lower_rows_and_on_bodies_that_can_be_refetched(
-    conn, tmp_path
-) -> None:
+def test_now_button_also_on_lower_rows_and_on_bodies_that_can_be_refetched(conn, tmp_path) -> None:
     # ⚡ は上の 5 行より下でも、今すぐ掘れる行に付ける。本文が消えた記事も、リンク先から取り直せ
     # れば付ける(GH#446)。✅・👎 は上の 5 行だけ。X の投稿そのものの本文なしの行には付けない
     silence_watchdog(conn)
     newest_first = [
-        add_bookmarked(conn, f"https://x.com/i/web/status/{100 + i}",
-                       f"2026-10-24T{23 - i:02d}:00:00Z")
+        add_bookmarked(
+            conn, f"https://x.com/i/web/status/{100 + i}", f"2026-10-24T{23 - i:02d}:00:00Z"
+        )
         for i in range(DIG_BACKLOG_BUTTON_ROWS + 3)
     ]
     top_refetch = add_bookmarked(conn, "https://example.com/top", "2026-10-25T00:00:00Z")
     lower_body, lower_refetch, lower_x = newest_first[-3:]
     add_body(conn, lower_body)
-    conn.execute("UPDATE items SET canonical_url = 'https://example.com/lower' WHERE id = ?",
-                 (lower_refetch,))
+    conn.execute(
+        "UPDATE items SET canonical_url = 'https://example.com/lower' WHERE id = ?",
+        (lower_refetch,),
+    )
     config = config_with_cap(tmp_path, 2)
     [(message_id, text, markup)] = sent_backlog(conn, config)
 
@@ -3885,8 +4011,9 @@ def test_backlog_button_note_only_when_some_rows_have_no_buttons(conn, tmp_path,
     # 予定が無くても同じ。どの行にもボタンがあるときは注記を足さない(GH#411)
     silence_watchdog(conn)
     newest_first = [
-        add_bookmarked(conn, f"https://x.com/i/web/status/{100 + i}",
-                       f"2026-10-24T{23 - i:02d}:00:00Z")
+        add_bookmarked(
+            conn, f"https://x.com/i/web/status/{100 + i}", f"2026-10-24T{23 - i:02d}:00:00Z"
+        )
         for i in range(count)
     ]
 
@@ -3906,8 +4033,9 @@ def test_backlog_presses_need_the_button_on_the_pressed_board(conn, tmp_path, co
     silence_watchdog(conn)
     add_queued_bookmark(conn, "https://a/plan", enqueued_at="2026-07-03T00:00:00Z")
     newest_first = [
-        add_bookmarked(conn, f"https://x.com/i/web/status/{100 + i}",
-                       f"2026-10-24T{23 - i:02d}:00:00Z")
+        add_bookmarked(
+            conn, f"https://x.com/i/web/status/{100 + i}", f"2026-10-24T{23 - i:02d}:00:00Z"
+        )
         for i in range(DIG_BACKLOG_BUTTON_ROWS + 1)
     ]
     below = newest_first[-1]
@@ -3952,8 +4080,11 @@ def old_backlog(conn, count: int) -> list[int]:
     古いほど前の日付。
     """
     return [
-        add_bookmarked(conn, f"https://x.com/i/web/status/{500 + i}",
-                       f"2026-{7 + i // 28:02d}-{1 + i % 28:02d}T00:00:00Z")
+        add_bookmarked(
+            conn,
+            f"https://x.com/i/web/status/{500 + i}",
+            f"2026-{7 + i // 28:02d}-{1 + i % 28:02d}T00:00:00Z",
+        )
         for i in reversed(range(count))
     ]  # 新しい順(i が大きいほど新しい)
 
@@ -3976,17 +4107,21 @@ def test_old_rows_rotate_oldest_first_and_wrap_around() -> None:
     assert [r["item_id"] for r in pick_old_rows(pool[:3], None, 5)] == [10, 11, 12]
     # 壊れた cursor は読まずに古い側の先頭から(一覧を止めない。Codex 指摘)
     for broken in [
-        "2026-07-05T00:00:00Z\t²", "x", "\t5", "2026-07-05T00:00:00Z\t-1", "",
-        "2026-07-05Tbroken\t5", "2026-07-05 00:00:00\t5", "2026-02-30T00:00:00Z\t5",
+        "2026-07-05T00:00:00Z\t²",
+        "x",
+        "\t5",
+        "2026-07-05T00:00:00Z\t-1",
+        "",
+        "2026-07-05Tbroken\t5",
+        "2026-07-05 00:00:00\t5",
+        "2026-02-30T00:00:00Z\t5",
         "２０２６-07-05T00:00:00Z\t5",
         "2026-07-05T0:00:00Z\t5",  # 日時としては読めるが桁が揃わず、文字列の順を誤る
     ]:
         assert [r["item_id"] for r in pick_old_rows(pool, broken, 2)] == [1, 2]
 
 
-def test_old_section_lists_the_oldest_with_buttons_and_moves_on_next_night(
-    conn, tmp_path
-) -> None:
+def test_old_section_lists_the_oldest_with_buttons_and_moves_on_next_night(conn, tmp_path) -> None:
     silence_watchdog(conn)
     newest_first = old_backlog(conn, 15 + 30)
     oldest_first = list(reversed(newest_first[15:]))
@@ -4024,9 +4159,12 @@ def test_old_section_absent_when_everything_fits_in_the_newest_rows(conn, tmp_pa
 
     assert "🗂 古い記事" not in text
     assert 0 not in keyboard_ids(markup)
-    assert conn.execute(
-        "SELECT old_item_ids FROM dig_backlog_messages WHERE message_id = ?", (message_id,)
-    ).fetchone()[0] is None
+    assert (
+        conn.execute(
+            "SELECT old_item_ids FROM dig_backlog_messages WHERE message_id = ?", (message_id,)
+        ).fetchone()[0]
+        is None
+    )
     assert get_state(conn, STATE_BACKLOG_OLD_CURSOR) is None
 
 
@@ -4046,10 +4184,12 @@ def test_bulk_dismiss_marks_only_the_old_rows_of_the_pressed_message(conn, tmp_p
     )
     conn.commit()
 
-    api = FakeApi([
-        [backlog_press("b:0:z", message_id, markup, update_id=1)],
-        [backlog_press("b:0:z", message_id, markup, update_id=2)],  # 押し直し
-    ])
+    api = FakeApi(
+        [
+            [backlog_press("b:0:z", message_id, markup, update_id=1)],
+            [backlog_press("b:0:z", message_id, markup, update_id=2)],  # 押し直し
+        ]
+    )
     poll_once(conn, config, api, logger)
     poll_once(conn, config, api, logger)
 
@@ -4072,25 +4212,34 @@ def test_bulk_dismiss_redelivery_skips_every_row_after_undo(conn, tmp_path) -> N
     oldest = newest_first[-1]
     config = config_with_cap(tmp_path, 2)
     [(message_id, _, markup)] = sent_backlog(conn, config)
-    api = FakeApi([
-        [backlog_press("b:0:z", message_id, markup)],
-        [backlog_press(f"b:{oldest}:y", message_id, markup, update_id=2)],
-        [backlog_press("b:0:z", message_id, markup)],
-        [backlog_press("b:0:z", message_id, markup, update_id=3)],
-    ])
+    api = FakeApi(
+        [
+            [backlog_press("b:0:z", message_id, markup)],
+            [backlog_press(f"b:{oldest}:y", message_id, markup, update_id=2)],
+            [backlog_press("b:0:z", message_id, markup)],
+            [backlog_press("b:0:z", message_id, markup, update_id=3)],
+        ]
+    )
     for _ in range(3):
         poll_once(conn, config, api, logger)
-    assert conn.execute(
-        "SELECT count(*) FROM dig_dismissals WHERE item_id = ?", (oldest,)
-    ).fetchone()[0] == 0
+    assert (
+        conn.execute("SELECT count(*) FROM dig_dismissals WHERE item_id = ?", (oldest,)).fetchone()[
+            0
+        ]
+        == 0
+    )
     poll_once(conn, config, api, logger)
 
-    assert conn.execute(
-        "SELECT count(*) FROM dig_dismissals WHERE item_id = ?", (oldest,)
-    ).fetchone()[0] == 1
-    assert [row["kind"] for row in conn.execute(
-        "SELECT kind FROM processed_callbacks ORDER BY callback_id"
-    )] == ["backlog_old_bulk", "backlog_dismiss", "backlog_old_bulk"]
+    assert (
+        conn.execute("SELECT count(*) FROM dig_dismissals WHERE item_id = ?", (oldest,)).fetchone()[
+            0
+        ]
+        == 1
+    )
+    assert [
+        row["kind"]
+        for row in conn.execute("SELECT kind FROM processed_callbacks ORDER BY callback_id")
+    ] == ["backlog_old_bulk", "backlog_dismiss", "backlog_old_bulk"]
 
 
 @pytest.mark.parametrize("case", ["no_old_section", "not_on_board", "other_chat"])
@@ -4131,8 +4280,18 @@ def test_row_dismiss_in_the_old_section_keeps_the_bulk_button(conn, tmp_path) ->
 
 @pytest.mark.parametrize(
     ("old_total", "max_rows", "expected"),
-    [(0, 5, 0), (1, 5, 1), (3, 5, 1), (5, 5, 1), (6, 5, 2), (12, 5, 3), (25, 5, 5),
-     (175, 5, 5), (12, 2, 2), (12, 0, 0)],
+    [
+        (0, 5, 0),
+        (1, 5, 1),
+        (3, 5, 1),
+        (5, 5, 1),
+        (6, 5, 2),
+        (12, 5, 3),
+        (25, 5, 5),
+        (175, 5, 5),
+        (12, 2, 2),
+        (12, 0, 0),
+    ],
 )
 def test_old_rows_scale_with_how_many_old_items_there_are(old_total, max_rows, expected) -> None:
     # 古い記事 5 件につき 1 件(切り上げ)で、上限まで(GH#449。ユーザーの判断)

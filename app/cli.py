@@ -365,7 +365,8 @@ def answer(
             config,
             fallback_engine_factory(conn, config, env, logger, stage="answer"),  # GH#156
             lambda reply_to, text: api.send_message(
-                chat_id, format_answer_text(text, ANSWER_TEXT_MAX_CHARS),
+                chat_id,
+                format_answer_text(text, ANSWER_TEXT_MAX_CHARS),
                 reply_to_message_id=reply_to,
             ),
             logger,
@@ -464,8 +465,7 @@ def x_signals(
     unknown_kinds = sorted(set(kind) - set(KIND_ENDPOINTS))
     if unknown_kinds:
         typer.echo(
-            f"--kind が不正: {', '.join(unknown_kinds)}"
-            f"(有効値: {', '.join(KIND_ENDPOINTS)})",
+            f"--kind が不正: {', '.join(unknown_kinds)}(有効値: {', '.join(KIND_ENDPOINTS)})",
             err=True,
         )
         raise typer.Exit(code=1)
@@ -499,9 +499,9 @@ def x_signals(
             config,
             session,
             logger,
-            backfill_limit=(
-                limit if limit is not None else X_SIGNALS_BACKFILL_DEFAULT_LIMIT
-            ) if backfill else None,
+            backfill_limit=(limit if limit is not None else X_SIGNALS_BACKFILL_DEFAULT_LIMIT)
+            if backfill
+            else None,
             kinds=tuple(kind) or None,
         )
     if totals is None:
@@ -736,10 +736,16 @@ def run(
     # 予備(GH#156)を使ったら知らせる。段が成功していても Codex は止まっているため
     notify_llm_fallback(conn, config, env, run_id, logger)
     # 分析の確かめ(GH#423)を経ないまま使った分析が残ったら知らせる。段の失敗にはしないため
-    notify_analysis_review(conn, config, env, run_id, logger,
-                           missing=failures.review_missing,
-                           review_day_start=failures.review_day_start,
-                           review_day_end=failures.review_day_end)
+    notify_analysis_review(
+        conn,
+        config,
+        env,
+        run_id,
+        logger,
+        missing=failures.review_missing,
+        review_day_start=failures.review_day_start,
+        review_day_end=failures.review_day_end,
+    )
     notify_poller_liveness(conn, config, env, run_id, logger)
     if failures:
         # 朝バッチ失敗通知(設計 05 §4)。通知の失敗は notify 側でログのみに握る
@@ -750,7 +756,12 @@ def run(
         if is_telegram_configured(config, env):
             try:
                 notified = notify_run_failure(
-                    conn, config, create_api(env), failures, run_id, logger,
+                    conn,
+                    config,
+                    create_api(env),
+                    failures,
+                    run_id,
+                    logger,
                     digest_held=failures.digest_held,  # GH#191
                     digest_held_date=failures.digest_held_date,  # GH#628
                     deliver_date=failures.deliver_date,  # GH#247

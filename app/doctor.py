@@ -140,9 +140,7 @@ def run_doctor(
                             "intel doctor --cost または intel run で作成してください"
                         )
                     )
-                    results.append(
-                        CheckResult(3, "SQLite/migrations", "FAIL", detail)
-                    )
+                    results.append(CheckResult(3, "SQLite/migrations", "FAIL", detail))
                 else:
                     conn = connect(config.db_path)
             except Exception as e:  # sqlite3.Error だけでなく、置き場の mkdir の OSError も
@@ -322,9 +320,7 @@ def _probe_x_users_me(env: dict[str, str]) -> str:
     from app.connectors.x import XApiSession, build_x_client, credentials_from_env
 
     with build_x_client() as client:
-        return _users_me_username(
-            XApiSession(client=client, credentials=credentials_from_env(env))
-        )
+        return _users_me_username(XApiSession(client=client, credentials=credentials_from_env(env)))
 
 
 def _users_me_username(session: object) -> str:
@@ -396,9 +392,7 @@ def _x_mode_consistency_warns(conn: sqlite3.Connection, config: Config) -> list[
 
 def _check_anthropic_key(environ: dict[str, str]) -> CheckResult:
     if "ANTHROPIC_API_KEY" in environ:
-        return CheckResult(
-            12, "ANTHROPIC_API_KEY", "WARN", "環境に存在(無自覚 API 課金の恐れ)"
-        )
+        return CheckResult(12, "ANTHROPIC_API_KEY", "WARN", "環境に存在(無自覚 API 課金の恐れ)")
     return CheckResult(12, "ANTHROPIC_API_KEY", "PASS", "環境に存在しない")
 
 
@@ -720,13 +714,17 @@ def _check_launchd(
         return CheckResult(8, "launchd", "WARN", f"未ロード: {', '.join(missing)}(plan #22)")
     if conn is None:
         return CheckResult(
-            8, "launchd", "WARN",
+            8,
+            "launchd",
+            "WARN",
             "2ジョブともロード済み。最後の受信成功: 確認不可(DB 接続不可)。runbook §20",
         )
     stale, last_ok = poller_liveness(conn, now)
     if stale:
         return CheckResult(
-            8, "launchd", "WARN",
+            8,
+            "launchd",
+            "WARN",
             f"2ジョブともロード済み。受信停止の疑い。最後の受信成功: {last_ok}。runbook §20",
         )
     return CheckResult(8, "launchd", "PASS", f"2ジョブともロード済み。最後の受信成功: {last_ok}")
@@ -749,8 +747,7 @@ def month_cost_summary(conn: sqlite3.Connection, config: Config) -> dict[str, fl
     now = datetime.now(UTC)
     month_prefix = now.strftime("%Y-%m")
     llm_cost = conn.execute(
-        "SELECT coalesce(sum(estimated_cost_usd), 0) FROM analyses "
-        "WHERE analyzed_at LIKE ? || '%'",
+        "SELECT coalesce(sum(estimated_cost_usd), 0) FROM analyses WHERE analyzed_at LIKE ? || '%'",
         (month_prefix,),
     ).fetchone()[0]
     x_cost = conn.execute(
@@ -901,9 +898,7 @@ def _check_backup(config: Config | None) -> CheckResult:
     return CheckResult(10, "バックアップ", "PASS", f"最新: {newest.name}({age_hours:.0f}h 前)")
 
 
-def _check_ttl_leftovers(
-    conn: sqlite3.Connection | None, config: Config | None
-) -> CheckResult:
+def _check_ttl_leftovers(conn: sqlite3.Connection | None, config: Config | None) -> CheckResult:
     if (
         conn is None
         or config is None
@@ -944,17 +939,14 @@ def _check_ttl_leftovers(
     return CheckResult(11, "TTL 残存", "PASS", "猶予を過ぎた TTL 残存なし")
 
 
-def _check_source_health(
-    conn: sqlite3.Connection | None, config: Config | None
-) -> CheckResult:
+def _check_source_health(conn: sqlite3.Connection | None, config: Config | None) -> CheckResult:
     """#14 連続失敗がしきい値以上の enabled なソース(設計 02 §2・§3)。自動 disable はしない。"""
     if conn is None or config is None or not _table_exists(conn, "sources"):
         return CheckResult(14, "ソース死活", "WARN", "config/DB 未初期化のため算出不可")
     from app.source_health import RSS_FAILURE_ALERT, X_FAILURE_ALERT, source_failure_alerts
 
     alerts = [
-        f"RSS{alert}(死亡疑い)"
-        for alert in source_failure_alerts(conn, "rss", RSS_FAILURE_ALERT)
+        f"RSS{alert}(死亡疑い)" for alert in source_failure_alerts(conn, "rss", RSS_FAILURE_ALERT)
     ]
     if config.x.enabled:  # X を止めている間は回数が進まない(止める前の回数で警告し続けない)
         alerts = [

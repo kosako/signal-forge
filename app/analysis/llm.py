@@ -81,6 +81,7 @@ class OptionalLLMBudget:
         finally:
             self.elapsed_s += max(0.0, self.clock() - started)
 
+
 M = TypeVar("M", bound=BaseModel)
 
 
@@ -237,9 +238,11 @@ class CodexCliEngine:
                     # 分類に必要なのは stderr の書き出しだけ。末尾にある外部本文では
                     # 分類を変えず、例外(= ログ・DB)にも載せない(GH#202)。
                     stderr_file.seek(0)
-                    head = stderr_file.read(_CODEX_STDERR_PREFIX_BYTES).decode(
-                        "utf-8", errors="replace"
-                    ).lstrip()
+                    head = (
+                        stderr_file.read(_CODEX_STDERR_PREFIX_BYTES)
+                        .decode("utf-8", errors="replace")
+                        .lstrip()
+                    )
                     config_error = next(
                         (p for p in _CODEX_CONFIG_ERRORS if head.startswith(p)), None
                     )
@@ -340,7 +343,7 @@ def _isolation_profile_args(codex_home: str) -> list[str]:
     real_codex_home = str(Path.home() / ".codex")
     ch = _toml_basic_string(codex_home)
     rh = _toml_basic_string(real_codex_home)
-    deny_fs = f"{{{ch}=\"none\",{rh}=\"none\"}}"
+    deny_fs = f'{{{ch}="none",{rh}="none"}}'
     prof = _ISOLATION_PROFILE
     return [
         "-c",
@@ -627,16 +630,18 @@ class AnthropicApiEngine:
                 transport=self._transport, trust_env=False, timeout=timeout
             ) as client:
                 response = request_bounded(
-                    client, "POST", _ANTHROPIC_MESSAGES_URL,
-                    headers=headers, json=body, deadline_s=timeout_s + 30,
+                    client,
+                    "POST",
+                    _ANTHROPIC_MESSAGES_URL,
+                    headers=headers,
+                    json=body,
+                    deadline_s=timeout_s + 30,
                     clock=self._clock,
                 )
         # 元の例外はつながない(from None)。通信の例外のメッセージはヘッダの値(= キー)を
         # 含みうり、つなぐと traceback 経由でログに出る(logs は原因の例外も書き出す)
         except (FetchDeadlineError, FatalError) as e:
-            raise LLMResponseLimitError(
-                f"Anthropic API の応答失敗: {type(e).__name__}"
-            ) from None
+            raise LLMResponseLimitError(f"Anthropic API の応答失敗: {type(e).__name__}") from None
         except httpx.HTTPError as e:
             if isinstance(e, _ANTHROPIC_NOT_SENT_ERRORS):
                 self.last_cost_bound_usd = None
@@ -734,9 +739,9 @@ def _content_free_parse_error(error: LLMError, labels: tuple[str, str, str]) -> 
     if isinstance(cause, ValidationError):
         places = [
             f"{'.'.join(str(part) for part in item['loc'])}: {item['type']}"
-            for item in cause.errors(
-                include_url=False, include_context=False, include_input=False
-            )[:5]
+            for item in cause.errors(include_url=False, include_context=False, include_input=False)[
+                :5
+            ]
         ]
         detail = re.sub(r"[^\w.:/ -]", "", " / ".join(places))[:200]
         return f"{schema_mismatch}({detail})"

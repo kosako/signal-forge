@@ -25,9 +25,7 @@ def test_format_answer_text_bolds_only_standalone_labels() -> None:
 
 
 def test_format_answer_text_preserves_entities_in_labels() -> None:
-    assert format_answer_text("【A & B < C > D】", 4000) == (
-        "<b>【A &amp; B &lt; C &gt; D】</b>"
-    )
+    assert format_answer_text("【A & B < C > D】", 4000) == ("<b>【A &amp; B &lt; C &gt; D】</b>")
 
 
 def test_format_answer_text_does_not_bold_truncated_label() -> None:
@@ -41,9 +39,7 @@ def test_format_answer_text_rejects_nested_or_long_labels() -> None:
 
 
 def test_format_answer_text_counts_unescaped_label_characters() -> None:
-    assert format_answer_text("【" + "&" * 40 + "】", 4000) == (
-        "<b>【" + "&amp;" * 40 + "】</b>"
-    )
+    assert format_answer_text("【" + "&" * 40 + "】", 4000) == ("<b>【" + "&amp;" * 40 + "】</b>")
 
 
 @pytest.mark.parametrize(

@@ -327,9 +327,7 @@ def test_daily_limit_is_recounted_after_waiting_for_the_write_lock(conn, tmp_pat
 
     assert not timed_out.is_set()
     assert second_recounted.is_set()
-    assert [row[0] for row in stored(conn)] == [
-        ITEM_URL.format(id=str(n)) for n in (1, 2, 3)
-    ]
+    assert [row[0] for row in stored(conn)] == [ITEM_URL.format(id=str(n)) for n in (1, 2, 3)]
     assert collected_today(conn, ensure_source(conn).id) == 3
 
 

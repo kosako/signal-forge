@@ -75,7 +75,9 @@ def test_search_parses_headlines_and_sends_period() -> None:
 def test_search_failure_raises(status, body) -> None:
     with pytest.raises(GoogleNewsError):
         search_headlines(
-            make_http(responder(status, body)), "語", after=date(2026, 11, 12),
+            make_http(responder(status, body)),
+            "語",
+            after=date(2026, 11, 12),
             before=date(2026, 11, 15),
         )
 

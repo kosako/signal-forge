@@ -140,9 +140,7 @@ _PROPOSAL_SQL = (
 )
 
 
-def next_proposal(
-    conn: sqlite3.Connection, config: Config, now: datetime
-) -> sqlite3.Row | None:
+def next_proposal(conn: sqlite3.Connection, config: Config, now: datetime) -> sqlite3.Row | None:
     """送る案(まだ送っていない proposed の行)。要らなければ None。
 
     入れ替え中の枠があれば出さない(1 本だけ)。答えを待つ案があれば、送れていないときだけそれを返す
@@ -351,8 +349,10 @@ def render_state(conn: sqlite3.Connection, config: Config) -> list[str]:
     row = current_replacement(conn)
     if row is not None:
         day = datetime.strptime(row["decided_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-        state = "入れ替え中" if effective_slots(conn, config) != config.x_search.slots else (
-            "入れ替え中のはずだが、使っていない(重点から外れた・config の枠が変わった)"
+        state = (
+            "入れ替え中"
+            if effective_slots(conn, config) != config.x_search.slots
+            else ("入れ替え中のはずだが、使っていない(重点から外れた・config の枠が変わった)")
         )
         lines.append(
             f"  {row['slot']} 本目を {_one_line(row['query'])} に{state}"

@@ -63,43 +63,45 @@ def test_two_x_sources_share_remaining_mode_budget(conn, monkeypatch, mode) -> N
     budgets = []
     if mode == "home":
         connector = XConnector(
-            client=httpx.Client(), credentials=credentials,
-            daily_read_cap=10, unit_price_usd=0.004,
+            client=httpx.Client(),
+            credentials=credentials,
+            daily_read_cap=10,
+            unit_price_usd=0.004,
         )
         monkeypatch.setattr(connector, "_get_me_id", lambda: "me")
 
         def fetch_timeline(_me, _since):
             budgets.append(connector._read_budget)
-            tweets = [
-                {"id": str(100 + len(budgets) * 10 + i), "text": "本文"}
-                for i in range(4)
-            ]
+            tweets = [{"id": str(100 + len(budgets) * 10 + i), "text": "本文"} for i in range(4)]
             return tweets, 4, 200, None
 
         monkeypatch.setattr(connector, "_fetch_timeline", fetch_timeline)
         expected = [10, 6]
     else:
         connector = XSearchConnector(
-            client=httpx.Client(), credentials=credentials, slots=("query",),
-            daily_read_cap=25, unit_price_usd=0.004,
+            client=httpx.Client(),
+            credentials=credentials,
+            slots=("query",),
+            daily_read_cap=25,
+            unit_price_usd=0.004,
         )
 
         def fetch_slot(_query, budget, _start, _end, *, prior_reads):
             budgets.append(budget)
-            tweets = [
-                {"id": str(100 + len(budgets) * 10 + i), "text": "本文"}
-                for i in range(10)
-            ]
+            tweets = [{"id": str(100 + len(budgets) * 10 + i), "text": "本文"} for i in range(10)]
             return tweets, 200, False, None
 
         monkeypatch.setattr(connector, "_fetch_slot", fetch_slot)
         expected = [25, 15]
     collect_all(conn, {"rss": FakeConnector([]), "x": connector}, logger)
     assert budgets == expected
-    assert [row[0] for row in conn.execute(
-        "SELECT api_reads FROM collect_runs WHERE source_id IN "
-        "(SELECT id FROM sources WHERE type='x') ORDER BY id"
-    )] == ([4, 4] if mode == "home" else [10, 10])
+    assert [
+        row[0]
+        for row in conn.execute(
+            "SELECT api_reads FROM collect_runs WHERE source_id IN "
+            "(SELECT id FROM sources WHERE type='x') ORDER BY id"
+        )
+    ] == ([4, 4] if mode == "home" else [10, 10])
 
 
 def test_x_partial_auth_failure_uses_budget_before_next_source(conn, monkeypatch) -> None:
@@ -110,7 +112,8 @@ def test_x_partial_auth_failure_uses_budget_before_next_source(conn, monkeypatch
         credentials=XCredentials(
             api_key="ck", api_secret="cs", access_token="at", access_token_secret="ats"
         ),
-        daily_read_cap=10, unit_price_usd=0.004,
+        daily_read_cap=10,
+        unit_price_usd=0.004,
     )
     monkeypatch.setattr(connector, "_get_me_id", lambda: "me")
     budgets = []
@@ -124,10 +127,13 @@ def test_x_partial_auth_failure_uses_budget_before_next_source(conn, monkeypatch
     monkeypatch.setattr(connector, "_fetch_timeline", fetch_timeline)
     collect_all(conn, {"rss": FakeConnector([]), "x": connector}, logger)
     assert budgets == [10, 6]
-    assert [tuple(row) for row in conn.execute(
-        "SELECT status, api_reads FROM collect_runs WHERE source_id IN "
-        "(SELECT id FROM sources WHERE type='x') ORDER BY id"
-    )] == [("error", 4), ("ok", 0)]
+    assert [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT status, api_reads FROM collect_runs WHERE source_id IN "
+            "(SELECT id FROM sources WHERE type='x') ORDER BY id"
+        )
+    ] == [("error", 4), ("ok", 0)]
 
 
 class FakeConnector:
@@ -184,8 +190,11 @@ class CostFakeConnector:
             items=[],
             next_cursor={"since_id": "1"},
             stats=FetchStats(
-                items_fetched=0, api_reads=50, estimated_cost_usd=0.2,
-                http_status=200, duration_ms=1,
+                items_fetched=0,
+                api_reads=50,
+                estimated_cost_usd=0.2,
+                http_status=200,
+                duration_ms=1,
             ),
         )
 
@@ -210,10 +219,15 @@ class PartialFakeConnector:
             items=[item("https://x.com/i/web/status/500", external_id="500")],
             next_cursor=cursor,  # 打ち切りなので watermark は据え置き(設計 02 §2)
             stats=FetchStats(
-                items_fetched=1, api_reads=1, estimated_cost_usd=0.004,
-                http_status=402, duration_ms=1,
+                items_fetched=1,
+                api_reads=1,
+                estimated_cost_usd=0.004,
+                http_status=402,
+                duration_ms=1,
             ),
-            partial_error=FatalError("X が HTTP 402: https://api.twitter.com/2/tweets/search/recent"),
+            partial_error=FatalError(
+                "X が HTTP 402: https://api.twitter.com/2/tweets/search/recent"
+            ),
         )
 
 
@@ -229,10 +243,13 @@ def test_partial_failure_saves_items_and_counts_as_source_failure(
     )
     collect_all(conn, {"rss": FakeConnector([]), "x": PartialFakeConnector()}, logger)
 
-    assert conn.execute(
-        "SELECT external_id FROM items WHERE source_id = "
-        "(SELECT id FROM sources WHERE type='x')"
-    ).fetchall()[0][0] == "500"
+    assert (
+        conn.execute(
+            "SELECT external_id FROM items WHERE source_id = "
+            "(SELECT id FROM sources WHERE type='x')"
+        ).fetchall()[0][0]
+        == "500"
+    )
     source = conn.execute(
         "SELECT cursor, last_success_at, last_error_at, last_error, consecutive_failures "
         "FROM sources WHERE type='x'"
@@ -271,15 +288,26 @@ def test_x_home_transport_failure_on_second_page_keeps_first_page_and_cost(
             return httpx.Response(200, json={"data": {"id": "me"}})
         if "pagination_token" in request.url.params:
             raise httpx.ConnectError("boom")
-        return httpx.Response(200, json={
-            "data": [
-                {"id": "300", "text": "一つめの投稿", "author_id": "a1",
-                 "created_at": "2026-10-21T09:00:00.000Z"},
-                {"id": "299", "text": "二つめの投稿", "author_id": "a1",
-                 "created_at": "2026-10-21T08:00:00.000Z"},
-            ],
-            "meta": {"next_token": "tok1"},
-        })
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "300",
+                        "text": "一つめの投稿",
+                        "author_id": "a1",
+                        "created_at": "2026-10-21T09:00:00.000Z",
+                    },
+                    {
+                        "id": "299",
+                        "text": "二つめの投稿",
+                        "author_id": "a1",
+                        "created_at": "2026-10-21T08:00:00.000Z",
+                    },
+                ],
+                "meta": {"next_token": "tok1"},
+            },
+        )
 
     connector = XConnector(
         client=httpx.Client(transport=httpx.MockTransport(handler)),
@@ -327,22 +355,35 @@ def test_x_home_unreadable_second_page_keeps_first_page_and_cost(
             return httpx.Response(200, json={"data": {"id": "me"}})
         if "pagination_token" in request.url.params:
             return httpx.Response(200, content=b"not json")
-        return httpx.Response(200, json={
-            "data": [
-                {"id": "300", "text": "一つめの投稿", "author_id": "a1",
-                 "created_at": "2026-10-21T09:00:00.000Z"},
-                {"id": "299", "text": "二つめの投稿", "author_id": "a1",
-                 "created_at": "2026-10-21T08:00:00.000Z"},
-            ],
-            "meta": {"next_token": "tok1"},
-        })
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "300",
+                        "text": "一つめの投稿",
+                        "author_id": "a1",
+                        "created_at": "2026-10-21T09:00:00.000Z",
+                    },
+                    {
+                        "id": "299",
+                        "text": "二つめの投稿",
+                        "author_id": "a1",
+                        "created_at": "2026-10-21T08:00:00.000Z",
+                    },
+                ],
+                "meta": {"next_token": "tok1"},
+            },
+        )
 
     connector = XConnector(
         client=httpx.Client(transport=httpx.MockTransport(handler)),
         credentials=XCredentials(
             api_key="ck", api_secret="cs", access_token="at", access_token_secret="ats"
         ),
-        daily_read_cap=130, unit_price_usd=0.004, sleep=lambda _s: None,
+        daily_read_cap=130,
+        unit_price_usd=0.004,
+        sleep=lambda _s: None,
     )
     collect_all(conn, {"rss": FakeConnector([]), "x": connector}, logger)
 
@@ -389,13 +430,20 @@ def test_search_rerun_skipping_failed_slot_keeps_source_failure(
         if slot == "c" and broken["c"]:
             return httpx.Response(400, json={})
         base = {"a": 500, "b": 700, "c": 900}[slot] + (50 if rerun["on"] else 0)
-        return httpx.Response(200, json={
-            "data": [
-                {"id": str(base - i), "text": f"{slot} の投稿 {base - i}", "author_id": "a1",
-                 "created_at": "2026-10-21T09:00:00.000Z"}
-                for i in range(3)
-            ],
-        })
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": str(base - i),
+                        "text": f"{slot} の投稿 {base - i}",
+                        "author_id": "a1",
+                        "created_at": "2026-10-21T09:00:00.000Z",
+                    }
+                    for i in range(3)
+                ],
+            },
+        )
 
     def search(reads_used_today: int) -> XSearchConnector:
         return XSearchConnector(
@@ -412,8 +460,7 @@ def test_search_rerun_skipping_failed_slot_keeps_source_failure(
 
     def state() -> sqlite3.Row:
         return conn.execute(
-            "SELECT last_success_at, last_error, consecutive_failures FROM sources "
-            "WHERE type='x'"
+            "SELECT last_success_at, last_error, consecutive_failures FROM sources WHERE type='x'"
         ).fetchone()
 
     def stored() -> set[str]:
@@ -557,8 +604,11 @@ class StoreFailingFakeConnector:
             items=[item("https://bit.ly/abc")],
             next_cursor={"since_id": "999"},
             stats=FetchStats(
-                items_fetched=1, api_reads=50, estimated_cost_usd=0.2,
-                http_status=200, duration_ms=1,
+                items_fetched=1,
+                api_reads=50,
+                estimated_cost_usd=0.2,
+                http_status=200,
+                duration_ms=1,
             ),
         )
 
@@ -567,8 +617,12 @@ class StoreFailingFakeConnector:
     ("connector", "resolve_fails", "reads", "cost"),
     [
         # 部分取得のあとの認証の失敗: 読取数と費用は例外に添えて来る
-        (FakeConnector([], error=FatalError("401", api_reads=7, estimated_cost_usd=0.028)),
-         False, 7, 0.028),
+        (
+            FakeConnector([], error=FatalError("401", api_reads=7, estimated_cost_usd=0.028)),
+            False,
+            7,
+            0.028,
+        ),
         # fetch は返したが保存で失敗した: 取得の統計の読取数と費用
         (StoreFailingFakeConnector(), True, 50, 0.2),
         # 読む前の失敗は 0(今までどおり)
@@ -616,8 +670,11 @@ class FeedsFakeConnector:
             items=items,
             next_cursor=next_cursor,
             stats=FetchStats(
-                items_fetched=len(items), api_reads=len(items),
-                estimated_cost_usd=0.004 * len(items), http_status=200, duration_ms=1,
+                items_fetched=len(items),
+                api_reads=len(items),
+                estimated_cost_usd=0.004 * len(items),
+                http_status=200,
+                duration_ms=1,
             ),
         )
 
@@ -639,26 +696,34 @@ def test_store_failure_mid_transaction_rolls_back_items_and_cursor(
     # 隔離して後ろのソースは続け、障害が去った再実行で欠落も重複も出ない(GH#208)。
     # 短縮 URL の解決はトランザクションの前に済む(GH#179)が、そのあとの保存の失敗でも何も残さない
     conn.execute(
-        "UPDATE sources SET cursor = '{\"etag\": \"old\"}',"
+        'UPDATE sources SET cursor = \'{"etag": "old"}\','
         " last_success_at = '2026-10-20T21:30:00Z' WHERE name = 'feed-a'"
     )
     conn.execute(
         "INSERT INTO sources (type, name, config) VALUES ('rss', 'feed-b', '{\"url\": \"https://b\"}')"
     )
-    connector = FeedsFakeConnector({
-        "feed-a": ([item("https://a.example/a1"), item("https://bit.ly/a2")], {"etag": "new-a"}),
-        "feed-b": ([item("https://b.example/b1")], {"etag": "new-b"}),
-    })
+    connector = FeedsFakeConnector(
+        {
+            "feed-a": (
+                [item("https://a.example/a1"), item("https://bit.ly/a2")],
+                {"etag": "new-a"},
+            ),
+            "feed-b": ([item("https://b.example/b1")], {"etag": "new-b"}),
+        }
+    )
 
     def resolver(url: str) -> str:
         return {"https://bit.ly/a2": "https://a.example/a2"}[url]
 
     def stored(name: str) -> list[tuple]:
-        return [tuple(r) for r in conn.execute(
-            "SELECT url, canonical_url, status FROM items"
-            " WHERE source_id = (SELECT id FROM sources WHERE name = ?) ORDER BY canonical_url",
-            (name,),
-        )]
+        return [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT url, canonical_url, status FROM items"
+                " WHERE source_id = (SELECT id FROM sources WHERE name = ?) ORDER BY canonical_url",
+                (name,),
+            )
+        ]
 
     def source(name: str) -> sqlite3.Row:
         return conn.execute(
@@ -967,9 +1032,7 @@ def test_unexpected_exception_also_isolated(conn: sqlite3.Connection) -> None:
     collect_all(conn, {"rss": Router()}, logger)
 
     assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == 1  # feed-b は取れている
-    run = conn.execute(
-        "SELECT status, error FROM collect_runs ORDER BY id LIMIT 1"
-    ).fetchone()
+    run = conn.execute("SELECT status, error FROM collect_runs ORDER BY id LIMIT 1").fetchone()
     assert run["status"] == "error"
     assert "RuntimeError" in run["error"]
 
@@ -1014,9 +1077,10 @@ def test_rss_cap_keeps_newest_and_retries_rest_next_run(conn: sqlite3.Connection
     assert guids(conn) == ["g5", "g4"]  # 保存はフィードの並び
     assert saved_cursor(conn) == {}  # 前のカーソル(無し)のまま。304 で残りを失わない
     assert budget_cuts(conn) == [("rss_items", 2, 3)]
-    assert conn.execute(
-        "SELECT last_success_at FROM sources WHERE type='rss'"
-    ).fetchone()[0] is not None
+    assert (
+        conn.execute("SELECT last_success_at FROM sources WHERE type='rss'").fetchone()[0]
+        is not None
+    )
 
     # 取り込み済みの guid は上限に数えないので、次の実行で残りの新しい側が入る
     collect_all(conn, {"rss": connector}, logger, limits=limits)
@@ -1058,9 +1122,13 @@ def test_rss_cap_carries_over_guidless_entries(conn: sqlite3.Connection) -> None
 
 def short_entry(guid: str, day: int, code: str) -> RawItem:
     return RawItem(
-        external_id=guid, url=f"https://bit.ly/{code}", title=f"短縮 URL の記事 {code} のタイトル",
-        author=None, published_at=datetime(2026, 7, day, tzinfo=UTC),
-        raw_content=f"短縮 URL の記事 {code} の本文", meta={},
+        external_id=guid,
+        url=f"https://bit.ly/{code}",
+        title=f"短縮 URL の記事 {code} のタイトル",
+        author=None,
+        published_at=datetime(2026, 7, day, tzinfo=UTC),
+        raw_content=f"短縮 URL の記事 {code} の本文",
+        meta={},
     )
 
 
@@ -1090,7 +1158,10 @@ def test_rss_cap_skips_entries_taken_by_other_source(conn: sqlite3.Connection) -
         return "https://example.com/taken"
 
     collect_all(
-        conn, {"rss": FakeConnector(entries)}, logger, resolve_short=resolver,
+        conn,
+        {"rss": FakeConnector(entries)},
+        logger,
+        resolve_short=resolver,
         limits=CollectConfig(rss_max_items=2),
     )
     assert guids(conn) == ["other-1", "g3", "g4"]
@@ -1113,21 +1184,30 @@ def test_collect_time_budget_applies_within_source(conn: sqlite3.Connection) -> 
     connector = FakeConnector(entries)
     limits = CollectConfig(time_budget_s=600)
     collect_all(
-        conn, {"rss": connector}, logger, resolve_short=slow_resolver, limits=limits,
+        conn,
+        {"rss": connector},
+        logger,
+        resolve_short=slow_resolver,
+        limits=limits,
         clock=lambda: now["t"],
     )
     assert resolved == ["https://bit.ly/a", "https://bit.ly/b"]  # 2 件目の後に 600 秒
     assert guids(conn) == ["s1", "s2"]
     assert saved_cursor(conn) == {}
     assert budget_cuts(conn) == [("collect_time", None, 1)]
-    assert conn.execute(
-        "SELECT last_success_at FROM sources WHERE type='rss'"
-    ).fetchone()[0] is not None
+    assert (
+        conn.execute("SELECT last_success_at FROM sources WHERE type='rss'").fetchone()[0]
+        is not None
+    )
 
     # 次の実行は、保存した 2 件を解決し直さずに残りを取る
     now["t"] = 0.0
     collect_all(
-        conn, {"rss": connector}, logger, resolve_short=slow_resolver, limits=limits,
+        conn,
+        {"rss": connector},
+        logger,
+        resolve_short=slow_resolver,
+        limits=limits,
         clock=lambda: now["t"],
     )
     assert resolved == ["https://bit.ly/a", "https://bit.ly/b", "https://bit.ly/c"]
@@ -1145,9 +1225,14 @@ def test_collect_run_deadline_cuts_before_stage_budget(conn: sqlite3.Connection)
 
     connector = FakeConnector([short_entry("s1", 3, "a"), short_entry("s2", 2, "b")])
     collect_all(
-        conn, {"rss": connector}, logger, resolve_short=resolver,
-        limits=CollectConfig(time_budget_s=600), clock=lambda: now["t"],
-        pre_delivery_deadline=50.0, run_id="run-1",
+        conn,
+        {"rss": connector},
+        logger,
+        resolve_short=resolver,
+        limits=CollectConfig(time_budget_s=600),
+        clock=lambda: now["t"],
+        pre_delivery_deadline=50.0,
+        run_id="run-1",
     )
     assert guids(conn) == ["s1"]
     assert budget_cuts(conn) == [("collect_deadline", None, 1)]
@@ -1167,8 +1252,11 @@ def test_collect_time_budget_within_x_source_keeps_cursor(conn: sqlite3.Connecti
 
     entries = [short_entry("t1", 2, "a"), short_entry("t2", 1, "b")]
     collect_all(
-        conn, {"x": FakeConnector(entries, next_cursor={"since_id": "9"})}, logger,
-        resolve_short=slow_resolver, limits=CollectConfig(time_budget_s=600),
+        conn,
+        {"x": FakeConnector(entries, next_cursor={"since_id": "9"})},
+        logger,
+        resolve_short=slow_resolver,
+        limits=CollectConfig(time_budget_s=600),
         clock=lambda: now["t"],
     )
     rows = conn.execute("SELECT external_id FROM items ORDER BY id").fetchall()
@@ -1180,8 +1268,11 @@ def test_collect_time_budget_within_x_source_keeps_cursor(conn: sqlite3.Connecti
     # 次の実行は、前に解決した結果を使って解決し直さず、残りへ進む
     now["t"] = 0.0
     collect_all(
-        conn, {"x": FakeConnector(entries, next_cursor={"since_id": "9"})}, logger,
-        resolve_short=slow_resolver, limits=CollectConfig(time_budget_s=600),
+        conn,
+        {"x": FakeConnector(entries, next_cursor={"since_id": "9"})},
+        logger,
+        resolve_short=slow_resolver,
+        limits=CollectConfig(time_budget_s=600),
         clock=lambda: now["t"],
     )
     rows = conn.execute("SELECT external_id FROM items ORDER BY id").fetchall()
@@ -1221,7 +1312,11 @@ def test_rss_progresses_past_short_urls_taken_by_other_source(conn: sqlite3.Conn
     def run() -> None:
         now["t"] = 0.0
         collect_all(
-            conn, {"rss": connector}, logger, resolve_short=slow_resolver, limits=limits,
+            conn,
+            {"rss": connector},
+            logger,
+            resolve_short=slow_resolver,
+            limits=limits,
             clock=lambda: now["t"],
         )
 
@@ -1254,7 +1349,10 @@ def test_rss_cap_does_not_defer_short_urls_known_by_kept_resolution(
 
     entries = [dated("g1", 9), short_entry("g2", 1, "tk")]
     collect_all(
-        conn, {"rss": FakeConnector(entries)}, logger, resolve_short=resolver,
+        conn,
+        {"rss": FakeConnector(entries)},
+        logger,
+        resolve_short=resolver,
         limits=CollectConfig(rss_max_items=1),
     )
     assert guids(conn) == ["other-1", "g1"]
@@ -1308,9 +1406,7 @@ def test_new_entry_resolves_short_url_again_after_redirect_change(
             self.by_source = by_source
 
         def fetch(self, source_row, cursor):
-            return FakeConnector(self.by_source.get(source_row.name, [])).fetch(
-                source_row, cursor
-            )
+            return FakeConnector(self.by_source.get(source_row.name, [])).fetch(source_row, cursor)
 
     collect_all(conn, {"rss": Router({"feed-a": [first]})}, logger, resolve_short=resolver)
     target["url"] = "https://example.com/new-b"
@@ -1339,7 +1435,10 @@ def test_rss_cap_skips_duplicates_within_same_fetch(
         raise AssertionError(f"解決しない: {url}")
 
     collect_all(
-        conn, {"rss": FakeConnector(entries)}, logger, resolve_short=resolver,
+        conn,
+        {"rss": FakeConnector(entries)},
+        logger,
+        resolve_short=resolver,
         limits=CollectConfig(rss_max_items=2),
     )
     rows = conn.execute("SELECT external_id, canonical_url FROM items ORDER BY id").fetchall()
@@ -1359,7 +1458,10 @@ def test_rss_cap_does_not_defer_guid_duplicate_after_limit(conn: sqlite3.Connect
 
     entries = [dated("g1", 9, path="a"), short_entry("g1", 8, "z")]
     collect_all(
-        conn, {"rss": FakeConnector(entries)}, logger, resolve_short=resolver,
+        conn,
+        {"rss": FakeConnector(entries)},
+        logger,
+        resolve_short=resolver,
         limits=CollectConfig(rss_max_items=1),
     )
     assert guids(conn) == ["g1"]
@@ -1378,16 +1480,24 @@ def test_resolution_key_separates_guid_from_url(conn: sqlite3.Connection) -> Non
         return target["url"]
 
     guidless = RawItem(
-        external_id=None, url="https://bit.ly/s", title="guid の無い短縮 URL の記事のタイトル",
-        author=None, published_at=datetime(2026, 7, 1, tzinfo=UTC), raw_content="本文 1",
+        external_id=None,
+        url="https://bit.ly/s",
+        title="guid の無い短縮 URL の記事のタイトル",
+        author=None,
+        published_at=datetime(2026, 7, 1, tzinfo=UTC),
+        raw_content="本文 1",
         meta={},
     )
     collect_all(conn, {"rss": FakeConnector([guidless])}, logger, resolve_short=resolver)
     target["url"] = "https://example.com/new-b"
     with_guid = RawItem(
-        external_id="https://bit.ly/s", url="https://bit.ly/s",
-        title="guid のある短縮 URL の記事のタイトル", author=None,
-        published_at=datetime(2026, 7, 2, tzinfo=UTC), raw_content="本文 2", meta={},
+        external_id="https://bit.ly/s",
+        url="https://bit.ly/s",
+        title="guid のある短縮 URL の記事のタイトル",
+        author=None,
+        published_at=datetime(2026, 7, 2, tzinfo=UTC),
+        raw_content="本文 2",
+        meta={},
     )
     collect_all(conn, {"rss": FakeConnector([with_guid])}, logger, resolve_short=resolver)
 
@@ -1411,8 +1521,12 @@ def test_guidless_entry_not_known_by_url_of_guid_item(conn: sqlite3.Connection, 
     )
     target["url"] = "https://example.com/new-b"
     guidless = RawItem(
-        external_id=None, url="https://bit.ly/s", title="guid の無い短縮 URL の記事のタイトル",
-        author=None, published_at=datetime(2026, 7, 2, tzinfo=UTC), raw_content="本文 2",
+        external_id=None,
+        url="https://bit.ly/s",
+        title="guid の無い短縮 URL の記事のタイトル",
+        author=None,
+        published_at=datetime(2026, 7, 2, tzinfo=UTC),
+        raw_content="本文 2",
         meta={},
     )
     collect_all(conn, {"rss": FakeConnector([guidless])}, logger, resolve_short=resolver)
@@ -1438,9 +1552,13 @@ def test_rss_progresses_past_short_urls_with_normalization_errors(
 
     def guidless(code: str, day: int) -> RawItem:
         return RawItem(
-            external_id=None, url=f"https://bit.ly/{code}", title=f"記事 {code} のタイトル",
-            author=None, published_at=datetime(2026, 7, day, tzinfo=UTC),
-            raw_content=f"記事 {code} の本文", meta={},
+            external_id=None,
+            url=f"https://bit.ly/{code}",
+            title=f"記事 {code} のタイトル",
+            author=None,
+            published_at=datetime(2026, 7, day, tzinfo=UTC),
+            raw_content=f"記事 {code} の本文",
+            meta={},
         )
 
     connector = FakeConnector([guidless("bad1", 3), guidless("bad2", 2), guidless("ok", 1)])
@@ -1449,14 +1567,19 @@ def test_rss_progresses_past_short_urls_with_normalization_errors(
     def run() -> None:
         now["t"] = 0.0
         collect_all(
-            conn, {"rss": connector}, logger, resolve_short=slow_resolver, limits=limits,
+            conn,
+            {"rss": connector},
+            logger,
+            resolve_short=slow_resolver,
+            limits=limits,
             clock=lambda: now["t"],
         )
 
     run()
     rows = conn.execute("SELECT url, status FROM items WHERE source_id = 2 ORDER BY id")
     assert [tuple(r) for r in rows] == [
-        ("https://bit.ly/bad1", "error"), ("https://bit.ly/bad2", "error"),
+        ("https://bit.ly/bad1", "error"),
+        ("https://bit.ly/bad2", "error"),
     ]
     assert saved_cursor(conn) == {}
 
@@ -1484,13 +1607,20 @@ def test_rss_cap_does_not_defer_entries_with_kept_normalization_error(
         raise ValueError("解決先を分解できない")
 
     bad = RawItem(
-        external_id=None, url="https://bit.ly/bad", title="不正な短縮 URL の記事のタイトル",
-        author=None, published_at=datetime(2026, 7, 1, tzinfo=UTC), raw_content="本文",
+        external_id=None,
+        url="https://bit.ly/bad",
+        title="不正な短縮 URL の記事のタイトル",
+        author=None,
+        published_at=datetime(2026, 7, 1, tzinfo=UTC),
+        raw_content="本文",
         meta={},
     )
     collect_all(conn, {"rss": FakeConnector([bad])}, logger, resolve_short=resolver)
     collect_all(
-        conn, {"rss": FakeConnector([dated("g1", 9), bad])}, logger, resolve_short=resolver,
+        conn,
+        {"rss": FakeConnector([dated("g1", 9), bad])},
+        logger,
+        resolve_short=resolver,
         limits=CollectConfig(rss_max_items=1),
     )
     assert budget_cuts(conn) == []
@@ -1524,8 +1654,13 @@ def test_rss_known_entries_skip_short_url_resolution(conn: sqlite3.Connection, g
     # 取り込み済みは保存の前に除くので、短縮 URL を解決し直さない。guid の無い entry は、
     # このソースが前に保存した元の URL で取り込み済みと分かる
     entry = RawItem(
-        external_id=guid, url="https://bit.ly/abc", title="短縮 URL の記事のタイトル",
-        author=None, published_at=None, raw_content="本文", meta={},
+        external_id=guid,
+        url="https://bit.ly/abc",
+        title="短縮 URL の記事のタイトル",
+        author=None,
+        published_at=None,
+        raw_content="本文",
+        meta={},
     )
     resolved: list[str] = []
 

@@ -583,7 +583,6 @@ def test_card_button_falls_back_to_source_note_then_to_card_only(conn, config) -
     assert REQUESTS["more"] in engine.prompts[1]
 
 
-
 # --- 調べ直しの依頼(GH#137) ---
 
 
@@ -640,14 +639,18 @@ def test_redig_needs_the_material_the_dig_stage_reads(conn, config, body, redig,
     assert sender.sent == [(71, "返事1" + notice)]
     row = rows(conn)[0]
     assert (row["status"], row["redig"], row["answer"]) == (
-        "answered", int(accepted), "返事1" + notice
+        "answered",
+        int(accepted),
+        "返事1" + notice,
     )
     queue = queue_of(conn, dig_id)
     if accepted:
         assert (queue["status"], queue["angle"]) == ("queued", "コストの観点で調べ直して")
     else:
         assert (queue["status"], queue["angle"], queue["requested_at"]) == (
-            "done", "前の観点", None
+            "done",
+            "前の観点",
+            None,
         )
 
 
@@ -688,7 +691,9 @@ def test_redig_returns_done_item_to_queue_keeping_source(conn, config) -> None:
 
     queue = queue_of(conn, dig_id)
     assert (queue["status"], queue["source"], queue["angle"]) == (
-        "queued", "bookmark", "コスト面でもう一度"
+        "queued",
+        "bookmark",
+        "コスト面でもう一度",
     )
 
 
@@ -703,7 +708,9 @@ def test_redig_is_not_queued(conn, config, tmp_path, case) -> None:
         ask(conn, dig_id, "もう一度調べて", 71)
     if case == "dig_disabled":
         run_config = Config(
-            config_dir=tmp_path, obsidian=config.obsidian, telegram=config.telegram,
+            config_dir=tmp_path,
+            obsidian=config.obsidian,
+            telegram=config.telegram,
             dig=DigConfig(daily_cap=0),
         )
     engine = Engine(redig_on=set() if case == "not_requested" else {1})
@@ -986,7 +993,12 @@ def test_material_injection_cannot_record_take_or_queue_redig(conn, config) -> N
     (intent_prompt,) = engine.intent_prompts
     assert "この判定軸はどの業界で使われている?" in intent_prompt
     for text in (
-        INJECTION, "カードの本文", "解説ノートの本文", "訳文の段落", "前の返事", "前の質問"
+        INJECTION,
+        "カードの本文",
+        "解説ノートの本文",
+        "訳文の段落",
+        "前の返事",
+        "前の質問",
     ):
         assert text not in intent_prompt
     row = conn.execute(
@@ -1370,7 +1382,9 @@ def test_wrap_word_closes_discussion_and_wraps(conn, config, text) -> None:
     assert "私: コストが本質では\nあなた: 返事1" in wrap_prompt
     wrap = conn.execute("SELECT * FROM dig_questions WHERE id = ?", (wrap_id,)).fetchone()
     assert (wrap["discussion_id"], wrap["discussion_wrap"], wrap["kind"]) == (
-        discussion_id, 1, "take"
+        discussion_id,
+        1,
+        "take",
     )
     assert wrap["answer"] == "返事2" + dig_answer.WRAP_FOOTER_TAKE
     later_row = conn.execute("SELECT * FROM dig_questions WHERE id = ?", (later,)).fetchone()
@@ -1412,7 +1426,8 @@ def test_failed_wrap_reopens_discussion_and_retry_wraps_again(conn, config) -> N
     failed = rows(conn)[-1]
 
     assert discussion_of_reply(conn, dig_id, "もう一度", failed["answer_message_id"]) == (
-        discussion_id, True
+        discussion_id,
+        True,
     )
     retry_id = say(conn, dig_id, "もう一度", 73, replied=failed["answer_message_id"])
     retry = conn.execute("SELECT * FROM dig_questions WHERE id = ?", (retry_id,)).fetchone()
@@ -1453,8 +1468,9 @@ def test_second_wrap_of_a_discussion_is_not_a_take(conn, config) -> None:
     discussion_id = discuss(conn, dig_id)
     say(conn, dig_id, "コストが本質では", 71)
     for message_id in (72, 73):
-        enqueue_question(conn, dig_id, "まとめて", message_id, 0,
-                         discussion_id=discussion_id, wrap=True)
+        enqueue_question(
+            conn, dig_id, "まとめて", message_id, 0, discussion_id=discussion_id, wrap=True
+        )
     conn.commit()
 
     answer_pending(conn, config, Engine().factory, Sender(), logger)

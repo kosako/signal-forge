@@ -454,12 +454,8 @@ def test_factory_uses_injected_primary(conn, tmp_path) -> None:
         conn, Config(config_dir=tmp_path), {}, logger, stage="analyze", primary=make_primary
     )
     assert off is make_primary  # 予備が無効なら主の作り方そのもの
-    on_config = Config(
-        config_dir=tmp_path, llm_fallback=LLMFallbackConfig(engine="anthropic-api")
-    )
-    on = fallback_engine_factory(
-        conn, on_config, {}, logger, stage="analyze", primary=make_primary
-    )
+    on_config = Config(config_dir=tmp_path, llm_fallback=LLMFallbackConfig(engine="anthropic-api"))
+    on = fallback_engine_factory(conn, on_config, {}, logger, stage="analyze", primary=make_primary)
     engine = on("low")
     assert engine.complete_structured("p", Verdict) == Verdict(score=1)
     assert made == ["low"]
@@ -500,8 +496,12 @@ def test_reraised_error_carries_only_failure_kind(conn, caplog, path) -> None:
             raise LLMUnavailableError(".env に INTEL_ANTHROPIC_API_KEY が無い")
 
         engine = FallbackEngine(
-            primary, no_key, FallbackLedger(conn, 10.0, stage="analyze", run_id=None),
-            _Breaker(), logger, fallback_model="claude-sonnet-5-5",
+            primary,
+            no_key,
+            FallbackLedger(conn, 10.0, stage="analyze", run_id=None),
+            _Breaker(),
+            logger,
+            fallback_model="claude-sonnet-5-5",
         )
     else:
         engine = build(conn, primary, fallback, cap=0.0 if path == "over_cap" else 10.0)

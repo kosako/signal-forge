@@ -41,6 +41,9 @@ packages = ["app"]
 extend = "ruff-base.toml"
 extend-exclude = ["scripts"]  # scripts/ の Python は Day 0 の使い捨て(vibe 品質。plan.md #1)。kpi/ は SQL
 
+[tool.ruff.format]
+exclude = ["*.md"]  # 設計書のコード例は、行末の説明の位置をそろえて手で書く(整形すると説明が途中で切れる)
+
 [tool.ruff.lint.extend-per-file-ignores]
 "app/cli.py" = ["B008"]  # typer.Option を引数既定値に書くのは Typer の標準イディオム
 

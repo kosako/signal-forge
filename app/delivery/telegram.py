@@ -206,9 +206,7 @@ class TelegramApi:
             payload["text"] = text
         self._post("answerCallbackQuery", payload)
 
-    def edit_message_reply_markup(
-        self, chat_id: int, message_id: int, reply_markup: dict
-    ) -> None:
+    def edit_message_reply_markup(self, chat_id: int, message_id: int, reply_markup: dict) -> None:
         """editMessageReplyMarkup(選択状態 ✓ の盤面差し替え。設計 04 §3)。"""
         self._post(
             "editMessageReplyMarkup",
@@ -316,7 +314,10 @@ def deliver_digest(
     # 置換(digest の --force)も同じロックを取るので、配信の途中で内容と台帳の世代が
     # 置き換わらない(GH#333)。ロックは記帳と完了の更新(sent / failed)まで持つ
     with delivery_lock(
-        conn, logger, run_id=run_id, stage="deliver",
+        conn,
+        logger,
+        run_id=run_id,
+        stage="deliver",
         wait_message="別の配信が実行中のため、終わるのを待つ",
     ):
         return _deliver_locked(
@@ -370,12 +371,20 @@ def _deliver_locked(
                 chat_id,
                 _header_text(digest, _load_bookmark_rows(conn, digest), news_events),
                 reply_markup=header_keyboard(
-                    digest_id, news_entries, focus_entries,
+                    digest_id,
+                    news_entries,
+                    focus_entries,
                     dismissed=dismissed_topic_ids(conn, focus_entries),
                 ),
             )
             _record_message(
-                conn, digest_id, None, message_id, logger, run_id, sleep,
+                conn,
+                digest_id,
+                None,
+                message_id,
+                logger,
+                run_id,
+                sleep,
                 news_json=digest["trend_json"] if with_news else None,
                 focus_json=digest["focus_json"] if with_focus else None,
             )
@@ -386,16 +395,12 @@ def _deliver_locked(
             message_id = api.send_message(
                 chat_id,
                 _item_text(position, row),
-                reply_markup=reaction_keyboard(
-                    row["item_id"], with_now=row["item_id"] in now_ids
-                ),
+                reply_markup=reaction_keyboard(row["item_id"], with_now=row["item_id"] in now_ids),
             )
             _record_message(conn, digest_id, row["item_id"], message_id, logger, run_id, sleep)
             sent += 1
     except DeliveryError:
-        conn.execute(
-            "UPDATE digests SET delivery_status = 'failed' WHERE id = ?", (digest_id,)
-        )
+        conn.execute("UPDATE digests SET delivery_status = 'failed' WHERE id = ?", (digest_id,))
         logger.error(
             "配信が途中失敗(台帳にある分は再走で送らない。未送信のみ再送)",
             extra={"run_id": run_id, "stage": "deliver", "extra": {"sent": sent}},
@@ -443,9 +448,7 @@ def _header_text(
 ) -> str:
     date = datetime.strptime(digest["digest_date"], "%Y-%m-%d")
     weekday = _WEEKDAYS_JA[date.weekday()]
-    header = (
-        f"📡 {digest['digest_date']}({weekday})のダイジェスト — {digest['item_count']}件"
-    )
+    header = f"📡 {digest['digest_date']}({weekday})のダイジェスト — {digest['item_count']}件"
     if digest["status"] == "degraded":
         # LLM の全滅によるタイトルのみの配信。本文の抽出の失敗は記事ごとに出す(GH#240)
         header += "\n⚠️ 分析縮退あり(LLM の失敗でタイトルのみ)"
@@ -777,9 +780,7 @@ def translation_messages(raw: str) -> list[str]:
     cut = len(chunks) > TRANSLATION_MAX_MESSAGES
     chunks = chunks[:TRANSLATION_MAX_MESSAGES]
     if not chunks:
-        return [] if footer is None else [
-            f"<b>🇯🇵 和訳 1/1</b>\n\n{escape_text(footer)}"
-        ]
+        return [] if footer is None else [f"<b>🇯🇵 和訳 1/1</b>\n\n{escape_text(footer)}"]
     messages = []
     for index, chunk in enumerate(chunks, start=1):
         body = "\n".join(chunk).strip("\n")
@@ -815,9 +816,7 @@ def visible_length(html_text: str) -> int:
     return _utf16_len(html.unescape(_TAG_RE.sub("", html_text)))
 
 
-def pack_lines(
-    lines: list[str], budget: int, *, measure: Callable[[str], int] = len
-) -> list[str]:
+def pack_lines(lines: list[str], budget: int, *, measure: Callable[[str], int] = len) -> list[str]:
     """行を改行でつなぎ、1 通が budget を超えないように分ける(行の途中では切らない)。
 
     1 行が budget を超えないことは呼び出し側が保証する(観点を切り詰めて組み立てる)。
@@ -851,9 +850,7 @@ def pack_line_groups(
     for index, line in enumerate(lines):
         size = measure(line)
         weight = counted.get(index, 0)
-        full = (
-            max_counted is not None and weight > 0 and in_current + weight > max_counted
-        )
+        full = max_counted is not None and weight > 0 and in_current + weight > max_counted
         if current and (used + 1 + size > budget or full):
             groups.append(current)
             current, used, in_current = [], 0, 0
@@ -897,10 +894,14 @@ def reaction_keyboard(
         ]
     ]
     if with_now:
-        rows.append([{
-            "text": f"{_DIG_NOW_LABEL} ✓" if now_marked else _DIG_NOW_LABEL,
-            "callback_data": f"g:{item_id}:n",
-        }])
+        rows.append(
+            [
+                {
+                    "text": f"{_DIG_NOW_LABEL} ✓" if now_marked else _DIG_NOW_LABEL,
+                    "callback_data": f"g:{item_id}:n",
+                }
+            ]
+        )
     return {"inline_keyboard": rows}
 
 

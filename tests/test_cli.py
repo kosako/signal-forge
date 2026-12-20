@@ -15,9 +15,22 @@ def _isolate_poller_liveness_notice(monkeypatch):
 
     monkeypatch.setattr(run, "notify_poller_liveness", lambda *args: None)
 
+
 ALL_COMMANDS = (
-    "collect", "extract", "analyze", "digest", "deliver", "dig", "answer", "poll", "run",
-    "doctor", "x-auth", "x-signals", "x-insights", "focus",
+    "collect",
+    "extract",
+    "analyze",
+    "digest",
+    "deliver",
+    "dig",
+    "answer",
+    "poll",
+    "run",
+    "doctor",
+    "x-auth",
+    "x-signals",
+    "x-insights",
+    "focus",
 )
 
 
@@ -80,8 +93,7 @@ def test_focus_composes_x_state_before_signal_count(tmp_path, monkeypatch) -> No
 
     assert result.exit_code == 0, result.output
     assert (
-        "■ X の検索の枠(承認した 1 本を入れ替える)\n"
-        "  案: 話題A(送って答えを待っている)"
+        "■ X の検索の枠(承認した 1 本を入れ替える)\n  案: 話題A(送って答えを待っている)"
     ) in result.output
     assert result.output.index("■ 候補") < result.output.index("■ X の検索の枠")
     assert result.output.index("■ X の検索の枠") < result.output.index("振り分けたシグナル")
@@ -95,9 +107,7 @@ def test_doctor_accepts_documented_options(tmp_path, monkeypatch) -> None:
     (tmp_path / "config.toml").write_text(
         f'[storage]\ndb_path = "{tmp_path}/intel.db"\n', encoding="utf-8"
     )
-    result = runner.invoke(
-        app, ["doctor", "--config-dir", str(tmp_path), "--purge", "--cost"]
-    )
+    result = runner.invoke(app, ["doctor", "--config-dir", str(tmp_path), "--purge", "--cost"])
     assert result.exit_code == 0
     assert "purge 完了" in result.output
     assert "text_excerpt 0 件 NULL 化" in result.output  # doctor #11 の WARN と同じ単位(GH#250)
@@ -290,17 +300,13 @@ def test_deliver_date_does_not_resend_delivered_messages(tmp_path, monkeypatch) 
         tmp_path, monkeypatch, {yesterday: ["届いた記事", "残りの記事"]}
     )
     conn = connect(tmp_path / "intel.db")
-    delivered_item = conn.execute(
-        "SELECT id FROM items WHERE title = '届いた記事'"
-    ).fetchone()[0]
+    delivered_item = conn.execute("SELECT id FROM items WHERE title = '届いた記事'").fetchone()[0]
     conn.execute(
         "INSERT INTO digest_messages (digest_id, item_id, message_id) "
         "VALUES (?, NULL, 501), (?, ?, 502)",
         (ids[yesterday], ids[yesterday], delivered_item),
     )
-    conn.execute(
-        "UPDATE digests SET delivery_status = 'failed' WHERE id = ?", (ids[yesterday],)
-    )
+    conn.execute("UPDATE digests SET delivery_status = 'failed' WHERE id = ?", (ids[yesterday],))
     conn.close()
     args = ["deliver", "--config-dir", str(tmp_path), "--date", yesterday]
 
@@ -493,7 +499,10 @@ class _StopAtFactory(Exception):
 @pytest.mark.parametrize(
     ("command", "stage"),
     [
-        ("analyze", "analyze"), ("digest", "trend"), ("dig", "dig"), ("dig-now", "dig"),
+        ("analyze", "analyze"),
+        ("digest", "trend"),
+        ("dig", "dig"),
+        ("dig-now", "dig"),
         ("answer", "answer"),
     ],
 )
@@ -607,7 +616,8 @@ def _investigate_db(tmp_path):
     ).lastrowid
     conn.execute(
         "INSERT INTO digest_messages (digest_id, item_id, message_id, news_json) "
-        "VALUES (?, NULL, 101, ?)", (digest_id, json.dumps(trend)),
+        "VALUES (?, NULL, 101, ?)",
+        (digest_id, json.dumps(trend)),
     )
     return conn
 
@@ -682,8 +692,8 @@ def test_investigate_uses_latest_header_generation(tmp_path, monkeypatch) -> Non
     current = {"events": [{"label": "B", "summary": "b。", "item_ids": [1], "source_ids": [1]}]}
     conn.execute("UPDATE digests SET trend_json = ?", (json.dumps(current),))
     conn.execute(
-        "INSERT INTO digest_messages (digest_id, message_id, news_json) "
-        "VALUES (1, 102, ?)", (json.dumps(current),),
+        "INSERT INTO digest_messages (digest_id, message_id, news_json) VALUES (1, 102, ?)",
+        (json.dumps(current),),
     )
     monkeypatch.setattr(run, "dig_now_stage", lambda *a, **k: True)
 
@@ -709,7 +719,8 @@ def test_run_notifies_fallback_after_pipeline(tmp_path, monkeypatch) -> None:
     )
     poller_calls: list[str] = []
     monkeypatch.setattr(
-        run, "notify_poller_liveness",
+        run,
+        "notify_poller_liveness",
         lambda conn, config, env, run_id, logger: poller_calls.append(run_id),
     )
     result = runner.invoke(app, ["run", "--config-dir", str(tmp_path)])
@@ -732,7 +743,8 @@ def test_run_passes_engine_factory_by_effort(tmp_path, monkeypatch) -> None:
     )
     made: list[str] = []
     monkeypatch.setattr(
-        llm, "create_engine",
+        llm,
+        "create_engine",
         lambda name, *, model_reasoning_effort="low": made.append(model_reasoning_effort),
     )
     result = runner.invoke(app, ["run", "--config-dir", str(tmp_path)])
@@ -856,7 +868,8 @@ def test_run_releases_material_request_only_after_failure_notice_is_sent(
         set_state(conn, STATE_RUN_FAILURE_NOTIFIED, today_jst())
     if case == "new_stage":
         set_state(
-            conn, STATE_RUN_FAILURE_NOTIFIED_STAGES,
+            conn,
+            STATE_RUN_FAILURE_NOTIFIED_STAGES,
             json.dumps({"date": today_jst(), "stages": ["analyze"]}),
         )
     if case == "respecified":
@@ -888,11 +901,26 @@ def test_run_releases_material_request_only_after_failure_notice_is_sent(
 # config.toml を読む全コマンド(検査だけの doctor を除く)。DB・外部・設定の置き場に書くか、
 # 既定の DB を読む(GH#338)
 _CONFIG_REQUIRED = [
-    ["collect"], ["extract"], ["analyze"], ["digest"], ["deliver"], ["dig"], ["dig-now"],
+    ["collect"],
+    ["extract"],
+    ["analyze"],
+    ["digest"],
+    ["deliver"],
+    ["dig"],
+    ["dig-now"],
     ["investigate", "--event", "1"],
-    ["answer"], ["poll"], ["run"], ["x-auth"], ["x-signals"], ["x-insights"], ["focus"],
-    ["focus", "--update"], ["weekly"], ["weekly", "--preview"],
-    ["doctor", "--purge"], ["doctor", "--cost"],
+    ["answer"],
+    ["poll"],
+    ["run"],
+    ["x-auth"],
+    ["x-signals"],
+    ["x-insights"],
+    ["focus"],
+    ["focus", "--update"],
+    ["weekly"],
+    ["weekly", "--preview"],
+    ["doctor", "--purge"],
+    ["doctor", "--cost"],
 ]
 
 

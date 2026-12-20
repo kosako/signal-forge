@@ -90,7 +90,10 @@ def test_score_formula_components(conn, tmp_path) -> None:
 
 def test_score_clamped_to_zero(conn, tmp_path) -> None:
     item = add_analyzed(
-        conn, "https://a/1", relevance=10, novelty="known",
+        conn,
+        "https://a/1",
+        relevance=10,
+        novelty="known",
         negative='["tips","hype","宣伝"]',
     )
     rank_for_digest(conn, make_config(tmp_path))
@@ -140,9 +143,7 @@ def test_bookmark_items_excluded_from_ranking(conn, tmp_path) -> None:
         """INSERT INTO sources (type, name, config, enabled)
            VALUES ('x', 'x:bookmark', '{"mode": "bookmark"}', 0)"""
     )
-    bm_source = conn.execute(
-        "SELECT id FROM sources WHERE name = 'x:bookmark'"
-    ).fetchone()["id"]
+    bm_source = conn.execute("SELECT id FROM sources WHERE name = 'x:bookmark'").fetchone()["id"]
     add_analyzed(conn, "https://a/normal", relevance=50)
     bm = add_analyzed(conn, "https://a/bookmark", source_id=bm_source, relevance=99)
     # 合流ケース: RSS 由来 item にブックマークが紐付いた場合も除外(GH#99 レビュー指摘)
@@ -155,7 +156,6 @@ def test_bookmark_items_excluded_from_ranking(conn, tmp_path) -> None:
 
     selected = rank_for_digest(conn, make_config(tmp_path))
     assert [item.canonical_url for item in selected] == ["https://a/normal"]
-
 
 
 # --- 今の重点の点(GH#433 の 4 本目) ---

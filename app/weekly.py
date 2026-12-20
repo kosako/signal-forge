@@ -295,9 +295,14 @@ def collect_signals(conn: sqlite3.Connection, now: datetime) -> list[Material]:
         "WHERE requested_at >= ? AND requested_at < ?",
         (start, end),
     ):
-        found.append((
-            "investigation", row["requested_at"], f"{row['label']}: {row['summary']}", row["label"]
-        ))
+        found.append(
+            (
+                "investigation",
+                row["requested_at"],
+                f"{row['label']}: {row['summary']}",
+                row["label"],
+            )
+        )
     found.sort(key=lambda s: (s[1], s[0]), reverse=True)  # 新しい側から
     per_kind: Counter[str] = Counter()
     kept = []
@@ -413,13 +418,22 @@ def collect_stats(conn: sqlite3.Connection, config: Config, now: datetime) -> li
             .astimezone(JST)
             .hour
         )
-        hours["朝(5〜10 時)" if 5 <= hour < 10 else "昼(10〜17 時)" if 10 <= hour < 17
-              else "夜(17〜24 時)" if hour >= 17 else "深夜(0〜5 時)"] += 1
+        hours[
+            "朝(5〜10 時)"
+            if 5 <= hour < 10
+            else "昼(10〜17 時)"
+            if 10 <= hour < 17
+            else "夜(17〜24 時)"
+            if hour >= 17
+            else "深夜(0〜5 時)"
+        ] += 1
     if hours:
         lines.append(
             "反応と感想を書いた時刻(JST): "
-            + "・".join(f"{name} {hours[name]}" for name in
-                       ("朝(5〜10 時)", "昼(10〜17 時)", "夜(17〜24 時)", "深夜(0〜5 時)"))
+            + "・".join(
+                f"{name} {hours[name]}"
+                for name in ("朝(5〜10 時)", "昼(10〜17 時)", "夜(17〜24 時)", "深夜(0〜5 時)")
+            )
         )
 
     days = [
@@ -458,10 +472,12 @@ def collect_stats(conn: sqlite3.Connection, config: Config, now: datetime) -> li
         active = [_one_line(t["name"]) for t in topics if t["status"] == "active"]
         entered = [_one_line(t["name"]) for t in topics if (t["activated_at"] or "") >= this_start]
         left = [
-            _one_line(t["name"]) for t in topics
+            _one_line(t["name"])
+            for t in topics
             if (t["deactivated_at"] or "") >= this_start and t["status"] != "active"
         ]
         removed = [_one_line(t["name"]) for t in topics if (t["dismissed_at"] or "") >= this_start]
+
         def names(values: list[str]) -> str:
             return "・".join(values) or "なし"
 
@@ -533,9 +549,7 @@ def previous_questions(conn: sqlite3.Connection, week_date: str) -> list[str]:
     return lines
 
 
-def build_prompt(
-    config: Config, materials: list[Material], previous: list[str], nonce: str
-) -> str:
+def build_prompt(config: Config, materials: list[Material], previous: list[str], nonce: str) -> str:
     from app.analysis.profile import ProfileError, load_interest_profile
 
     template = PROMPT_PATH.read_text(encoding="utf-8")
@@ -615,7 +629,10 @@ def select_questions(
         selected.append(("patrol", PATROL_FALLBACK, [], None))
     questions = [
         Question(
-            position=position, kind=kind, question=question, evidence=evidence,
+            position=position,
+            kind=kind,
+            question=question,
+            evidence=evidence,
             profile_line=profile_line,
         )
         for position, (kind, question, evidence, profile_line) in enumerate(selected, start=1)
@@ -704,9 +721,15 @@ def save_questions(
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
-                        week_date, q.position, q.kind, q.question,
-                        json.dumps(q.evidence, ensure_ascii=False), run_id, PROMPT_VERSION,
-                        q.focus_topic_id, q.profile_line,
+                        week_date,
+                        q.position,
+                        q.kind,
+                        q.question,
+                        json.dumps(q.evidence, ensure_ascii=False),
+                        run_id,
+                        PROMPT_VERSION,
+                        q.focus_topic_id,
+                        q.profile_line,
                     )
                     for q in questions
                 ],
@@ -799,9 +822,13 @@ def record_weekly_answer(
         proposal = None
         duplicate = False
         if known is not None:
-            duplicate = callback_id is not None and conn.execute(
-                "SELECT 1 FROM processed_callbacks WHERE callback_id = ?", (callback_id,)
-            ).fetchone() is not None
+            duplicate = (
+                callback_id is not None
+                and conn.execute(
+                    "SELECT 1 FROM processed_callbacks WHERE callback_id = ?", (callback_id,)
+                ).fetchone()
+                is not None
+            )
             previous_row = conn.execute(
                 "SELECT value, focus_dismiss_seq FROM weekly_answers WHERE question_id = ? "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",

@@ -19,9 +19,12 @@ _REACTION_VALUES = {"up": "useful", "dig": "dig", "knw": "known", "no": "noise"}
 
 
 def _processed_callback_exists(conn: sqlite3.Connection, callback_id: str) -> bool:
-    return conn.execute(
-        "SELECT 1 FROM processed_callbacks WHERE callback_id = ?", (callback_id,)
-    ).fetchone() is not None
+    return (
+        conn.execute(
+            "SELECT 1 FROM processed_callbacks WHERE callback_id = ?", (callback_id,)
+        ).fetchone()
+        is not None
+    )
 
 
 def _mark_processed_callback(conn: sqlite3.Connection, callback_id: str, kind: str) -> None:
@@ -98,9 +101,7 @@ def _edit_markup_best_effort(
                 extra={"stage": "poll"},
             )
     else:
-        logger.warning(
-            "message/chat の形が不正なため ✓ 反映を skip", extra={"stage": "poll"}
-        )
+        logger.warning("message/chat の形が不正なため ✓ 反映を skip", extra={"stage": "poll"})
 
 
 def _digest_date_of_item(conn: sqlite3.Connection, item_id: int) -> str | None:

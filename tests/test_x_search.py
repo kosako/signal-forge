@@ -19,9 +19,7 @@ from app.connectors.x_search import (
 )
 from app.models import Source
 
-CREDS = XCredentials(
-    api_key="ck", api_secret="cs", access_token="at", access_token_secret="ats"
-)
+CREDS = XCredentials(api_key="ck", api_secret="cs", access_token="at", access_token_secret="ats")
 # 小さい id("900" 等)の snowflake 時刻 = 基準時刻
 SNOWFLAKE_EPOCH = datetime(2010, 11, 4, 1, 42, 54, 657000, tzinfo=UTC)
 # connector_from の既定の時計。基準時刻の 1 時間後に置き、小さい id の since_id を「新しい」
@@ -56,8 +54,7 @@ def make_source(**overrides) -> Source:
     return Source(**values)
 
 
-def tweet(tid: str, text: str = "t", *, author="a1",
-          created="2026-07-11T06:00:00.000Z") -> dict:
+def tweet(tid: str, text: str = "t", *, author="a1", created="2026-07-11T06:00:00.000Z") -> dict:
     return {"id": tid, "text": text, "author_id": author, "created_at": created}
 
 
@@ -99,9 +96,16 @@ def invalid_time_window(query: dict[str, list[str]], requested: datetime) -> boo
     return start < requested - timedelta(days=7) or start >= end
 
 
-def connector_from(pages: dict[str, list[tuple]], *, slots, daily_read_cap=35,
-                   unit_price=0.004, seen=None, now=DEFAULT_NOW,
-                   reads_used_today=0) -> XSearchConnector:
+def connector_from(
+    pages: dict[str, list[tuple]],
+    *,
+    slots,
+    daily_read_cap=35,
+    unit_price=0.004,
+    seen=None,
+    now=DEFAULT_NOW,
+    reads_used_today=0,
+) -> XSearchConnector:
     """pages[slot] = [(status, body, headers), ...](ページ順)。リクエストの next_token で
     ページ index を引く(リトライで同 token を再送しても同じ応答 = リトライ安全)。
     200 応答は max_results で data を切り詰めて実 API の挙動を模す。expansions を要求しない
@@ -404,9 +408,7 @@ def test_later_slot_failure_carries_error_with_partial_items(status, error_type)
         "b": [(status, {}, {})],
         "c": [(200, page([tweet("600")]), {})],
     }
-    result = connector_from(pages, slots=("a", "b", "c")).fetch(
-        make_source(), {"since_id": "100"}
-    )
+    result = connector_from(pages, slots=("a", "b", "c")).fetch(make_source(), {"since_id": "100"})
     assert [i.external_id for i in result.items] == ["500"]
     assert isinstance(result.partial_error, error_type)
     assert str(status) in str(result.partial_error)
@@ -486,8 +488,12 @@ def test_unreadable_page_returns_all_prior_reads_without_retry(
 
     conn = XSearchConnector(
         client=httpx.Client(transport=httpx.MockTransport(handler)),
-        credentials=CREDS, slots=("a", "b", "c"), daily_read_cap=60,
-        unit_price_usd=0.004, sleep=lambda _s: None, now=lambda: DEFAULT_NOW,
+        credentials=CREDS,
+        slots=("a", "b", "c"),
+        daily_read_cap=60,
+        unit_price_usd=0.004,
+        sleep=lambda _s: None,
+        now=lambda: DEFAULT_NOW,
     )
     result = conn.fetch(make_source(), {"since_id": "100"})
     expected_reads = {"later_slot": 1, "later_page": 10, "later_slot_page": 11}[failure_at]
@@ -512,8 +518,12 @@ def test_unreadable_first_search_page_raises_retryable(content: bytes) -> None:
 
     conn = XSearchConnector(
         client=httpx.Client(transport=httpx.MockTransport(handler)),
-        credentials=CREDS, slots=("a", "b"), daily_read_cap=35,
-        unit_price_usd=0.004, sleep=lambda _s: None, now=lambda: DEFAULT_NOW,
+        credentials=CREDS,
+        slots=("a", "b"),
+        daily_read_cap=35,
+        unit_price_usd=0.004,
+        sleep=lambda _s: None,
+        now=lambda: DEFAULT_NOW,
     )
     with pytest.raises(RetryableError, match="解析") as raised:
         conn.fetch(make_source(), {})
@@ -865,7 +875,10 @@ def test_search_posts_reads_one_page_by_relevancy_without_expansions() -> None:
         return httpx.Response(200, json=body)
 
     result = search_posts(
-        posts_session(handler), "Microsoft 365 障害", start=POSTS_START, end=POSTS_END,
+        posts_session(handler),
+        "Microsoft 365 障害",
+        start=POSTS_START,
+        end=POSTS_END,
         max_results=20,
     )
     assert result == XPostsResult(
@@ -891,7 +904,10 @@ def test_search_posts_reads_one_page_by_relevancy_without_expansions() -> None:
 def test_search_posts_without_results_is_empty() -> None:
     result = search_posts(
         posts_session(lambda request: httpx.Response(200, json={"meta": {"result_count": 0}})),
-        "abc", start=POSTS_START, end=POSTS_END, max_results=20,
+        "abc",
+        start=POSTS_START,
+        end=POSTS_END,
+        max_results=20,
     )
     assert result == XPostsResult(posts=[], api_reads=0)
 

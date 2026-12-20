@@ -89,9 +89,11 @@ def _record_read_confirm(
         conn.execute("BEGIN IMMEDIATE")
         try:
             duplicate = _processed_callback_exists(conn, callback_id)
-            written = [] if duplicate else [
-                item_id for item_id in targets if mark_read(conn, item_id, read, day)
-            ]
+            written = (
+                []
+                if duplicate
+                else [item_id for item_id in targets if mark_read(conn, item_id, read, day)]
+            )
             if not duplicate:
                 _mark_processed_callback(conn, callback_id, "read_confirm")
             now_read = read_items(conn, item_ids)
@@ -117,7 +119,8 @@ def _record_read_confirm(
         callback_id,
         text=(
             _read_confirm_duplicate_answer(code, targets, now_read)
-            if duplicate else _read_confirm_answer(code, targets, written, dismissed=dismissed)
+            if duplicate
+            else _read_confirm_answer(code, targets, written, dismissed=dismissed)
         ),
     )
     _edit_markup_best_effort(api, callback, read_confirm_keyboard(item_ids, now_read), logger)
@@ -154,7 +157,8 @@ def _read_confirm_duplicate_answer(code: str, targets: list[int], now_read: set[
         return f"✅ 現在 {count} 件を読んだにしてあります"
     item_id = targets[0]
     return (
-        f"✅ {item_id} は読んだにしてあります" if item_id in now_read
+        f"✅ {item_id} は読んだにしてあります"
+        if item_id in now_read
         else f"↩️ {item_id} は読んだにしていません"
     )
 
@@ -337,15 +341,22 @@ def _record_backlog_read(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info(
-        "一覧の読んだのボタンの再配達を省いた" if duplicate else
-        "一覧の読んだのボタンを記録した" if written else "一覧の読んだのボタン(記録済み。書かない)",
+        "一覧の読んだのボタンの再配達を省いた"
+        if duplicate
+        else "一覧の読んだのボタンを記録した"
+        if written
+        else "一覧の読んだのボタン(記録済み。書かない)",
         extra=log_extra,
     )
     api.answer_callback_query(
         callback_id,
         text=_backlog_mark_answer(
-            item_id, "read", current_read if duplicate else read, written,
-            listed=(listed_before, listed_after), other_mark=dismissed,
+            item_id,
+            "read",
+            current_read if duplicate else read,
+            written,
+            listed=(listed_before, listed_after),
+            other_mark=dismissed,
         ),
     )
     _refresh_backlog_board(conn, api, callback, logger)
@@ -354,10 +365,20 @@ def _record_backlog_read(
 # 一覧の行の読んだ・不要のボタンの answer の語(GH#409)。(付けた, 記録済み, 取り消した, していない,
 # 取り消してももう片方で一覧に載らないときの理由)
 _BACKLOG_MARK_WORDS = {
-    "read": ("✅ {id} を読んだにしました", "✅ {id} は読んだにしてあります",
-             "↩️ {id} の読んだを取り消しました", "↩️ {id} は読んだにしていません", "不要にしてある"),
-    "dismiss": ("👎 {id} を不要にしました", "👎 {id} は不要にしてあります",
-                "↩️ {id} の不要を取り消しました", "↩️ {id} は不要にしていません", "読んだにしてある"),
+    "read": (
+        "✅ {id} を読んだにしました",
+        "✅ {id} は読んだにしてあります",
+        "↩️ {id} の読んだを取り消しました",
+        "↩️ {id} は読んだにしていません",
+        "不要にしてある",
+    ),
+    "dismiss": (
+        "👎 {id} を不要にしました",
+        "👎 {id} は不要にしてあります",
+        "↩️ {id} の不要を取り消しました",
+        "↩️ {id} は不要にしていません",
+        "読んだにしてある",
+    ),
 }
 
 
@@ -448,15 +469,23 @@ def _record_backlog_dismiss(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info(
-        "一覧の不要のボタンの再配達を省いた" if duplicate else
-        "一覧の不要のボタンを記録した" if written else "一覧の不要のボタン(記録済み。書かない)",
+        "一覧の不要のボタンの再配達を省いた"
+        if duplicate
+        else "一覧の不要のボタンを記録した"
+        if written
+        else "一覧の不要のボタン(記録済み。書かない)",
         extra={**log_extra, "extra": {"dismissed": dismissed, "passed": passed}},
     )
     api.answer_callback_query(
         callback_id,
         text=_backlog_mark_answer(
-            item_id, "dismiss", current_dismissed if duplicate else dismissed, written,
-            listed=(listed_before, listed_after), other_mark=read, passed=passed,
+            item_id,
+            "dismiss",
+            current_dismissed if duplicate else dismissed,
+            written,
+            listed=(listed_before, listed_after),
+            other_mark=read,
+            passed=passed,
         ),
     )
     _refresh_backlog_board(conn, api, callback, logger)
@@ -539,16 +568,17 @@ def _record_backlog_old_bulk(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info(
-        "古い記事のまとめて不要の再配達を省いた" if duplicate else
-        "古い記事のまとめて不要を記録した",
+        "古い記事のまとめて不要の再配達を省いた"
+        if duplicate
+        else "古い記事のまとめて不要を記録した",
         extra={**log_extra, "extra": {"written": written}},
     )
     api.answer_callback_query(
         callback_id,
         text=(
             f"👎 古い記事のうち {current_dismissed_count} 件を不要にしてあります"
-            if duplicate else
-            f"👎 古い記事 {written} 件を不要にしました(夜の一覧に載りません)"
+            if duplicate
+            else f"👎 古い記事 {written} 件を不要にしました(夜の一覧に載りません)"
             if written
             else "👎 古い記事はどれも不要か読んだにしてあります"
         ),
@@ -700,9 +730,7 @@ def _accept_dig_now(
                 conn.execute("ROLLBACK")
             raise
     except sqlite3.Error as e:
-        logger.error(
-            f"今すぐのボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra
-        )
+        logger.error(f"今すぐのボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 受け付けに失敗、もう一度押してください")
         return False
     if outcome == "no_item":

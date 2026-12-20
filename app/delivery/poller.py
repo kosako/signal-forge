@@ -194,9 +194,8 @@ def run_poller(
     def record_get_updates_success() -> None:
         nonlocal last_ok_written_at
         now = now_fn().astimezone(UTC)
-        if (
-            last_ok_written_at is not None
-            and now - last_ok_written_at < timedelta(seconds=POLLER_HEARTBEAT_INTERVAL_S)
+        if last_ok_written_at is not None and now - last_ok_written_at < timedelta(
+            seconds=POLLER_HEARTBEAT_INTERVAL_S
         ):
             return
         try:
@@ -218,17 +217,21 @@ def run_poller(
             dig_now_worker.sweep(conn, logger)
             if timer_failed_at is None or clock() - timer_failed_at >= TIMER_RETRY_S:
                 timer_ok = _run_timers(
-                    conn, config, api, logger, now_fn(), unrecorded_read_confirms,
+                    conn,
+                    config,
+                    api,
+                    logger,
+                    now_fn(),
+                    unrecorded_read_confirms,
                     unrecorded_backlog_messages,
                     now_fn=now_fn,
                 )
                 timer_failed_at = None if timer_ok else clock()
             poll_timeout_s = LONG_POLL_S
             try:
-                if (
-                    answer_worker.has_pending_while_running(conn)
-                    or dig_now_worker.has_pending_while_running(conn)
-                ):
+                if answer_worker.has_pending_while_running(
+                    conn
+                ) or dig_now_worker.has_pending_while_running(conn):
                     poll_timeout_s = SHORT_POLL_S
             except sqlite3.Error as e:
                 # 待ちの判定だけが失敗しても受信を続ける。通常の待ちに戻す。
@@ -237,8 +240,14 @@ def run_poller(
                     extra={"stage": "poll"},
                 )
             poll_once(
-                conn, config, api, logger, now_fn=now_fn, answer_worker=answer_worker,
-                dig_now_worker=dig_now_worker, transient_failures=transient_failures,
+                conn,
+                config,
+                api,
+                logger,
+                now_fn=now_fn,
+                answer_worker=answer_worker,
+                dig_now_worker=dig_now_worker,
+                transient_failures=transient_failures,
                 on_get_updates_success=record_get_updates_success,
                 poll_timeout_s=poll_timeout_s,
             )
@@ -279,7 +288,12 @@ def _run_timers(
     """
     try:
         run_due_timers(
-            conn, config, api, logger, now, unrecorded_read_confirms=unrecorded_read_confirms,
+            conn,
+            config,
+            api,
+            logger,
+            now,
+            unrecorded_read_confirms=unrecorded_read_confirms,
             unrecorded_backlog_messages=unrecorded_backlog_messages,
             now_fn=now_fn,
         )
@@ -339,7 +353,13 @@ def poll_once(
         # ただし DB の一時的な失敗は、待てば保存できるので offset を進めない(GH#181)
         try:
             handle_update(
-                conn, config, api, update, logger, now_fn=now_fn, answer_worker=answer_worker,
+                conn,
+                config,
+                api,
+                update,
+                logger,
+                now_fn=now_fn,
+                answer_worker=answer_worker,
                 dig_now_worker=dig_now_worker,
             )
         except Exception as e:
@@ -399,7 +419,9 @@ def _record_failed_update(
         # 記録の障害で poison update を再処理しない。例外の本文も残さない。
         logger.warning(
             "処理失敗 update の記録に失敗: update_id=%s error=%s",
-            update_id, type(record_error).__name__, extra={"stage": "poll"},
+            update_id,
+            type(record_error).__name__,
+            extra={"stage": "poll"},
         )
 
 
@@ -428,7 +450,13 @@ def handle_update(
     callback = update.get("callback_query")
     if isinstance(callback, dict):
         _handle_callback(
-            conn, config, api, callback, logger, now_fn=now_fn, answer_worker=answer_worker,
+            conn,
+            config,
+            api,
+            callback,
+            logger,
+            now_fn=now_fn,
+            answer_worker=answer_worker,
             dig_now_worker=dig_now_worker,
         )
         return
@@ -484,8 +512,10 @@ def _handle_callback(
     parts = data.split(":") if isinstance(data, str) and len(data.encode()) <= 64 else []
     # 数字の引数は ASCII の数字で、SQLite の整数に収まるものだけ。str.isdigit は ² なども通し
     # (int にできない)、大きすぎる番号は照合で OverflowError になるので、不正形式として扱う
-    if len(parts) == 3 and parts[1].isdigit() and (
-        not parts[1].isascii() or int(parts[1]) > _SQLITE_MAX_INT
+    if (
+        len(parts) == 3
+        and parts[1].isdigit()
+        and (not parts[1].isascii() or int(parts[1]) > _SQLITE_MAX_INT)
     ):
         parts = []
     if len(parts) == 3:
@@ -496,8 +526,16 @@ def _handle_callback(
         survey_value = _survey_value(prefix, code) if prefix in ("q1", "q2") else None
         if survey_value is not None and re.fullmatch(r"\d{8}", arg):
             _record_survey(
-                conn, api, callback, callback_id, prefix, arg, code, survey_value,
-                logger, now=now_fn(),
+                conn,
+                api,
+                callback,
+                callback_id,
+                prefix,
+                arg,
+                code,
+                survey_value,
+                logger,
+                now=now_fn(),
             )
             return
         if prefix == "f" and arg.isdigit() and code in ("y", "n"):
@@ -505,8 +543,16 @@ def _handle_callback(
             return
         if prefix == "d" and arg.isdigit() and code in _DIG_REQUESTS:
             _record_dig_request(
-                conn, config, api, callback, callback_id, int(arg), code, logger,
-                now_fn(), answer_worker,
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                code,
+                logger,
+                now_fn(),
+                answer_worker,
             )
             return
         if prefix == "d" and arg.isdigit() and code == "t":
@@ -517,13 +563,26 @@ def _handle_callback(
             return
         if prefix == "d" and arg.isdigit() and code in _DIG_READ_CODES:
             _record_dig_read(
-                conn, config, api, callback, callback_id, int(arg), _DIG_READ_CODES[code],
-                logger, now_fn(),
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                _DIG_READ_CODES[code],
+                logger,
+                now_fn(),
             )
             return
         if prefix == "d" and arg.isdigit() and code in _DIG_DISMISS_CODES:
             _record_dig_dismiss(
-                conn, config, api, callback, callback_id, int(arg), _DIG_DISMISS_CODES[code],
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                _DIG_DISMISS_CODES[code],
                 logger,
             )
             return
@@ -532,8 +591,15 @@ def _handle_callback(
             return
         if prefix == "b" and arg.isdigit() and code in _BACKLOG_READ_CODES:
             _record_backlog_read(
-                conn, config, api, callback, callback_id, int(arg), _BACKLOG_READ_CODES[code],
-                logger, now_fn(),
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                _BACKLOG_READ_CODES[code],
+                logger,
+                now_fn(),
             )
             return
         # 古い記事の枠の「まとめて不要」(GH#449)。対象は押した 1 通の台帳の old_item_ids
@@ -542,46 +608,88 @@ def _handle_callback(
             return
         if prefix == "b" and arg.isdigit() and code in _BACKLOG_DISMISS_CODES:
             _record_backlog_dismiss(
-                conn, config, api, callback, callback_id, int(arg),
-                _BACKLOG_DISMISS_CODES[code], logger,
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                _BACKLOG_DISMISS_CODES[code],
+                logger,
             )
             return
         if prefix == "c" and (
             (arg.isdigit() and code in _READ_CONFIRM_CODES) or (arg == "0" and code == "a")
         ):
-            _record_read_confirm(conn, config, api, callback, callback_id, arg, code, logger,
-                                 now_fn())
+            _record_read_confirm(
+                conn, config, api, callback, callback_id, arg, code, logger, now_fn()
+            )
             return
         if prefix == "b" and arg.isdigit() and code == "n":
             _record_backlog_now(
-                conn, config, api, callback, callback_id, int(arg), logger, now_fn(),
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                logger,
+                now_fn(),
                 dig_now_worker,
             )
             return
         if prefix == "g" and arg.isdigit() and code == "n":
             _record_digest_now(
-                conn, config, api, callback, callback_id, int(arg), logger, now_fn(),
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                logger,
+                now_fn(),
                 dig_now_worker,
             )
             return
         # ASCII の数字だけ(isdigit は int にできない数字の文字も通す)。N はヘッダの件数まで
         if prefix == "e" and re.fullmatch(r"[0-9]{1,9}", arg) and re.fullmatch(r"[0-9]", code):
             _record_investigation(
-                conn, config, api, callback, callback_id, int(arg), int(code), logger,
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                int(code),
+                logger,
                 dig_now_worker,
             )
             return
         # 週の仮説の問いへの答え(GH#440)。N は weekly_questions の id(ASCII の数字)
         if prefix == "w" and re.fullmatch(r"[0-9]{1,9}", arg) and code in ANSWER_CODES:
             _record_weekly_answer(
-                conn, config, api, callback, callback_id, int(arg), ANSWER_CODES[code], logger,
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                ANSWER_CODES[code],
+                logger,
                 now=now_fn(),
             )
             return
         # 週の仮説の答えから送った、関心プロファイルに足す案(GH#440 の 2 本目)。N は案の id
         if prefix == "p" and re.fullmatch(r"[0-9]{1,9}", arg) and code in PROPOSAL_CODES:
             _record_profile_proposal(
-                conn, config, api, callback, callback_id, int(arg), PROPOSAL_CODES[code], logger,
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                PROPOSAL_CODES[code],
+                logger,
                 now=now_fn(),
             )
             return
@@ -593,12 +701,22 @@ def _handle_callback(
             )
             return
         # ヘッダの今の重点を外す(t)・戻す(u)。N は写しの番号(1 桁の ASCII の数字。GH#433)
-        if prefix in ("t", "u") and re.fullmatch(r"[0-9]{1,9}", arg) and re.fullmatch(
-            r"[0-9]", code
+        if (
+            prefix in ("t", "u")
+            and re.fullmatch(r"[0-9]{1,9}", arg)
+            and re.fullmatch(r"[0-9]", code)
         ):
             _record_focus_toggle(
-                conn, config, api, callback, callback_id, int(arg), int(code),
-                dismiss=prefix == "t", logger=logger, now=now_fn(),
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                int(code),
+                dismiss=prefix == "t",
+                logger=logger,
+                now=now_fn(),
             )
             return
     # 不正形式・未対応 prefix は記帳せずログのみ(設計 04 §3)。応答は返して
@@ -651,16 +769,20 @@ def _handle_message(
     # リプライ・非リプライは従来の URL 投入へ。message_id は chat 単位のため owner DM
     # (配信先 chat)からのリプライに限定する(別チャットの同一 message_id との衝突 =
     # 誤記帳を防ぐ。Codex must)
-    if (
-        isinstance(text, str)
-        and text.strip()
-        and chat_id == config.telegram.owner_chat_id
-    ):
+    if isinstance(text, str) and text.strip() and chat_id == config.telegram.owner_chat_id:
         # 深掘りカード・その返事へのリプライ = 質問・感想(GH#126。take の記録は GH#106)
         thread = _replied_dig_thread(conn, message.get("reply_to_message"))
         if thread is not None:
             _handle_dig_card_reply(
-                conn, config, thread, message, chat_id, text.strip(), reply, logger, now,
+                conn,
+                config,
+                thread,
+                message,
+                chat_id,
+                text.strip(),
+                reply,
+                logger,
+                now,
                 answer_worker,
             )
             return

@@ -41,19 +41,30 @@ _NUMBER_RE = re.compile(r"\d+")
 # 番号直後の助詞剥がし: 「を」は常に(を-語頭の語は実用上ない)、他の助詞は直後に
 # 区切り(空白・読点・文末)があるときだけ 1 つ剥がす。「はてな」「もっと」のような
 # 語頭の一致を食わないための限定
-_LEAD_PARTICLE_RE = re.compile(
-    r"^[\s、,。.::]*(?:を|(?:は|が|も|の|に|で|と)(?=[\s、,。.]|$))?\s*"
-)
+_LEAD_PARTICLE_RE = re.compile(r"^[\s、,。.::]*(?:を|(?:は|が|も|の|に|で|と)(?=[\s、,。.]|$))?\s*")
 _TRAIL_PUNCT_RE = re.compile(r"[\s、,。.!!??]*$")
 # 次の番号の前置きになる接続語(GH#238)。最後以外の命令で、読点の後ろがこれだけの
 # ときに限り前置きとして切り落とす(読点の後ろに自由文が続くなら観点の一部として残す)
 _CONNECTOR_WORDS = (
-    "あとは", "あと", "それと", "それから", "それに", "そして", "で", "次に", "次は",
-    "ついでに", "さらに", "加えて", "また", "やっぱり", "えっと", "えーと", "あ",
+    "あとは",
+    "あと",
+    "それと",
+    "それから",
+    "それに",
+    "そして",
+    "で",
+    "次に",
+    "次は",
+    "ついでに",
+    "さらに",
+    "加えて",
+    "また",
+    "やっぱり",
+    "えっと",
+    "えーと",
+    "あ",
 )
-_CONNECTOR_ONLY_RE = re.compile(
-    r"\s*(?:(?:" + "|".join(_CONNECTOR_WORDS) + r")\s*)*"
-)
+_CONNECTOR_ONLY_RE = re.compile(r"\s*(?:(?:" + "|".join(_CONNECTOR_WORDS) + r")\s*)*")
 
 
 @dataclass(frozen=True)
@@ -72,9 +83,7 @@ def parse_dig_reply(text: str, valid_ids: set[int]) -> list[DigInstruction]:
     みなす(話し言葉の語順「3664 を◯◯の観点で」前提)。同じ番号が複数回現れたら
     後勝ち(「3664 はパス。やっぱり 3664 を◯◯で」= 登録)。
     """
-    boundaries = [
-        m for m in _NUMBER_RE.finditer(text) if int(m.group()) in valid_ids
-    ]
+    boundaries = [m for m in _NUMBER_RE.finditer(text) if int(m.group()) in valid_ids]
     ordered: dict[int, DigInstruction] = {}
     for position, match in enumerate(boundaries):
         item_id = int(match.group())
@@ -277,9 +286,7 @@ _DUG_ON_DAY = """
 """
 
 
-def _queue_candidate(
-    row: sqlite3.Row, *, now_started_at: str | None = None
-) -> DigCandidate:
+def _queue_candidate(row: sqlite3.Row, *, now_started_at: str | None = None) -> DigCandidate:
     """_QUEUE_CANDIDATE_SELECT の 1 行から候補を作る。now_started_at があれば今すぐの依頼。"""
     return DigCandidate(
         item_id=row["item_id"],
@@ -331,12 +338,7 @@ def refetchable(url: str | None) -> bool:
     is_x = host in X_HOSTS or any(
         host == domain or host.endswith("." + domain) for domain in x_domains
     )
-    return (
-        parts.scheme in ("http", "https")
-        and bool(host)
-        and not is_x
-        and not is_slow_host(url)
-    )
+    return parts.scheme in ("http", "https") and bool(host) and not is_x and not is_slow_host(url)
 
 
 def refetchable_items(conn: sqlite3.Connection, item_ids: Iterable[int]) -> set[int]:

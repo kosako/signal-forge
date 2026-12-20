@@ -50,8 +50,10 @@ def add_item(conn, source_id: int, url: str, fetched_at: str) -> int:
 
 
 def _at(day: date) -> str:
-    return datetime.combine(day, datetime.min.time(), JST).astimezone(UTC).strftime(
-        "%Y-%m-%dT%H:%M:%SZ"
+    return (
+        datetime.combine(day, datetime.min.time(), JST)
+        .astimezone(UTC)
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
     )
 
 
@@ -62,8 +64,15 @@ def _read(conn, source_id: int, day: date, *, status: str = "ok", reads: int = 1
     )
 
 
-def _baseline(conn, source_id: int, first_zero: date, *, read_days: int = 28,
-              zero_offsets: tuple[int, ...] = (), reads: int = 1) -> None:
+def _baseline(
+    conn,
+    source_id: int,
+    first_zero: date,
+    *,
+    read_days: int = 28,
+    zero_offsets: tuple[int, ...] = (),
+    reads: int = 1,
+) -> None:
     for offset in range(1, read_days + 1):
         day = first_zero - timedelta(days=offset)
         _read(conn, source_id, day, reads=reads)
@@ -83,8 +92,7 @@ def test_zero_yield_alerts_require_three_days_and_daily_baseline(conn) -> None:
             _read(conn, short, today - timedelta(days=offset))
 
     assert zero_yield_alerts(conn, ["rss"], TODAY) == [
-        "「daily feed」に 3 日続けて新しい記事が入っていない"
-        "(取得は成功。ふだんはほぼ毎日入る)"
+        "「daily feed」に 3 日続けて新しい記事が入っていない(取得は成功。ふだんはほぼ毎日入る)"
     ]
 
 
@@ -182,7 +190,9 @@ def test_zero_yield_uses_jst_boundary_for_runs_and_items(conn) -> None:
         )
     assert len(zero_yield_alerts(conn, ["rss"], TODAY)) == 1
     add_item(
-        conn, source_id, "https://example.test/before",
+        conn,
+        source_id,
+        "https://example.test/before",
         f"{today - timedelta(days=3)}T14:59:59Z",
     )
     assert len(zero_yield_alerts(conn, ["rss"], TODAY)) == 1
@@ -266,7 +276,10 @@ def test_long_report_keeps_headings_guidance_and_omission_counts(conn, tmp_path)
     for n in range(100):
         source_ids.append(
             add_source(
-                conn, f"feed-{n:03d}<&", failures=1, error="HTTP 500 & retry",
+                conn,
+                f"feed-{n:03d}<&",
+                failures=1,
+                error="HTTP 500 & retry",
                 created="2026-10-24T00:00:00Z",
             )
         )
@@ -332,8 +345,12 @@ def test_rates_list_lowest_sources_with_enough_deliveries(conn, tmp_path) -> Non
     few = add_source(conn, "few")
     old = add_source(conn, "old")
     items: dict[str, list[int]] = {}
-    for name, source_id, count in (("low", low, 10), ("high", high, 10), ("few", few, 9),
-                                   ("old", old, 10)):
+    for name, source_id, count in (
+        ("low", low, 10),
+        ("high", high, 10),
+        ("few", few, 9),
+        ("old", old, 10),
+    ):
         items[name] = [
             add_item(conn, source_id, f"https://{name}/{n}", "2026-10-20T00:00:00Z")
             for n in range(count)
@@ -458,9 +475,7 @@ def test_report_without_budget_cuts_has_no_cut_lines(conn, tmp_path) -> None:
     assert "⏱️" not in report and "📦" not in report
 
 
-@pytest.mark.parametrize(
-    ("digest_date", "counted"), [("2026-09-28", True), ("2026-09-27", False)]
-)
+@pytest.mark.parametrize(("digest_date", "counted"), [("2026-09-28", True), ("2026-09-27", False)])
 def test_rate_window_is_last_28_days(conn, tmp_path, digest_date, counted) -> None:
     # 2026-10-25 の 28 日前(2026-09-27)の配信は数えず、翌日からは数える
     source_id = add_source(conn, "feed")

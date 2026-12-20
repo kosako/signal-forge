@@ -33,7 +33,13 @@ def iso(dt: datetime) -> str:
 
 
 def add_item(
-    conn, url, *, source_id=2, title="十分な長さのタイトル", published=None, payload=None,
+    conn,
+    url,
+    *,
+    source_id=2,
+    title="十分な長さのタイトル",
+    published=None,
+    payload=None,
     extracted=True,
 ):
     """new の item を足す。extracted は本文抽出を済ませた(documents に ok の行がある)こと。
@@ -125,25 +131,44 @@ def x_payload(**tweet_fields) -> dict:
 def test_x_noise_rules(conn, tmp_path) -> None:
     now = iso(datetime.now(UTC))
     add_item(  # 自分宛のリプライ(他人宛はコネクタが落とす)
-        conn, "https://x.com/i/web/status/1", source_id=4, title="返信",
-        published=now, payload=x_payload(in_reply_to_user_id="me"),
+        conn,
+        "https://x.com/i/web/status/1",
+        source_id=4,
+        title="返信",
+        published=now,
+        payload=x_payload(in_reply_to_user_id="me"),
     )
     add_item(conn, "https://x.com/i/web/status/2", source_id=4, title="短い", published=now)
     add_item(
-        conn, "https://x.com/i/web/status/3", source_id=4, title="短くてもリンクあり http://a",
+        conn,
+        "https://x.com/i/web/status/3",
+        source_id=4,
+        title="短くてもリンクあり http://a",
         published=now,
     )
     add_item(
-        conn, "https://x.com/i/web/status/4", source_id=4, title=LONG_TEXT, published=now,
+        conn,
+        "https://x.com/i/web/status/4",
+        source_id=4,
+        title=LONG_TEXT,
+        published=now,
     )
     rt = {"referenced_tweets": [{"type": "retweeted", "id": "8"}]}
     add_item(  # 自分の RT
-        conn, "https://x.com/i/web/status/5", source_id=4, title=None,
-        published=now, payload=x_payload(author_id="me", **rt),
+        conn,
+        "https://x.com/i/web/status/5",
+        source_id=4,
+        title=None,
+        published=now,
+        payload=x_payload(author_id="me", **rt),
     )
     add_item(  # 他人の RT は元ツイに正規化した通常のポストとして残す(設計 02 §2)
-        conn, "https://x.com/i/web/status/6", source_id=4, title=None,
-        published=now, payload=x_payload(**rt),
+        conn,
+        "https://x.com/i/web/status/6",
+        source_id=4,
+        title=None,
+        published=now,
+        payload=x_payload(**rt),
     )
     add_item(conn, "https://rss.example/short", title="短い", published=now)  # rss は対象外
 
@@ -195,8 +220,10 @@ def test_daily_cap_round_robin_keeps_source_diversity(conn, tmp_path) -> None:
     }
     # ラウンドロビンで両ソースから2件ずつ(published_at 降順)
     assert survivors == {
-        "https://a.example/0", "https://a.example/1",
-        "https://b.example/0", "https://b.example/1",
+        "https://a.example/0",
+        "https://a.example/1",
+        "https://b.example/0",
+        "https://b.example/1",
     }
     assert len(result.selected_ids) == 4
 
@@ -234,19 +261,28 @@ def test_daily_cap_shared_with_same_day_runs(conn, tmp_path, monkeypatch) -> Non
     monkeypatch.setattr("app.analysis.stage1.today_jst", lambda: DAY)
     base = datetime.now(UTC)
     for i in range(3):  # 1 回目の実行で分析ずみ(degraded も LLM に渡したぶんとして数える)
-        add_analysis(conn, add_item(conn, f"https://a.example/done{i}", published=iso(base)),
-                     degraded=1 if i == 0 else 0)
+        add_analysis(
+            conn,
+            add_item(conn, f"https://a.example/done{i}", published=iso(base)),
+            degraded=1 if i == 0 else 0,
+        )
     # ブックマークの分析は上限の外なので数えない
     bookmarked = add_item(conn, "https://a.example/bookmarked", published=iso(base))
-    conn.execute("INSERT INTO x_signals (kind, tweet_id, item_id) VALUES ('bookmark', 't1', ?)",
-                 (bookmarked,))
+    conn.execute(
+        "INSERT INTO x_signals (kind, tweet_id, item_id) VALUES ('bookmark', 't1', ?)",
+        (bookmarked,),
+    )
     add_analysis(conn, bookmarked)
     # 前日(JST)の分析も数えない
-    add_analysis(conn, add_item(conn, "https://a.example/yesterday", published=iso(base)),
-                 analyzed_at="2026-10-23T14:59:59Z")
+    add_analysis(
+        conn,
+        add_item(conn, "https://a.example/yesterday", published=iso(base)),
+        analyzed_at="2026-10-23T14:59:59Z",
+    )
     for i in range(3):
-        add_item(conn, f"https://b.example/{i}", source_id=3,
-                 published=iso(base - timedelta(hours=i)))
+        add_item(
+            conn, f"https://b.example/{i}", source_id=3, published=iso(base - timedelta(hours=i))
+        )
 
     result = preselect(conn, make_config(tmp_path, daily_llm_limit=4), logger)
     assert result.counts["selected"] == 1  # 4 - 3 = 残り 1
@@ -266,12 +302,14 @@ def test_daily_cap_shared_with_same_day_runs(conn, tmp_path, monkeypatch) -> Non
 
 def test_analyzed_on_counts_jst_calendar_day(conn) -> None:
     # GH#178: 当日 = JST の暦日(UTC 15:00 が日付の境界。トレンド・digest と同じ境界)
-    for i, analyzed_at in enumerate((
-        "2026-10-23T14:59:59Z",  # JST 10/23 23:59:59 = 前日
-        "2026-10-23T15:00:00Z",  # JST 10/24 0:00 = 当日の始まり
-        "2026-10-24T14:59:59Z",  # JST 10/24 23:59:59 = 当日の終わり
-        "2026-10-24T15:00:00Z",  # JST 10/25 0:00 = 翌日
-    )):
+    for i, analyzed_at in enumerate(
+        (
+            "2026-10-23T14:59:59Z",  # JST 10/23 23:59:59 = 前日
+            "2026-10-23T15:00:00Z",  # JST 10/24 0:00 = 当日の始まり
+            "2026-10-24T14:59:59Z",  # JST 10/24 23:59:59 = 当日の終わり
+            "2026-10-24T15:00:00Z",  # JST 10/25 0:00 = 翌日
+        )
+    ):
         add_analysis(conn, add_item(conn, f"https://a.example/{i}"), analyzed_at=analyzed_at)
     assert analyzed_on(conn, "2026-10-24") == 2
     assert analyzed_on(conn, "2026-10-23") == 1
@@ -301,7 +339,9 @@ def test_items_not_yet_extracted_wait_except_manual(conn, tmp_path) -> None:
         conn, "https://x.com/i/web/status/9", source_id=4, published=now, extracted=False
     )
     waiting_stale = add_item(  # 鮮度の規則にも掛けない(抽出の後に判定する)
-        conn, "https://a.example/old", published=iso(datetime.now(UTC) - timedelta(hours=200)),
+        conn,
+        "https://a.example/old",
+        published=iso(datetime.now(UTC) - timedelta(hours=200)),
         extracted=False,
     )
     manual = add_item(conn, "https://m.example/1", source_id=1, published=now, extracted=False)
@@ -313,7 +353,11 @@ def test_items_not_yet_extracted_wait_except_manual(conn, tmp_path) -> None:
 
     assert sorted(result.selected_ids) == sorted([manual, failed, done])
     assert result.counts == {
-        "selected": 3, "blocklist": 0, "stale": 0, "x_noise": 0, "daily_cap": 0,
+        "selected": 3,
+        "blocklist": 0,
+        "stale": 0,
+        "x_noise": 0,
+        "daily_cap": 0,
     }
     for item_id in (waiting_rss, waiting_x, waiting_stale):
         row = conn.execute("SELECT status, skip_reason FROM items WHERE id = ?", (item_id,))
@@ -326,14 +370,19 @@ def test_bookmark_items_bypass_stale_noise_and_cap(conn, tmp_path) -> None:
         """INSERT INTO sources (type, name, config, enabled)
            VALUES ('x', 'x:bookmark', '{"mode": "bookmark"}', 0)"""
     )
-    bm_source = conn.execute(
-        "SELECT id FROM sources WHERE name = 'x:bookmark'"
-    ).fetchone()["id"]
+    bm_source = conn.execute("SELECT id FROM sources WHERE name = 'x:bookmark'").fetchone()["id"]
     old = iso(datetime.now(UTC) - timedelta(hours=200))  # 72h 超(通常は stale)
-    bm_stale = add_item(conn, "https://x.com/i/web/status/1", source_id=bm_source,
-                        title=None, published=old, payload={"raw_content": "短い"})
-    bm_block = add_item(conn, "https://spam.example/x", source_id=bm_source,
-                        title=None, published=old)
+    bm_stale = add_item(
+        conn,
+        "https://x.com/i/web/status/1",
+        source_id=bm_source,
+        title=None,
+        published=old,
+        payload={"raw_content": "短い"},
+    )
+    bm_block = add_item(
+        conn, "https://spam.example/x", source_id=bm_source, title=None, published=old
+    )
     # 合流ケース(GH#99 レビュー指摘): RSS 由来の既存 item にブックマークが紐付いても
     # 属性が失われない(判定は x_signals の紐付け)
     bm_merged = add_item(conn, "https://blog.example/rss", published=old)

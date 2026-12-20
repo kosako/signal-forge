@@ -25,9 +25,7 @@ class FatalError(Exception):
     (日次の読取上限の当日の使用量と月次の費用を過少にしない。GH#178)。
     """
 
-    def __init__(
-        self, *args: object, api_reads: int = 0, estimated_cost_usd: float = 0.0
-    ) -> None:
+    def __init__(self, *args: object, api_reads: int = 0, estimated_cost_usd: float = 0.0) -> None:
         super().__init__(*args)
         self.api_reads = api_reads
         self.estimated_cost_usd = estimated_cost_usd

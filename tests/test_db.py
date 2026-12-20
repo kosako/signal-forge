@@ -173,13 +173,12 @@ def test_processed_callbacks_migration_preserves_existing_rows(tmp_path: Path) -
     )
 
     assert apply_migrations(conn, db_path) == [
-        "056_processed_callbacks.sql", "057_dig_results_translation.sql"
+        "056_processed_callbacks.sql",
+        "057_dig_results_translation.sql",
     ]
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
     assert conn.execute("PRAGMA table_list('processed_callbacks')").fetchone()["strict"] == 1
-    conn.execute(
-        "INSERT INTO processed_callbacks (callback_id, kind) VALUES ('cb1', 'dig_read')"
-    )
+    conn.execute("INSERT INTO processed_callbacks (callback_id, kind) VALUES ('cb1', 'dig_read')")
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(
             "INSERT INTO processed_callbacks (callback_id, kind) VALUES ('cb1', 'dig_read')"
@@ -202,17 +201,14 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
     )
 
     assert apply_migrations(conn, db_path) == [
-        "053_signal_callback_id.sql", "054_focus_dismiss_seq.sql",
+        "053_signal_callback_id.sql",
+        "054_focus_dismiss_seq.sql",
         "055_investigation_generation.sql",
         "056_processed_callbacks.sql",
         "057_dig_results_translation.sql",
     ]
-    rows = conn.execute(
-        "SELECT kind, value, signal_date, callback_id FROM signals"
-    ).fetchall()
-    assert [tuple(row) for row in rows] == [
-        ("survey_patrol", "yes", "2026-11-20", None)
-    ]
+    rows = conn.execute("SELECT kind, value, signal_date, callback_id FROM signals").fetchall()
+    assert [tuple(row) for row in rows] == [("survey_patrol", "yes", "2026-11-20", None)]
     conn.execute(
         "INSERT INTO signals (kind, value, signal_date, callback_id) "
         "VALUES ('survey_patrol', 'no', '2026-11-20', 'cb1')"
@@ -226,9 +222,7 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
         "INSERT INTO signals (kind, value, signal_date) "
         "VALUES ('survey_patrol', 'no', '2026-11-20')"
     )
-    assert conn.execute(
-        "SELECT count(*) FROM signals WHERE callback_id IS NULL"
-    ).fetchone()[0] == 2
+    assert conn.execute("SELECT count(*) FROM signals WHERE callback_id IS NULL").fetchone()[0] == 2
     conn.close()
 
 
@@ -254,12 +248,11 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
         "056_processed_callbacks.sql",
         "057_dig_results_translation.sql",
     ]
-    assert [tuple(row) for row in conn.execute(
-        "SELECT id, created_at, run_id, kind, deferred FROM budget_cuts"
-    )] == [(7, "2026-10-01T00:00:00Z", "run-1", "collect_time", 3)]
-    conn.execute(
-        "INSERT INTO budget_cuts (kind, deferred) VALUES ('analyze_deadline', 2)"
-    )
+    assert [
+        tuple(row)
+        for row in conn.execute("SELECT id, created_at, run_id, kind, deferred FROM budget_cuts")
+    ] == [(7, "2026-10-01T00:00:00Z", "run-1", "collect_time", 3)]
+    conn.execute("INSERT INTO budget_cuts (kind, deferred) VALUES ('analyze_deadline', 2)")
     assert conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name = 'ix_budget_cuts_created'"
     ).fetchone()
@@ -281,7 +274,7 @@ def test_investigation_generation_migration_preserves_children(tmp_path: Path) -
     ).lastrowid
     conn.execute(
         "INSERT INTO digest_messages (digest_id, message_id, news_json) "
-        "VALUES (?, 54, '{\"events\":[{\"label\":\"A\",\"summary\":\"a\",\"source_ids\":[1]}]}')",
+        'VALUES (?, 54, \'{"events":[{"label":"A","summary":"a","source_ids":[1]}]}\')',
         (digest_id,),
     )
     for investigation_id, index, label in [(7, 1, "A"), (8, 2, "B")]:
@@ -299,19 +292,21 @@ def test_investigation_generation_migration_preserves_children(tmp_path: Path) -
         )
 
     assert apply_migrations(conn, db_path) == [
-        "055_investigation_generation.sql", "056_processed_callbacks.sql",
+        "055_investigation_generation.sql",
+        "056_processed_callbacks.sql",
         "057_dig_results_translation.sql",
     ]
     rows = conn.execute(
         "SELECT id, generation_key, event_index, request_callback_id "
         "FROM news_investigations ORDER BY id"
     ).fetchall()
-    assert [tuple(row) for row in rows] == [
-        (7, "header:1", 1, "cb1"), (8, None, 2, "cb2")
-    ]
-    assert [row[0] for row in conn.execute(
-        "SELECT investigation_id FROM investigation_x_reads ORDER BY investigation_id"
-    )] == [7, 8]
+    assert [tuple(row) for row in rows] == [(7, "header:1", 1, "cb1"), (8, None, 2, "cb2")]
+    assert [
+        row[0]
+        for row in conn.execute(
+            "SELECT investigation_id FROM investigation_x_reads ORDER BY investigation_id"
+        )
+    ] == [7, 8]
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name = 'ix_news_investigations_status'"
@@ -393,10 +388,13 @@ def test_dig_review_calls_migration_preserves_monthly_cost(
 
     apply_migrations(conn, db_path)
 
-    assert [tuple(row) for row in conn.execute(
-        "SELECT run_id, item_id, model, ok, cost_usd, created_at "
-        "FROM dig_review_calls ORDER BY id"
-    )] == [
+    assert [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT run_id, item_id, model, ok, cost_usd, created_at "
+            "FROM dig_review_calls ORDER BY id"
+        )
+    ] == [
         ("run-1", 1, "legacy", 1, 0.25, f"{month}-01T00:00:00Z"),
         ("run-2", 1, "legacy", 0, 0.5, "2000-01-15T00:00:00Z"),
     ]
@@ -417,9 +415,7 @@ def test_weekly_focus_dismissal_migration_keeps_existing_answers(tmp_path: Path)
         "INSERT INTO weekly_questions (week_date, position, kind, question, prompt_version) "
         "VALUES ('2026-10-25', 1, 'focus', '重点のまま?', 'weekly-v002')"
     ).lastrowid
-    conn.execute(
-        "INSERT INTO weekly_answers (question_id, value) VALUES (?, 'no')", (question_id,)
-    )
+    conn.execute("INSERT INTO weekly_answers (question_id, value) VALUES (?, 'no')", (question_id,))
     conn.commit()
 
     apply_migrations(conn, db_path)
@@ -499,15 +495,21 @@ def test_failed_migration_restores_backup_and_can_apply_again(tmp_path: Path) ->
     restored = connect(db_path)
     assert restored.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert "first_extra" not in _table_names(db_path)
-    assert restored.execute(
-        "SELECT count(*) FROM items WHERE canonical_url = 'https://restore.test/item'"
-    ).fetchone()[0] == 1
+    assert (
+        restored.execute(
+            "SELECT count(*) FROM items WHERE canonical_url = 'https://restore.test/item'"
+        ).fetchone()[0]
+        == 1
+    )
     second.write_text("CREATE TABLE second_extra (id INTEGER PRIMARY KEY) STRICT;")
     assert apply_migrations(restored, db_path, other) == [first.name, second.name]
     assert "second_extra" in _table_names(db_path)
-    assert restored.execute(
-        "SELECT count(*) FROM items WHERE canonical_url = 'https://restore.test/item'"
-    ).fetchone()[0] == 1
+    assert (
+        restored.execute(
+            "SELECT count(*) FROM items WHERE canonical_url = 'https://restore.test/item'"
+        ).fetchone()[0]
+        == 1
+    )
     restored.close()
 
 
@@ -849,7 +851,10 @@ def test_card_requests_migration_keeps_questions_and_enforces_rules(tmp_path: Pa
 
     row = conn.execute("SELECT * FROM dig_questions").fetchone()
     assert (row["question"], row["question_message_id"], row["request"], row["kind"]) == (
-        "質問", 81, None, "take"
+        "質問",
+        81,
+        None,
+        "take",
     )
     assert row["take_recorded_at"] == "2026-10-19T00:00:00Z"
     conn.execute(
@@ -868,7 +873,6 @@ def test_card_requests_migration_keeps_questions_and_enforces_rules(tmp_path: Pa
             "VALUES (1, '質問', 81)"
         )
     conn.close()
-
 
 
 def test_x_signal_runs_backfill_migration_defaults_existing_runs_to_daily(tmp_path: Path) -> None:
@@ -914,7 +918,9 @@ def test_received_signal_migration_marks_signals_before_existing_questions(
         "VALUES (1, 1, 'n', 'カード', 700)"
     )
     for signal_id, created_at in [
-        (5, "2026-10-18T12:59:59Z"), (6, "2026-10-18T13:00:00Z"), (7, "2026-10-18T13:01:00Z")
+        (5, "2026-10-18T12:59:59Z"),
+        (6, "2026-10-18T13:00:00Z"),
+        (7, "2026-10-18T13:01:00Z"),
     ]:
         conn.execute(
             "INSERT INTO signals (id, kind, item_id, value, signal_date, created_at) "
@@ -991,12 +997,39 @@ def test_dig_queue_digest_source_migration_keeps_rows_and_rules(tmp_path: Path) 
         " backlog_op_question_id"
     )
     rows = [
-        (10, 1, "queued", "bookmark", None, None, "2026-10-01T00:00:00Z",
-         "2026-10-01T00:00:00Z", None),
-        (11, 2, "queued", "request", "観点", "2026-10-02T00:00:00Z", "2026-10-02T00:00:00Z",
-         "2026-10-02T00:00:01Z", 5),
-        (12, 3, "passed", "request", "前の観点", None, "2026-10-03T00:00:00Z",
-         "2026-10-03T00:00:00Z", 0),
+        (
+            10,
+            1,
+            "queued",
+            "bookmark",
+            None,
+            None,
+            "2026-10-01T00:00:00Z",
+            "2026-10-01T00:00:00Z",
+            None,
+        ),
+        (
+            11,
+            2,
+            "queued",
+            "request",
+            "観点",
+            "2026-10-02T00:00:00Z",
+            "2026-10-02T00:00:00Z",
+            "2026-10-02T00:00:01Z",
+            5,
+        ),
+        (
+            12,
+            3,
+            "passed",
+            "request",
+            "前の観点",
+            None,
+            "2026-10-03T00:00:00Z",
+            "2026-10-03T00:00:00Z",
+            0,
+        ),
     ]
     conn.executemany(f"INSERT INTO dig_queue ({columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
     with pytest.raises(sqlite3.IntegrityError):  # 026 までは digest を受けない(前提)
@@ -1015,12 +1048,16 @@ def test_dig_queue_digest_source_migration_keeps_rows_and_rules(tmp_path: Path) 
     )  # item_id の UNIQUE
     (fk,) = conn.execute("PRAGMA foreign_key_list(dig_queue)").fetchall()
     assert (fk["table"], fk["from"], fk["to"], fk["on_delete"]) == (
-        "items", "item_id", "id", "CASCADE"
+        "items",
+        "item_id",
+        "id",
+        "CASCADE",
     )
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-    assert "STRICT" in conn.execute(
-        "SELECT sql FROM sqlite_schema WHERE name = 'dig_queue'"
-    ).fetchone()["sql"]
+    assert (
+        "STRICT"
+        in conn.execute("SELECT sql FROM sqlite_schema WHERE name = 'dig_queue'").fetchone()["sql"]
+    )
 
     conn.execute("INSERT INTO dig_queue (item_id, source) VALUES (4, 'digest')")
     added = conn.execute("SELECT * FROM dig_queue WHERE item_id = 4").fetchone()
@@ -1076,9 +1113,12 @@ def test_dig_dismissals_from_backlog_migration_keeps_rows_and_allows_no_card(
     }
     assert fks == {("items", "item_id", "id"), ("dig_results", "dig_result_id", "id")}
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-    assert "STRICT" in conn.execute(
-        "SELECT sql FROM sqlite_schema WHERE name = 'dig_dismissals'"
-    ).fetchone()["sql"]
+    assert (
+        "STRICT"
+        in conn.execute("SELECT sql FROM sqlite_schema WHERE name = 'dig_dismissals'").fetchone()[
+            "sql"
+        ]
+    )
 
     conn.execute("INSERT INTO dig_dismissals (item_id) VALUES (2)")  # 一覧の行から(カードなし)
     added = conn.execute("SELECT * FROM dig_dismissals WHERE item_id = 2").fetchone()

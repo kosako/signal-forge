@@ -49,7 +49,10 @@ def test_same_canonical_url_is_ignored(conn: sqlite3.Connection) -> None:
 def test_same_source_external_id_is_ignored(conn: sqlite3.Connection) -> None:
     insert(conn, external_id="guid-1")
     outcome = insert(
-        conn, external_id="guid-1", url="https://example.com/b", canonical_url="https://example.com/b"
+        conn,
+        external_id="guid-1",
+        url="https://example.com/b",
+        canonical_url="https://example.com/b",
     )
     assert outcome.outcome == "ignored"
 

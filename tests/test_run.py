@@ -76,9 +76,16 @@ class ScriptedEngine:
         return AnalysisBatch(
             results=[
                 ItemAnalysis(
-                    item_id=i, title_ja="日本語見出し", summary="要約", relevance=90,
-                    category="課題直結", negative=[], novelty="new", topic=f"t{i}",
-                    reason="理由", implication="示唆",
+                    item_id=i,
+                    title_ja="日本語見出し",
+                    summary="要約",
+                    relevance=90,
+                    category="課題直結",
+                    negative=[],
+                    novelty="new",
+                    topic=f"t{i}",
+                    reason="理由",
+                    implication="示唆",
                 )
                 for i in ids
             ]
@@ -160,8 +167,14 @@ def assert_purged_then_backed_up(conn, tmp_path, ttl_documents) -> None:
 def test_full_pipeline_end_to_end(conn, tmp_path) -> None:
     config = make_config(tmp_path)
     failures = run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
     assert failures == []
     assert failures.review_missing == 0
@@ -183,14 +196,18 @@ def test_run_pipeline_returns_review_missing_for_notice(conn, tmp_path, monkeypa
     from app import run as run_module
     from app.config import AnalysisReviewConfig
 
-    config = replace(
-        make_config(tmp_path), analysis_review=AnalysisReviewConfig(enabled=True)
-    )
+    config = replace(make_config(tmp_path), analysis_review=AnalysisReviewConfig(enabled=True))
     monkeypatch.setattr(run_module, "_review_stage", lambda *args: (2, args[-1]))
 
     failures = run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
 
     assert failures == []
@@ -198,9 +215,7 @@ def test_run_pipeline_returns_review_missing_for_notice(conn, tmp_path, monkeypa
     assert failures.review_day_start == failures.review_day_end
 
 
-def test_pipeline_notice_uses_analyze_start_day_after_midnight(
-    conn, tmp_path, monkeypatch
-) -> None:
+def test_pipeline_notice_uses_analyze_start_day_after_midnight(conn, tmp_path, monkeypatch) -> None:
     from app import run as run_module
     from app.analysis import review as review_module
     from app.config import AnalysisReviewConfig
@@ -212,24 +227,39 @@ def test_pipeline_notice_uses_analyze_start_day_after_midnight(
     def analyze_spy(*args, **kwargs):
         day["value"] = "2026-07-07"
         return {
-            "analyzed": 0, "review_missing": 0,
-            "review_day_start": kwargs["review_day_start"], "review_day_end": day["value"],
+            "analyzed": 0,
+            "review_missing": 0,
+            "review_day_start": kwargs["review_day_start"],
+            "review_day_end": day["value"],
         }
 
     monkeypatch.setattr(run_module, "analyze_stage", analyze_spy)
     failures = run_pipeline(
-        conn, config, {}, {}, make_http(), lambda: ScriptedEngine(conn),
-        logger, "01RUNID",
+        conn,
+        config,
+        {},
+        {},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
     received = []
     monkeypatch.setattr(
-        review_module, "run_review_notice",
+        review_module,
+        "run_review_notice",
         lambda *args, **kwargs: received.append((args[4], kwargs["end_day"])) or None,
     )
-    run_module.notify_analysis_review(conn, config, {}, "01RUNID", logger,
-                                      missing=failures.review_missing,
-                                      review_day_start=failures.review_day_start,
-                                      review_day_end=failures.review_day_end)
+    run_module.notify_analysis_review(
+        conn,
+        config,
+        {},
+        "01RUNID",
+        logger,
+        missing=failures.review_missing,
+        review_day_start=failures.review_day_start,
+        review_day_end=failures.review_day_end,
+    )
 
     assert failures.review_day_start == "2026-07-06"
     assert failures.review_day_end == "2026-07-07"
@@ -251,21 +281,31 @@ def test_pipeline_notice_keeps_review_end_day_when_later_stages_cross_midnight(
         review_day_end = day["value"]
         day["value"] = "2026-07-07"
         return {
-            "analyzed": 0, "review_missing": 0,
-            "review_day_start": kwargs["review_day_start"], "review_day_end": review_day_end,
+            "analyzed": 0,
+            "review_missing": 0,
+            "review_day_start": kwargs["review_day_start"],
+            "review_day_end": review_day_end,
         }
 
     monkeypatch.setattr(run_module, "analyze_stage", analyze_spy)
-    failures = run_pipeline(conn, config, {}, {}, make_http(), lambda: ScriptedEngine(conn),
-                            logger, "01RUNID")
+    failures = run_pipeline(
+        conn, config, {}, {}, make_http(), lambda: ScriptedEngine(conn), logger, "01RUNID"
+    )
     received = []
     monkeypatch.setattr(
-        review_module, "run_review_notice",
+        review_module,
+        "run_review_notice",
         lambda *args, **kwargs: received.append((args[4], kwargs["end_day"])) or None,
     )
-    run_module.notify_analysis_review(conn, config, {}, "01RUNID", logger,
-                                      review_day_start=failures.review_day_start,
-                                      review_day_end=failures.review_day_end)
+    run_module.notify_analysis_review(
+        conn,
+        config,
+        {},
+        "01RUNID",
+        logger,
+        review_day_start=failures.review_day_start,
+        review_day_end=failures.review_day_end,
+    )
 
     assert received == [("2026-07-06", "2026-07-06")]
 
@@ -295,18 +335,21 @@ def test_cli_run_passes_review_result_to_notice(
     monkeypatch.setattr(run_module, "notify_poller_liveness", lambda *args: None)
     passed = []
     monkeypatch.setattr(
-        run_module, "notify_analysis_review",
+        run_module,
+        "notify_analysis_review",
         lambda *args, **kwargs: passed.append(kwargs),
     )
 
     result = CliRunner().invoke(app, ["run", "--config-dir", str(tmp_path)])
 
     assert result.exit_code == 0, result.output
-    assert passed == [{
-        "missing": missing,
-        "review_day_start": review_days[0],
-        "review_day_end": review_days[1],
-    }]
+    assert passed == [
+        {
+            "missing": missing,
+            "review_day_start": review_days[0],
+            "review_day_end": review_days[1],
+        }
+    ]
 
 
 def test_rerun_is_idempotent(conn, tmp_path) -> None:
@@ -335,6 +378,7 @@ def test_expired_run_deadline_skips_optional_pre_delivery_stages(
     def must_skip(name):
         def action(*args, **kwargs):
             called.append(name)
+
         return action
 
     monkeypatch.setattr(run_module, "collect_all", collect_spy)
@@ -342,14 +386,22 @@ def test_expired_run_deadline_skips_optional_pre_delivery_stages(
     monkeypatch.setattr(run_module, "focus_stage", must_skip("focus"))
     monkeypatch.setattr(run_module, "focus_collect_stage", must_skip("focus_collect"))
     config = replace(
-        make_config(tmp_path), run=RunConfig(pre_delivery_budget_s=5),
+        make_config(tmp_path),
+        run=RunConfig(pre_delivery_budget_s=5),
         x_signals=XSignalsConfig(daily_read_cap=5),
         focus=FocusConfig(enabled=True, hn_items=1),
     )
     with caplog.at_level(logging.WARNING):
         failures = run_pipeline(
-            conn, config, {}, {}, make_http(), lambda: ScriptedEngine(conn), logger,
-            "01RUNID", clock=lambda: now["t"],
+            conn,
+            config,
+            {},
+            {},
+            make_http(),
+            lambda: ScriptedEngine(conn),
+            logger,
+            "01RUNID",
+            clock=lambda: now["t"],
         )
     assert called == []
     assert not set(failures) & {"x_signals", "focus", "focus_collect"}
@@ -365,8 +417,14 @@ def test_stage_failure_is_isolated_and_reported(conn, tmp_path, ttl_documents) -
         storage=StorageConfig(backup_dir=str(tmp_path / "backups")),
     )
     failures = run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
     assert "analyze" in failures
     assert "purge" not in failures
@@ -394,8 +452,14 @@ def test_analyze_unavailable_fails_stage_without_degraded(conn, tmp_path, ttl_do
             raise LLMUnavailableError("codex 起動失敗: [Errno 2] No such file or directory")
 
     failures = run_pipeline(
-        conn, make_config(tmp_path), {}, {"rss": StaticConnector()}, make_http(),
-        lambda: UnavailableEngine(), logger, "01RUNID",
+        conn,
+        make_config(tmp_path),
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: UnavailableEngine(),
+        logger,
+        "01RUNID",
     )
     assert "analyze" in failures
     assert "purge" not in failures and "backup" not in failures  # 後続の段は継続
@@ -420,7 +484,8 @@ def use_fake_telegram(monkeypatch) -> list[httpx.Request]:
         return httpx.Response(200, json={"ok": True, "result": {"message_id": len(sent)}})
 
     monkeypatch.setattr(
-        run_module, "create_api",
+        run_module,
+        "create_api",
         lambda env: TelegramApi("tok", transport=httpx.MockTransport(handler)),
     )
     return sent
@@ -456,8 +521,11 @@ def test_empty_digest_after_analyze_failure_is_delivered_on_same_day_rerun(
     # (本物の codex)で掘ろうとする(GH#349)
     config = replace(with_telegram(make_config(tmp_path)), dig=DigConfig(daily_cap=0))
     args = (
-        conn, config, {"TELEGRAM_BOT_TOKEN": "tok"},
-        {"rss": StaticConnector()}, make_http(),
+        conn,
+        config,
+        {"TELEGRAM_BOT_TOKEN": "tok"},
+        {"rss": StaticConnector()},
+        make_http(),
     )
     failures = run_pipeline(*args, lambda: UnavailableEngine(), logger, "01RUN1")
     assert failures == ["analyze"]  # export・deliver は当日分を扱わず、失敗にしない
@@ -507,8 +575,14 @@ def test_date_change_during_digest_exports_and_delivers_saved_digest(
     # 調査段はこのテストの対象外。止めないと、候補の無い朝の知らせ(GH#349)が届く
     config = replace(with_telegram(make_config(tmp_path)), dig=DigConfig(daily_cap=0))
     failures = run_pipeline(
-        conn, config, {"TELEGRAM_BOT_TOKEN": "tok"},
-        {"rss": StaticConnector()}, make_http(), lambda: UnavailableEngine(), logger, "01RUN",
+        conn,
+        config,
+        {"TELEGRAM_BOT_TOKEN": "tok"},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: UnavailableEngine(),
+        logger,
+        "01RUN",
     )
     digest = conn.execute("SELECT digest_date, item_ids, delivery_status FROM digests").fetchone()
     assert tuple(digest) == ("2026-07-06", f"[{carried}]", "sent")
@@ -519,9 +593,7 @@ def test_date_change_during_digest_exports_and_delivers_saved_digest(
     assert sent
 
 
-def test_date_change_during_digest_skip_uses_existing_digest(
-    conn, tmp_path, monkeypatch
-) -> None:
+def test_date_change_during_digest_skip_uses_existing_digest(conn, tmp_path, monkeypatch) -> None:
     from dataclasses import replace
 
     from app import run as run_module
@@ -547,15 +619,24 @@ def test_date_change_during_digest_skip_uses_existing_digest(
     monkeypatch.setattr(run_module, "generate_digest", skip_then_cross_midnight)
     sent = use_fake_telegram(monkeypatch)
     failures = run_pipeline(
-        conn, with_telegram(config), {"TELEGRAM_BOT_TOKEN": "tok"},
-        {"rss": StaticConnector()}, make_http(), lambda: ScriptedEngine(conn), logger, "01RUN2",
+        conn,
+        with_telegram(config),
+        {"TELEGRAM_BOT_TOKEN": "tok"},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUN2",
     )
     assert failures == []
     assert failures.deliver_date == "2026-07-06"
     assert daily.exists()
-    assert conn.execute(
-        "SELECT delivery_status FROM digests WHERE id = ?", (digest_id,)
-    ).fetchone()["delivery_status"] == "sent"
+    assert (
+        conn.execute("SELECT delivery_status FROM digests WHERE id = ?", (digest_id,)).fetchone()[
+            "delivery_status"
+        ]
+        == "sent"
+    )
     assert sent
 
 
@@ -575,8 +656,11 @@ def test_no_candidate_notice_is_sent_once_and_is_not_a_stage_failure(
 
     sent = use_fake_telegram(monkeypatch)
     args = (
-        conn, with_telegram(make_config(tmp_path)), {"TELEGRAM_BOT_TOKEN": "tok"},
-        {"rss": StaticConnector()}, make_http(),
+        conn,
+        with_telegram(make_config(tmp_path)),
+        {"TELEGRAM_BOT_TOKEN": "tok"},
+        {"rss": StaticConnector()},
+        make_http(),
     )
     failures = run_pipeline(*args, lambda: UnavailableEngine(), logger, "01RUN1")
     assert failures == ["analyze"]  # dig は失敗にしない
@@ -608,8 +692,14 @@ def test_failed_delivery_keeps_digest_date_across_midnight(conn, tmp_path, monke
     monkeypatch.setattr(run_module, "deliver_digest", fail_then_cross_midnight)
     use_fake_telegram(monkeypatch)
     failures = run_pipeline(
-        conn, with_telegram(make_config(tmp_path)), {"TELEGRAM_BOT_TOKEN": "tok"},
-        {"rss": StaticConnector()}, make_http(), lambda: ScriptedEngine(conn), logger, "01RUN",
+        conn,
+        with_telegram(make_config(tmp_path)),
+        {"TELEGRAM_BOT_TOKEN": "tok"},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUN",
     )
     assert "deliver" in failures
     assert failures.deliver_date == "2026-07-06"
@@ -627,8 +717,11 @@ def test_no_qualified_items_digest_is_finalized_as_before(conn, tmp_path, monkey
 
     sent = use_fake_telegram(monkeypatch)
     args = (
-        conn, with_telegram(make_config(tmp_path)), {"TELEGRAM_BOT_TOKEN": "tok"},
-        {"rss": StaticConnector()}, make_http(),
+        conn,
+        with_telegram(make_config(tmp_path)),
+        {"TELEGRAM_BOT_TOKEN": "tok"},
+        {"rss": StaticConnector()},
+        make_http(),
     )
     failures = run_pipeline(*args, lambda: LowRelevanceEngine(conn), logger, "01RUN1")
     assert failures == []
@@ -676,8 +769,14 @@ def test_analyze_full_degradation_fails_stage_but_keeps_degraded_digest(
     monkeypatch.setattr(run_module, "generate_digest", generate_digest_analyzed_today)
 
     failures = run_pipeline(
-        conn, make_config(tmp_path), {}, {"rss": StaticConnector()}, make_http(),
-        lambda: AlwaysFailEngine(), logger, "01RUNID",
+        conn,
+        make_config(tmp_path),
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: AlwaysFailEngine(),
+        logger,
+        "01RUNID",
     )
     assert "analyze" in failures
     assert conn.execute("SELECT count(*) FROM analyses WHERE degraded=1").fetchone()[0] == 1
@@ -694,8 +793,14 @@ def test_export_failure_reported_but_purge_runs(conn, tmp_path, ttl_documents) -
         storage=StorageConfig(backup_dir=str(tmp_path / "backups")),
     )
     failures = run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
     assert failures == ["export"]
     assert_purged_then_backed_up(conn, tmp_path, ttl_documents)
@@ -737,9 +842,14 @@ def test_export_vault_stall_is_bounded_and_later_stages_run(
     config = replace(with_telegram(make_config(tmp_path)), dig=DigConfig(daily_cap=0))
     try:
         failures = run_pipeline(
-            conn, config, {"TELEGRAM_BOT_TOKEN": "tok"},
-            {"rss": StaticConnector()}, make_http(), lambda: ScriptedEngine(conn),
-            logger, "01RUNID",
+            conn,
+            config,
+            {"TELEGRAM_BOT_TOKEN": "tok"},
+            {"rss": StaticConnector()},
+            make_http(),
+            lambda: ScriptedEngine(conn),
+            logger,
+            "01RUNID",
         )
         assert reached.is_set()
         assert failures == ["export"]
@@ -755,8 +865,14 @@ def test_export_vault_stall_is_bounded_and_later_stages_run(
 def test_deliver_skipped_when_telegram_unconfigured(conn, tmp_path) -> None:
     config = make_config(tmp_path)
     failures = run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
     assert failures == []
     # deliver 段は skip され、digest は未配信のまま(検知は doctor #4 の責務)
@@ -775,9 +891,7 @@ def test_deliver_runs_when_telegram_configured(conn, tmp_path, monkeypatch) -> N
         return TelegramApi(
             "tok",
             transport=httpx.MockTransport(
-                lambda _r: httpx.Response(
-                    200, json={"ok": True, "result": {"message_id": 1}}
-                )
+                lambda _r: httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
             ),
         )
 
@@ -794,8 +908,14 @@ def test_deliver_runs_when_telegram_configured(conn, tmp_path, monkeypatch) -> N
         dig=DigConfig(daily_cap=0),
     )
     failures = run_pipeline(
-        conn, config, {"TELEGRAM_BOT_TOKEN": "tok"}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
+        conn,
+        config,
+        {"TELEGRAM_BOT_TOKEN": "tok"},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
     assert failures == []
     row = conn.execute("SELECT delivery_status, sent_at FROM digests").fetchone()
@@ -809,13 +929,18 @@ def test_run_id_in_json_log_lines(conn, tmp_path) -> None:
     log = setup_logging(tmp_path / "logs", "morning.log")
     config = make_config(tmp_path)
     run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), log, "01RUNID",
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        log,
+        "01RUNID",
     )
     logging.shutdown()
     lines = [
-        json.loads(line)
-        for line in (tmp_path / "logs" / "morning.log").read_text().splitlines()
+        json.loads(line) for line in (tmp_path / "logs" / "morning.log").read_text().splitlines()
     ]
     stages = {line["stage"] for line in lines if line["run_id"] == "01RUNID"}
     # 主要ステージのログに run_id が貫通している
@@ -825,8 +950,14 @@ def test_run_id_in_json_log_lines(conn, tmp_path) -> None:
 def test_x_signals_stage_absent_when_cap_zero(conn, tmp_path) -> None:
     # 既定(cap 0 = 無効)では x_signals 段を配線しない(挙動不変)
     failures = run_pipeline(
-        conn, make_config(tmp_path), {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
+        conn,
+        make_config(tmp_path),
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
     assert failures == []
     assert conn.execute("SELECT count(*) FROM x_signal_runs").fetchone()[0] == 0
@@ -840,8 +971,14 @@ def test_x_signals_stage_fails_loud_when_enabled_but_unconfigured(conn, tmp_path
 
     config = replace(make_config(tmp_path), x_signals=XSignalsConfig(daily_read_cap=15))
     failures = run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
     assert "x_signals" in failures
     assert "digest" not in failures  # 後続の段は継続
@@ -859,17 +996,26 @@ def test_dig_stage_failure_is_isolated(conn, tmp_path, ttl_documents) -> None:
         (item_id,),
     )
     failures = run_pipeline(
-        conn, make_config(tmp_path), {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
+        conn,
+        make_config(tmp_path),
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
     assert "dig" in failures
     assert "purge" not in failures and "backup" not in failures
     assert_purged_then_backed_up(conn, tmp_path, ttl_documents)
     # 指定は段の中で外さず、失敗の通知を送れた後に外す候補として返す(GH#337)
     assert [c.item_id for c in failures.material_requests] == [item_id]
-    assert conn.execute(
-        "SELECT requested_at FROM dig_queue WHERE item_id = ?", (item_id,)
-    ).fetchone()["requested_at"] == "2026-07-21T00:00:00Z"
+    assert (
+        conn.execute("SELECT requested_at FROM dig_queue WHERE item_id = ?", (item_id,)).fetchone()[
+            "requested_at"
+        ]
+        == "2026-07-21T00:00:00Z"
+    )
 
 
 def test_dig_stage_yields_without_failure_while_another_dig_runs(conn, tmp_path) -> None:
@@ -889,13 +1035,22 @@ def test_dig_stage_yields_without_failure_while_another_dig_runs(conn, tmp_path)
     with (tmp_path / "intel.db.dig.lock").open("w") as held:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
         failures = run_pipeline(
-            conn, make_config(tmp_path), {}, {"rss": StaticConnector()}, make_http(),
-            lambda: ScriptedEngine(conn), logger, "01RUNID",
+            conn,
+            make_config(tmp_path),
+            {},
+            {"rss": StaticConnector()},
+            make_http(),
+            lambda: ScriptedEngine(conn),
+            logger,
+            "01RUNID",
         )
     assert failures == []
-    assert conn.execute(
-        "SELECT status FROM dig_queue WHERE item_id = ?", (item_id,)
-    ).fetchone()["status"] == "queued"  # 先の実行に任せ、キューに触れない
+    assert (
+        conn.execute("SELECT status FROM dig_queue WHERE item_id = ?", (item_id,)).fetchone()[
+            "status"
+        ]
+        == "queued"
+    )  # 先の実行に任せ、キューに触れない
 
 
 def test_dig_stage_absent_when_cap_zero(conn, tmp_path) -> None:
@@ -914,8 +1069,14 @@ def test_dig_stage_absent_when_cap_zero(conn, tmp_path) -> None:
     )
     config = replace(make_config(tmp_path), dig=DigConfig(daily_cap=0))
     failures = run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
     assert failures == []  # 段ごと省かれ、材料不足でも失敗しない
 
@@ -935,16 +1096,32 @@ def test_pipeline_runs_same_stages_as_cli(conn, tmp_path, monkeypatch) -> None:
         return stage
 
     monkeypatch.setattr(
-        run_module, "analyze_stage",
-        spy("analyze", {"analyzed": 0, "degraded": 0, "review_missing": 0,
-                        "review_day_start": None, "review_day_end": None}),
+        run_module,
+        "analyze_stage",
+        spy(
+            "analyze",
+            {
+                "analyzed": 0,
+                "degraded": 0,
+                "review_missing": 0,
+                "review_day_start": None,
+                "review_day_end": None,
+            },
+        ),
     )
     monkeypatch.setattr(run_module, "digest_stage", spy("digest", None))
     monkeypatch.setattr(run_module, "dig_stage", spy("dig", True))
     primary = ScriptedEngine(conn)
     run_pipeline(
-        conn, make_config(tmp_path), {}, {"rss": StaticConnector()}, make_http(),
-        lambda: primary, logger, "01RUNID", force_digest=True,
+        conn,
+        make_config(tmp_path),
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: primary,
+        logger,
+        "01RUNID",
+        force_digest=True,
     )
     assert list(calls) == ["analyze", "digest", "dig"]
     assert all(kwargs["run_id"] == "01RUNID" for kwargs in calls.values())
@@ -964,10 +1141,19 @@ def test_items_not_yet_extracted_are_not_analyzed(conn, tmp_path, monkeypatch) -
 
     monkeypatch.setattr(run_module, "extract_pending", extract_deferring_all)
     config = make_config(tmp_path)
-    assert run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
-    ) == []
+    assert (
+        run_pipeline(
+            conn,
+            config,
+            {},
+            {"rss": StaticConnector()},
+            make_http(),
+            lambda: ScriptedEngine(conn),
+            logger,
+            "01RUNID",
+        )
+        == []
+    )
     assert conn.execute("SELECT status FROM items").fetchone()[0] == "new"
     assert conn.execute("SELECT count(*) FROM analyses").fetchone()[0] == 0
 
@@ -980,10 +1166,20 @@ def test_items_not_yet_extracted_are_not_analyzed(conn, tmp_path, monkeypatch) -
 
     # 次の実行で抽出できれば、今までどおり分析して配信に載る
     monkeypatch.undo()
-    assert run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUN2", force_digest=True,
-    ) == []
+    assert (
+        run_pipeline(
+            conn,
+            config,
+            {},
+            {"rss": StaticConnector()},
+            make_http(),
+            lambda: ScriptedEngine(conn),
+            logger,
+            "01RUN2",
+            force_digest=True,
+        )
+        == []
+    )
     assert conn.execute("SELECT status FROM items").fetchone()[0] == "digested"
 
 
@@ -1000,8 +1196,14 @@ def test_extract_failure_holds_empty_digest_until_same_day_rerun(
     monkeypatch.setattr(run_module, "extract_pending", extract_crashing)
     config = make_config(tmp_path)
     failures = run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUNID",
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
     )
     assert list(failures) == ["extract"]
     assert failures.digest_held is True
@@ -1009,10 +1211,19 @@ def test_extract_failure_holds_empty_digest_until_same_day_rerun(
     assert conn.execute("SELECT status FROM items").fetchone()[0] == "new"
 
     monkeypatch.undo()
-    assert run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: ScriptedEngine(conn), logger, "01RUN2",
-    ) == []
+    assert (
+        run_pipeline(
+            conn,
+            config,
+            {},
+            {"rss": StaticConnector()},
+            make_http(),
+            lambda: ScriptedEngine(conn),
+            logger,
+            "01RUN2",
+        )
+        == []
+    )
     assert conn.execute("SELECT item_count FROM digests").fetchone()[0] == 1
     assert conn.execute("SELECT status FROM items").fetchone()[0] == "digested"
 
@@ -1026,9 +1237,7 @@ def test_dig_stage_wires_review_engine_from_config(conn, tmp_path, monkeypatch, 
     from app.run import dig_stage
 
     captured: dict = {}
-    monkeypatch.setattr(
-        deepdive, "run_dig_stage", lambda *args, **kwargs: captured.update(kwargs)
-    )
+    monkeypatch.setattr(deepdive, "run_dig_stage", lambda *args, **kwargs: captured.update(kwargs))
     config = Config(config_dir=tmp_path, dig=DigConfig(review=review))
     dig_stage(conn, config, {"INTEL_ANTHROPIC_API_KEY": "k"}, logger, run_id="run-1")
     factory = captured["review_engine_factory"]
@@ -1068,8 +1277,14 @@ def test_fallback_answers_when_codex_fails_and_is_noticed(conn, tmp_path, monkey
     )
     config = replace(make_config(tmp_path), llm_fallback=LLMFallbackConfig(engine="anthropic-api"))
     failures = run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: Down(), logger, "01RUNFB",
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: Down(),
+        logger,
+        "01RUNFB",
     )
     assert "analyze" not in failures
     analysis = conn.execute("SELECT engine, model, degraded FROM analyses").fetchone()
@@ -1162,9 +1377,7 @@ def test_poller_liveness_notice_is_daily_and_only_when_stale(
 
     now = datetime(2026, 10, 20, 0, 0, tzinfo=UTC)
     if age_minutes is not None:
-        set_state(
-            conn, "poller_last_ok_at", (now - timedelta(minutes=age_minutes)).isoformat()
-        )
+        set_state(conn, "poller_last_ok_at", (now - timedelta(minutes=age_minutes)).isoformat())
     sent: list[str] = []
 
     class Api:
@@ -1177,7 +1390,11 @@ def test_poller_liveness_notice_is_daily_and_only_when_stale(
     )
     for _ in range(2):
         run_module.notify_poller_liveness(
-            conn, config, {"TELEGRAM_BOT_TOKEN": "t"}, "01RUN", logger,
+            conn,
+            config,
+            {"TELEGRAM_BOT_TOKEN": "t"},
+            "01RUN",
+            logger,
             now_fn=lambda: now,
         )
     assert len(sent) == (0 if age_minutes == 10 else 1)
@@ -1206,7 +1423,11 @@ def test_poller_liveness_send_failure_is_logged_and_retryable(
         make_config(tmp_path), telegram=TelegramConfig(owner_user_id=1, owner_chat_id=10)
     )
     run_module.notify_poller_liveness(
-        conn, config, {"TELEGRAM_BOT_TOKEN": "t"}, "01RUN", logger,
+        conn,
+        config,
+        {"TELEGRAM_BOT_TOKEN": "t"},
+        "01RUN",
+        logger,
         now_fn=lambda: datetime(2026, 10, 20, 0, 0, tzinfo=UTC),
     )
     assert "受信停止の知らせを送れない" in caplog.text
@@ -1241,8 +1462,13 @@ def test_trend_engine_falls_back_when_enabled(conn, tmp_path, monkeypatch) -> No
     engines: list = []
 
     def capture(
-        conn, engine, logger, run_id=None, digest_date=None,
-        optional_llm_budget=None, fallback_enabled=False,
+        conn,
+        engine,
+        logger,
+        run_id=None,
+        digest_date=None,
+        optional_llm_budget=None,
+        fallback_enabled=False,
     ):
         engines.append(engine)
         return None
@@ -1258,7 +1484,12 @@ def test_trend_engine_falls_back_when_enabled(conn, tmp_path, monkeypatch) -> No
         ),
     ):
         digest_stage(
-            conn, config, {}, logger, run_id="run-1", primary=lambda _effort: primary,
+            conn,
+            config,
+            {},
+            logger,
+            run_id="run-1",
+            primary=lambda _effort: primary,
             force=True,
         )
     assert engines[0] is primary  # 予備が無効なら主のまま
@@ -1280,10 +1511,7 @@ def test_digest_stage_passes_fallback_budget_to_trend_timeout(
     from app.run import digest_stage
     from tests.test_ranking import add_analyzed
 
-    item_ids = [
-        add_analyzed(conn, f"https://trend.example/{i}", source_id=1)
-        for i in range(5)
-    ]
+    item_ids = [add_analyzed(conn, f"https://trend.example/{i}", source_id=1) for i in range(5)]
     conn.executemany(
         "UPDATE analyses SET analyzed_at = ? WHERE item_id = ?",
         [("2026-07-06T00:00:00Z", item_id) for item_id in item_ids],
@@ -1300,19 +1528,20 @@ def test_digest_stage_passes_fallback_budget_to_trend_timeout(
             return TrendSummary(themes=[])
 
     monkeypatch.setattr("app.run.generate_digest", lambda *args, **kwargs: 1)
-    config = replace(
-        make_config(tmp_path), llm_fallback=LLMFallbackConfig(engine=fallback_engine)
-    )
+    config = replace(make_config(tmp_path), llm_fallback=LLMFallbackConfig(engine=fallback_engine))
     digest_stage(
-        conn, config, {}, logger, primary=lambda _effort: RecordingEngine(),
-        digest_date="2026-07-06", optional_llm_budget=OptionalLLMBudget(300, clock=lambda: 0.0),
+        conn,
+        config,
+        {},
+        logger,
+        primary=lambda _effort: RecordingEngine(),
+        digest_date="2026-07-06",
+        optional_llm_budget=OptionalLLMBudget(300, clock=lambda: 0.0),
     )
     assert timeouts == [expected_timeout]
 
 
-def test_digest_stage_keeps_one_date_when_jst_day_changes(
-    conn, tmp_path, monkeypatch
-) -> None:
+def test_digest_stage_keeps_one_date_when_jst_day_changes(conn, tmp_path, monkeypatch) -> None:
     from dataclasses import replace
 
     from app import run as run_module
@@ -1324,8 +1553,7 @@ def test_digest_stage_keeps_one_date_when_jst_day_changes(
 
     first_day, next_day = "2026-07-06", "2026-07-07"
     old_items = [
-        add_analyzed(conn, f"https://old.example/{i}", source_id=1, relevance=95)
-        for i in range(5)
+        add_analyzed(conn, f"https://old.example/{i}", source_id=1, relevance=95) for i in range(5)
     ]
     next_item = add_analyzed(conn, "https://next.example/1", source_id=1, relevance=95)
     conn.executemany(
@@ -1336,9 +1564,7 @@ def test_digest_stage_keeps_one_date_when_jst_day_changes(
         "UPDATE analyses SET analyzed_at = ? WHERE item_id = ?",
         ("2026-07-07T00:00:00Z", next_item),
     )
-    topic_id = conn.execute(
-        "INSERT INTO focus_topics (name) VALUES ('重点')"
-    ).lastrowid
+    topic_id = conn.execute("INSERT INTO focus_topics (name) VALUES ('重点')").lastrowid
     monkeypatch.setattr(
         "app.focus.active_focus", lambda db, config: [FocusEntry(topic_id, "重点", 1)]
     )
@@ -1363,13 +1589,13 @@ def test_digest_stage_keeps_one_date_when_jst_day_changes(
                 assert f"[id={old_items[0]}]" in prompt
                 assert f"[id={next_item}]" not in prompt
                 clock["day"] = next_day
-                return TrendSummary(themes=[
-                    TrendTheme(label="出来事", summary="要約", item_ids=[old_items[0]])
-                ])
+                return TrendSummary(
+                    themes=[TrendTheme(label="出来事", summary="要約", item_ids=[old_items[0]])]
+                )
             assert schema is FocusMatches
-            return FocusMatches(matches=[
-                FocusMatch(item_id=old_items[0], topic_id=topic_id, reason="重点")
-            ])
+            return FocusMatches(
+                matches=[FocusMatch(item_id=old_items[0], topic_id=topic_id, reason="重点")]
+            )
 
     config = replace(make_config(tmp_path), focus=FocusConfig(enabled=True))
     digest_id = run_module.digest_stage(
@@ -1381,9 +1607,10 @@ def test_digest_stage_keeps_one_date_when_jst_day_changes(
     ).fetchone()
     assert digest["digest_date"] == first_day
     assert json.loads(digest["trend_json"])["events"][0]["item_ids"] == [old_items[0]]
-    assert [tuple(row) for row in conn.execute(
-        "SELECT digest_date, item_id, topic_id FROM focus_matches"
-    )] == [(first_day, old_items[0], topic_id)]
+    assert [
+        tuple(row)
+        for row in conn.execute("SELECT digest_date, item_id, topic_id FROM focus_matches")
+    ] == [(first_day, old_items[0], topic_id)]
     assert clock["day"] == next_day
     assert reads == [first_day]
 
@@ -1449,9 +1676,16 @@ def test_overlapping_analyze_waits_and_keeps_daily_limit(tmp_path, caplog) -> No
             return AnalysisBatch(
                 results=[
                     ItemAnalysis(
-                        item_id=i, title_ja="見出し", summary="要約", relevance=90,
-                        category="課題直結", negative=[], novelty="new", topic=f"t{i}",
-                        reason="理由", implication="示唆",
+                        item_id=i,
+                        title_ja="見出し",
+                        summary="要約",
+                        relevance=90,
+                        category="課題直結",
+                        negative=[],
+                        novelty="new",
+                        topic=f"t{i}",
+                        reason="理由",
+                        implication="示唆",
                     )
                     for i in ids
                 ]
@@ -1470,7 +1704,11 @@ def test_overlapping_analyze_waits_and_keeps_daily_limit(tmp_path, caplog) -> No
         thread_conn = connect(db_path)
         try:
             results[name] = analyze_stage(
-                thread_conn, config, {}, logger, run_id=name,
+                thread_conn,
+                config,
+                {},
+                logger,
+                run_id=name,
                 primary=lambda _effort: PausingEngine(),
             )
         except BaseException as e:  # スレッドの例外は本体で検査する
@@ -1509,10 +1747,20 @@ def test_overlapping_analyze_waits_and_keeps_daily_limit(tmp_path, caplog) -> No
     assert not llm_while_held.is_set()
     assert lock_wait.is_set()
     assert results == {
-        "first": {"analyzed": 2, "degraded": 0, "review_missing": 0,
-                  "review_day_start": None, "review_day_end": None},
-        "second": {"analyzed": 1, "degraded": 0, "review_missing": 0,
-                   "review_day_start": None, "review_day_end": None},  # 上限 3 − 先の 2 = 残り 1
+        "first": {
+            "analyzed": 2,
+            "degraded": 0,
+            "review_missing": 0,
+            "review_day_start": None,
+            "review_day_end": None,
+        },
+        "second": {
+            "analyzed": 1,
+            "degraded": 0,
+            "review_missing": 0,
+            "review_day_start": None,
+            "review_day_end": None,
+        },  # 上限 3 − 先の 2 = 残り 1
     }
     assert sent["first"] == first_items
     assert len(sent["second"]) == 1 and sent["second"][0] in later_items
@@ -1538,7 +1786,10 @@ def test_investigation_x_read_needs_x_enabled_and_keys(monkeypatch) -> None:
     from app.run import _investigation_x_read
 
     keys = {
-        "X_API_KEY": "k", "X_API_SECRET": "s", "X_ACCESS_TOKEN": "t", "X_ACCESS_TOKEN_SECRET": "ts"
+        "X_API_KEY": "k",
+        "X_API_SECRET": "s",
+        "X_ACCESS_TOKEN": "t",
+        "X_ACCESS_TOKEN_SECRET": "ts",
     }
     off = Config(config_dir=Path("/nonexistent"))
     on = replace(off, x=XConfig(enabled=True))
@@ -1649,10 +1900,17 @@ def test_pipeline_shares_optional_llm_budget_and_resets_it_per_run(
     config = replace(make_config(tmp_path), focus=FocusConfig(enabled=True, hn_items=0))
     args = (conn, config, {}, {"rss": StaticConnector()}, make_http())
     for run_id in ("01RUN1", "01RUN2"):
-        assert run_pipeline(
-            *args, lambda: ScriptedEngine(conn), logger, run_id,
-            force_digest=True, clock=lambda: now["t"],
-        ) == []
+        assert (
+            run_pipeline(
+                *args,
+                lambda: ScriptedEngine(conn),
+                logger,
+                run_id,
+                force_digest=True,
+                clock=lambda: now["t"],
+            )
+            == []
+        )
     assert focus_budgets[0] is trend_budgets[0]
     assert focus_budgets[1] is trend_budgets[1]
     assert focus_budgets[0] is not focus_budgets[1]
@@ -1687,7 +1945,13 @@ def test_weekly_stage_runs_after_dig_only_when_enabled(conn, tmp_path, monkeypat
     order.clear()
     config = replace(make_config(tmp_path), weekly=WeeklyConfig(enabled=True))
     run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(), lambda: primary, logger,
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: primary,
+        logger,
         "01RUNID",
     )
     assert order == ["weekly", "purge"]
@@ -1695,9 +1959,7 @@ def test_weekly_stage_runs_after_dig_only_when_enabled(conn, tmp_path, monkeypat
     assert calls["primary"]("medium") is primary
 
 
-def test_pipeline_builds_engines_at_the_effort_each_stage_asks(
-    conn, tmp_path, monkeypatch
-) -> None:
+def test_pipeline_builds_engines_at_the_effort_each_stage_asks(conn, tmp_path, monkeypatch) -> None:
     # intel run は engine_for_effort を渡し、段が求める effort で主を作る。週の仮説と重点の
     # 照合は medium(GH#440・GH#437)。渡さなければ engine_factory のまま(テストの差し替え)
     from dataclasses import replace
@@ -1718,8 +1980,15 @@ def test_pipeline_builds_engines_at_the_effort_each_stage_asks(
     monkeypatch.setattr(run_module, "weekly_stage", weekly_spy)
     config = replace(make_config(tmp_path), weekly=WeeklyConfig(enabled=True))
     run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(), lambda: primary, logger,
-        "01RUNID", engine_for_effort=engine_for_effort,
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: primary,
+        logger,
+        "01RUNID",
+        engine_for_effort=engine_for_effort,
     )
     assert "medium" in efforts
 
@@ -1742,7 +2011,8 @@ def test_weekly_stage_creates_engine_at_medium_effort(conn, tmp_path, monkeypatc
     monkeypatch.setattr("app.analysis.llm.create_engine", fake_create)
     monkeypatch.setattr("app.weekly.run_weekly", fake_run_weekly)
     assert run_module.weekly_stage(conn, make_config(tmp_path), logger, store=False) == (
-        "result", [],
+        "result",
+        [],
     )
     assert made == ["medium"]
     assert seen == {"engine": "engine", "run_id": None, "store": False}
@@ -1766,8 +2036,14 @@ def test_focus_llm_failure_does_not_fail_the_run(conn, tmp_path) -> None:
     )
     config = replace(make_config(tmp_path), focus=FocusConfig(enabled=True))
     failures = run_pipeline(
-        conn, config, {}, {"rss": StaticConnector()}, make_http(),
-        lambda: FailingEngine(), logger, "01RUNID",
+        conn,
+        config,
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: FailingEngine(),
+        logger,
+        "01RUNID",
     )
     assert "focus" not in failures
     assert conn.execute("SELECT count(*) FROM focus_evidence").fetchone()[0] == 0
@@ -1842,7 +2118,14 @@ def test_digest_stage_selects_focus_items_with_the_replaced_digest(
     budgets: list = []
 
     def select(
-        db, engine, stage_logger, *, digest_date, topics, pool, run_id,
+        db,
+        engine,
+        stage_logger,
+        *,
+        digest_date,
+        topics,
+        pool,
+        run_id,
         optional_llm_budget=None,
     ):
         calls.append((engine.effort, [t.topic_id for t in topics], pool))
@@ -1859,9 +2142,7 @@ def test_digest_stage_selects_focus_items_with_the_replaced_digest(
     from app.analysis.llm import OptionalLLMBudget
 
     budget = OptionalLLMBudget(300, clock=lambda: 0.0)
-    run_module.digest_stage(
-        conn, enabled, {}, logger, primary=Engine, optional_llm_budget=budget
-    )
+    run_module.digest_stage(conn, enabled, {}, logger, primary=Engine, optional_llm_budget=budget)
     conn.execute(
         "INSERT INTO digests (digest_date, item_ids, item_count, markdown) "
         "VALUES (?, '[7, 8]', 2, 'm')",
@@ -1886,4 +2167,3 @@ def test_digest_stage_selects_focus_items_with_the_replaced_digest(
     run_module.digest_stage(conn, enabled, {}, logger, primary=Engine, force=True)
     assert len(calls) == 2
     assert passed[2:] == [None, None, {}]
-

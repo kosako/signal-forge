@@ -60,9 +60,7 @@ def test_pkce_challenge_is_s256_of_verifier() -> None:
     verifier, challenge = generate_pkce()
     assert 43 <= len(verifier) <= 128  # RFC 7636 の値域
     expected = (
-        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-        .rstrip(b"=")
-        .decode()
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     )
     assert challenge == expected
     assert "=" not in challenge  # padding なし(base64url)
@@ -136,8 +134,10 @@ def test_load_token_rejects_naive_expires_at_and_missing_scope(tmp_path: Path) -
     save_token(
         tmp_path,
         XOAuth2Token(
-            access_token="at", refresh_token="rt",
-            expires_at="2026-07-13T14:00:00Z", scope="users.read offline.access",
+            access_token="at",
+            refresh_token="rt",
+            expires_at="2026-07-13T14:00:00Z",
+            scope="users.read offline.access",
         ),
     )
     with pytest.raises(XOAuth2Error, match="壊れている"):
@@ -200,8 +200,11 @@ def test_missing_refresh_token_in_response_rejected() -> None:
     client = httpx.Client(transport=capture_transport([], body))
     with pytest.raises(XOAuth2Error, match="offline.access"):
         refresh_token_grant(
-            client, client_id="cid", client_secret=None,
-            refresh_token="rt", fallback_scope=" ".join(OAUTH2_SCOPES),
+            client,
+            client_id="cid",
+            client_secret=None,
+            refresh_token="rt",
+            fallback_scope=" ".join(OAUTH2_SCOPES),
         )
 
 
@@ -211,8 +214,12 @@ def test_scope_shrink_rejected_without_leaking(tmp_path: Path) -> None:
     client = httpx.Client(transport=capture_transport([], body))
     with pytest.raises(XOAuth2Error, match="bookmark.read"):
         exchange_code(
-            client, client_id="cid", client_secret=None,
-            code="c", redirect_uri="r", code_verifier="v",
+            client,
+            client_id="cid",
+            client_secret=None,
+            code="c",
+            redirect_uri="r",
+            code_verifier="v",
         )
 
 
@@ -220,8 +227,11 @@ def test_refresh_response_without_scope_keeps_stored_scope() -> None:
     body = {k: v for k, v in token_response(2).items() if k != "scope"}
     client = httpx.Client(transport=capture_transport([], body))
     token = refresh_token_grant(
-        client, client_id="cid", client_secret=None,
-        refresh_token="rt", fallback_scope=" ".join(OAUTH2_SCOPES),
+        client,
+        client_id="cid",
+        client_secret=None,
+        refresh_token="rt",
+        fallback_scope=" ".join(OAUTH2_SCOPES),
     )
     assert token.scope == " ".join(OAUTH2_SCOPES)  # 省略時は検証済みの値を維持
 
@@ -238,29 +248,37 @@ def test_error_body_not_reflected_in_exception() -> None:
         client = httpx.Client(transport=capture_transport([], body, status=400))
         with pytest.raises(XOAuth2Error) as exc_info:
             exchange_code(
-                client, client_id="cid", client_secret=None,
-                code="c", redirect_uri="r", code_verifier="v",
+                client,
+                client_id="cid",
+                client_secret=None,
+                code="c",
+                redirect_uri="r",
+                code_verifier="v",
             )
         assert sentinel not in str(exc_info.value)
     # allowlist 一致は code を表示する(診断可能性は保つ)
-    client = httpx.Client(
-        transport=capture_transport([], {"error": "invalid_grant"}, status=400)
-    )
+    client = httpx.Client(transport=capture_transport([], {"error": "invalid_grant"}, status=400))
     with pytest.raises(XOAuth2Error, match="invalid_grant"):
         exchange_code(
-            client, client_id="cid", client_secret=None,
-            code="c", redirect_uri="r", code_verifier="v",
+            client,
+            client_id="cid",
+            client_secret=None,
+            code="c",
+            redirect_uri="r",
+            code_verifier="v",
         )
 
 
 def test_token_endpoint_error_surfaces_status() -> None:
-    client = httpx.Client(
-        transport=capture_transport([], {"error": "invalid_request"}, status=400)
-    )
+    client = httpx.Client(transport=capture_transport([], {"error": "invalid_request"}, status=400))
     with pytest.raises(XOAuth2Error, match="400"):
         exchange_code(
-            client, client_id="cid", client_secret=None,
-            code="c", redirect_uri="r", code_verifier="v",
+            client,
+            client_id="cid",
+            client_secret=None,
+            code="c",
+            redirect_uri="r",
+            code_verifier="v",
         )
 
 
@@ -273,7 +291,10 @@ def test_token_endpoint_transport_error_is_classified_without_chaining() -> None
     client = httpx.Client(transport=httpx.MockTransport(handler))
     with pytest.raises(XOAuth2Error, match="ReadTimeout") as caught:
         refresh_token_grant(
-            client, client_id="cid", client_secret="cs", refresh_token="rt",
+            client,
+            client_id="cid",
+            client_secret="cs",
+            refresh_token="rt",
             fallback_scope=" ".join(OAUTH2_SCOPES),
         )
     assert "secret-in-transport-message" not in str(caught.value)
@@ -336,14 +357,23 @@ def test_oauth2_direct_responses_stop_at_bounds(
     if token_request:
         with httpx.Client(transport=transport) as client, pytest.raises(XOAuth2Error) as excinfo:
             refresh_token_grant(
-                client, client_id="cid", client_secret=None, refresh_token="rt-1",
-                fallback_scope=" ".join(OAUTH2_SCOPES), clock=lambda: now[0],
+                client,
+                client_id="cid",
+                client_secret=None,
+                refresh_token="rt-1",
+                fallback_scope=" ".join(OAUTH2_SCOPES),
+                clock=lambda: now[0],
             )
     else:
         session = XOAuth2Session(
-            client=httpx.Client(transport=transport), config_dir=tmp_path,
-            client_id="cid", client_secret=None, token=make_token(),
-            now=lambda: NOW, clock=lambda: now[0], sleep=lambda _s: None,
+            client=httpx.Client(transport=transport),
+            config_dir=tmp_path,
+            client_id="cid",
+            client_secret=None,
+            token=make_token(),
+            now=lambda: NOW,
+            clock=lambda: now[0],
+            sleep=lambda _s: None,
         )
         with pytest.raises(XOAuth2Error) as excinfo:
             session.get(USERS_ME_URL)
@@ -464,8 +494,10 @@ def test_refresh_adopts_token_rotated_by_other_process(tmp_path: Path) -> None:
     # 他プロセス(朝バッチ ⟷ doctor)が先に refresh 済みなら、使用済み refresh token を
     # 再送して invalid_grant にせず、ディスクの新 token を採用する(SF81-002)
     rotated = XOAuth2Token(
-        access_token="at-2", refresh_token="rt-2",
-        expires_at="2026-07-13T14:00:00Z", scope=" ".join(OAUTH2_SCOPES),
+        access_token="at-2",
+        refresh_token="rt-2",
+        expires_at="2026-07-13T14:00:00Z",
+        scope=" ".join(OAUTH2_SCOPES),
     )
     save_token(tmp_path, rotated)
     calls: list[str] = []
@@ -487,8 +519,10 @@ def test_refresh_adopts_rotated_expiring_token_and_refreshes_with_it(tmp_path: P
     # 他プロセスの新 token 自体も失効間近なら、旧(使用済み)でなく新 refresh token で
     # refresh を続行する(旧を再送すると invalid_grant で認可を失う)
     rotated_expiring = XOAuth2Token(
-        access_token="at-2", refresh_token="rt-2",
-        expires_at="2026-07-13T12:01:00Z", scope=" ".join(OAUTH2_SCOPES),  # margin 内
+        access_token="at-2",
+        refresh_token="rt-2",
+        expires_at="2026-07-13T12:01:00Z",
+        scope=" ".join(OAUTH2_SCOPES),  # margin 内
     )
     save_token(tmp_path, rotated_expiring)
     sent_refresh_tokens: list[str] = []

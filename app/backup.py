@@ -93,8 +93,9 @@ def backup_daily(
     stamp = today_jst().replace("-", "")
     archive_path = backup_dir / f"intel-{stamp}.tar.gz"
 
-    with _backup_lock(conn) as db_path, (
-        migration_lock(db_path) if db_path is not None else contextlib.nullcontext()
+    with (
+        _backup_lock(conn) as db_path,
+        migration_lock(db_path) if db_path is not None else contextlib.nullcontext(),
     ):
         # 前回クラッシュの残骸は、ほかの実行が作業中でない状態で片付ける。
         for path in backup_dir.glob(".intel-*.tar.gz.partial*"):

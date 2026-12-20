@@ -286,9 +286,7 @@ def legacy_html(meta: str, body: str) -> str:
 def fetch_text(conn, tmp_path, content: bytes, content_type: str) -> str:
     add_item(conn)
     http = make_http(
-        lambda request: httpx.Response(
-            200, headers={"Content-Type": content_type}, content=content
-        )
+        lambda request: httpx.Response(200, headers={"Content-Type": content_type}, content=content)
     )
     counts = extract_pending(conn, config(tmp_path), http, logger)
     assert counts == {"ok": 1, "partial": 0, "failed": 0}
@@ -439,13 +437,16 @@ def test_document_added_after_candidate_query_is_skipped(conn, tmp_path) -> None
 
     counts = extract_pending(
         AfterCandidatesConnection(conn, add_competing_document),
-        config(tmp_path), make_http(lambda request: httpx.Response(404)), logger,
+        config(tmp_path),
+        make_http(lambda request: httpx.Response(404)),
+        logger,
     )
 
     assert counts == {"ok": 1, "partial": 0, "failed": 0}
-    assert [tuple(row) for row in conn.execute(
-        "SELECT item_id, extraction_status FROM documents ORDER BY item_id"
-    )] == [(first, "ok"), (second, "ok")]
+    assert [
+        tuple(row)
+        for row in conn.execute("SELECT item_id, extraction_status FROM documents ORDER BY item_id")
+    ] == [(first, "ok"), (second, "ok")]
 
 
 def test_item_no_longer_new_after_candidate_query_is_skipped(conn, tmp_path) -> None:
@@ -457,7 +458,9 @@ def test_item_no_longer_new_after_candidate_query_is_skipped(conn, tmp_path) -> 
 
     counts = extract_pending(
         AfterCandidatesConnection(conn, skip_competing_item),
-        config(tmp_path), make_http(lambda request: httpx.Response(404)), logger,
+        config(tmp_path),
+        make_http(lambda request: httpx.Response(404)),
+        logger,
     )
 
     assert counts == {"ok": 1, "partial": 0, "failed": 0}
@@ -490,7 +493,8 @@ def test_document_added_during_extraction_is_not_counted(conn, tmp_path, monkeyp
 
     assert counts == {"ok": 1, "partial": 0, "failed": 0}
     assert [row[0] for row in conn.execute("SELECT item_id FROM documents ORDER BY item_id")] == [
-        first, second
+        first,
+        second,
     ]
 
 
@@ -516,7 +520,8 @@ def test_exception_after_competing_document_does_not_stop_loop(conn, tmp_path, m
 
     assert counts == {"ok": 1, "partial": 0, "failed": 0}
     assert [row[0] for row in conn.execute("SELECT item_id FROM documents ORDER BY item_id")] == [
-        first, second
+        first,
+        second,
     ]
 
 
@@ -530,7 +535,9 @@ def test_candidate_query_is_inside_stage_budget(conn, tmp_path) -> None:
 
     counts = extract_pending(
         AfterCandidatesConnection(conn, advance_clock),
-        config(tmp_path), make_http(lambda request: httpx.Response(404)), logger,
+        config(tmp_path),
+        make_http(lambda request: httpx.Response(404)),
+        logger,
         clock=lambda: now,
     )
 
@@ -567,8 +574,13 @@ def test_run_deadline_cuts_extract_before_stage_budget(conn, tmp_path) -> None:
     second = add_item(conn, url="https://example.com/second", raw_content=ARTICLE_HTML)
     ticks = iter([0.0, 0.0, 60.0])
     counts = extract_pending(
-        conn, config(tmp_path), make_http(lambda request: httpx.Response(404)), logger,
-        run_id="run-1", clock=lambda: next(ticks), pre_delivery_deadline=30.0,
+        conn,
+        config(tmp_path),
+        make_http(lambda request: httpx.Response(404)),
+        logger,
+        run_id="run-1",
+        clock=lambda: next(ticks),
+        pre_delivery_deadline=30.0,
     )
     assert counts == {"ok": 1, "partial": 0, "failed": 0}
     assert conn.execute("SELECT count(*) FROM documents").fetchone()[0] == 1

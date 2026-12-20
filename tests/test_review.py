@@ -91,7 +91,13 @@ def add_item(conn, n: int, *, status="analyzed", body="本文テキスト") -> i
 
 
 def add_analysis(
-    conn, item_id: int, *, engine="codex-cli", degraded=0, relevance=50, prompt="analyze-v002",
+    conn,
+    item_id: int,
+    *,
+    engine="codex-cli",
+    degraded=0,
+    relevance=50,
+    prompt="analyze-v002",
     analyzed_at=REVIEW_AT,
 ) -> int:
     return conn.execute(
@@ -109,8 +115,16 @@ def add_analysis(
 
 def first(item_id: int, **overrides) -> dict:
     values = dict(
-        item_id=item_id, title_ja="見出し", summary="要約", relevance=50, category="その他",
-        negative=[], novelty="new", topic="トピック", reason="理由", implication="示唆",
+        item_id=item_id,
+        title_ja="見出し",
+        summary="要約",
+        relevance=50,
+        category="その他",
+        negative=[],
+        novelty="new",
+        topic="トピック",
+        reason="理由",
+        implication="示唆",
     )
     values.update(overrides)
     return values
@@ -148,17 +162,22 @@ def ok(item_id: int) -> dict:
 
 
 def fixed(item_id: int, note="点を直した", **overrides) -> dict:
-    return {"item_id": item_id, "verdict": "fixed", "analysis": first(item_id, **overrides),
-            "note": note}
+    return {
+        "item_id": item_id,
+        "verdict": "fixed",
+        "analysis": first(item_id, **overrides),
+        "note": note,
+    }
 
 
 def test_analysis_just_before_jst_midnight_is_reviewed(conn, tmp_path) -> None:
     item = add_item(conn, 1)
     analysis_id = add_analysis(conn, item)
 
-    assert conn.execute(
-        "SELECT analyzed_at FROM analyses WHERE id = ?", (analysis_id,)
-    ).fetchone()[0] == REVIEW_AT
+    assert (
+        conn.execute("SELECT analyzed_at FROM analyses WHERE id = ?", (analysis_id,)).fetchone()[0]
+        == REVIEW_AT
+    )
     assert [row["id"] for row in pending_reviews(conn, REVIEW_DAY)] == [analysis_id]
     next_day = (date.fromisoformat(REVIEW_DAY) + timedelta(days=1)).isoformat()
     assert pending_reviews(conn, next_day) == []
@@ -180,12 +199,18 @@ def test_review_range_includes_both_jst_days_and_retry(conn, tmp_path, monkeypat
     monkeypatch.setattr(review_module, "today_jst", lambda: next_day)
 
     assert [r["id"] for r in pending_reviews(conn, REVIEW_DAY, next_day)] == [
-        previous_analysis, current_analysis,
+        previous_analysis,
+        current_analysis,
     ]
     engine = FakeClaude([{"results": [ok(current)]}, {"results": [ok(previous)]}])
     counts = review_analyses(
-        conn, make_config(tmp_path), engine, "# 関心", logger,
-        day=REVIEW_DAY, end_day=next_day,
+        conn,
+        make_config(tmp_path),
+        engine,
+        "# 関心",
+        logger,
+        day=REVIEW_DAY,
+        end_day=next_day,
     )
     assert (counts.reviewed, counts.retried, counts.missing) == (2, 1, 0)
     assert pending_reviews(conn, REVIEW_DAY, next_day) == []
@@ -198,8 +223,13 @@ def test_review_same_day_range_keeps_single_day_target(conn, tmp_path) -> None:
 
     assert [r["id"] for r in pending_reviews(conn, REVIEW_DAY, REVIEW_DAY)] == [analysis_id]
     counts = review_analyses(
-        conn, make_config(tmp_path), FakeClaude([{"results": [ok(item)]}]),
-        "# 関心", logger, day=REVIEW_DAY, end_day=REVIEW_DAY,
+        conn,
+        make_config(tmp_path),
+        FakeClaude([{"results": [ok(item)]}]),
+        "# 関心",
+        logger,
+        day=REVIEW_DAY,
+        end_day=REVIEW_DAY,
     )
     assert counts.reviewed == 1
 
@@ -213,9 +243,11 @@ def test_fixed_analysis_becomes_latest_and_codex_row_is_kept(conn, tmp_path) -> 
 
     assert (counts.reviewed, counts.fixed, counts.fields) == (2, 1, {"summary": 1, "relevance": 1})
     # Codex の行は書き換えない
-    assert tuple(conn.execute(
-        "SELECT relevance_score, summary FROM analyses WHERE id = ?", (codex_a,)
-    ).fetchone()) == (50.0, "要約")
+    assert tuple(
+        conn.execute(
+            "SELECT relevance_score, summary FROM analyses WHERE id = ?", (codex_a,)
+        ).fetchone()
+    ) == (50.0, "要約")
     # 直した行が item の最新の分析になり、ランキングの候補はその値を読む
     candidates = {row["item_id"]: row for row in digest_candidates(conn)}
     assert candidates[a]["relevance_score"] == 85
@@ -262,11 +294,14 @@ def test_fixed_analysis_keeps_source_language_and_extraction_mark(conn, tmp_path
 def test_fixed_without_change_is_recorded_as_ok(conn, tmp_path) -> None:
     # fixed と答えても値が同じなら行を足さない(直した数に数えない)。negative は順序を見ない
     a = add_item(conn, 1)
-    conn.execute("INSERT INTO analyses (item_id, summary, category, relevance_score, novelty,"
-                 " negative_labels, recommendation_reason, implication, engine, model,"
-                 " prompt_version, input_hash, title_ja, topic)"
-                 " VALUES (?, '要約', 'その他', 50, 'new', '[\"tips\", \"hype\"]', '理由', '示唆',"
-                 " 'codex-cli', 'm', 'analyze-v002', 'h', '見出し', 'トピック')", (a,))
+    conn.execute(
+        "INSERT INTO analyses (item_id, summary, category, relevance_score, novelty,"
+        " negative_labels, recommendation_reason, implication, engine, model,"
+        " prompt_version, input_hash, title_ja, topic)"
+        " VALUES (?, '要約', 'その他', 50, 'new', '[\"tips\", \"hype\"]', '理由', '示唆',"
+        " 'codex-cli', 'm', 'analyze-v002', 'h', '見出し', 'トピック')",
+        (a,),
+    )
     engine = FakeClaude([{"results": [fixed(a, negative=["hype", "tips"], note="同じ")]}])
 
     counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
@@ -315,10 +350,12 @@ def test_missing_result_is_retried_and_recorded(conn, tmp_path, caplog) -> None:
     # 束の外の id は使わず、欠けた分析だけを同じ実行で確かめ直す
     a, b = add_item(conn, 1), add_item(conn, 2)
     codex_a, codex_b = add_analysis(conn, a), add_analysis(conn, b)
-    engine = FakeClaude([
-        {"results": [ok(a), fixed(999, relevance=99)]},
-        {"results": [ok(b)]},
-    ])
+    engine = FakeClaude(
+        [
+            {"results": [ok(a), fixed(999, relevance=99)]},
+            {"results": [ok(b)]},
+        ]
+    )
 
     with caplog.at_level(logging.WARNING, logger="test-review"):
         counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
@@ -328,12 +365,16 @@ def test_missing_result_is_retried_and_recorded(conn, tmp_path, caplog) -> None:
     assert f'<first_analysis id="{a}">' not in engine.prompts[1]
     assert "応答に結果が無かった: 1 件 (2 件のうち)" in caplog.text
     assert [r["item_id"] for r in pending_reviews(conn, REVIEW_DAY)] == []
-    assert [tuple(r) for r in conn.execute(
-        "SELECT analysis_id, call_id FROM analysis_reviews ORDER BY analysis_id"
-    )] == [(codex_a, 1), (codex_b, 2)]
-    assert [tuple(r) for r in conn.execute(
-        "SELECT item_count, ok FROM analysis_review_calls ORDER BY id"
-    )] == [(2, 1), (1, 1)]
+    assert [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT analysis_id, call_id FROM analysis_reviews ORDER BY analysis_id"
+        )
+    ] == [(codex_a, 1), (codex_b, 2)]
+    assert [
+        tuple(r)
+        for r in conn.execute("SELECT item_count, ok FROM analysis_review_calls ORDER BY id")
+    ] == [(2, 1), (1, 1)]
     assert conn.execute("SELECT count(*) FROM analyses").fetchone()[0] == 2
 
 
@@ -349,9 +390,9 @@ def test_duplicate_results_leave_item_for_next_run(conn, tmp_path, caplog, dupli
 
     assert (counts.reviewed, counts.fixed, counts.retried, counts.missing) == (1, 0, 1, 1)
     assert len(engine.prompts) == 2
-    assert [tuple(row) for row in conn.execute(
-        "SELECT analysis_id, verdict FROM analysis_reviews"
-    )] == [(codex_b, "ok")]
+    assert [
+        tuple(row) for row in conn.execute("SELECT analysis_id, verdict FROM analysis_reviews")
+    ] == [(codex_b, "ok")]
     assert [row["id"] for row in pending_reviews(conn, REVIEW_DAY)] == [codex_a]
     assert conn.execute("SELECT count(*) FROM analyses").fetchone()[0] == 2
     assert "item_id が 1 件重複した" in caplog.text
@@ -376,19 +417,25 @@ def test_retry_missing_is_batched_once_and_left_as_codex(conn, tmp_path, caplog)
     ids = [add_item(conn, n) for n in range(1, 6)]
     for item_id in ids:
         add_analysis(conn, item_id)
-    engine = FakeClaude([
-        {"results": []}, {"results": []}, {"results": [ok(ids[4])]},
-        {"results": [ok(ids[0])]}, {"results": []},
-    ])
+    engine = FakeClaude(
+        [
+            {"results": []},
+            {"results": []},
+            {"results": [ok(ids[4])]},
+            {"results": [ok(ids[0])]},
+            {"results": []},
+        ]
+    )
 
     with caplog.at_level(logging.INFO, logger="test-review"):
         counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
 
     assert (counts.reviewed, counts.retried, counts.missing) == (2, 4, 3)
     assert len(engine.prompts) == 5  # 初回 3 束、欠けた分の再試行 2 束
-    assert [tuple(r) for r in conn.execute(
-        "SELECT item_count, ok FROM analysis_review_calls ORDER BY id"
-    )] == [(2, 1), (2, 1), (1, 1), (2, 1), (2, 1)]
+    assert [
+        tuple(r)
+        for r in conn.execute("SELECT item_count, ok FROM analysis_review_calls ORDER BY id")
+    ] == [(2, 1), (2, 1), (1, 1), (2, 1), (2, 1)]
     assert [r["item_id"] for r in pending_reviews(conn, REVIEW_DAY)] == ids[1:4]
     assert "応答に結果が無かった: 2 件 (2 件のうち)" in caplog.text
     assert caplog.records[-1].extra["retried"] == 4
@@ -416,9 +463,12 @@ def test_retry_failure_counts_failed_and_records_call(conn, tmp_path) -> None:
     counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
 
     assert (counts.reviewed, counts.retried, counts.missing, counts.failed) == (0, 1, 0, 1)
-    assert [tuple(r) for r in conn.execute(
-        "SELECT ok, error_kind, item_count FROM analysis_review_calls ORDER BY id"
-    )] == [(1, None, 1), (0, "タイムアウト", 1)]
+    assert [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT ok, error_kind, item_count FROM analysis_review_calls ORDER BY id"
+        )
+    ] == [(1, None, 1), (0, "タイムアウト", 1)]
     assert [r["item_id"] for r in pending_reviews(conn, REVIEW_DAY)] == [item]
 
 
@@ -426,18 +476,22 @@ def test_unavailable_retry_stops_remaining_missing(conn, tmp_path) -> None:
     ids = [add_item(conn, n) for n in range(1, 4)]
     for item_id in ids:
         add_analysis(conn, item_id)
-    engine = FakeClaude([
-        {"results": []}, {"results": [ok(ids[2])]},
-        LLMUnavailableError("Anthropic API 401(authentication_error)"),
-    ])
+    engine = FakeClaude(
+        [
+            {"results": []},
+            {"results": [ok(ids[2])]},
+            LLMUnavailableError("Anthropic API 401(authentication_error)"),
+        ]
+    )
 
     counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
 
     assert (counts.reviewed, counts.retried, counts.missing, counts.failed) == (1, 2, 0, 2)
     assert len(engine.prompts) == 3
-    assert [tuple(r) for r in conn.execute(
-        "SELECT ok, item_count FROM analysis_review_calls ORDER BY id"
-    )] == [(1, 2), (1, 1), (0, 2)]
+    assert [
+        tuple(r)
+        for r in conn.execute("SELECT ok, item_count FROM analysis_review_calls ORDER BY id")
+    ] == [(1, 2), (1, 1), (0, 2)]
 
 
 def test_retry_skips_analysis_that_is_no_longer_pending(conn, tmp_path) -> None:
@@ -462,12 +516,16 @@ def test_fixed_analysis_is_written_to_the_item_it_answered_for(conn, tmp_path) -
     add_analysis(conn, a)
     response = fixed(a, relevance=90)
     response["analysis"]["item_id"] = 12345
-    review_analyses(conn, make_config(tmp_path), FakeClaude([{"results": [response]}]),
-                    "# 関心", logger)
+    review_analyses(
+        conn, make_config(tmp_path), FakeClaude([{"results": [response]}]), "# 関心", logger
+    )
 
-    assert conn.execute(
-        "SELECT item_id FROM analyses WHERE prompt_version = ?", (PROMPT_VERSION,)
-    ).fetchone()[0] == a
+    assert (
+        conn.execute(
+            "SELECT item_id FROM analyses WHERE prompt_version = ?", (PROMPT_VERSION,)
+        ).fetchone()[0]
+        == a
+    )
 
 
 def test_failed_batch_is_recorded_and_next_batch_continues(conn, tmp_path) -> None:
@@ -494,15 +552,16 @@ def test_unavailable_engine_stops_the_rest(conn, tmp_path) -> None:
     ids = [add_item(conn, n) for n in range(1, 5)]
     for item_id in ids:
         add_analysis(conn, item_id)
-    engine = FakeClaude([LLMUnavailableError("Anthropic API 401(authentication_error)")],
-                        usage=None)
+    engine = FakeClaude(
+        [LLMUnavailableError("Anthropic API 401(authentication_error)")], usage=None
+    )
 
     counts = review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger)
 
     assert (counts.reviewed, counts.failed, len(engine.prompts)) == (0, 4, 1)
-    assert tuple(conn.execute(
-        "SELECT ok, error_kind, cost_usd FROM analysis_review_calls"
-    ).fetchone()) == (0, "Anthropic API 401", 0.0)
+    assert tuple(
+        conn.execute("SELECT ok, error_kind, cost_usd FROM analysis_review_calls").fetchone()
+    ) == (0, "Anthropic API 401", 0.0)
 
 
 def test_unknown_cost_counts_the_bound(conn, tmp_path) -> None:
@@ -553,8 +612,13 @@ def test_review_rows_are_outside_the_daily_limit(conn, tmp_path) -> None:
     # 日次上限は Codex の分析の件数。確かめで足した行は数えない
     a = add_item(conn, 1)
     add_analysis(conn, a)
-    review_analyses(conn, make_config(tmp_path),
-                    FakeClaude([{"results": [fixed(a, relevance=90)]}]), "# 関心", logger)
+    review_analyses(
+        conn,
+        make_config(tmp_path),
+        FakeClaude([{"results": [fixed(a, relevance=90)]}]),
+        "# 関心",
+        logger,
+    )
     old = add_item(conn, 2)
     add_analysis(conn, old, engine="anthropic-api", prompt="analyze-review-v001")
 
@@ -571,10 +635,14 @@ def test_prompt_fences_first_analysis_and_strips_nonce(conn, tmp_path) -> None:
         (analysis_id,),
     )
     batch = pending_reviews(conn, REVIEW_DAY)
-    rows = {r["id"]: r for r in conn.execute(
-        "SELECT items.*, documents.extracted_text, documents.extraction_status,"
-        " 'rss:feed-a' AS source_label FROM items JOIN documents ON documents.item_id = items.id"
-    )}
+    rows = {
+        r["id"]: r
+        for r in conn.execute(
+            "SELECT items.*, documents.extracted_text, documents.extraction_status,"
+            " 'rss:feed-a' AS source_label FROM items"
+            " JOIN documents ON documents.item_id = items.id"
+        )
+    }
 
     prompt = build_review_prompt(make_config(tmp_path), "# 関心", [], batch, rows, nonce="abcd1234")
 
@@ -630,13 +698,16 @@ def test_review_prompt_marks_truncated_body_outside_fence(conn, tmp_path) -> Non
     item_id = add_item(conn, 1, body="あ" * 2000 + "abcd1234い")
     add_analysis(conn, item_id)
     batch = pending_reviews(conn, REVIEW_DAY)
-    rows = {r["id"]: r for r in conn.execute(
-        "SELECT items.*, documents.extracted_text, documents.extraction_status,"
-        " 'rss:feed-a' AS source_label FROM items JOIN documents ON documents.item_id = items.id"
-    )}
+    rows = {
+        r["id"]: r
+        for r in conn.execute(
+            "SELECT items.*, documents.extracted_text, documents.extraction_status,"
+            " 'rss:feed-a' AS source_label FROM items"
+            " JOIN documents ON documents.item_id = items.id"
+        )
+    }
 
-    prompt = build_review_prompt(make_config(tmp_path), "# 関心", [], batch, rows,
-                                 nonce="abcd1234")
+    prompt = build_review_prompt(make_config(tmp_path), "# 関心", [], batch, rows, nonce="abcd1234")
     block = prompt.split(f'<item id="{item_id}">', 1)[1].split("</item>", 1)[0]
 
     assert block.count("truncated:") == 1
@@ -650,12 +721,29 @@ def test_changed_fields_compares_every_reviewable_field(conn) -> None:
     row = conn.execute("SELECT * FROM analyses WHERE id = ?", (add_analysis(conn, a),)).fetchone()
     same = ItemAnalysis(**first(a))
     assert changed_fields(row, same) == []
-    every = ItemAnalysis(**first(
-        a, title_ja="別", summary="別", relevance=51, category="課題直結", negative=["tips"],
-        novelty="known", topic="別", reason="別", implication="別",
-    ))
+    every = ItemAnalysis(
+        **first(
+            a,
+            title_ja="別",
+            summary="別",
+            relevance=51,
+            category="課題直結",
+            negative=["tips"],
+            novelty="known",
+            topic="別",
+            reason="別",
+            implication="別",
+        )
+    )
     assert changed_fields(row, every) == [
-        "title_ja", "summary", "relevance", "category", "negative", "novelty", "topic", "reason",
+        "title_ja",
+        "summary",
+        "relevance",
+        "category",
+        "negative",
+        "novelty",
+        "topic",
+        "reason",
         "implication",
     ]
 
@@ -687,8 +775,12 @@ def test_analyze_stage_reviews_after_analysis(conn, tmp_path) -> None:
     engine = FakeClaude([{"results": [fixed(a, relevance=88)]}])
 
     counts = analyze_stage(
-        conn, make_config(tmp_path), {}, logger,
-        primary=lambda _effort: ScriptedCodex(conn), review_engine=lambda: engine,
+        conn,
+        make_config(tmp_path),
+        {},
+        logger,
+        primary=lambda _effort: ScriptedCodex(conn),
+        review_engine=lambda: engine,
     )
 
     assert counts["analyzed"] == 1
@@ -696,9 +788,7 @@ def test_analyze_stage_reviews_after_analysis(conn, tmp_path) -> None:
     assert digest_candidates(conn)[0]["relevance_score"] == 88
 
 
-def test_analyze_stage_reviews_analysis_saved_before_midnight(
-    conn, tmp_path, monkeypatch
-) -> None:
+def test_analyze_stage_reviews_analysis_saved_before_midnight(conn, tmp_path, monkeypatch) -> None:
     from app import run as run_module
 
     next_day = (date.fromisoformat(REVIEW_DAY) + timedelta(days=1)).isoformat()
@@ -714,8 +804,12 @@ def test_analyze_stage_reviews_analysis_saved_before_midnight(
 
     engine = FakeClaude([{"results": [ok(item)]}])
     counts = run_module.analyze_stage(
-        conn, make_config(tmp_path), {}, logger,
-        primary=lambda _effort: MidnightCodex(conn), review_engine=lambda: engine,
+        conn,
+        make_config(tmp_path),
+        {},
+        logger,
+        primary=lambda _effort: MidnightCodex(conn),
+        review_engine=lambda: engine,
     )
 
     assert counts["analyzed"] == 1
@@ -746,8 +840,12 @@ def test_analyze_stage_reviews_saved_items_before_raising(conn, tmp_path) -> Non
     engine = FakeClaude([{"results": [fixed(a, relevance=77)]}])
     with pytest.raises(LLMUnavailableError):
         analyze_stage(
-            conn, make_config(tmp_path), {}, logger,
-            primary=lambda _effort: PartialThenUnavailable(), review_engine=lambda: engine,
+            conn,
+            make_config(tmp_path),
+            {},
+            logger,
+            primary=lambda _effort: PartialThenUnavailable(),
+            review_engine=lambda: engine,
         )
 
     assert len(engine.prompts) == 1
@@ -771,8 +869,12 @@ def test_review_failure_after_analysis_failure_keeps_the_analysis_error(conn, tm
 
     with pytest.raises(LLMUnavailableError):
         analyze_stage(
-            conn, make_config(tmp_path), {}, logger,
-            primary=lambda _effort: Unavailable(), review_engine=broken_review_engine,
+            conn,
+            make_config(tmp_path),
+            {},
+            logger,
+            primary=lambda _effort: Unavailable(),
+            review_engine=broken_review_engine,
         )
 
 
@@ -784,8 +886,14 @@ def test_analyze_stage_skips_review_when_disabled(conn, tmp_path) -> None:
     config = replace(config, analysis_review=replace(config.analysis_review, enabled=False))
     engine = FakeClaude([])
 
-    analyze_stage(conn, config, {}, logger, primary=lambda _effort: ScriptedCodex(conn),
-                  review_engine=lambda: engine)
+    analyze_stage(
+        conn,
+        config,
+        {},
+        logger,
+        primary=lambda _effort: ScriptedCodex(conn),
+        review_engine=lambda: engine,
+    )
 
     assert engine.prompts == []
     assert conn.execute("SELECT count(*) FROM analysis_review_calls").fetchone()[0] == 0
@@ -870,9 +978,7 @@ def test_notice_counts_prior_day_after_midnight(conn, tmp_path) -> None:
 
     assert unreviewed_count(conn, REVIEW_DAY, next_day) == 2
     assert unreviewed_count(conn, next_day, next_day) == 1
-    notice = run_review_notice(
-        conn, make_config(tmp_path), {}, "R", REVIEW_DAY, end_day=next_day
-    )
+    notice = run_review_notice(conn, make_config(tmp_path), {}, "R", REVIEW_DAY, end_day=next_day)
     assert notice is not None
     assert notice.startswith("⚠️ 今日の分析のうち 2 件は")
 

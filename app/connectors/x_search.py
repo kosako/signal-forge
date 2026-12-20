@@ -129,9 +129,7 @@ class XSearchConnector:
             since_id = None
         # since_id は end_time と同じ要求に入れると 400 になる(GH#319)。watermark の時刻を
         # 秒に切り捨てた start_time(含む)で送る。同じ秒の投稿の読み直しは UNIQUE で吸収される
-        start_time = (
-            _snowflake_time(since_id).strftime("%Y-%m-%dT%H:%M:%SZ") if since_id else None
-        )
+        start_time = _snowflake_time(since_id).strftime("%Y-%m-%dT%H:%M:%SZ") if since_id else None
         fetched: list[tuple[str, list[dict]]] = []  # (スロットのクエリ, tweets)
         reads = 0
         http_status: int | None = None
@@ -155,9 +153,7 @@ class XSearchConnector:
                 http_status = status
             if stopped:
                 break  # rate limit 残 0 / 部分取得後の失敗 → 残りスロットも当日分は諦める
-        items = [
-            _to_raw_item(tweet, query) for query, tweets in fetched for tweet in tweets
-        ]
+        items = [_to_raw_item(tweet, query) for query, tweets in fetched for tweet in tweets]
         all_ids = [int(t["id"]) for _q, tweets in fetched for t in tweets]
         # 次回 since_id は「全スロット完走」時のみ今回の最大 tweet id に進める。
         # 途中打ち切りで進めると未実行スロットのその日ぶんが恒久欠落する(据え置きなら

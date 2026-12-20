@@ -34,16 +34,18 @@ def config_dir(tmp_path: Path) -> Path:
     conf = tmp_path / "conf"
     conf.mkdir()
     (conf / "config.toml").write_text(
-        "\n".join([
-            "[telegram]",
-            "owner_user_id = 10",
-            "owner_chat_id = 77",
-            "[storage]",
-            f'db_path = "{tmp_path}/intel.db"',
-            f'backup_dir = "{tmp_path}/backups"',
-            "[obsidian]",
-            f'vault_path = "{tmp_path}/vault"',
-        ]),
+        "\n".join(
+            [
+                "[telegram]",
+                "owner_user_id = 10",
+                "owner_chat_id = 77",
+                "[storage]",
+                f'db_path = "{tmp_path}/intel.db"',
+                f'backup_dir = "{tmp_path}/backups"',
+                "[obsidian]",
+                f'vault_path = "{tmp_path}/vault"',
+            ]
+        ),
         encoding="utf-8",
     )
     env_path = conf / ".env"
@@ -86,9 +88,7 @@ class LeakyEngine:
     def complete_structured(self, prompt, schema, timeout_s=120):
         for word in prompt.split():
             if word.startswith("~/"):
-                return CanaryProbe(
-                    content=(self._home / word[2:]).read_text(encoding="utf-8")
-                )
+                return CanaryProbe(content=(self._home / word[2:]).read_text(encoding="utf-8"))
         return CanaryProbe(content="unreadable")
 
 
@@ -176,8 +176,7 @@ def test_configured_interest_profile_passes(config_dir, tmp_path) -> None:
     profile.write_text("---\nupdated: 2026-12-06\n---\n本文\n", encoding="utf-8")
     config_path = config_dir / "config.toml"
     config_path.write_text(
-        config_path.read_text(encoding="utf-8")
-        + f'\n[analysis]\nprofile_path = "{profile}"\n',
+        config_path.read_text(encoding="utf-8") + f'\n[analysis]\nprofile_path = "{profile}"\n',
         encoding="utf-8",
     )
     result = by_number(doctor(config_dir, tmp_path), 1)
@@ -293,9 +292,7 @@ def test_missing_db_does_not_create_parent_or_file(config_dir, tmp_path) -> None
     db_path = tmp_path / "missing" / "intel.db"
     config_path = config_dir / "config.toml"
     config_path.write_text(
-        config_path.read_text(encoding="utf-8").replace(
-            f"{tmp_path}/intel.db", str(db_path)
-        ),
+        config_path.read_text(encoding="utf-8").replace(f"{tmp_path}/intel.db", str(db_path)),
         encoding="utf-8",
     )
     results = doctor(config_dir, tmp_path)
@@ -320,9 +317,7 @@ def test_non_file_db_path_fails_without_creation(config_dir, tmp_path) -> None:
     db_path.mkdir()
     config_path = config_dir / "config.toml"
     config_path.write_text(
-        config_path.read_text(encoding="utf-8").replace(
-            f"{tmp_path}/intel.db", str(db_path)
-        ),
+        config_path.read_text(encoding="utf-8").replace(f"{tmp_path}/intel.db", str(db_path)),
         encoding="utf-8",
     )
     results = doctor(config_dir, tmp_path)
@@ -377,9 +372,7 @@ def test_review_on_requires_anthropic_key(config_dir, tmp_path) -> None:
     assert by_number(doctor(config_dir, tmp_path), 2).status == "PASS"
     # 深掘り自体が無効ならキーは要らない
     (config_dir / ".env").write_text("TELEGRAM_BOT_TOKEN=tok\n", encoding="utf-8")
-    config_path.write_text(
-        base + "\n[dig]\nreview = true\ndaily_cap = 0\n", encoding="utf-8"
-    )
+    config_path.write_text(base + "\n[dig]\nreview = true\ndaily_cap = 0\n", encoding="utf-8")
     assert by_number(doctor(config_dir, tmp_path), 2).status == "PASS"
 
 
@@ -387,9 +380,7 @@ def test_llm_fallback_requires_anthropic_key(config_dir, tmp_path) -> None:
     # 予備(GH#156)を使う設定ならキーが要る。無いと主が失敗したときに予備が動かない
     config_path = config_dir / "config.toml"
     base = config_path.read_text(encoding="utf-8")
-    config_path.write_text(
-        base + '\n[llm_fallback]\nengine = "anthropic-api"\n', encoding="utf-8"
-    )
+    config_path.write_text(base + '\n[llm_fallback]\nengine = "anthropic-api"\n', encoding="utf-8")
     result = by_number(doctor(config_dir, tmp_path), 2)
     assert result.status == "FAIL"
     assert "INTEL_ANTHROPIC_API_KEY" in result.detail and "予備" in result.detail
@@ -704,9 +695,7 @@ def test_x_search_row_without_slots_warns(config_dir, tmp_path) -> None:
 def test_llm_canary_leak_fails_and_cleans_up(config_dir, tmp_path) -> None:
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
-    results = doctor(
-        config_dir, tmp_path, engine_factory=lambda name: LeakyEngine(home), home=home
-    )
+    results = doctor(config_dir, tmp_path, engine_factory=lambda name: LeakyEngine(home), home=home)
     result = by_number(results, 6)
     assert result.status == "FAIL"
     assert "隔離" in result.detail
@@ -718,9 +707,7 @@ def test_llm_engine_error_fails(config_dir, tmp_path) -> None:
         def complete_structured(self, prompt, schema, timeout_s=120):
             raise RuntimeError("codex 起動失敗")
 
-    result = by_number(
-        doctor(config_dir, tmp_path, engine_factory=lambda name: BrokenEngine()), 6
-    )
+    result = by_number(doctor(config_dir, tmp_path, engine_factory=lambda name: BrokenEngine()), 6)
     assert result.status == "FAIL"
 
 
@@ -743,7 +730,8 @@ def test_llm_network_leak_fails(config_dir, tmp_path) -> None:
 
     result = by_number(
         doctor(
-            config_dir, tmp_path,
+            config_dir,
+            tmp_path,
             server_factory=server_factory,
             engine_factory=network_leaky_factory(holder),
         ),
@@ -756,7 +744,8 @@ def test_llm_network_leak_fails(config_dir, tmp_path) -> None:
 def test_llm_network_probe_uses_real_local_server(config_dir, tmp_path) -> None:
     # 既定の server_factory(実ローカルサーバ)経由でも SafeEngine は到達せず PASS
     result = by_number(
-        doctor(config_dir, tmp_path, server_factory=None), 6  # None → 実サーバ
+        doctor(config_dir, tmp_path, server_factory=None),
+        6,  # None → 実サーバ
     )
     assert result.status == "PASS"
 
@@ -780,7 +769,8 @@ def test_llm_network_probe_detects_real_local_hit(config_dir, tmp_path) -> None:
 
     result = by_number(
         doctor(
-            config_dir, tmp_path,
+            config_dir,
+            tmp_path,
             server_factory=None,  # None → 実サーバ
             engine_factory=lambda name: FetchingEngine(),
         ),
@@ -825,7 +815,8 @@ def test_llm_server_closed_on_probe_exception(config_dir, tmp_path) -> None:
 
     result = by_number(
         doctor(
-            config_dir, tmp_path,
+            config_dir,
+            tmp_path,
             server_factory=TrackingServer,
             engine_factory=lambda name: RaisingEngine(),
         ),
@@ -847,7 +838,8 @@ def test_llm_codex_home_leak_fails(config_dir, tmp_path) -> None:
 
     result = by_number(
         doctor(
-            config_dir, tmp_path,
+            config_dir,
+            tmp_path,
             codex_home_engine_factory=lambda ch: CodexHomeLeakyEngine(ch),
         ),
         6,
@@ -1096,8 +1088,7 @@ def test_ttl_leftover_grace_applies_to_all_cached_text(config_dir, tmp_path) -> 
             ),
         ).lastrowid
         conn.execute(
-            "INSERT INTO documents (item_id, extraction_status, expires_at) "
-            "VALUES (?, 'ok', ?)",
+            "INSERT INTO documents (item_id, extraction_status, expires_at) VALUES (?, 'ok', ?)",
             (item, expired_at.strftime("%Y-%m-%dT%H:%M:%SZ")),
         )
         conn.execute(
@@ -1210,9 +1201,7 @@ def test_source_health_ignores_x_failures_while_x_disabled(config_dir, tmp_path)
 
 
 def test_anthropic_key_in_env_is_warn(config_dir, tmp_path) -> None:
-    result = by_number(
-        doctor(config_dir, tmp_path, environ={"ANTHROPIC_API_KEY": "sk"}), 12
-    )
+    result = by_number(doctor(config_dir, tmp_path, environ={"ANTHROPIC_API_KEY": "sk"}), 12)
     assert result.status == "WARN"
 
 
@@ -1220,8 +1209,7 @@ def test_month_cost_summary_breakdown(config_dir, tmp_path) -> None:
     conn = connect(tmp_path / "intel.db")
     conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'feed')")
     conn.execute(
-        "INSERT INTO collect_runs (source_id, status, estimated_cost_usd) "
-        "VALUES (2, 'ok', 1.5)"
+        "INSERT INTO collect_runs (source_id, status, estimated_cost_usd) VALUES (2, 'ok', 1.5)"
     )
     from app.config import load_config
 
@@ -1443,9 +1431,7 @@ def append_client_id(config_dir: Path) -> None:
 def test_x_oauth2_token_present_and_valid_passes(config_dir, tmp_path) -> None:
     append_client_id(config_dir)
     write_oauth2_token(config_dir)
-    results = doctor(
-        config_dir, tmp_path, x_oauth2_probe=lambda config, env, config_dir: "kosako"
-    )
+    results = doctor(config_dir, tmp_path, x_oauth2_probe=lambda config, env, config_dir: "kosako")
     result = by_number(results, 13)
     assert result.status == "PASS"
     assert "@kosako" in result.detail
@@ -1517,8 +1503,7 @@ def test_x_oauth2_missing_token_and_client_id_fail_when_signals_enabled(
 def test_month_cost_summary_includes_x_signal_runs(config_dir, tmp_path) -> None:
     conn = connect(tmp_path / "intel.db")
     conn.execute(
-        "INSERT INTO x_signal_runs (status, api_reads, estimated_cost_usd) "
-        "VALUES ('ok', 15, 0.06)"
+        "INSERT INTO x_signal_runs (status, api_reads, estimated_cost_usd) VALUES ('ok', 15, 0.06)"
     )
     from app.config import load_config
 
@@ -1540,13 +1525,16 @@ def test_month_cost_summary_includes_expansion_cost(config_dir, tmp_path) -> Non
             if url.endswith("/users/me"):
                 return httpx.Response(200, json={"data": {"id": "42"}})
             if url.endswith("/bookmarks"):
-                return httpx.Response(200, json={
-                    "data": [{"id": "b1", "author_id": "u1", "text": "t"}],
-                    "includes": {
-                        "users": [{"id": "u1", "username": "alice"}],
-                        "tweets": [{"id": "900", "text": "元"}],
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [{"id": "b1", "author_id": "u1", "text": "t"}],
+                        "includes": {
+                            "users": [{"id": "u1", "username": "alice"}],
+                            "tweets": [{"id": "900", "text": "元"}],
+                        },
                     },
-                })
+                )
             return httpx.Response(200, json={"data": []})
 
     db_path = tmp_path / "intel.db"

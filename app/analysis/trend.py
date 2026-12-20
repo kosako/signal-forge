@@ -99,7 +99,8 @@ def synthesize_trend(
     prompt = _build_prompt(rows, nonce)
     timeout_s = (
         optional_llm_budget.timeout_s(fallback_enabled=fallback_enabled)
-        if optional_llm_budget else DEFAULT_TIMEOUT_S
+        if optional_llm_budget
+        else DEFAULT_TIMEOUT_S
     )
     if timeout_s is None:
         logger.warning(
@@ -203,8 +204,7 @@ def _section(result: TrendSummary, rows_by_id: dict[int, sqlite3.Row]) -> NewsSe
             sentence_end = 0
             for index, char in enumerate(summary[:MAX_SUMMARY]):
                 if char in "。｡．！？" or (
-                    char in ".!?"
-                    and (index + 1 == len(summary) or summary[index + 1].isspace())
+                    char in ".!?" and (index + 1 == len(summary) or summary[index + 1].isspace())
                 ):
                     sentence_end = index + 1
             summary = (
@@ -215,9 +215,7 @@ def _section(result: TrendSummary, rows_by_id: dict[int, sqlite3.Row]) -> NewsSe
         # 出来事を報じた記事は、リンクにしない分も材料として残す(出来事の調査。GH#415)
         sources = tuple(i for i in dict.fromkeys(theme.item_ids) if i in rows_by_id)
         events.append(
-            NewsEvent(
-                label=label, summary=summary, links=links, sources=sources[:NEWS_MAX_SOURCES]
-            )
+            NewsEvent(label=label, summary=summary, links=links, sources=sources[:NEWS_MAX_SOURCES])
         )
         if len(events) >= MAX_EVENTS:
             break

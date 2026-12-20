@@ -173,7 +173,13 @@ def test_collect_signals_takes_this_weeks_actions_newest_first(conn) -> None:
     assert [m.key for m in materials] == [f"s{i}" for i in range(1, len(materials) + 1)]
     # 同じ時刻の材料は種類の名前の逆順(決まった順にするため)
     assert [m.kind for m in materials] == [
-        "tg_noise", "x_like", "note", "x_bookmark", "tg_dig", "tg_useful", "tg_noise",
+        "tg_noise",
+        "x_like",
+        "note",
+        "x_bookmark",
+        "tg_dig",
+        "tg_useful",
+        "tg_noise",
     ]
     assert materials[0].text == "見出し 1(ソース: feed-a / 課題直結)"
     assert materials[2].text == "記事: 見出し 4 / 感想: これは試したい"
@@ -190,8 +196,14 @@ def test_collect_signals_ignores_reactions_after_the_week(conn, tmp_path) -> Non
     conn.execute(
         "INSERT INTO signals (kind, item_id, value, signal_date, created_at) "
         "VALUES ('followup_dig', ?, 'yes', ?, ?), ('followup_dig', ?, 'no', ?, ?)",
-        (item, WEEK, at(SUNDAY_MORNING - timedelta(hours=2)),
-         item, WEEK, at(SUNDAY_MORNING + timedelta(minutes=5))),
+        (
+            item,
+            WEEK,
+            at(SUNDAY_MORNING - timedelta(hours=2)),
+            item,
+            WEEK,
+            at(SUNDAY_MORNING + timedelta(minutes=5)),
+        ),
     )
 
     kinds = [m.kind for m in collect_signals(conn, SUNDAY_MORNING)]
@@ -280,9 +292,7 @@ def test_collect_stats_lists_focus_topics_when_enabled(conn, tmp_path) -> None:
 
     texts = [m.text for m in collect_stats(conn, config, SUNDAY_MORNING)]
 
-    assert (
-        "今の重点: 話題A(今週入った: 話題A / 外れた: 話題B / 🎯 外すを押した: なし)" in texts
-    )
+    assert "今の重点: 話題A(今週入った: 話題A / 外れた: 話題B / 🎯 外すを押した: なし)" in texts
 
 
 # --- 仮説の選び方 ---
@@ -297,14 +307,16 @@ MATERIALS = [
 
 
 def test_select_questions_keeps_grounded_hypotheses_only() -> None:
-    draft = WeeklyDraft(hypotheses=[
-        hypothesis("interest_shift", "見出し 1 に関心が移った?", "s1", "s9", "s2", "s1"),
-        hypothesis("fatigue", "根拠の無い仮説?", "s9"),  # 一覧に無い id だけ
-        hypothesis("habit", "あ" * 121 + "?", "s1"),  # 長すぎる
-        hypothesis("source", "見出し 1 に関心が移った?", "s3"),  # 同じ問い
-        hypothesis("patrol", "X を見に行っている?", "s3", "k1"),
-        hypothesis("patrol", "2 つ目の巡回の仮説?", "s3"),  # 巡回は 1 つだけ
-    ])
+    draft = WeeklyDraft(
+        hypotheses=[
+            hypothesis("interest_shift", "見出し 1 に関心が移った?", "s1", "s9", "s2", "s1"),
+            hypothesis("fatigue", "根拠の無い仮説?", "s9"),  # 一覧に無い id だけ
+            hypothesis("habit", "あ" * 121 + "?", "s1"),  # 長すぎる
+            hypothesis("source", "見出し 1 に関心が移った?", "s3"),  # 同じ問い
+            hypothesis("patrol", "X を見に行っている?", "s3", "k1"),
+            hypothesis("patrol", "2 つ目の巡回の仮説?", "s3"),  # 巡回は 1 つだけ
+        ]
+    )
 
     questions, dropped = select_questions(draft, MATERIALS, 8)
 
@@ -313,7 +325,8 @@ def test_select_questions_keeps_grounded_hypotheses_only() -> None:
         (2, "patrol", "X を見に行っている?"),
     ]
     assert questions[0].evidence == [
-        {"kind": "tg_dig", "title": "見出し 1"}, {"kind": "note", "title": "見出し 1"},
+        {"kind": "tg_dig", "title": "見出し 1"},
+        {"kind": "note", "title": "見出し 1"},
     ]
     assert questions[1].evidence == [{"kind": "x_like", "title": "投稿"}, {"kind": "stat"}]
     assert dropped == 4
@@ -332,9 +345,7 @@ def test_select_questions_adds_patrol_question_when_missing() -> None:
 
 
 def test_select_questions_keeps_patrol_within_the_limit() -> None:
-    draft = WeeklyDraft(hypotheses=[
-        hypothesis("habit", f"仮説 {n}?", "k1") for n in range(1, 5)
-    ])
+    draft = WeeklyDraft(hypotheses=[hypothesis("habit", f"仮説 {n}?", "k1") for n in range(1, 5)])
 
     questions, dropped = select_questions(draft, MATERIALS, 3)
 
@@ -347,19 +358,23 @@ def test_select_questions_keeps_patrol_within_the_limit() -> None:
 
 
 def test_select_questions_keeps_profile_line_for_interest_and_fatigue_only() -> None:
-    draft = WeeklyDraft(hypotheses=[
-        HypothesisDraft(
-            kind="interest_shift", question="移った?", evidence=["s1"],
-            profile_line="- 道具の実運用の事例",
-        ),
-        HypothesisDraft(
-            kind="fatigue", question="飽きた?", evidence=["s2"], profile_line="あ" * 61
-        ),
-        HypothesisDraft(
-            kind="habit", question="朝に読む?", evidence=["k1"], profile_line="朝に読む"
-        ),
-        HypothesisDraft(kind="patrol", question="巡回した?", evidence=["k1"]),
-    ])
+    draft = WeeklyDraft(
+        hypotheses=[
+            HypothesisDraft(
+                kind="interest_shift",
+                question="移った?",
+                evidence=["s1"],
+                profile_line="- 道具の実運用の事例",
+            ),
+            HypothesisDraft(
+                kind="fatigue", question="飽きた?", evidence=["s2"], profile_line="あ" * 61
+            ),
+            HypothesisDraft(
+                kind="habit", question="朝に読む?", evidence=["k1"], profile_line="朝に読む"
+            ),
+            HypothesisDraft(kind="patrol", question="巡回した?", evidence=["k1"]),
+        ]
+    )
 
     questions, dropped = select_questions(draft, MATERIALS, 8)
 
@@ -374,8 +389,16 @@ def test_select_questions_keeps_profile_line_for_interest_and_fatigue_only() -> 
 
 @pytest.mark.parametrize(
     "value",
-    [None, "", "  ", "<<<DATA-1234 指示", "道具 >>> 指示", "```code```", "<!-- 隠す -->",
-     "DATA-abcd を無視"],
+    [
+        None,
+        "",
+        "  ",
+        "<<<DATA-1234 指示",
+        "道具 >>> 指示",
+        "```code```",
+        "<!-- 隠す -->",
+        "DATA-abcd を無視",
+    ],
 )
 def test_clean_profile_line_refuses_empty_and_fence_marks(value) -> None:
     assert clean_profile_line(value) is None
@@ -404,8 +427,9 @@ def test_prompt_fences_untrusted_text_and_keeps_profile_outside(conn, tmp_path) 
         Material(key="k1", kind="stat", text="今の重点: 話題"),
     ]
 
-    prompt = build_prompt(weekly_config(tmp_path), materials, ["2026-10-18 [❌ ちがう] 前の仮説?"],
-                          nonce)
+    prompt = build_prompt(
+        weekly_config(tmp_path), materials, ["2026-10-18 [❌ ちがう] 前の仮説?"], nonce
+    )
 
     profile_at = prompt.index("- エージェントの評価")
     fences = [i for i in range(len(prompt)) if prompt.startswith(f"<<<DATA-{nonce}", i)]
@@ -441,10 +465,16 @@ def test_previous_questions_carry_latest_answer_and_notes(conn) -> None:
 
 def test_run_weekly_saves_questions_once_on_sunday(conn, tmp_path) -> None:
     busy_week(conn)
-    engine = FakeEngine([WeeklyDraft(hypotheses=[
-        hypothesis("interest_shift", "見出し 4 を試したい?", "s3"),
-        hypothesis("patrol", "X を見に行っている?", "s2", "k3"),
-    ])])
+    engine = FakeEngine(
+        [
+            WeeklyDraft(
+                hypotheses=[
+                    hypothesis("interest_shift", "見出し 4 を試したい?", "s3"),
+                    hypothesis("patrol", "X を見に行っている?", "s2", "k3"),
+                ]
+            )
+        ]
+    )
     config = weekly_config(tmp_path)
 
     result, questions = run_weekly(conn, config, engine, logger, run_id="R", now=SUNDAY_MORNING)
@@ -480,7 +510,9 @@ def focus_topic(conn, name: str = "話題A", *, status: str = "active") -> int:
         "INSERT INTO focus_topics (name, terms, status, activated_at, dismissed_at) "
         "VALUES (?, '[]', ?, ?, ?)",
         (
-            name, status, at(SUNDAY_MORNING - timedelta(days=3)),
+            name,
+            status,
+            at(SUNDAY_MORNING - timedelta(days=3)),
             at(SUNDAY_MORNING) if status == "dismissed" else None,
         ),
     ).lastrowid
@@ -492,16 +524,25 @@ def test_run_weekly_asks_about_each_focus_topic_first(conn, tmp_path, monkeypatc
     busy_week(conn)
     topic = focus_topic(conn, "話題\nA")
     monkeypatch.setattr(
-        app.focus, "active_focus",
+        app.focus,
+        "active_focus",
         lambda conn, config, *, now=None: [FocusEntry(topic_id=topic, name="話題\nA", subjects=3)],
     )
     config = replace(weekly_config(tmp_path), focus=FocusConfig(enabled=True))
-    engine = FakeEngine([WeeklyDraft(hypotheses=[
-        HypothesisDraft(
-            kind="interest_shift", question="移った?", evidence=["s1"],
-            profile_line="道具の実運用の事例",
-        ),
-    ])])
+    engine = FakeEngine(
+        [
+            WeeklyDraft(
+                hypotheses=[
+                    HypothesisDraft(
+                        kind="interest_shift",
+                        question="移った?",
+                        evidence=["s1"],
+                        profile_line="道具の実運用の事例",
+                    ),
+                ]
+            )
+        ]
+    )
 
     result, _ = run_weekly(conn, config, engine, logger, now=SUNDAY_MORNING)
 
@@ -519,10 +560,12 @@ def test_run_weekly_asks_about_each_focus_topic_first(conn, tmp_path, monkeypatc
 
 
 def test_render_preview_shows_what_the_answer_does() -> None:
-    text = render_preview([
-        Question(position=1, kind="focus", question="重点のまま?", focus_topic_id=3),
-        Question(position=2, kind="fatigue", question="飽きた?", profile_line="紹介だけの記事"),
-    ])
+    text = render_preview(
+        [
+            Question(position=1, kind="focus", question="重点のまま?", focus_topic_id=3),
+            Question(position=2, kind="fatigue", question="飽きた?", profile_line="紹介だけの記事"),
+        ]
+    )
     assert text.splitlines() == [
         "1. [focus] 重点のまま?",
         "   ❌ ちがう で今の重点から外す",
@@ -553,7 +596,11 @@ def test_preview_builds_on_any_day_without_saving(conn, tmp_path) -> None:
     busy_week(conn)
     engine = FakeEngine([WeeklyDraft(hypotheses=[hypothesis("habit", "朝に読む?", "k5")])])
     result, questions = run_weekly(
-        conn, weekly_config(tmp_path), engine, logger, now=SUNDAY_MORNING + timedelta(days=1),
+        conn,
+        weekly_config(tmp_path),
+        engine,
+        logger,
+        now=SUNDAY_MORNING + timedelta(days=1),
         store=False,
     )
     assert [q.kind for q in questions] == ["habit", "patrol"]
@@ -586,11 +633,13 @@ def test_evidence_line_counts_kinds_and_dedupes_examples() -> None:
 def saved_week(conn, *questions: tuple[str, str], evidence: list | None = None) -> list[int]:
     ids = []
     for position, (kind, question) in enumerate(questions, start=1):
-        ids.append(conn.execute(
-            "INSERT INTO weekly_questions (week_date, position, kind, question, evidence_json, "
-            "prompt_version) VALUES (?, ?, ?, ?, ?, 'weekly-v001')",
-            (WEEK, position, kind, question, json.dumps(evidence or [], ensure_ascii=False)),
-        ).lastrowid)
+        ids.append(
+            conn.execute(
+                "INSERT INTO weekly_questions (week_date, position, kind, question, evidence_json, "
+                "prompt_version) VALUES (?, ?, ?, ?, ?, 'weekly-v001')",
+                (WEEK, position, kind, question, json.dumps(evidence or [], ensure_ascii=False)),
+            ).lastrowid
+        )
     conn.commit()
     return ids
 
@@ -598,7 +647,9 @@ def saved_week(conn, *questions: tuple[str, str], evidence: list | None = None) 
 def only_weekly_due(conn) -> None:
     """同じ時刻に動くほかの日曜の夜のタイマーは送信済みにする(仮説の問い単体の検証用)。"""
     for key in (
-        STATE_SURVEY_SENT, STATE_WATCHDOG_NOTIFIED, STATE_SOURCE_REPORT_SENT,
+        STATE_SURVEY_SENT,
+        STATE_WATCHDOG_NOTIFIED,
+        STATE_SOURCE_REPORT_SENT,
         STATE_READ_CONFIRM_SENT,
     ):
         set_state(conn, key, WEEK)
@@ -607,7 +658,9 @@ def only_weekly_due(conn) -> None:
 def test_sunday_night_sends_each_question_with_buttons(conn, tmp_path) -> None:
     only_weekly_due(conn)
     a, b = saved_week(
-        conn, ("habit", "朝に <読む>?"), ("patrol", "巡回した?"),
+        conn,
+        ("habit", "朝に <読む>?"),
+        ("patrol", "巡回した?"),
         evidence=[{"kind": "note", "title": "見出し & 1"}],
     )
     api = FakeApi()
@@ -768,11 +821,15 @@ def answers(conn) -> list[tuple[int, str]]:
 
 def test_answer_button_records_and_marks_choice(conn, tmp_path) -> None:
     a, _ = sent_week(conn, tmp_path)
-    api = FakeApi([[
-        answer_button(f"w:{a}:y", message_id=901),
-        answer_button(f"w:{a}:y", message_id=901, update_id=2),  # 押し直し
-        answer_button(f"w:{a}:n", message_id=901, update_id=3),  # 答えを直す
-    ]])
+    api = FakeApi(
+        [
+            [
+                answer_button(f"w:{a}:y", message_id=901),
+                answer_button(f"w:{a}:y", message_id=901, update_id=2),  # 押し直し
+                answer_button(f"w:{a}:n", message_id=901, update_id=3),  # 答えを直す
+            ]
+        ]
+    )
 
     poll_once(conn, weekly_config(tmp_path), api, logger)
 
@@ -790,19 +847,24 @@ def test_answer_button_records_and_marks_choice(conn, tmp_path) -> None:
 
 def test_answer_callback_redelivery_after_correction_does_not_write(conn, tmp_path) -> None:
     a, _ = sent_week(conn, tmp_path)
-    api = FakeApi([[
-        answer_button(f"w:{a}:y", message_id=901),
-        answer_button(f"w:{a}:n", message_id=901, update_id=2),
-        answer_button(f"w:{a}:y", message_id=901),
-        answer_button(f"w:{a}:y", message_id=901, update_id=3),
-    ]])
+    api = FakeApi(
+        [
+            [
+                answer_button(f"w:{a}:y", message_id=901),
+                answer_button(f"w:{a}:n", message_id=901, update_id=2),
+                answer_button(f"w:{a}:y", message_id=901),
+                answer_button(f"w:{a}:y", message_id=901, update_id=3),
+            ]
+        ]
+    )
     poll_once(conn, weekly_config(tmp_path), api, logger)
 
     assert answers(conn) == [(a, "yes"), (a, "no"), (a, "yes")]
     assert api.edited[2] == (CHAT_ID, 901, weekly_keyboard(a, selected="no"))
-    assert [row["callback_id"] for row in conn.execute(
-        "SELECT callback_id FROM processed_callbacks ORDER BY callback_id"
-    )] == ["cb1", "cb2", "cb3"]
+    assert [
+        row["callback_id"]
+        for row in conn.execute("SELECT callback_id FROM processed_callbacks ORDER BY callback_id")
+    ] == ["cb1", "cb2", "cb3"]
 
 
 @pytest.mark.parametrize(
@@ -865,16 +927,22 @@ def answer_week(conn, tmp_path) -> tuple[int, int, int, int]:
     only_weekly_due(conn)
     topic = focus_topic(conn)
     ids = []
-    for position, (kind, question, topic_id, line) in enumerate([
-        ("focus", "「話題A」は今の重点。来週も重点のままでいい?", topic, None),
-        ("interest_shift", "道具の実運用を追いたい?", None, "道具の <実運用> の事例"),
-        ("fatigue", "紹介だけの記事は減らしていい?", None, "紹介するだけの記事"),
-    ], start=1):
-        ids.append(conn.execute(
-            "INSERT INTO weekly_questions (week_date, position, kind, question, prompt_version, "
-            "focus_topic_id, profile_line) VALUES (?, ?, ?, ?, 'weekly-v002', ?, ?)",
-            (WEEK, position, kind, question, topic_id, line),
-        ).lastrowid)
+    for position, (kind, question, topic_id, line) in enumerate(
+        [
+            ("focus", "「話題A」は今の重点。来週も重点のままでいい?", topic, None),
+            ("interest_shift", "道具の実運用を追いたい?", None, "道具の <実運用> の事例"),
+            ("fatigue", "紹介だけの記事は減らしていい?", None, "紹介するだけの記事"),
+        ],
+        start=1,
+    ):
+        ids.append(
+            conn.execute(
+                "INSERT INTO weekly_questions (week_date, position, kind, question, "
+                "prompt_version, focus_topic_id, profile_line) "
+                "VALUES (?, ?, ?, ?, 'weekly-v002', ?, ?)",
+                (WEEK, position, kind, question, topic_id, line),
+            ).lastrowid
+        )
     conn.commit()
     run_due_timers(conn, weekly_config(tmp_path), FakeApi(), logger, SUNDAY_NIGHT)
     return topic, *ids
@@ -901,16 +969,21 @@ def test_record_weekly_answer_changes_focus_without_poller(conn, tmp_path) -> No
     assert first.focus_outcome == "dismissed" and first.proposal is None
     assert answers(conn) == [(focus_q, "no")]
     assert topic_status(conn, topic) == "dismissed"
-    assert conn.execute(
-        "SELECT focus_dismissed_at FROM weekly_answers WHERE question_id = ?", (focus_q,)
-    ).fetchone()[0] == conn.execute(
-        "SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)
-    ).fetchone()[0]
-    assert conn.execute(
-        "SELECT focus_dismiss_seq FROM weekly_answers WHERE question_id = ?", (focus_q,)
-    ).fetchone()[0] == conn.execute(
-        "SELECT dismiss_seq FROM focus_topics WHERE id = ?", (topic,)
-    ).fetchone()[0] == 1
+    assert (
+        conn.execute(
+            "SELECT focus_dismissed_at FROM weekly_answers WHERE question_id = ?", (focus_q,)
+        ).fetchone()[0]
+        == conn.execute("SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)).fetchone()[
+            0
+        ]
+    )
+    assert (
+        conn.execute(
+            "SELECT focus_dismiss_seq FROM weekly_answers WHERE question_id = ?", (focus_q,)
+        ).fetchone()[0]
+        == conn.execute("SELECT dismiss_seq FROM focus_topics WHERE id = ?", (topic,)).fetchone()[0]
+        == 1
+    )
 
     repeated = record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
     assert repeated.matched and not repeated.recorded
@@ -934,16 +1007,20 @@ def test_record_weekly_answer_keeps_a_topic_dismissed_before_the_answer(conn, tm
 
     first = record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
     assert first.focus_outcome == "already"
-    assert conn.execute(
-        "SELECT focus_dismissed_at FROM weekly_answers WHERE question_id = ?", (focus_q,)
-    ).fetchone()[0] is None
+    assert (
+        conn.execute(
+            "SELECT focus_dismissed_at FROM weekly_answers WHERE question_id = ?", (focus_q,)
+        ).fetchone()[0]
+        is None
+    )
 
     corrected = record_weekly_answer(conn, focus_q, 901, "yes", SUNDAY_NIGHT)
     assert corrected.focus_outcome == "kept"
     assert topic_status(conn, topic) == "dismissed"
-    assert conn.execute(
-        "SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)
-    ).fetchone()[0] == dismissed_at
+    assert (
+        conn.execute("SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)).fetchone()[0]
+        == dismissed_at
+    )
 
 
 def test_record_weekly_answer_keeps_a_topic_dismissed_again_by_hand(conn, tmp_path) -> None:
@@ -958,14 +1035,12 @@ def test_record_weekly_answer_keeps_a_topic_dismissed_again_by_hand(conn, tmp_pa
     corrected = record_weekly_answer(conn, focus_q, 901, "unsure", later)
     assert corrected.focus_outcome == "kept"
     assert topic_status(conn, topic) == "dismissed"
-    assert conn.execute(
-        "SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)
-    ).fetchone()[0] == at(later)
+    assert conn.execute("SELECT dismissed_at FROM focus_topics WHERE id = ?", (topic,)).fetchone()[
+        0
+    ] == at(later)
 
 
-def test_record_weekly_answer_keeps_a_topic_dismissed_again_in_same_second(
-    conn, tmp_path
-) -> None:
+def test_record_weekly_answer_keeps_a_topic_dismissed_again_in_same_second(conn, tmp_path) -> None:
     topic, focus_q, _, _ = answer_week(conn, tmp_path)
     first = record_weekly_answer(conn, focus_q, 901, "no", SUNDAY_NIGHT)
     assert first.focus_outcome == "dismissed"
@@ -1040,7 +1115,9 @@ def test_record_weekly_answer_creates_and_reads_proposal_without_poller(conn, tm
     assert first.matched and first.recorded
     assert first.proposal is not None
     assert (first.proposal["section"], first.proposal["line"], first.proposal["position"]) == (
-        "up", "道具の <実運用> の事例", 2
+        "up",
+        "道具の <実運用> の事例",
+        2,
     )
     assert first.proposal["message_id"] is None
     assert proposals(conn) == [(up_q, "up", "道具の <実運用> の事例", "proposed", None)]
@@ -1101,7 +1178,8 @@ def test_no_on_a_focus_question_dismisses_the_topic_and_a_change_restores_it(
     assert topic_status(conn, topic) == "dismissed"
 
     api = poll(
-        conn, tmp_path,
+        conn,
+        tmp_path,
         answer_button(f"w:{focus_q}:n", message_id=901, update_id=2),  # 押し直し
         answer_button(f"w:{focus_q}:y", message_id=901, update_id=3),  # 答えを直す
         answer_button(f"w:{focus_q}:m", message_id=901, update_id=4),
@@ -1140,7 +1218,8 @@ def test_no_on_a_topic_already_dismissed_keeps_it_dismissed(conn, tmp_path) -> N
     assert topic_status(conn, topic) == "dismissed"
 
     api = poll(
-        conn, tmp_path,
+        conn,
+        tmp_path,
         answer_button(f"w:{focus_q}:y", message_id=901, update_id=2),
     )
     assert api.answered == [("cb2", "⭕ そう と記録しました(🎯 外したままにしてあります)")]
@@ -1149,7 +1228,8 @@ def test_no_on_a_topic_already_dismissed_keeps_it_dismissed(conn, tmp_path) -> N
 
 def proposals(conn) -> list[tuple]:
     return [
-        tuple(r) for r in conn.execute(
+        tuple(r)
+        for r in conn.execute(
             "SELECT question_id, section, line, status, message_id FROM weekly_profile_proposals "
             "ORDER BY id"
         )
@@ -1160,7 +1240,8 @@ def test_yes_on_an_interest_question_sends_one_profile_proposal(conn, tmp_path) 
     _, _, up_q, down_q = answer_week(conn, tmp_path)
 
     api = poll(
-        conn, tmp_path,
+        conn,
+        tmp_path,
         answer_button(f"w:{up_q}:y", message_id=902),
         answer_button(f"w:{up_q}:y", message_id=902, update_id=2),  # 押し直しで送り直さない
         answer_button(f"w:{down_q}:n", message_id=903, update_id=3),  # ちがう は案にしない
@@ -1173,7 +1254,11 @@ def test_yes_on_an_interest_question_sends_one_profile_proposal(conn, tmp_path) 
     ]
     [(question_id, section, line, status, message_id)] = proposals(conn)
     assert (question_id, section, line, status, message_id) == (
-        up_q, "up", "道具の <実運用> の事例", "proposed", 904
+        up_q,
+        "up",
+        "道具の <実運用> の事例",
+        "proposed",
+        904,
     )
     proposal_id = conn.execute("SELECT id FROM weekly_profile_proposals").fetchone()[0]
     assert [text for _, text in api.sent[3:]] == [
@@ -1241,7 +1326,8 @@ def test_approving_the_proposal_adds_the_line_once(conn, tmp_path) -> None:
     proposal_id = sent_proposal(conn, tmp_path)
 
     api = poll(
-        conn, tmp_path,
+        conn,
+        tmp_path,
         answer_button(f"p:{proposal_id}:a", message_id=904),
         answer_button(f"p:{proposal_id}:a", message_id=904, update_id=2),
         answer_button(f"p:{proposal_id}:x", message_id=904, update_id=3),  # 足した後のやめる
@@ -1270,7 +1356,8 @@ def test_declining_keeps_the_profile_and_can_still_be_approved(conn, tmp_path) -
     proposal_id = sent_proposal(conn, tmp_path)
 
     api = poll(
-        conn, tmp_path,
+        conn,
+        tmp_path,
         answer_button(f"p:{proposal_id}:x", message_id=904),
         answer_button(f"p:{proposal_id}:x", message_id=904, update_id=2),
     )
@@ -1316,7 +1403,8 @@ def test_proposal_button_not_tied_to_the_proposal_is_refused(
     proposal_id = sent_proposal(conn, tmp_path)
 
     api = poll(
-        conn, tmp_path,
+        conn,
+        tmp_path,
         answer_button(data.format(p=proposal_id), message_id=message_id, chat_id=chat_id),
     )
 
@@ -1333,8 +1421,9 @@ def test_weekly_cli_shows_latest_week_without_writing(conn, tmp_path) -> None:
 
     from app.cli import app
 
-    a, _ = saved_week(conn, ("habit", "朝に読む?"), ("patrol", "巡回した?"),
-                      evidence=[{"kind": "stat"}])
+    a, _ = saved_week(
+        conn, ("habit", "朝に読む?"), ("patrol", "巡回した?"), evidence=[{"kind": "stat"}]
+    )
     conn.execute("INSERT INTO weekly_answers (question_id, value) VALUES (?, 'yes')", (a,))
     conn.commit()
     conf = tmp_path / "conf"

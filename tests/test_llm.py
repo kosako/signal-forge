@@ -161,9 +161,7 @@ def test_engine_command_isolation_flags(tmp_path: Path) -> None:
         + OUT_FILE_SNIPPET
         + f"echo '{VALID}' > \"$out\"\n",
     )
-    CodexCliEngine(codex_bin=codex, codex_home="/fake/codex-auth").complete_structured(
-        "p", Verdict
-    )
+    CodexCliEngine(codex_bin=codex, codex_home="/fake/codex-auth").complete_structured("p", Verdict)
     argv = argv_file.read_text().splitlines()
     # 未対応 codex で profile を黙って無視させない fail-closed ガード
     assert "--strict-config" in argv
@@ -179,9 +177,21 @@ def test_engine_command_isolation_flags(tmp_path: Path) -> None:
     # 実測でツールが消えることを確かめた組み合わせを、実装の定数とは独立に固定する
     disabled = {argv[i + 1] for i, a in enumerate(argv) if a == "--disable"}
     assert disabled == {
-        "apps", "plugins", "tool_suggest", "browser_use", "browser_use_external",
-        "in_app_browser", "computer_use", "image_generation", "view_image", "shell_tool",
-        "unified_exec", "code_mode_host", "multi_agent", "goals", "sleep_tool",
+        "apps",
+        "plugins",
+        "tool_suggest",
+        "browser_use",
+        "browser_use_external",
+        "in_app_browser",
+        "computer_use",
+        "image_generation",
+        "view_image",
+        "shell_tool",
+        "unified_exec",
+        "code_mode_host",
+        "multi_agent",
+        "goals",
+        "sleep_tool",
     }
     web = argv.index('web_search="disabled"')
     assert argv[web - 1] == "-c"
@@ -190,9 +200,7 @@ def test_engine_command_isolation_flags(tmp_path: Path) -> None:
 def test_engine_launch_failure_raises_unavailable(tmp_path: Path) -> None:
     # バイナリ不在(#72 の実障害)は transient と区別して環境障害に分類する(GH#74)
     with pytest.raises(LLMUnavailableError, match="起動失敗"):
-        CodexCliEngine(codex_bin=str(tmp_path / "no-such-codex")).complete_structured(
-            "p", Verdict
-        )
+        CodexCliEngine(codex_bin=str(tmp_path / "no-such-codex")).complete_structured("p", Verdict)
 
 
 def test_missing_auth_raises_unavailable(tmp_path: Path, fake_user_home: Path) -> None:
@@ -1108,9 +1116,23 @@ def test_anthropic_refuses_unresolvable_ref_before_sending(schema) -> None:
 
 # API が受ける keyword(structured outputs の JSON Schema limitations。2026-11-19 に確認)
 _API_KEYWORDS = {
-    "type", "required", "$ref", "title", "description", "enum", "const", "default",
-    "properties", "$defs", "definitions", "anyOf", "allOf", "items", "additionalProperties",
-    "format", "minItems",
+    "type",
+    "required",
+    "$ref",
+    "title",
+    "description",
+    "enum",
+    "const",
+    "default",
+    "properties",
+    "$defs",
+    "definitions",
+    "anyOf",
+    "allOf",
+    "items",
+    "additionalProperties",
+    "format",
+    "minItems",
 }
 # 送る schema から外してよい制約(Pydantic の検証で確かめる)。これ以外が外れるなら、schema の
 # 形そのものが変わるので、送り方を見直す
@@ -1141,8 +1163,17 @@ def test_app_schemas_fit_structured_outputs() -> None:
     from app.investigate import InvestigationDraft, SearchPlan
 
     schemas = [
-        AnalysisBatch, ReviewBatch, TrendSummary, DigDraft, DigReview, TranslationChunk,
-        DigAnswer, DigIntent, CanaryProbe, InvestigationDraft, SearchPlan,
+        AnalysisBatch,
+        ReviewBatch,
+        TrendSummary,
+        DigDraft,
+        DigReview,
+        TranslationChunk,
+        DigAnswer,
+        DigIntent,
+        CanaryProbe,
+        InvestigationDraft,
+        SearchPlan,
     ]
     for schema in schemas:
         dropped = {

@@ -51,8 +51,9 @@ def active_by_status(monkeypatch):
     def fake(conn, config, *, now=None):
         return [
             FocusEntry(topic_id=r["id"], name=r["name"], subjects=1)
-            for r in conn.execute("SELECT id, name FROM focus_topics WHERE status = 'active' "
-                                  "ORDER BY id")
+            for r in conn.execute(
+                "SELECT id, name FROM focus_topics WHERE status = 'active' ORDER BY id"
+            )
         ]
 
     monkeypatch.setattr(app.focus, "active_focus", fake)
@@ -68,14 +69,23 @@ def x_config(tmp_path: Path, *, focus: bool = True, slots: tuple[str, ...] = SLO
 
 
 def topic(
-    conn, name: str = "話題A", terms=("外部 sandbox", "coding agent"), *,
-    status: str = "active", activated: str = ACTIVATED,
+    conn,
+    name: str = "話題A",
+    terms=("外部 sandbox", "coding agent"),
+    *,
+    status: str = "active",
+    activated: str = ACTIVATED,
 ) -> int:
     topic_id = conn.execute(
         "INSERT INTO focus_topics (name, terms, status, activated_at, dismissed_at) "
         "VALUES (?, ?, ?, ?, ?)",
-        (name, json.dumps(list(terms), ensure_ascii=False), status, activated,
-         activated if status == "dismissed" else None),
+        (
+            name,
+            json.dumps(list(terms), ensure_ascii=False),
+            status,
+            activated,
+            activated if status == "dismissed" else None,
+        ),
     ).lastrowid
     conn.commit()
     return topic_id
@@ -93,9 +103,8 @@ def approved(conn, topic_id: int, *, slot: int = 2, replaced: str = SLOTS[1]) ->
 
 def statuses(conn) -> list[tuple]:
     return [
-        tuple(r) for r in conn.execute(
-            "SELECT topic_id, status, slot FROM focus_x_slots ORDER BY id"
-        )
+        tuple(r)
+        for r in conn.execute("SELECT topic_id, status, slot FROM focus_x_slots ORDER BY id")
     ]
 
 
@@ -127,11 +136,15 @@ def test_effective_slots_replace_one_slot_only_while_the_topic_is_focus(conn, tm
     assert effective_slots(conn, changed) == changed.x_search.slots
 
     # 重点から外れた・外した・入り直した
-    for status, activated in (("candidate", ACTIVATED), ("dismissed", ACTIVATED),
-                              ("active", "2026-11-25T21:30:00Z")):
-        conn.execute("UPDATE focus_topics SET status = ?, activated_at = ?, dismissed_at = ? "
-                     "WHERE id = ?",
-                     (status, activated, activated if status == "dismissed" else None, topic_id))
+    for status, activated in (
+        ("candidate", ACTIVATED),
+        ("dismissed", ACTIVATED),
+        ("active", "2026-11-25T21:30:00Z"),
+    ):
+        conn.execute(
+            "UPDATE focus_topics SET status = ?, activated_at = ?, dismissed_at = ? WHERE id = ?",
+            (status, activated, activated if status == "dismissed" else None, topic_id),
+        )
         assert effective_slots(conn, config) == SLOTS
 
 
@@ -144,8 +157,9 @@ def test_revert_stale_closes_rows_of_topics_out_of_focus(conn) -> None:
         (reentered, ACTIVATED),
     )
     conn.execute("UPDATE focus_topics SET status = 'candidate' WHERE id = ?", (left,))
-    conn.execute("UPDATE focus_topics SET activated_at = '2026-11-25T21:30:00Z' WHERE id = ?",
-                 (reentered,))
+    conn.execute(
+        "UPDATE focus_topics SET activated_at = '2026-11-25T21:30:00Z' WHERE id = ?", (reentered,)
+    )
     conn.commit()
 
     reverted, expired = revert_stale(conn, datetime(2026, 11, 26, tzinfo=UTC))
@@ -181,16 +195,20 @@ def test_next_proposal_asks_once_per_focus_entry_and_one_at_a_time(conn, tmp_pat
     record_sent(conn, first["id"], 901, SLOTS)
     assert next_proposal(conn, config, NOW) is None  # 答えを待つ間は次を出さない
 
-    conn.execute("UPDATE focus_x_slots SET status = 'declined', decided_at = ? WHERE id = ?",
-                 (ACTIVATED, first["id"]))
+    conn.execute(
+        "UPDATE focus_x_slots SET status = 'declined', decided_at = ? WHERE id = ?",
+        (ACTIVATED, first["id"]),
+    )
     conn.commit()
     second = next_proposal(conn, config, NOW)
     assert (second["topic_id"], second["query"]) == (b, '"software factory"')  # A は聞き直さない
 
-    conn.execute("UPDATE focus_x_slots SET status = 'approved', slot = 1, replaced_query = ?, "
-                 "decided_at = ? WHERE id = ?", (SLOTS[0], ACTIVATED, second["id"]))
-    conn.execute("UPDATE focus_topics SET activated_at = '2026-11-25T21:30:00Z' WHERE id = ?",
-                 (a,))
+    conn.execute(
+        "UPDATE focus_x_slots SET status = 'approved', slot = 1, replaced_query = ?, "
+        "decided_at = ? WHERE id = ?",
+        (SLOTS[0], ACTIVATED, second["id"]),
+    )
+    conn.execute("UPDATE focus_topics SET activated_at = '2026-11-25T21:30:00Z' WHERE id = ?", (a,))
     conn.commit()
     assert next_proposal(conn, config, NOW) is None  # 入れ替え中は 1 本だけ
 
@@ -302,8 +320,14 @@ def test_no_proposal_when_focus_or_search_is_off(conn, tmp_path, focus, x_enable
 # --- ボタン ---
 
 
-def press(code: str, proposal_id: int, *, message_id: int = 901, chat_id: int = CHAT_ID,
-          update_id: int = 1) -> dict:
+def press(
+    code: str,
+    proposal_id: int,
+    *,
+    message_id: int = 901,
+    chat_id: int = CHAT_ID,
+    update_id: int = 1,
+) -> dict:
     update = make_callback_update(0, data=f"x:{proposal_id}:{code}", update_id=update_id)
     update["callback_query"]["message"] = {"message_id": message_id, "chat": {"id": chat_id}}
     return update
@@ -331,16 +355,21 @@ def test_choosing_a_slot_replaces_it_and_revert_puts_it_back(conn, tmp_path) -> 
         ("cb1", "🔍 2 本目を入れ替えました。次の朝の検索から使います"),
         ("cb2", "🔍 2 本目と入れ替え中です。戻すときは「↩️ 元に戻す」を押してください"),
     ]
-    assert api.edited[0] == (CHAT_ID, 901, focus_x_keyboard(proposal_id, 3, status="approved",
-                                                            slot=2))
+    assert api.edited[0] == (
+        CHAT_ID,
+        901,
+        focus_x_keyboard(proposal_id, 3, status="approved", slot=2),
+    )
     assert api.edited[0][2]["inline_keyboard"][0][1] == {
-        "text": "↩️ 元に戻す", "callback_data": f"x:{proposal_id}:r"
+        "text": "↩️ 元に戻す",
+        "callback_data": f"x:{proposal_id}:r",
     }
     assert effective_slots(conn, config) == (SLOTS[0], QUERY, SLOTS[2])
     assert "2 本目を " + QUERY + " に入れ替え中" in render_state(conn, config)[0]
 
-    api = poll(conn, config, press("r", proposal_id, update_id=3),
-               press("1", proposal_id, update_id=4))
+    api = poll(
+        conn, config, press("r", proposal_id, update_id=3), press("1", proposal_id, update_id=4)
+    )
     assert api.answered == [
         ("cb3", "↩️ 元の枠に戻しました。次の朝の検索から元に戻ります"),
         ("cb4", "↩️ 元に戻してあります。この重点の間は入れ替えません"),
@@ -354,8 +383,14 @@ def test_declining_keeps_the_slots_and_is_not_asked_again(conn, tmp_path) -> Non
     config = x_config(tmp_path)
     proposal_id = sent_proposal(conn, config)
 
-    api = poll(conn, config, press("n", proposal_id), press("n", proposal_id, update_id=2),
-               press("3", proposal_id, update_id=3), press("r", proposal_id, update_id=4))
+    api = poll(
+        conn,
+        config,
+        press("n", proposal_id),
+        press("n", proposal_id, update_id=2),
+        press("3", proposal_id, update_id=3),
+        press("r", proposal_id, update_id=4),
+    )
 
     assert api.answered == [
         ("cb1", "入れないことにしました。この重点の間はもう聞きません"),
@@ -401,8 +436,11 @@ def test_button_not_tied_to_the_proposal_is_refused(
     config = x_config(tmp_path)
     proposal_id = sent_proposal(conn, config)
 
-    api = poll(conn, config, press("1", 999 if other_id else proposal_id,
-                                   message_id=message_id, chat_id=chat_id))
+    api = poll(
+        conn,
+        config,
+        press("1", 999 if other_id else proposal_id, message_id=message_id, chat_id=chat_id),
+    )
 
     assert api.answered == [("cb1", "⚠️ この案には対応できません")]
     assert statuses(conn)[0][1] == "proposed"
@@ -438,8 +476,10 @@ def test_unsent_proposal_of_a_topic_that_left_focus_is_not_sent(conn, tmp_path) 
     config = x_config(tmp_path)
     a = topic(conn, "話題A")
     assert next_proposal(conn, config, NOW)["topic_id"] == a  # 送れなかったまま
-    conn.execute("UPDATE focus_topics SET status = 'dismissed', dismissed_at = ? WHERE id = ?",
-                 (ACTIVATED, a))
+    conn.execute(
+        "UPDATE focus_topics SET status = 'dismissed', dismissed_at = ? WHERE id = ?",
+        (ACTIVATED, a),
+    )
     b = topic(conn, "話題B", ("software factory",))
 
     row = next_proposal(conn, config, NOW)
@@ -494,8 +534,7 @@ def test_collect_builds_the_search_connector_with_the_effective_slots(
     monkeypatch.setattr(x_search, "build_x_search_connector", fake_build)
     config = x_config(tmp_path)
     approved(conn, topic(conn))
-    env = {k: "v" for k in ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN",
-                            "X_ACCESS_TOKEN_SECRET")}
+    env = {k: "v" for k in ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET")}
 
     _build_connectors(config, env, None, conn, logger)
 

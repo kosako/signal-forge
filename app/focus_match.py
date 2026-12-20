@@ -107,7 +107,8 @@ def select_focus_items(
         prompt = build_prompt(topics, pool, secrets.token_hex(4))
         timeout_s = (
             optional_llm_budget.timeout_s(fallback_enabled=False)
-            if optional_llm_budget else DEFAULT_TIMEOUT_S
+            if optional_llm_budget
+            else DEFAULT_TIMEOUT_S
         )
         if timeout_s is None:
             logger.warning(

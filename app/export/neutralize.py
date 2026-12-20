@@ -281,9 +281,7 @@ _REFERENCE = re.compile(
 # 裸の URL。スキームの長さを 32 文字までに限り、探す時間を入力の長さに比例させる(GH#701)
 _BARE_URL = re.compile(r"(?<![\w/])[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s<>\"'`]+")
 # 描画した文の中で URL として読まれうる並びの、スキームの字と、`://` の後ろの続き(_text_urls)
-_SCHEME_CHARS = frozenset(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-"
-)
+_SCHEME_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-")
 _URL_TAIL = re.compile(r"[^\s<>\"'`]+")
 _URL_END_PUNCT = ".,;:!?)}]。、」』】"
 _URL_PAIRS = {")": "(", "]": "[", "}": "{"}
@@ -482,9 +480,7 @@ def _has_untrusted_url(text: str, keys: set[_UrlKey]) -> bool:
     return any(_url_key(_trim_url(url)) not in keys for _, _, url in _text_urls(text))
 
 
-def _disarm(
-    text: str, lines: Iterable[int], keys: set[_UrlKey], *, every_url: bool = False
-) -> str:
+def _disarm(text: str, lines: Iterable[int], keys: set[_UrlKey], *, every_url: bool = False) -> str:
     """行の `[` と `<` を文字参照にし、URL の `://` を崩す。
 
     どこがコードかを読まずにリンクを消す。文字参照はリンクや自動リンクの始まりにならず、
@@ -528,7 +524,11 @@ def _filter_lines(text: str, keys: set[_UrlKey], targets: set[int]) -> str:
         for start, end in [*spans, (len(line), len(line))]:
             segment = line[pos:start]
             filtered = _filter_links(
-                segment, keys, fence, line[pos - 1 : pos], line[start : start + 1],
+                segment,
+                keys,
+                fence,
+                line[pos - 1 : pos],
+                line[start : start + 1],
                 line_start=pos == 0,
             )
             # 直した所の前後で、バッククォートの並びがつながらないようにする(元の文では、コードの
@@ -607,7 +607,7 @@ def _filter_links(
     ):
         suffix = _filter_links(reference["suffix"], keys, fence, reference["url"][-1:], after)
         code = _as_code(reference["url"], fence, " ", suffix[:1] or after)
-        return f'{reference["prefix"]}[{reference["label"]}] {code}{suffix}'
+        return f"{reference['prefix']}[{reference['label']}] {code}{suffix}"
     links = _LinkScanner(text) if "](" in text else None
     out: list[str] = []
     made = False  # 直前に足したのが、直して作った字か
@@ -615,8 +615,10 @@ def _filter_links(
     while pos < len(text):
         ch = text[pos]
         piece, changed, step = ch, False, 1
-        if ch == "\\" and text[pos + 1 : pos + 2] in _ASCII_PUNCT and not text.startswith(
-            "\\![", pos
+        if (
+            ch == "\\"
+            and text[pos + 1 : pos + 2] in _ASCII_PUNCT
+            and not text.startswith("\\![", pos)
         ):
             # `\` と記号の組は escape(`\[` はリンクを始めず、`\\` の後ろの字は escape されない)。
             # `\![` は、escape した `!` の後ろのリンク(画像を直した形)として下で読む
@@ -646,8 +648,10 @@ def _filter_links(
             url = _trim_url(bare[0])
             piece, step = url, len(url)
             already_wrapped = (
-                pos > 0 and text[pos - 1] == "`"
-                and bare.end() < len(text) and text[bare.end()] == "`"
+                pos > 0
+                and text[pos - 1] == "`"
+                and bare.end() < len(text)
+                and text[bare.end()] == "`"
             )
             if fence and not already_wrapped and not _allowed(url, keys):
                 last = out[-1][-1] if out else before

@@ -36,9 +36,7 @@ def delivery_lock(
     INFO に残す)。メモリ上の DB は他のプロセスと共有されないので直列化しない。
     SQLite の書き込みのトランザクションを開いたまま呼ばない(待つ間に相手の書き込みを止める)。
     """
-    db_file = next(
-        (row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), ""
-    )
+    db_file = next((row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), "")
     if not db_file:
         yield
         return

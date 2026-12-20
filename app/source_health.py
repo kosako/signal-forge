@@ -40,9 +40,7 @@ SOURCE_REPORT_MAX_CHARS = 4000
 _OMITTED_NOTE = "(省いた。DB の sources と collect_runs で確かめる)"
 
 
-def source_failure_alerts(
-    conn: sqlite3.Connection, source_type: str, threshold: int
-) -> list[str]:
+def source_failure_alerts(conn: sqlite3.Connection, source_type: str, threshold: int) -> list[str]:
     """enabled なソースのうち threshold 回以上連続で失敗しているものを 1 件 1 行で返す。
 
     doctor #14・watchdog・週次の健康診断用の平文(HTML エスケープは送る側)。
@@ -160,13 +158,9 @@ def source_health_report(conn: sqlite3.Connection, config: Config, today: str) -
     ]
     title = "🩺 ソースの健康診断(週 1 回)"
     rate_title = (
-        f"📊 👍・🔖 の率が低いソース(直近 {RATE_DAYS // 7} 週・"
-        f"配信 {RATE_MIN_DELIVERED} 件以上)"
+        f"📊 👍・🔖 の率が低いソース(直近 {RATE_DAYS // 7} 週・配信 {RATE_MIN_DELIVERED} 件以上)"
     )
-    guidance = (
-        "止める・URL を直すかはあなたが決めます"
-        "(自動では変えません。手順は runbook §12)"
-    )
+    guidance = "止める・URL を直すかはあなたが決めます(自動では変えません。手順は runbook §12)"
     lines = [title, ""]
     lines += findings or ["✅ 失敗・移転・新着なしのソースはありません"]
     lines += ["", rate_title]
@@ -323,9 +317,7 @@ def _budget_cuts(conn: sqlite3.Connection, config: Config, today: str) -> list[s
     return lines
 
 
-def _lowest_rates(
-    conn: sqlite3.Connection, types: list[str], today: str
-) -> list[sqlite3.Row]:
+def _lowest_rates(conn: sqlite3.Connection, types: list[str], today: str) -> list[sqlite3.Row]:
     """直近 RATE_DAYS の配信での 👍・🔖 の率が低いソース(KPI 04 をソース単位にしたもの)。
 
     母集団は配信済みの digest の item(無反応の配信も分母に入る)。反応は item ごとの最新。

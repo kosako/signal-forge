@@ -357,9 +357,7 @@ def test_rotation_ignores_non_daily_archives(conn, tmp_path, monkeypatch) -> Non
     backup_daily(conn, config, logger, prompts_dir=make_prompts(tmp_path))
 
     archives = sorted(p.name for p in config.backup_dir.glob("intel-*.tar.gz"))
-    assert archives == sorted(
-        kept + [f"intel-202606{day:02d}.tar.gz" for day in range(4, 18)]
-    )
+    assert archives == sorted(kept + [f"intel-202606{day:02d}.tar.gz" for day in range(4, 18)])
 
 
 def test_rotation_tolerates_archive_removed_after_listing(tmp_path, monkeypatch) -> None:
@@ -424,9 +422,7 @@ def test_backup_skips_circular_symlink_config_dir_with_warning(conn, tmp_path, c
     assert "intel.db" in names
     assert "prompts/analyze-v001.md" in names
     assert not [n for n in names if n == "config" or n.startswith("config/")]
-    assert any(
-        r.levelno == logging.WARNING and "config/" in r.getMessage() for r in caplog.records
-    )
+    assert any(r.levelno == logging.WARNING and "config/" in r.getMessage() for r in caplog.records)
 
 
 # --- 設定ディレクトリの外の関心プロファイル(GH#199) ---
@@ -528,9 +524,7 @@ def test_profile_on_real_side_of_symlinked_config_dir_goes_into_config(conn, tmp
 
 
 @pytest.mark.parametrize("kind", ["loop", "dangling"])
-def test_unresolvable_profile_symlink_is_skipped_with_warning(
-    conn, tmp_path, caplog, kind
-) -> None:
+def test_unresolvable_profile_symlink_is_skipped_with_warning(conn, tmp_path, caplog, kind) -> None:
     # 循環・リンク切れの symlink のプロファイルは入れずに WARN を残し、DB を含む世代は作る
     # (設定ディレクトリの symlink と同じ扱い。GH#279)。Python 3.12 の resolve() は循環で
     # RuntimeError を出す
@@ -671,9 +665,7 @@ def test_invalid_backup_keeps_all_existing_generations(conn, tmp_path, monkeypat
     copy.write_bytes(b"migration copy")
     os.utime(copy, ns=(1, 1))
     for day in range(17 - GENERATIONS, 17):
-        (config.backup_dir / f"intel-202606{day:02d}.tar.gz").write_bytes(
-            f"older-{day}".encode()
-        )
+        (config.backup_dir / f"intel-202606{day:02d}.tar.gz").write_bytes(f"older-{day}".encode())
     before = {path.name: path.read_bytes() for path in config.backup_dir.iterdir()}
     assert len(before) == GENERATIONS + 1
 

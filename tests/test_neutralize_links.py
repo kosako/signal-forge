@@ -286,11 +286,36 @@ def test_input_over_verify_limit_is_disarmed_without_parsing() -> None:
 
 _SYMBOLS = [*"`~>-*+1.)[]():\\<>!_|", " ", "\t", "\n", "\n\n", "    "]
 _WORDS = [
-    "a", "https://bad.example/", "https://ok.example/", "https://ok.example/a_(b)",
-    "[t](https://bad.example/)", "[t](https://ok.example/)", "<https://bad.example/>",
-    "<me@bad.example>", "[r]: ", "[r]", "```", "~~~", "```\n", "\n```\n", "- ", "> ", "1. ",
-    "[[N]]", "![i](https://bad.example/p.png)", "](", "`https://bad.example/`", "\\`", "``",
-    "javascript:x", "$$", "%%", "&#58;", "| a |", "\n|---|\n", "<img src=x>",
+    "a",
+    "https://bad.example/",
+    "https://ok.example/",
+    "https://ok.example/a_(b)",
+    "[t](https://bad.example/)",
+    "[t](https://ok.example/)",
+    "<https://bad.example/>",
+    "<me@bad.example>",
+    "[r]: ",
+    "[r]",
+    "```",
+    "~~~",
+    "```\n",
+    "\n```\n",
+    "- ",
+    "> ",
+    "1. ",
+    "[[N]]",
+    "![i](https://bad.example/p.png)",
+    "](",
+    "`https://bad.example/`",
+    "\\`",
+    "``",
+    "javascript:x",
+    "$$",
+    "%%",
+    "&#58;",
+    "| a |",
+    "\n|---|\n",
+    "<img src=x>",
 ]
 _texts = st.lists(st.sampled_from(_SYMBOLS + _WORDS), max_size=40).map("".join)
 
@@ -347,8 +372,20 @@ _BAD = " https://bad.example/"
         *[
             (lambda n, u=unit: u * n + _BAD)
             for unit in [
-                "[", "[x](", "](\\", "a-", "[x](\\)", "\\\\", "(x)", "<a:", "https://a)",
-                "[x](a ", "![", "[r]: https://b.example/ ", "[x](< ", "[x](a" + _BAD,
+                "[",
+                "[x](",
+                "](\\",
+                "a-",
+                "[x](\\)",
+                "\\\\",
+                "(x)",
+                "<a:",
+                "https://a)",
+                "[x](a ",
+                "![",
+                "[r]: https://b.example/ ",
+                "[x](< ",
+                "[x](a" + _BAD,
             ]
         ],
         # 候補ごとに同じ空白を読み直さない

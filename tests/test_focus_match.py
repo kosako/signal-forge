@@ -83,13 +83,18 @@ def test_matches_are_kept_only_for_items_and_topics_passed(conn) -> None:
     # 渡した記事と話題の id だけを残し、1 つの記事は最初に当てた話題にする。理由は 1 行で切る
     topic, other = add_topic(conn, "重点"), add_topic(conn, "別の重点")
     a, b, c = add_item(conn, "a"), add_item(conn, "b"), add_item(conn, "c")
-    raw = json.dumps({"matches": [
-        {"item_id": a, "topic_id": topic, "reason": "理由\n" + "長" * 80},
-        {"item_id": a, "topic_id": other, "reason": "二つ目は捨てる"},
-        {"item_id": b, "topic_id": 999, "reason": "渡していない話題"},
-        {"item_id": 999, "topic_id": topic, "reason": "渡していない記事"},
-        {"item_id": c, "topic_id": other},
-    ]}, ensure_ascii=False)
+    raw = json.dumps(
+        {
+            "matches": [
+                {"item_id": a, "topic_id": topic, "reason": "理由\n" + "長" * 80},
+                {"item_id": a, "topic_id": other, "reason": "二つ目は捨てる"},
+                {"item_id": b, "topic_id": 999, "reason": "渡していない話題"},
+                {"item_id": 999, "topic_id": topic, "reason": "渡していない記事"},
+                {"item_id": c, "topic_id": other},
+            ]
+        },
+        ensure_ascii=False,
+    )
     engine = RawEngine(raw)
     topics = [FocusTopicRef(topic, "重点", ("例",)), FocusTopicRef(other, "別の重点")]
     pool = pool_rows(
@@ -121,8 +126,13 @@ def test_optional_budget_keeps_stored_matches_when_call_is_skipped(conn, caplog)
     budget = OptionalLLMBudget(59, clock=lambda: 0.0)
     with caplog.at_level(logging.WARNING):
         result = select_focus_items(
-            conn, engine, logger, digest_date=DAY, topics=[FocusTopicRef(topic, "重点")],
-            pool=pool_rows(conn, (item, "見出し", "要約")), optional_llm_budget=budget,
+            conn,
+            engine,
+            logger,
+            digest_date=DAY,
+            topics=[FocusTopicRef(topic, "重点")],
+            pool=pool_rows(conn, (item, "見出し", "要約")),
+            optional_llm_budget=budget,
         )
     assert result == {item: topic}
     assert engine.timeouts == []
@@ -142,14 +152,21 @@ def test_reselection_replaces_the_day_and_failure_keeps_it(conn) -> None:
     )
     topics = [FocusTopicRef(topic, "重点"), FocusTopicRef(dismissed, "外した")]
     pool = pool_rows(conn, (a, "a", "s"), (b, "b", "s"))
-    first = RawEngine(json.dumps({"matches": [
-        {"item_id": a, "topic_id": topic}, {"item_id": b, "topic_id": dismissed},
-    ]}))
+    first = RawEngine(
+        json.dumps(
+            {
+                "matches": [
+                    {"item_id": a, "topic_id": topic},
+                    {"item_id": b, "topic_id": dismissed},
+                ]
+            }
+        )
+    )
     select_focus_items(conn, first, logger, digest_date=DAY, topics=topics, pool=pool)
     again = RawEngine(json.dumps({"matches": [{"item_id": b, "topic_id": topic}]}))
-    assert select_focus_items(
-        conn, again, logger, digest_date=DAY, topics=topics, pool=pool
-    ) == {b: topic}
+    assert select_focus_items(conn, again, logger, digest_date=DAY, topics=topics, pool=pool) == {
+        b: topic
+    }
     assert [(r[0], r[1]) for r in stored(conn)] == [("2026-11-20", a), (DAY, b)]
 
     select_focus_items(conn, first, logger, digest_date=DAY, topics=topics, pool=pool)
@@ -172,12 +189,13 @@ def test_empty_pool_or_topics_clear_the_day_without_calling_llm(conn) -> None:
     )
     engine = RawEngine(LLMError("呼ばない"))
     pool = pool_rows(conn, (a, "a", "s"))
-    assert select_focus_items(
-        conn, engine, logger, digest_date=DAY, topics=[], pool=pool
-    ) == {}
-    assert select_focus_items(
-        conn, engine, logger, digest_date=DAY, topics=[FocusTopicRef(topic, "重点")], pool=[]
-    ) == {}
+    assert select_focus_items(conn, engine, logger, digest_date=DAY, topics=[], pool=pool) == {}
+    assert (
+        select_focus_items(
+            conn, engine, logger, digest_date=DAY, topics=[FocusTopicRef(topic, "重点")], pool=[]
+        )
+        == {}
+    )
     assert engine.prompts == [] and stored(conn) == []
 
 
