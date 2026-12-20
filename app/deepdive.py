@@ -1803,10 +1803,9 @@ def _translate_body(
         result = complete_with_retry(
             engine, prompt, TranslationChunk, timeout_s=config.dig.timeout_s
         )
-        markdown, text = _verified_translation_markdown(
-            result.markdown.strip(), chunk, index, len(chunks), prompt_chunk=prompt_chunk
-        )
-        parts.append(markdown)
+        translated = result.markdown.strip()
+        parts.append(_verified_translation_markdown(translated, chunk, index, len(chunks)))
+        text = _translation_japanese(translated, chunk, prompt_chunk)
         if text:
             japanese.append(text)
     markdown = "\n\n".join(parts)
@@ -1821,43 +1820,68 @@ def _translate_body(
 # TRANSLATION_TRUNCATED_NOTE(送るときに最後の 1 通に必ず載せる。GH#708)
 _TRANSLATION_TRUNCATED = "> [!warning] 長さ上限により以降の対訳は打ち切り(原典 URL を参照)"
 _TRANSLATION_SOURCE_CALLOUT = "> [!quote]- 原文(英語)"
-_QUOTE_PREFIX_RE = re.compile(r"^[ \t]*>[ \t]?")
+_QUOTE_LINE_RE = re.compile(r"^[ \t]*>[ \t]?")
 
 
-def _quote_block(lines: list[str], start: int) -> tuple[list[str], int]:
-    """start から続く引用の行(> で始まる行)の中身と、その次の行の位置。"""
-    contents: list[str] = []
-    index = start
+def _translation_japanese(markdown: str, chunk: str, prompt_chunk: str) -> str:
+    """LLM の対訳(1 チャンク)から、カードの 🇯🇵 和訳で送る訳文を取り出す(GH#708)。
+
+    ノートに書く対訳(_verified_translation_markdown)とは別に作り、ノートは変えない。原文の欄
+    (決まった見出しの行と、続く引用の行)はいつも除く。チャンクの原文の欄をつなげた文(空白を
+    除く)が、入力チャンクか LLM に渡した形(prompt_chunk。sanitize_body が境界の文字列を除いた
+    もの)と一致すれば、欄の外はすべて訳文として残す(訳文の中の引用も残る)。一致しないときは、
+    LLM が原文を欄の外にも書いた(欄を空行で割った・見出しを欄に入れなかったなど)とみて、欄の外の
+    引用の段のうち、文が入力か渡した形にあるものを除く。
+
+    限界(Telegram の和訳だけ。ノートは変わらない): 一致しないチャンクでは、文が原文にそのまま
+    ある訳文の中の引用も除く。LLM が書き換えた原文が欄の外の引用にあると、和訳に残る。
+    """
+    source_keys = {re.sub(r"\s+", "", chunk), re.sub(r"\s+", "", prompt_chunk)}
+    lines = markdown.splitlines()
+    callout: list[str] = []
+    outside: list[tuple[bool, str]] = []  # (引用の行か, 行)
+    index = 0
     while index < len(lines):
-        quote = _QUOTE_PREFIX_RE.match(lines[index])
-        if quote is None:
-            break
-        contents.append(lines[index][quote.end() :])
+        if lines[index].strip() == _TRANSLATION_SOURCE_CALLOUT:
+            index += 1
+            while index < len(lines) and (quote := _QUOTE_LINE_RE.match(lines[index])):
+                callout.append(lines[index][quote.end() :])
+                index += 1
+            continue
+        outside.append((_QUOTE_LINE_RE.match(lines[index]) is not None, lines[index]))
         index += 1
-    return contents, index
+    kept: list[str] = []
+    if re.sub(r"\s+", "", "".join(callout)) in source_keys:
+        kept = [line for _, line in outside]
+    else:
+        position = 0
+        while position < len(outside):
+            is_quote, line = outside[position]
+            if not is_quote:
+                kept.append(line)
+                position += 1
+                continue
+            end = position
+            while end < len(outside) and outside[end][0]:
+                end += 1
+            block = [text for _, text in outside[position:end]]
+            block_key = re.sub(
+                r"\s+", "", "".join(_QUOTE_LINE_RE.sub("", text) for text in block)
+            )
+            if not block_key or not any(block_key in key for key in source_keys):
+                kept.extend(block)
+            position = end
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 
 
 def _verified_translation_markdown(
-    markdown: str, chunk: str, index: int, total: int, *, prompt_chunk: str | None = None
-) -> tuple[str, str]:
-    """LLM の原文欄を入力チャンクと照合し、食い違えば原文欄だけを作り直す。
-
-    返すのは、ノートに書く markdown と、原文欄を除いた訳文(カードの 🇯🇵 和訳。GH#708)。原文欄の
-    後に空行を挟んで引用の段が続き、それまでに読んだ原文の続きがちょうどその段の文になるときは、
-    原文欄の続きとみなす(LLM が原文の段落の間に空行を入れて欄を割った形)。照らすのは空白を除いた
-    文で、相手は入力チャンクと、LLM に渡した形(prompt_chunk。sanitize_body が境界の文字列を
-    除いたもの)の両方。原文を読み終えた後の引用や、続きに当たらない引用は訳文として残す。続きを
-    読んだときと、渡した形にだけ合ったときは、原文欄を入力チャンクから作り直す(ノートでも欄の外に
-    原文を残さない)。
-    """
+    markdown: str, chunk: str, index: int, total: int
+) -> str:
+    """LLM の原文欄を入力チャンクと照合し、食い違えば原文欄だけを作り直す。"""
     lines = markdown.splitlines(keepends=True)
-    chunk_key = re.sub(r"\s+", "", chunk)
-    prompt_key = re.sub(r"\s+", "", prompt_chunk) if prompt_chunk is not None else chunk_key
-    source_keys = {chunk_key, prompt_key}
-    quoted_key = ""
+    quoted: list[str] = []
     kept: list[str] = []
     removed = 0
-    continued = False
     line_index = 0
     while line_index < len(lines):
         if lines[line_index].strip() != _TRANSLATION_SOURCE_CALLOUT:
@@ -1865,28 +1889,18 @@ def _verified_translation_markdown(
             line_index += 1
             continue
         removed += 1
-        block, line_index = _quote_block(lines, line_index + 1)
-        quoted_key += re.sub(r"\s+", "", "".join(block))
-        while True:
-            ahead = line_index
-            while ahead < len(lines) and not lines[ahead].strip():
-                ahead += 1
-            if ahead == line_index:
+        line_index += 1
+        while line_index < len(lines):
+            quote = re.match(r"^[ \t]*>[ \t]?", lines[line_index])
+            if quote is None:
                 break
-            block, end = _quote_block(lines, ahead)
-            following = quoted_key + re.sub(r"\s+", "", "".join(block))
-            if following == quoted_key or not any(
-                key.startswith(following) for key in source_keys
-            ):
-                break
-            quoted_key = following
-            line_index = end
-            continued = True
-    rest = "".join(kept).strip()
-    japanese = re.sub(r"\n{3,}", "\n\n", rest)
+            quoted.append(lines[line_index][quote.end() :])
+            line_index += 1
 
-    if removed and not continued and quoted_key == chunk_key:
-        return markdown, japanese
+    if removed and re.sub(r"\s+", "", "".join(quoted)) == re.sub(
+        r"\s+", "", chunk
+    ):
+        return markdown
 
     logging.getLogger("intel").info(
         "対訳原文の callout を置換: chunk=%d/%d removed=%d",
@@ -1895,10 +1909,11 @@ def _verified_translation_markdown(
         removed,
         extra={"stage": "dig"},
     )
-    original = f"{_TRANSLATION_SOURCE_CALLOUT}\n" + "\n".join(
+    original = "> [!quote]- 原文(英語)\n" + "\n".join(
         f"> {line}" for line in chunk.split("\n")
     )
-    return f"{original}\n\n{rest}", japanese
+    return f"{original}\n\n{''.join(kept).strip()}"
+
 
 
 def _split_paragraphs(text: str, chunk_chars: int) -> list[str]:

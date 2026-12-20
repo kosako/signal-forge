@@ -9,6 +9,7 @@ from app.deepdive import (
     TranslatedBody,
     TranslationChunk,
     _translate_body,
+    _translation_japanese,
     _verified_translation_markdown,
 )
 from app.delivery.telegram import (
@@ -24,56 +25,71 @@ SOURCE = "> [!quote]- 原文(英語)"
 CUT_NOTE = "(長いので、ここまでにしました。続きは PC の Obsidian の対訳ノートにあります)"
 
 
-def test_matched_callout_is_kept_and_removed_from_japanese() -> None:
+def japanese(markdown: str, chunk: str, prompt_chunk: str | None = None) -> str:
+    return _translation_japanese(markdown, chunk, chunk if prompt_chunk is None else prompt_chunk)
+
+
+def test_matched_callout_is_removed_and_quotes_in_translation_kept() -> None:
     markdown = f"## 見出し\n\n{SOURCE}\n> First.\n> Second.\n\n訳文\n\n> 訳の中の引用"
-    note, japanese = _verified_translation_markdown(markdown, "First.\nSecond.", 1, 1)
-    assert note == markdown
-    assert japanese == "## 見出し\n\n訳文\n\n> 訳の中の引用"
+    assert japanese(markdown, "First.\nSecond.") == "## 見出し\n\n訳文\n\n> 訳の中の引用"
 
 
 def test_callout_split_by_blank_line_does_not_leak_english() -> None:
-    # LLM が原文の段落の間に空行を入れて欄を割った形。空行の後の引用の段が入力にあれば欄の続き
-    # とみなし、和訳に英語を混ぜない。訳文の中の引用は残す。ノートの欄は入力から作り直す
+    # LLM が原文の段落の間に空行を入れて欄を割った形。欄が入力と一致しないので、欄の外の引用の
+    # うち文が入力にある段を除く。入力に無い引用(訳文の中の引用)は残す
     markdown = f"{SOURCE}\n> First.\n\n> Second.\n\n訳文\n\n> 訳の中の引用"
-    note, japanese = _verified_translation_markdown(markdown, "First.\n\nSecond.", 1, 1)
-    assert japanese == "訳文\n\n> 訳の中の引用"
-    assert note == f"{SOURCE}\n> First.\n> \n> Second.\n\n訳文\n\n> 訳の中の引用"
+    assert japanese(markdown, "First.\n\nSecond.") == "訳文\n\n> 訳の中の引用"
 
 
 def test_quote_after_the_whole_source_is_kept_as_japanese() -> None:
-    # 原文を読み終えた後の引用は、文が原文にあっても訳文として残す(日本語を引用する英語の記事)
+    # 欄が原文の全体と一致すれば、欄の外の引用は文が原文にあっても訳文として残す
     chunk = "The example is 「こんにちは。」."
     markdown = f"{SOURCE}\n> {chunk}\n\n> こんにちは。\n\nこれが例です。"
-    note, japanese = _verified_translation_markdown(markdown, chunk, 1, 1)
-    assert japanese == "> こんにちは。\n\nこれが例です。"
-    assert note == markdown
+    assert japanese(markdown, chunk) == "> こんにちは。\n\nこれが例です。"
 
 
-def test_continuation_matches_the_text_given_to_the_llm() -> None:
-    # LLM に渡すときは境界の文字列(DATA-)を除くので、欄の続きはその形とも照らす。ノートの欄は
-    # 元の入力から作り直す
-    chunk = "First.\n\nWe fixed DATA-123."
-    markdown = f"{SOURCE}\n> First.\n\n> We fixed 123.\n\n修正しました。"
-    note, japanese = _verified_translation_markdown(
-        markdown, chunk, 1, 1, prompt_chunk=sanitize_body(chunk, "nonce")
+def test_quote_between_callouts_that_cover_the_source_is_kept() -> None:
+    # 節ごとの欄をつなげて原文の全体になれば、その間の訳文の引用は残す
+    chunk = "> Thank you.\n\nありがとう。 means “Thank you.”"
+    markdown = (
+        f"{SOURCE}\n> > Thank you.\n\n> ありがとう。\n\n"
+        f"{SOURCE}\n> ありがとう。 means “Thank you.”\n\n「ありがとう」は感謝の言葉。"
     )
-    assert japanese == "修正しました。"
-    assert note == f"{SOURCE}\n> First.\n> \n> We fixed DATA-123.\n\n修正しました。"
+    assert japanese(markdown, chunk) == "> ありがとう。\n\n「ありがとう」は感謝の言葉。"
 
 
-def test_quote_that_does_not_continue_the_source_is_kept() -> None:
-    # 続きに当たらない引用(原文の後ろの部分だけ、など)は欄の続きとみなさない
-    chunk = "First.\n\nSecond.\n\nThird."
-    markdown = f"{SOURCE}\n> First.\n\n> Third.\n\n訳文"
-    _note, japanese = _verified_translation_markdown(markdown, chunk, 1, 1)
-    assert japanese == "> Third.\n\n訳文"
+def test_translated_heading_outside_the_callout_does_not_leak_english() -> None:
+    # 原文の見出しを訳して欄の外に置き、欄を空行で割った形
+    chunk = "Results\n\nSales rose.\n\nCosts fell."
+    markdown = f"## 結果\n\n{SOURCE}\n> Sales rose.\n\n> Costs fell.\n\n売上は伸び、費用は減った。"
+    assert japanese(markdown, chunk) == "## 結果\n\n売上は伸び、費用は減った。"
 
 
-def test_mismatched_callout_is_rebuilt_and_japanese_kept() -> None:
-    markdown = f"{SOURCE}\n> Altered words.\n\n訳文"
-    note, japanese = _verified_translation_markdown(markdown, "Real words.", 1, 1)
-    assert note == f"{SOURCE}\n> Real words.\n\n訳文"
-    assert japanese == "訳文"
+def test_source_is_compared_with_the_text_given_to_the_llm() -> None:
+    # LLM に渡すときは境界の文字列(DATA-)を除くので、その形とも照らす
+    chunk = "First.\n\nWe fixed DATA-123."
+    prompt_chunk = sanitize_body(chunk, "nonce")
+    split = f"{SOURCE}\n> First.\n\n> We fixed 123.\n\n修正しました。"
+    assert japanese(split, chunk, prompt_chunk) == "修正しました。"
+    whole = f"{SOURCE}\n> First.\n>\n> We fixed 123.\n\n修正しました。\n\n> 訳の引用"
+    assert japanese(whole, chunk, prompt_chunk) == "修正しました。\n\n> 訳の引用"
+
+
+def test_known_limit_quotes_in_a_mismatched_chunk() -> None:
+    # 設計 06 §5.3 に書いた限界: 欄が入力と一致しないチャンクでは、文が原文にそのままある訳文の
+    # 中の引用も除き、LLM が書き換えた原文が欄の外の引用にあると残る
+    chunk = "Intro.\n\nShe said 「はい」.\n\nOutro."
+    markdown = f"{SOURCE}\n> Intro.\n\n> はい\n\n> Outr0.\n\n訳文"
+    assert japanese(markdown, chunk) == "> Outr0.\n\n訳文"
+
+
+def test_note_is_unchanged_from_main() -> None:
+    # ノートに書く対訳は main と同じ(和訳の文は別に作る)。欄が一致しないときは入力から欄を作り
+    # 直し、欄の外の行はそのまま残す
+    markdown = f"{SOURCE}\n> First.\n\n> Second.\n\n訳文"
+    assert _verified_translation_markdown(markdown, "First.\n\nSecond.", 1, 1) == (
+        f"{SOURCE}\n> First.\n> \n> Second.\n\n> Second.\n\n訳文"
+    )
 
 
 def test_translate_body_appends_truncation_note_to_japanese(tmp_path, monkeypatch) -> None:
