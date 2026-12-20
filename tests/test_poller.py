@@ -2180,28 +2180,27 @@ def test_dig_card_keyboard_only_links_safe_urls(url, has_url_button) -> None:
     keyboard = dig_card_keyboard(5, url, with_requests=True)
     buttons = keyboard["inline_keyboard"][0]
     assert ("url" in buttons[0]) is has_url_button
-    # 📝 要約は付けない(GH#403)。💬 話す(GH#407)
-    assert [b["callback_data"] for b in buttons if "callback_data" in b] == ["d:5:m", "d:5:t"]
+    # 📝 要約(GH#403)と 💬 話す(GH#706)は付けない
+    assert [b["callback_data"] for b in buttons if "callback_data" in b] == ["d:5:m"]
 
 
 READ = {"text": "✅ 読んだ", "callback_data": "d:5:r"}
 UNREAD = {"text": "↩️ 読んだを取り消す", "callback_data": "d:5:u"}
-DISMISS = {"text": "👎 不要", "callback_data": "d:5:x"}
 UNDISMISS = {"text": "↩️ 不要を取り消す", "callback_data": "d:5:y"}
 
 
 @pytest.mark.parametrize(
     ("read", "dismissed", "row"),
     [
-        (False, False, [READ, DISMISS]),
-        (True, False, [UNREAD, DISMISS]),
+        (False, False, [READ]),
+        (True, False, [UNREAD]),
         (False, True, [READ, UNDISMISS]),
         (True, True, [UNREAD, UNDISMISS]),
     ],
 )
 def test_dig_card_keyboard_has_read_and_dismiss_row(read, dismissed, row) -> None:
-    # GH#398・GH#403: 2 行目は ✅ 読んだ / 👎 不要。押した後はそれぞれ取り消すボタン。返事を
-    # しない設定でも付ける
+    # GH#398: 2 行目は ✅ 読んだ。押した後は取り消すボタン。👎 不要は付けず(GH#706)、不要にして
+    # ある item にだけ ↩️ 不要を取り消すを付ける。返事をしない設定でも付ける
     keyboard = dig_card_keyboard(
         5, "https://a.example/1", with_requests=True, read=read, dismissed=dismissed
     )
@@ -2256,7 +2255,6 @@ def test_read_button_records_read_and_undo(conn, tmp_path) -> None:
     assert api.answered == [("cb2", "↩️ 読んだを取り消しました(夜の一覧に戻ります)")]
     assert api.edited[0][2]["inline_keyboard"][1] == [
         {"text": "✅ 読んだ", "callback_data": f"d:{dig_id}:r"},
-        {"text": "👎 不要", "callback_data": f"d:{dig_id}:x"},
     ]
 
 

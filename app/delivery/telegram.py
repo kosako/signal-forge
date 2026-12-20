@@ -818,12 +818,14 @@ def reaction_keyboard(
 
 
 # 深掘りカードのボタン(GH#141。callback_data 形式の正本は設計 04 §3)。📝 要約(s)は付けない
-# (GH#403。使われていなかった。既に送ったカードの要約のボタンは poller が今までどおり受け付ける)。
-# 💬 話す(t)は、そのカードで議論を開く(GH#407)
-_DIG_REQUEST_BUTTONS = (("📖 詳しく", "m"), ("💬 話す", "t"))
-# 2 行目の読んだ(GH#398)と不要(GH#403)のボタン。押した後は、取り消すボタンに替える
+# (GH#403。使われていなかった)。💬 話す(t。GH#407)も付けない(GH#706。使われなくなった)。
+# 既に送ったカードの要約・話すのボタンは、poller が今までどおり受け付ける
+_DIG_REQUEST_BUTTONS = (("📖 詳しく", "m"),)
+# 2 行目の読んだのボタン(GH#398)。押した後は、取り消すボタンに替える
 _DIG_READ_BUTTONS = {False: ("✅ 読んだ", "r"), True: ("↩️ 読んだを取り消す", "u")}
-_DIG_DISMISS_BUTTONS = {False: ("👎 不要", "x"), True: ("↩️ 不要を取り消す", "y")}
+# 👎 不要(x。GH#403)は付けない(GH#706。押されなかった。夜の一覧の行の不要は残す)。不要に
+# してある item のカードには、取り消す手段を残すため ↩️ 不要を取り消す(y)だけを付ける
+_DIG_UNDISMISS_BUTTON = ("↩️ 不要を取り消す", "y")
 _URL_BUTTON_MAX = 2048  # 送信が恒久失敗しないよう、変な長さの URL にはボタンを付けない
 _HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
 
@@ -836,14 +838,14 @@ def dig_card_keyboard(
     read: bool = False,
     dismissed: bool = False,
 ) -> dict:
-    """深掘りカードのボタン。1 行目は 🔗 元記事(URL ボタン)/ 📖 詳しく / 💬 話す(GH#141・
-    GH#403・GH#407)。
+    """深掘りカードのボタン。1 行目は 🔗 元記事(URL ボタン)/ 📖 詳しく(GH#141・GH#403・
+    GH#706)。
 
     URL ボタンは http(s) の URL のときだけ付ける(不正な URL があると sendMessage 自体が
-    400 になり、カードが届かなくなるため)。詳しく・話すは返事をする設定のときだけ付ける。
-    2 行目は ✅ 読んだ(GH#398)と 👎 不要(GH#403)。read(読んだにしてある)・dismissed(不要に
-    してある)なら、それぞれ取り消すボタンに替える。返事をしない設定でも付ける(どちらの記録も
-    返事を作らない)。
+    400 になり、カードが届かなくなるため)。詳しくは返事をする設定のときだけ付ける。
+    2 行目は ✅ 読んだ(GH#398)。read(読んだにしてある)なら取り消すボタンに替える。dismissed
+    (夜の一覧の行や前のカードで不要にしてある)なら、その右に ↩️ 不要を取り消すを付ける
+    (GH#706)。返事をしない設定でも付ける(どちらの記録も返事を作らない)。
     """
     row: list[dict] = []
     if _is_button_url(url):
@@ -853,9 +855,11 @@ def dig_card_keyboard(
             {"text": label, "callback_data": f"d:{dig_result_id}:{code}"}
             for label, code in _DIG_REQUEST_BUTTONS
         )
+    marks = [_DIG_READ_BUTTONS[read]]
+    if dismissed:
+        marks.append(_DIG_UNDISMISS_BUTTON)
     mark_row = [
-        {"text": label, "callback_data": f"d:{dig_result_id}:{code}"}
-        for label, code in (_DIG_READ_BUTTONS[read], _DIG_DISMISS_BUTTONS[dismissed])
+        {"text": label, "callback_data": f"d:{dig_result_id}:{code}"} for label, code in marks
     ]
     return {"inline_keyboard": [row, mark_row] if row else [mark_row]}
 

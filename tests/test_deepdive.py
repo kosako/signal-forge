@@ -1878,7 +1878,8 @@ def test_translate_body_preserves_source_quote_marker(config, monkeypatch) -> No
 
 @pytest.mark.parametrize("answer_daily_cap", [20, 0])
 def test_card_is_sent_with_source_and_request_buttons(conn, config, answer_daily_cap) -> None:
-    # GH#141: スマホの Telegram で完結させる。🔗 元記事 / 📖 詳しく(📝 要約は付けない。GH#403)
+    # GH#141: スマホの Telegram で完結させる。🔗 元記事 / 📖 詳しく(📝 要約は GH#403、💬 話すと
+    # 👎 不要は GH#706 で外した)
     item = add_item(conn, "https://a.example/1")
     dig_id = conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, published_at)"
@@ -1894,21 +1895,18 @@ def test_card_is_sent_with_source_and_request_buttons(conn, config, answer_daily
     buttons = api.markups[0]["inline_keyboard"][0]
     assert buttons[0] == {"text": "🔗 元記事", "url": "https://a.example/1"}
     if answer_daily_cap > 0:
-        assert buttons[1:] == [
-            {"text": "📖 詳しく", "callback_data": f"d:{dig_id}:m"},
-            {"text": "💬 話す", "callback_data": f"d:{dig_id}:t"},  # GH#407
-        ]
+        assert buttons[1:] == [{"text": "📖 詳しく", "callback_data": f"d:{dig_id}:m"}]
     else:
-        assert buttons[1:] == []  # 返事をしない設定では詳しく・話すを出さない
-    # 2 行目は ✅ 読んだ(GH#398)と 👎 不要(GH#403)。返事をしない設定でも付ける
+        assert buttons[1:] == []  # 返事をしない設定では詳しくを出さない
+    # 2 行目は ✅ 読んだ(GH#398)だけ。返事をしない設定でも付ける
     assert api.markups[0]["inline_keyboard"][1] == [
         {"text": "✅ 読んだ", "callback_data": f"d:{dig_id}:r"},
-        {"text": "👎 不要", "callback_data": f"d:{dig_id}:x"},
     ]
 
 
 def test_redug_card_shows_the_current_read_and_dismiss_state(conn, config) -> None:
-    # GH#403: 掘り直したカードは、前のカードで付けた読んだ・不要の今の状態のボタンで送る
+    # GH#403: 掘り直したカードは、前のカードで付けた読んだ・不要の今の状態のボタンで送る。不要に
+    # してある item には、取り消す手段として ↩️ 不要を取り消すを付ける(GH#706)
     item = add_item(conn, "https://a.example/1")
     old_id = conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, message_id)"
