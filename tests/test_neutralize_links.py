@@ -247,6 +247,14 @@ def test_empty_label_between_wrapped_url_and_code_keeps_spans_apart() -> None:
     assert _check("`a`[](x)`b` `") == "`a` `b` `"
 
 
+def test_escaped_backslash_is_not_read_as_escaped_image() -> None:
+    # `\\` の後ろの `!` は escape されていない。2 本目の `\` を画像と一緒に消すと、残った `\` が
+    # 次のコードの区切りを escape する
+    assert _check("\\\\![](img.png)`b` `") == "\\\\`b` `"
+    # `\[` はリンクを始めない(宛先の URL だけを包む)
+    assert _check("\\[t](https://bad.example/)") == "\\[t](`https://bad.example/`)"
+
+
 def test_output_just_under_verify_limit_is_stable() -> None:
     # 直して上限を超えたら、確かめずに全体を直す(2 回目も同じ結果になる)
     limit = neutralize._VERIFY_MAX_CHARS

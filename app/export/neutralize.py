@@ -615,7 +615,13 @@ def _filter_links(
     while pos < len(text):
         ch = text[pos]
         piece, changed, step = ch, False, 1
-        if ch in "[!\\":
+        if ch == "\\" and text[pos + 1 : pos + 2] in _ASCII_PUNCT and not text.startswith(
+            "\\![", pos
+        ):
+            # `\` と記号の組は escape(`\[` はリンクを始めず、`\\` の後ろの字は escape されない)。
+            # `\![` は、escape した `!` の後ろのリンク(画像を直した形)として下で読む
+            piece, step = text[pos : pos + 2], 2
+        elif ch in "[!\\":
             wiki = _WIKILINK.match(text, pos)
             link = None if wiki is not None or links is None else links.match(pos)
             if wiki is not None:
