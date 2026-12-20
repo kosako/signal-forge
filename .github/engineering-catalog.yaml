@@ -53,4 +53,10 @@ selection:
         ほかの検証の道具と比べた記録は、残っていない。
       review_when: LLM の出力の形を、JSON Schema で渡せないエンジンに替えるとき。
       detail: docs/design/03-analysis-ranking.md
-exceptions: []
+exceptions:
+  - requirement: quality.type-check
+    condition: 1
+    decision: defer
+    reason: 今ある app/ の型の誤り(2026-12-14 に測って 118 件)を、何本かの PR に分けて直すため
+    review_when: 2027-03-31
+    issue: 715
