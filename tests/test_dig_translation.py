@@ -2,37 +2,67 @@
 
 from __future__ import annotations
 
-from app.deepdive import translation_ja_text
+from dataclasses import replace
+
+from app.config import Config, DigConfig
+from app.deepdive import (
+    TranslatedBody,
+    TranslationChunk,
+    _translate_body,
+    _verified_translation_markdown,
+)
 from app.delivery.telegram import (
     ANSWER_TEXT_MAX_CHARS,
     TRANSLATION_MAX_MESSAGES,
+    TRANSLATION_TRUNCATED_NOTE,
     translation_messages,
     visible_length,
 )
 
 SOURCE = "> [!quote]- 原文(英語)"
+CUT_NOTE = "(長いので、ここまでにしました。続きは PC の Obsidian の対訳ノートにあります)"
 
 
-def test_translation_text_drops_source_callouts_and_keeps_japanese() -> None:
-    translation = (
-        f"{SOURCE}\n> First paragraph.\n>\n> Second.\n\n## 見出し\n\n訳の 1 段落目\n\n"
-        f"  {SOURCE}\n  > Third.\n\n訳の 2 段落目\n\n> 記事の中の引用(訳)\n\n\n\n"
-        "> [!warning] 長さ上限により以降の対訳は打ち切り(原典 URL を参照)\n"
+def test_matched_callout_is_kept_and_removed_from_japanese() -> None:
+    markdown = f"## 見出し\n\n{SOURCE}\n> First.\n> Second.\n\n訳文\n\n> 訳の中の引用"
+    note, japanese = _verified_translation_markdown(markdown, "First.\nSecond.", 1, 1)
+    assert note == markdown
+    assert japanese == "## 見出し\n\n訳文\n\n> 訳の中の引用"
+
+
+def test_callout_split_by_blank_line_does_not_leak_english() -> None:
+    # LLM が原文の段落の間に空行を入れて欄を割った形。空行の後の引用の段が入力にあれば欄の続き
+    # とみなし、和訳に英語を混ぜない。訳文の中の引用は残す。ノートの欄は入力から作り直す
+    markdown = f"{SOURCE}\n> First.\n\n> Second.\n\n訳文\n\n> 訳の中の引用"
+    note, japanese = _verified_translation_markdown(markdown, "First.\n\nSecond.", 1, 1)
+    assert japanese == "訳文\n\n> 訳の中の引用"
+    assert note == f"{SOURCE}\n> First.\n> \n> Second.\n\n訳文\n\n> 訳の中の引用"
+
+
+def test_mismatched_callout_is_rebuilt_and_japanese_kept() -> None:
+    markdown = f"{SOURCE}\n> Altered words.\n\n訳文"
+    note, japanese = _verified_translation_markdown(markdown, "Real words.", 1, 1)
+    assert note == f"{SOURCE}\n> Real words.\n\n訳文"
+    assert japanese == "訳文"
+
+
+def test_translate_body_appends_truncation_note_to_japanese(tmp_path, monkeypatch) -> None:
+    config = replace(Config(config_dir=tmp_path), dig=DigConfig(translation_max_chars=20))
+    monkeypatch.setattr(
+        "app.deepdive.complete_with_retry",
+        lambda *args, **kwargs: TranslationChunk(markdown=f"{SOURCE}\n> x\n\n訳文"),
     )
-    assert translation_ja_text(translation) == (
-        "## 見出し\n\n訳の 1 段落目\n\n訳の 2 段落目\n\n> 記事の中の引用(訳)\n\n"
-        "(長さの上限で、ここから後は訳していません。元記事を見てください)"
-    )
-
-
-def test_translation_text_is_none_without_japanese() -> None:
-    assert translation_ja_text("") is None
-    assert translation_ja_text(f"{SOURCE}\n> Only the source.\n") is None
+    result = _translate_body(config, lambda _effort: None, "Real words. " * 10)
+    assert isinstance(result, TranslatedBody)
+    assert result.japanese.endswith(f"訳文\n\n{TRANSLATION_TRUNCATED_NOTE}")
+    assert "原文" not in result.japanese and "Real words" not in result.japanese
+    assert "長さ上限により以降の対訳は打ち切り" in result.markdown
 
 
 def test_translation_messages_escape_and_bold_headings() -> None:
-    assert translation_messages("# 題 #\n<i>本文</i> & [リンク](https://x.example)") == [
-        "<b>🇯🇵 和訳 1/1</b>\n\n<b>題</b>\n&lt;i&gt;本文&lt;/i&gt; &amp; [リンク](https://x.example)"
+    assert translation_messages("# 題 #\n## C#\n<i>本文</i> & [リンク](https://x.example)") == [
+        "<b>🇯🇵 和訳 1/1</b>\n\n<b>題</b>\n<b>C#</b>\n"
+        "&lt;i&gt;本文&lt;/i&gt; &amp; [リンク](https://x.example)"
     ]
     assert translation_messages("  \n\n") == []
 
@@ -51,7 +81,24 @@ def test_translation_messages_are_capped_with_a_note() -> None:
     messages = translation_messages(raw)
     assert len(messages) == TRANSLATION_MAX_MESSAGES
     assert messages[0].startswith(f"<b>🇯🇵 和訳 1/{TRANSLATION_MAX_MESSAGES}</b>")
-    assert messages[-1].endswith(
-        "(長いので、ここまでにしました。続きは PC の Obsidian の対訳ノートにあります)"
-    )
+    assert messages[-1].endswith(CUT_NOTE)
     assert all(visible_length(text) <= ANSWER_TEXT_MAX_CHARS for text in messages)
+
+
+def test_truncation_note_is_always_in_the_last_message() -> None:
+    # 打ち切りの注記は本文と分け、最後の 1 通に必ず載せる。訳文をすべて送れたときは「続きは
+    # Obsidian」と案内しない(ノートにも続きは無い)
+    raw = "\n".join(["あ" * 2000] * 7 + ["い" * 3860, TRANSLATION_TRUNCATED_NOTE])
+    messages = translation_messages(raw)
+    assert len(messages) == TRANSLATION_MAX_MESSAGES
+    assert messages[-1].endswith(TRANSLATION_TRUNCATED_NOTE)
+    assert CUT_NOTE not in messages[-1]
+    assert all(visible_length(text) <= ANSWER_TEXT_MAX_CHARS for text in messages)
+
+    capped = translation_messages(
+        "\n\n".join(["あ" * 3500] * (TRANSLATION_MAX_MESSAGES + 1) + [TRANSLATION_TRUNCATED_NOTE])
+    )
+    assert capped[-1].endswith(f"{CUT_NOTE}\n\n{TRANSLATION_TRUNCATED_NOTE}")
+    assert translation_messages(TRANSLATION_TRUNCATED_NOTE) == [
+        f"<b>🇯🇵 和訳 1/1</b>\n\n{TRANSLATION_TRUNCATED_NOTE}"
+    ]

@@ -2336,6 +2336,50 @@ def test_translation_failure_notice_is_sent_when_possible(conn, tmp_path) -> Non
     assert translation_sent_at(conn, dig_id) is None
 
 
+def test_translation_is_sent_even_if_the_answer_fails(conn, tmp_path) -> None:
+    # 先の処理で待たされて callback の応答が期限切れになっても、和訳は送って印を書く
+    class AnswerFails(FakeApi):
+        def answer_callback_query(self, callback_query_id: str, *, text: str | None = None):
+            if text == TRANSLATION_SENDING:
+                raise DeliveryError("Telegram answerCallbackQuery が失敗: HTTP 400")
+            super().answer_callback_query(callback_query_id, text=text)
+
+    _item_id, dig_id = add_translated_card(conn)
+    api = AnswerFails([[dig_button(dig_id, "j")]])
+    poll_once(conn, answer_config(tmp_path), api, logger)
+
+    assert len(api.sent) == 1 and api.replies_to == [700]
+    assert translation_sent_at(conn, dig_id) is not None
+
+
+def test_translation_mark_failure_is_retried_without_resending(conn, tmp_path, monkeypatch) -> None:
+    # 送り終えた後の記帳が DB のロック競合で失敗しても、次の押下では送り直さず印だけを書き直す
+    from app.delivery import poller_dig_cards
+
+    original = poller_dig_cards._mark_processed_callback
+    calls = []
+
+    def flaky(conn, callback_id, kind):
+        calls.append(callback_id)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return original(conn, callback_id, kind)
+
+    monkeypatch.setattr(poller_dig_cards, "_mark_processed_callback", flaky)
+    _item_id, dig_id = add_translated_card(conn)
+    api = FakeApi([[dig_button(dig_id, "j")], [dig_button(dig_id, "j", update_id=2)]])
+    try:
+        poll_once(conn, answer_config(tmp_path), api, logger)
+        assert translation_sent_at(conn, dig_id) is None
+        poll_once(conn, answer_config(tmp_path), api, logger)
+    finally:
+        poller_dig_cards._TRANSLATIONS_SENT_UNRECORDED.clear()
+
+    assert len(api.sent) == 1
+    assert api.answered == [("cb1", TRANSLATION_SENDING), ("cb2", TRANSLATION_SENT)]
+    assert translation_sent_at(conn, dig_id) is not None
+
+
 def test_translation_button_without_text_or_on_other_message(conn, tmp_path) -> None:
     # 文が無い(保存の期間を過ぎて purge が消した)カードは送るものが無いと答える。押された
     # メッセージがそのカードでなければ送らない(callback_data だけを信じない)

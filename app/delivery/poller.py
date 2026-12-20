@@ -504,9 +504,7 @@ def _handle_callback(
             _record_dig_discuss(conn, config, api, callback, callback_id, int(arg), logger)
             return
         if prefix == "d" and arg.isdigit() and code == "j":
-            _record_dig_translation(
-                conn, config, api, callback, callback_id, int(arg), logger, now_fn()
-            )
+            _record_dig_translation(conn, config, api, callback, callback_id, int(arg), logger)
             return
         if prefix == "d" and arg.isdigit() and code in _DIG_READ_CODES:
             _record_dig_read(

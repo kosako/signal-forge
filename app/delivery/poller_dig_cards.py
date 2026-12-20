@@ -370,6 +370,12 @@ _DIG_TRANSLATION_ANSWERS = {
 _DIG_TRANSLATION_FAILED = "⚠️ 和訳を送りきれませんでした。もう一度 🇯🇵 和訳を押してください"
 
 
+# 和訳を送り終えたのに印を書けなかったカード(DB のロック競合など)。poller が持ち、次に同じ
+# カードの和訳が押されたら、送り直さずに印だけを書き直す(poller が止まると失われ、その後の
+# 押下は頭から送る = 無配信より二重送信)
+_TRANSLATIONS_SENT_UNRECORDED: set[int] = set()
+
+
 def _record_dig_translation(
     conn: sqlite3.Connection,
     config: Config,
@@ -378,17 +384,18 @@ def _record_dig_translation(
     callback_id: str,
     dig_result_id: int,
     logger: logging.Logger,
-    now: datetime,
 ) -> None:
     """深掘りカードの 🇯🇵 和訳(GH#708)。対訳の日本語の文を、カードへの返信で数通に分けて送る。
 
     押されたメッセージがそのカードであることを確かめる(読んだのボタンと同じ)。LLM は呼ばず、
     深掘りのときに台帳に残した文(dig_results.translation_ja)を送る。同じカードの和訳は 1 回だけ
-    送る。送り終えたら translation_sent_at と callback の再配達の印を 1 つのトランザクションで
-    書き、二重押しと再配達では送り直さない。answer は送る前に返す(callback の応答の期限を
-    数通の送信で過ぎないため)。途中で送れなかったときは印を書かず、知らせを 1 通試みる(押し
-    直すと頭から送る。送る途中で止まったときの再配達も頭から送る = 無配信より二重送信)。
-    保存の期間を過ぎて purge が文を消したカードでは、ボタンは残るが送るものが無いと答える。
+    送る。送り終えたら translation_sent_at(送り終えた時刻)と callback の再配達の印を 1 つの
+    トランザクションで書き、二重押しと再配達では送り直さない。印を書けなかったときは、送った
+    ことを poller が持ち、次の押下で印だけを書き直す。answer は送る前に返し(数通の送信で
+    callback の応答の期限を過ぎないため)、answer に失敗しても送る。途中で送れなかったときは
+    印を書かず、知らせを 1 通試みる(押し直すと頭から送る。送り終えてから印を書くまでに poller が
+    止まったときの再配達も頭から送る = 無配信より二重送信)。保存の期間を過ぎて purge が文を
+    消したカードでは、ボタンは残るが送るものが無いと答える。
     """
     card = _pressed_dig_card(conn, config, callback, dig_result_id)
     if card is None:
@@ -396,6 +403,11 @@ def _record_dig_translation(
         api.answer_callback_query(callback_id, text="⚠️ このカードには対応できません")
         return
     log_extra = {"stage": "poll", "item_id": card["item_id"]}
+    if dig_result_id in _TRANSLATIONS_SENT_UNRECORDED:
+        if _mark_translation_sent(conn, dig_result_id, callback_id, logger, log_extra):
+            _TRANSLATIONS_SENT_UNRECORDED.discard(dig_result_id)
+        api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["sent"])
+        return
     try:
         row = conn.execute(
             "SELECT translation_ja, translation_sent_at, message_id FROM dig_results"
@@ -416,7 +428,10 @@ def _record_dig_translation(
         logger.info("和訳の文が無い(保存の期間を過ぎた)", extra=log_extra)
         api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["none"])
         return
-    api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["sending"])
+    try:
+        api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["sending"])
+    except DeliveryError as e:  # 応答の期限切れなど。和訳は送る
+        logger.warning(f"和訳のボタンに応答できなかった(送る): {e}", extra=log_extra)
     chat_id = config.telegram.owner_chat_id
     sent = 0
     try:
@@ -432,25 +447,39 @@ def _record_dig_translation(
                 chat_id, _DIG_TRANSLATION_FAILED, reply_to_message_id=row["message_id"]
             )
         return
+    if not _mark_translation_sent(conn, dig_result_id, callback_id, logger, log_extra):
+        _TRANSLATIONS_SENT_UNRECORDED.add(dig_result_id)
+        return
+    logger.info(f"和訳を送った({len(messages)} 通)", extra=log_extra)
+
+
+def _mark_translation_sent(
+    conn: sqlite3.Connection,
+    dig_result_id: int,
+    callback_id: str,
+    logger: logging.Logger,
+    log_extra: dict,
+) -> bool:
+    """和訳を送り終えた印(translation_sent_at)と callback の再配達の印を書く。書けたら True。"""
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute(
                 "UPDATE dig_results SET translation_sent_at = ?"
                 " WHERE id = ? AND translation_sent_at IS NULL",
-                (now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), dig_result_id),
+                (datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), dig_result_id),
             )
-            _mark_processed_callback(conn, callback_id, "dig_translation")
+            if not _processed_callback_exists(conn, callback_id):
+                _mark_processed_callback(conn, callback_id, "dig_translation")
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
     except sqlite3.Error as e:
-        # 送れているので知らせない。印が無いので、もう一度押すと送り直す(無配信より二重送信)
         logger.error(f"和訳を送った印を書けなかった: {type(e).__name__}: {e}", extra=log_extra)
-        return
-    logger.info(f"和訳を送った({len(messages)} 通)", extra=log_extra)
+        return False
+    return True
 
 
 # 読んだのまとめ確認(GH#399)の行のボタンの code → 読んだにするか(False = 取り消す)。全部は c:0:a

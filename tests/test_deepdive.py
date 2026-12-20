@@ -1829,7 +1829,7 @@ def test_translate_body_verifies_original_callouts(
     monkeypatch.setattr(intel_logger, "handlers", [caplog.handler])
     monkeypatch.setattr(intel_logger, "propagate", False)
     with caplog.at_level(logging.INFO, logger="intel"):
-        actual = _translate_body(config, make_factory({}), body)
+        actual = _translate_body(config, make_factory({}), body).markdown
 
     if unchanged:
         assert actual == markdown
@@ -1883,7 +1883,7 @@ def test_translate_body_preserves_source_quote_marker(config, monkeypatch) -> No
 
     assert _translate_body(
         config, make_factory({}), "> Alpha beta.\nGamma delta."
-    ) == markdown
+    ).markdown == markdown
 
 
 @pytest.mark.parametrize("answer_daily_cap", [20, 0])
@@ -3127,7 +3127,9 @@ def test_explainer_and_translation_keep_only_source_links(conn, config, monkeypa
         "title_ja": "題", "writer_stance": "立場", "for_you": "関係", "for_world": "影響",
         "note_markdown": markdown,
     })
-    monkeypatch.setattr(deepdive, "_translate_body", lambda *_: markdown)
+    monkeypatch.setattr(
+        deepdive, "_translate_body", lambda *_: deepdive.TranslatedBody(markdown, "訳")
+    )
     notes = (
         deepdive._explainer_note(candidate, draft, None),
         deepdive._source_note_translated(config, lambda _: None, candidate, "解説")[0],

@@ -722,9 +722,13 @@ TRANSLATION_MAX_MESSAGES = 8
 _TRANSLATION_CUT_NOTE = (
     "(長いので、ここまでにしました。続きは PC の Obsidian の対訳ノートにあります)"
 )
+# 対訳を入力の長さの上限で打ち切ったときに、和訳の文の最後に置く行(深掘りの段が書く)。送るときは
+# 本文と分けて、最後の 1 通に必ず載せる(通数の上限で本文を落としても消さない)
+TRANSLATION_TRUNCATED_NOTE = "(長さの上限で、ここから後は訳していません。元記事を見てください)"
 # 見出しの行(「🇯🇵 和訳 8/8」)と打ち切りの注記の分を、1 通の上限から空けておく
 _TRANSLATION_BODY_BUDGET = ANSWER_TEXT_MAX_CHARS - 120
-_MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
+# 閉じの # は、前に空白があるときだけ外す(「## C#」の # は見出しの文の一部)
+_MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 
 
 def translation_messages(raw: str) -> list[str]:
@@ -733,10 +737,18 @@ def translation_messages(raw: str) -> list[str]:
     行の単位で詰め、1 行が上限を超えるときだけ行の途中で切る。各行は escape し、Markdown の
     見出しの行だけを太字にする(リンクや強調の記法は文字のまま見せる)。各通の頭に
     「🇯🇵 和訳 N/M」を置く。TRANSLATION_MAX_MESSAGES 通を超える分は送らず、最後の 1 通に
-    打ち切りの注記を足す。空の文なら空のリスト。
+    打ち切りの注記を足す(送らない訳文があるときだけ)。最後の行が TRANSLATION_TRUNCATED_NOTE
+    なら本文と分け、最後の 1 通の末尾に必ず置く。空の文なら空のリスト。
     """
+    body_raw = raw.strip()
+    footer = None
+    if body_raw == TRANSLATION_TRUNCATED_NOTE or body_raw.endswith(
+        "\n" + TRANSLATION_TRUNCATED_NOTE
+    ):
+        footer = TRANSLATION_TRUNCATED_NOTE
+        body_raw = body_raw[: -len(TRANSLATION_TRUNCATED_NOTE)].rstrip()
     pieces: list[str] = []
-    for line in raw.strip().split("\n"):
+    for line in body_raw.split("\n"):
         while _utf16_len(line) > _TRANSLATION_BODY_BUDGET:
             cut = _utf16_prefix_chars(line, _TRANSLATION_BODY_BUDGET)
             pieces.append(line[:cut])
@@ -755,11 +767,18 @@ def translation_messages(raw: str) -> list[str]:
     chunks = [chunk for chunk in chunks if any(line.strip() for line in chunk)]
     cut = len(chunks) > TRANSLATION_MAX_MESSAGES
     chunks = chunks[:TRANSLATION_MAX_MESSAGES]
+    if not chunks:
+        return [] if footer is None else [
+            f"<b>🇯🇵 和訳 1/1</b>\n\n{escape_text(footer)}"
+        ]
     messages = []
     for index, chunk in enumerate(chunks, start=1):
         body = "\n".join(_translation_line(line) for line in chunk).strip("\n")
-        if cut and index == len(chunks):
-            body += f"\n\n{escape_text(_TRANSLATION_CUT_NOTE)}"
+        if index == len(chunks):
+            if cut:
+                body += f"\n\n{escape_text(_TRANSLATION_CUT_NOTE)}"
+            if footer is not None:
+                body += f"\n\n{escape_text(footer)}"
         messages.append(f"<b>🇯🇵 和訳 {index}/{len(chunks)}</b>\n\n{body}")
     return messages
 
