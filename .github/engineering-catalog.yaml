@@ -11,8 +11,8 @@ selection:
         朝の batch と受信の process は、SQLite だけを介してやりとりする。
       alternatives: >-
         初期の構想で、個人用で 1 台なら SQLite で足り、運用が軽くバックアップしやすいとし、
-        PostgreSQL やベクトル DB は初期には過剰とした。記事を既製の RSS reader の DB に置き、
-        SQLite を分析と配信の記録だけにする案は、正本が 2 つに分かれるので採らなかった。
+        PostgreSQL やベクトル DB は初期には過剰とした。記事を既製の RSS reader(Miniflux)に置き、
+        分析の結果・フィードバック・配信の履歴を SQLite に置く案は、正本が 2 つに分かれるので採らなかった。
       review_when: 別の machine から、同じデータに書き込む process が要ることになったとき。
       detail: docs/plans/intelligence_service_handoff.md
     - id: telegram-bot-api
