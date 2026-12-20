@@ -27,16 +27,24 @@ _SETTINGS = settings(deadline=None)
 _ALLOWED = frozenset({"https://ok.example/", "https://ok.example/a_(b)"})
 
 
-def _parser(*, table: bool) -> MarkdownIt:
+def _parser(*, table: bool, every_scheme: bool) -> MarkdownIt:
     parser = MarkdownIt("commonmark").disable("text_join")
     if table:
         parser.enable("table")
-    parser.validateLink = lambda url: True  # type: ignore[method-assign]
+    if every_scheme:  # `javascript:` などの宛先もリンクとして描画する
+        parser.validateLink = lambda url: True  # type: ignore[method-assign]
     return parser
 
 
-_PARSERS = (_parser(table=False), _parser(table=True))
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s<>\"'`]+")
+# 標準の設定と、スキームの判定を外した設定の両方で描画する(判定によってリンクの定義の読み方が
+# 変わり、片方でしかリンクにならない形がある)
+_PARSERS = tuple(
+    _parser(table=table, every_scheme=every_scheme)
+    for table in (False, True)
+    for every_scheme in (False, True)
+)
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+_URL_TAIL = re.compile(r"[^\s<>\"'`]+")
 
 
 class _Targets(HTMLParser):
@@ -64,10 +72,21 @@ def _keys(allowed: Iterable[str]) -> set[tuple[str, ...]]:
 
 
 def _bare(text: str, keys: set[tuple[str, ...]]) -> list[str]:
-    return [
-        m[0] for m in _URL.finditer(text)
-        if neutralize._url_key(neutralize._trim_url(m[0])) not in keys
-    ]
+    """文の中の `スキーム://…` のうち、許していないもの。スキームの長さは限らない。"""
+    found = []
+    for colon in (m.start() for m in re.finditer("://", text)):
+        start = colon
+        while start > 0 and text[start - 1] in _SCHEME_CHARS:
+            start -= 1
+        while start < colon and not text[start].isalpha():
+            start += 1  # スキームは英字で始まる
+        tail = _URL_TAIL.match(text, colon + 3)
+        if start == colon or tail is None:
+            continue
+        url = text[start : tail.end()]
+        if neutralize._url_key(neutralize._trim_url(url)) not in keys:
+            found.append(url)
+    return found
 
 
 def clickable(text: str, allowed: Iterable[str] = ()) -> list[str]:
@@ -181,6 +200,31 @@ def test_non_http_and_relative_links_are_not_clickable() -> None:
     _check("[x](javascript:alert(1)) [y](notes/a.md) [z](file:///etc/hosts) <obsidian://open>")
 
 
+def test_autolink_in_title_of_definition_with_rejected_scheme_is_not_clickable() -> None:
+    # 標準の設定の markdown-it は `file:` の宛先の定義を受け付けず、行を段落として読む。題の中の
+    # 自動リンクがリンクになる
+    _check('[r]: file:note "<https://bad.example/>"')
+
+
+def test_adjacent_autolinks_are_wrapped_separately() -> None:
+    source = "<https://a.example/><https://b.example/>"
+    assert _check(source) == "`https://a.example/` `https://b.example/`"
+
+
+def test_long_backtick_run_does_not_grow_output_quadratically() -> None:
+    # まとまりに長いバッククォートの並びがあると、包む区切りを長くせず _disarm に任せる
+    n = 256
+    source = "x" + "`" * n + " https://bad.example/" * n
+    result = _check(source)
+    assert len(result) < 3 * len(source)
+
+
+def test_output_just_under_verify_limit_is_stable() -> None:
+    # 直して上限を超えたら、確かめずに全体を直す(2 回目も同じ結果になる)
+    limit = neutralize._VERIFY_MAX_CHARS
+    _check("a" * (limit - 23) + "\n\nhttps://bad.example/")
+
+
 def test_allowed_links_are_left_as_is() -> None:
     source = "[t](https://ok.example/) https://ok.example/ <https://ok.example/> [[ノート]]"
     assert _check(source, _ALLOWED) == source
@@ -257,14 +301,50 @@ def test_reference_definition_pattern_does_not_backtrack() -> None:
     assert _seconds(lambda: neutralize._REFERENCE.fullmatch("> " * 26 + "x")) < 0.5
 
 
+_BAD = " https://bad.example/"
+
+
 @pytest.mark.parametrize(
-    "unit",
+    "make",
     [
-        "[", "[x](", "](\\", "a-", "[x](\\)", "\\\\", "(x)", "<a:", "https://a)", "[x](a ", "![",
-        "[r]: https://b.example/ ",
+        # 許していない URL を足して、形で読む直し(_filter_lines・_LinkScanner)も通す
+        *[
+            (lambda n, u=unit: u * n + _BAD)
+            for unit in [
+                "[", "[x](", "](\\", "a-", "[x](\\)", "\\\\", "(x)", "<a:", "https://a)",
+                "[x](a ", "![", "[r]: https://b.example/ ", "[x](< ", "[x](a" + _BAD,
+            ]
+        ],
+        # 候補ごとに同じ空白を読み直さない
+        lambda n: "[" * n + "](" + " " * n + "x" + _BAD,
+        lambda n: "x" + "`" * n + _BAD * n,
     ],
 )
-def test_link_filter_time_grows_linearly(unit: str) -> None:
-    small = _seconds(lambda: neutralize_untrusted_links(unit * 1000, set()))
-    large = _seconds(lambda: neutralize_untrusted_links(unit * 8000, set()))
+def test_link_filter_time_grows_linearly(make: Callable[[int], str]) -> None:
+    small = _seconds(lambda: neutralize_untrusted_links(make(500), set()))
+    large = _seconds(lambda: neutralize_untrusted_links(make(4000), set()))
     assert large < 20 * small + 0.05  # 8 倍の入力。2 乗なら 64 倍になる
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: "[" * n + "](" + " " * n + "x" + _BAD,  # 同じ `](` の宛先を候補ごとに読まない
+        lambda n: "[x](< " * n + _BAD,  # `<` ごとに行末まで `>` を探さない
+        lambda n: "[x](a" * n + _BAD,
+        lambda n: "[" * n + _BAD,
+        lambda n: "x" + "`" * n + _BAD * n,
+    ],
+)
+def test_shape_filter_time_grows_linearly(make: Callable[[int], str]) -> None:
+    # 全体の時間は parser が大半を占めるので、形で読む直しだけの時間も見る
+    keys = neutralize._allowed_keys(set())
+
+    def run(n: int) -> Callable[[], object]:
+        text = make(n)
+        lines = set(range(text.count("\n") + 1))
+        return lambda: neutralize._filter_lines(text, keys, lines)
+
+    small = _seconds(run(500))
+    large = _seconds(run(4000))
+    assert large < 20 * small + 0.01  # 8 倍の入力。2 乗なら 64 倍になる

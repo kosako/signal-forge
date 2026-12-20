@@ -291,26 +291,37 @@ _DISARM_ROUNDS = 3
 # ならない記号の続く長い段落では、時間が段落の長さの 2 乗で伸びる。上限を超える入力は確かめず、
 # 全体を直す(ノートは長くても数万字。対訳の元の本文は 24,000 字まで)
 _VERIFY_MAX_CHARS = 100_000
+# URL を包む区切りの長さの上限。まとまりの並びがこれ以上長いと、URL ごとに長い区切りを足して
+# 出力が入力の長さの 2 乗で伸びうるので、包まずに _disarm に任せる
+_MAX_WRAP_FENCE = 8
 
 _UrlKey = tuple[str, str, str, str, str, str]
 
 
-def _link_parser(*, table: bool) -> MarkdownIt:
+def _link_parser(*, table: bool, every_scheme: bool) -> MarkdownIt:
     """リンクの確かめに使う CommonMark の parser(GH#701)。
 
     escape と文字参照で区切られた文は、つなげずに別の token のまま見る(text_join を外す)。
     markdown-it の linkify も、Obsidian の裸の URL の読み方も、区切られた文を 1 つの URL として
-    読まないため。宛先のスキームでリンクを捨てる判定(validateLink)は外し、`javascript:` などの
-    宛先もリンクとして数える(描画側によってはリンクになる)。
+    読まないため。every_scheme なら、宛先のスキームでリンクを捨てる判定(validateLink)を外し、
+    `javascript:` などの宛先もリンクとして数える(描画側によってはリンクになる)。
     """
     parser = MarkdownIt("commonmark").disable("text_join")
     if table:
         parser.enable("table")  # Obsidian は表を描画する。表のときだけ読み方の変わる行がある
-    parser.validateLink = lambda url: True  # type: ignore[method-assign]
+    if every_scheme:
+        parser.validateLink = lambda url: True  # type: ignore[method-assign]
     return parser
 
 
-_LINK_PARSERS = (_link_parser(table=False), _link_parser(table=True))
+# 表を読む・読まない、スキームの判定を外す・外さないの 4 通りで確かめる。判定を外すと、`file:`
+# などを宛先にしたリンクの定義が定義として読まれ、題の中の自動リンクが隠れる。外さない parser は
+# その行を段落として読み、自動リンクを見つける
+_LINK_PARSERS = tuple(
+    _link_parser(table=table, every_scheme=every_scheme)
+    for table in (False, True)
+    for every_scheme in (False, True)
+)
 
 
 def source_urls(text: str) -> set[str]:
@@ -375,24 +386,25 @@ def neutralize_untrusted_links(text: str, allowed_urls: set[str]) -> str:
     返す。あればその行に形で読む直しをかけ、まだ残ったまとまりには _disarm をかける。どの結果も
     確かめを通ったもの(か、`[`・`<`・`://` を残さない形)なので、同じ入力に 2 回かけても結果は
     変わらない。
-    _VERIFY_MAX_CHARS を超える入力は確かめずに、全体に _disarm をかける。
+    確かめる前の文が _VERIFY_MAX_CHARS を超えたら(直して長くなったときを含む)、確かめずに
+    全体に _disarm をかける。
     """
     keys = _allowed_keys(allowed_urls)
-    text = neutralize_markdown(text)
-    if len(text) > _VERIFY_MAX_CHARS:
-        every_line = range(text.count("\n") + 1)
-        return neutralize_markdown(_disarm(text, every_line, keys, every_url=True))
-    unsafe = _unsafe_lines(text, keys)
-    if not unsafe:
-        return text
-    result = neutralize_markdown(_filter_lines(text, keys, unsafe))
-    for _ in range(_DISARM_ROUNDS):
+    result = neutralize_markdown(text)
+    # 確かめるのは、元の文・形で読む直しの後・_disarm をかけるたびの後
+    for attempt in range(_DISARM_ROUNDS + 2):
+        if len(result) > _VERIFY_MAX_CHARS:
+            break
         unsafe = _unsafe_lines(result, keys)
         if not unsafe:
             return result
-        result = neutralize_markdown(_disarm(result, unsafe, keys))
+        if attempt == 0:
+            result = neutralize_markdown(_filter_lines(result, keys, unsafe))
+        elif attempt <= _DISARM_ROUNDS:
+            result = neutralize_markdown(_disarm(result, unsafe, keys))
     # まとまりを直すと段落のつながりが変わり、別のまとまりにリンクが現れることがある。回数を
-    # 超えたら全体を直す。`[` と `<` と `://` が 1 つも残らないので、リンクは残らない
+    # 超えたら全体を直す。`[` と `<` と `://` が 1 つも残らないので、リンクは残らない。結果を
+    # もう一度渡しても、長さは上限を超えたまま(か、確かめを通る形)なので変わらない
     every = range(result.count("\n") + 1)
     return neutralize_markdown(_disarm(result, every, keys, every_url=True))
 
@@ -505,6 +517,8 @@ def _wrap_fences(lines: list[str], fenced: list[bool]) -> list[int]:
     組は左から同じ長さの並びと作られるので、包んだ区切りは自分どうしで組になる。組にならない並びが
     あれば、まとまりのどの並びよりも 1 つ長くする。インラインのコードは同じ長さの並びとしか組に
     ならないので、組にならない並びが、包んだ区切りと組になってコードの範囲を変えることはない。
+    その長さが _MAX_WRAP_FENCE を超えるまとまりは 0(包まない。確かめで残りを見つけ、_disarm
+    で直す)。
     """
     fences = [1] * len(lines)
     start = 0
@@ -515,7 +529,7 @@ def _wrap_fences(lines: list[str], fenced: list[bool]) -> list[int]:
         if any(_code_spans(lines[k]) is None for k in block):
             longest = max(len(m[0]) for k in block for m in _BACKTICK_RUN.finditer(lines[k]))
             for k in block:
-                fences[k] = longest + 1
+                fences[k] = longest + 1 if longest < _MAX_WRAP_FENCE else 0
         start = index + 1
     return fences
 
@@ -552,9 +566,10 @@ def _filter_links(
     """許していないリンクを label の文字に、URL をインラインのコードにする。
 
     before・after は text の前後の字(インラインのコードの区切りと隣り合うかを見る)。リンクの
-    定義として読むのは、text が行の先頭から始まるとき(line_start)だけ。
+    定義として読むのは、text が行の先頭から始まるとき(line_start)だけ。fence が 0 なら URL は
+    包まずに残す(確かめで見つけ、_disarm で直す)。
     """
-    reference = _REFERENCE.fullmatch(text) if line_start else None
+    reference = _REFERENCE.fullmatch(text) if line_start and fence else None
     if (
         reference is not None
         and not reference["label"].startswith("^")  # Obsidian の脚注の定義はそのまま
@@ -582,8 +597,7 @@ def _filter_links(
                 else:
                     out.append(
                         _filter_links(
-                            label, keys, fence, _char(text, pos - 1, before),
-                            _char(text, end, after),
+                            label, keys, fence, _last(out, before), _char(text, end, after)
                         )
                     )
                 pos = end
@@ -592,14 +606,11 @@ def _filter_links(
             auto = _AUTOLINK.match(text, pos)
             if auto is not None:
                 url = auto[0][1:-1]
-                if _allowed(url, keys):
+                if not fence or _allowed(url, keys):
                     out.append(auto[0])
                 else:
                     out.append(
-                        _as_code(
-                            url, fence, _char(text, pos - 1, before),
-                            _char(text, auto.end(), after),
-                        )
+                        _as_code(url, fence, _last(out, before), _char(text, auto.end(), after))
                     )
                 pos = auto.end()
                 continue
@@ -611,14 +622,11 @@ def _filter_links(
                     pos > 0 and text[pos - 1] == "`"
                     and bare.end() < len(text) and text[bare.end()] == "`"
                 )
-                if already_wrapped or _allowed(url, keys):
+                if not fence or already_wrapped or _allowed(url, keys):
                     out.append(url)
                 else:
                     out.append(
-                        _as_code(
-                            url, fence, _char(text, pos - 1, before),
-                            _char(text, pos + len(url), after),
-                        )
+                        _as_code(url, fence, _last(out, before), _char(text, pos + len(url), after))
                     )
                 pos += len(url)
                 continue
@@ -630,9 +638,9 @@ def _filter_links(
 class _LinkScanner:
     """1 行の中の `[label](url …)`(前に `!`・`\\!`)を、行の長さに比例する時間で読む。
 
-    label は最初の escape されていない `]` まで(前もって全位置について求める)。宛先は戻らずに
-    読み、閉じの `)` が無くて失敗した宛先の範囲から始まる別の宛先は読まない。そこにリンクが
-    あっても、確かめ(_unsafe_lines)が捕まえる。
+    label は最初の escape されていない `]` まで(前もって全位置について求める)。宛先は `](` の
+    位置ごとに 1 回だけ読み、戻らない。閉じの `)` が無くて失敗した宛先の範囲から始まる別の宛先は
+    読まない。そこにリンクがあっても、確かめ(_unsafe_lines)が捕まえる。
     """
 
     def __init__(self, text: str) -> None:
@@ -650,10 +658,13 @@ class _LinkScanner:
                 self.label_end[p] = self.label_end[p + 2] if escaped else -1
             elif ch != "\n":
                 self.label_end[p] = self.label_end[p + 1]
-        # next_close[p]: p 以降で最初の `)` の位置(無ければ -1)
+        # next_close[p]・next_gt[p]: p 以降で最初の `)`・`>` の位置(無ければ -1)
         self.next_close = [-1] * (n + 1)
+        self.next_gt = [-1] * (n + 1)
         for p in range(n - 1, -1, -1):
             self.next_close[p] = p if text[p] == ")" else self.next_close[p + 1]
+            self.next_gt[p] = p if text[p] == ">" else self.next_gt[p + 1]
+        self.destinations: dict[int, tuple[int, str] | None] = {}  # `](` の位置 → 宛先
         self.failed_until = 0  # ここより前から始まる宛先は読まない
 
     def match(self, pos: int) -> tuple[int, str, str] | None:
@@ -668,18 +679,29 @@ class _LinkScanner:
         close = self.label_end[pos + 1]
         if close < 0 or not text.startswith("](", close):
             return None
-        start = close + 2
+        if close not in self.destinations:
+            self.destinations[close] = self._destination(close + 2)
+        found = self.destinations[close]
+        if found is None:
+            return None
+        end, url = found
+        return end, text[pos + 1 : close], url
+
+    def _destination(self, start: int) -> tuple[int, str] | None:
+        """`(` の次から宛先と後ろを読み、(閉じの `)` の次の位置, 宛先) を返す。"""
+        text = self.text
         while start < len(text) and text[start].isspace():
             start += 1
         if start < self.failed_until:
             return None
-        angle = _LINK_URL_ANGLE.match(text, start)
-        if angle is not None and (end := self._close(angle.end())) is not None:
-            return end, text[pos + 1 : close], angle[0]
+        if text.startswith("<", start):
+            gt = self.next_gt[start + 1]
+            if gt > start + 1 and (end := self._close(gt + 1)) is not None:
+                return end, text[start : gt + 1]
         plain = _LINK_URL_PLAIN.match(text, start)
         assert plain is not None  # 空の並びにも一致する
         if (end := self._close(plain.end())) is not None:
-            return end, text[pos + 1 : close], plain[0]
+            return end, plain[0]
         self.failed_until = max(self.failed_until, plain.end())
         return None
 
@@ -694,8 +716,13 @@ class _LinkScanner:
 
 
 def _char(text: str, index: int, outside: str) -> str:
-    """text の index の字。範囲の外なら outside(text の前後の字)。"""
-    return text[index] if 0 <= index < len(text) else outside
+    """text の index の字。範囲の外なら outside(text の後ろの字)。"""
+    return text[index] if index < len(text) else outside
+
+
+def _last(out: list[str], outside: str) -> str:
+    """出力の最後の字(直前に包んだ区切りとの隣り合いを見る)。出力が空なら outside。"""
+    return next((piece[-1] for piece in reversed(out) if piece), outside)
 
 
 def _as_code(url: str, fence: int = 1, before: str = "", after: str = "") -> str:
