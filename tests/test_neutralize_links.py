@@ -86,7 +86,7 @@ def _bare(text: str, keys: set[tuple[str, ...]]) -> list[str]:
         while start > 0 and text[start - 1] in _SCHEME_CHARS:
             start -= 1
         head = _URL_START.search(text, start, colon + 3)  # スキームは英字で始まる
-        tail = _URL_TAIL.match(text, colon + 3)
+        tail = _URL_TAIL.match(text, colon + 3) if head is not None else None
         if head is None or tail is None:
             pos = colon + 1
             continue
@@ -243,6 +243,8 @@ def test_url_inside_allowed_url_is_left_as_is() -> None:
 def test_empty_label_between_wrapped_url_and_code_keeps_spans_apart() -> None:
     assert _check("<https://a.example/>[](x)`code`") == "`https://a.example/` `code`"
     assert _check("`a`[](https://bad.example/)`b`") == "`a` `b`"
+    # 閉じていないバッククォートのある行(行全体を 1 つの部分として直す)
+    assert _check("`a`[](x)`b` `") == "`a` `b` `"
 
 
 def test_output_just_under_verify_limit_is_stable() -> None:
@@ -346,12 +348,13 @@ _BAD = " https://bad.example/"
         lambda n: "x" + "`" * n + _BAD * n,
         lambda n: "[](x)" * n + _BAD,
         lambda n: "https://a.example/" * n + _BAD,
+        lambda n: "://" * n + _BAD,  # スキームの無い `://` の後ろを読み直さない
     ],
 )
 def test_link_filter_time_grows_linearly(make: Callable[[int], str]) -> None:
-    # 大きい方も上限(100,000 字)に収まる回数にし、同じ処理の時間を比べる
-    small = _seconds(lambda: neutralize_untrusted_links(make(450), set()))
-    large = _seconds(lambda: neutralize_untrusted_links(make(3600), set()))
+    # 大きい方も、直した後まで上限(100,000 字)に収まる回数にし、同じ処理の時間を比べる
+    small = _seconds(lambda: neutralize_untrusted_links(make(400), set()))
+    large = _seconds(lambda: neutralize_untrusted_links(make(3200), set()))
     assert large < 20 * small + 0.05  # 8 倍の入力。2 乗なら 64 倍になる
 
 

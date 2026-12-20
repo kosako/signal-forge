@@ -470,8 +470,9 @@ def _text_urls(text: str) -> Iterator[tuple[int, int, str]]:
                 start -= 1
             while start < colon and not text[start].isalpha():
                 start += 1
-            tail = _URL_TAIL.match(text, colon + 3)
-            if start < colon and tail is not None:
+            # スキームが無ければ続きを読まない(`://` が並ぶと、続きを何度も読み直すため)
+            tail = _URL_TAIL.match(text, colon + 3) if start < colon else None
+            if tail is not None:
                 yield start, tail.end(), text[start : tail.end()]
                 covered = tail.end()
         colon = text.find("://", colon + 1)
@@ -648,6 +649,8 @@ def _filter_links(
                 changed = True
         if _join(out, piece, made=made or changed):
             made = changed
+        elif changed:
+            made = True  # 消した所は、次に足す字と隣り合う
         pos += step
     return "".join(out)
 
