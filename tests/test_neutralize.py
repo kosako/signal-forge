@@ -8,6 +8,7 @@ from app.export.neutralize import (
     neutralize_untrusted_links,
     source_urls,
 )
+from tests.test_neutralize_links import clickable as _clickable
 
 
 def test_untrusted_links_only_keep_source_urls_and_are_idempotent() -> None:
@@ -58,9 +59,10 @@ def test_untrusted_links_require_exact_path_and_http_scheme() -> None:
 
 
 def test_untrusted_bare_url_stops_before_quote() -> None:
+    # 先に neutralize_markdown がかかり、タグの始まりは &lt; になる(GH#701)
     source = '<img src="https://bad.example/p.png">'
     result = neutralize_untrusted_links(source, set())
-    assert result == '<img src="`https://bad.example/p.png`">'
+    assert result == '&lt;img src="`https://bad.example/p.png`">'
     assert neutralize_untrusted_links(result, set()) == result
 
 
@@ -72,17 +74,27 @@ def test_untrusted_email_autolink_is_not_clickable() -> None:
 
 
 @pytest.mark.parametrize("prefix", ["> ", "> > ", "- ", "> - ", "1. "])
-def test_untrusted_reference_in_quote_or_list_loses_definition(prefix: str) -> None:
-    source = f"{prefix}[r]: https://bad.example/ref"
+def test_untrusted_reference_in_quote_or_list_is_not_clickable(prefix: str) -> None:
+    # 定義の行は描画されない。使う側の行が確かめで見つかり、リンクにならない形になる(GH#701)
+    source = f"{prefix}[r]: https://bad.example/ref\n\n{prefix}[使う][r]"
     result = neutralize_untrusted_links(source, set())
-    assert result == f"{prefix}[r] `https://bad.example/ref`"
+    assert _clickable(result) == []
     assert neutralize_untrusted_links(result, set()) == result
 
 
+def test_unused_reference_definition_is_left_as_is() -> None:
+    # 使われていない定義は描画されず、クリックもできない(GH#701。確かめを通るのでそのまま)
+    source = "[r]: https://bad.example/ref"
+    assert neutralize_untrusted_links(source, set()) == source
+
+
 def test_untrusted_url_with_ambiguous_code_delimiters_is_idempotent() -> None:
+    # 包む区切りは、まとまりのどの並びよりも長くする。組にならない `` と ` が、包んだ区切りと
+    # 組にならない(GH#701)
     source = "``a` https://bad.example/amb"
     result = neutralize_untrusted_links(source, set())
-    assert result == "``a` `https://bad.example/amb`"
+    assert result == "``a` ```https://bad.example/amb```"
+    assert _clickable(result) == []
     assert neutralize_untrusted_links(result, set()) == result
 
 
