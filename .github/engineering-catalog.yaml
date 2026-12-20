@@ -7,13 +7,14 @@ selection:
   technologies:
     - id: sqlite
       why: >-
-        手元の 1 台で完結させる方針のため。正本を SQLite の 1 つに置き、
+        手元の 1 台で完結させる方針のため。記事・分析・配信の記録の正本を SQLite にまとめ、
         朝の batch と受信の process は、SQLite だけを介してやりとりする。
       alternatives: >-
-        記事を既製の RSS reader の DB に置き、SQLite を分析と配信の記録だけにする案は、
-        正本が 2 つに分かれるので採らなかった。ほかの database と比べた記録は、残っていない。
+        初期の構想で、個人用で 1 台なら SQLite で足り、運用が軽くバックアップしやすいとし、
+        PostgreSQL やベクトル DB は初期には過剰とした。記事を既製の RSS reader の DB に置き、
+        SQLite を分析と配信の記録だけにする案は、正本が 2 つに分かれるので採らなかった。
       review_when: 別の machine から、同じデータに書き込む process が要ることになったとき。
-      detail: docs/plans/00-comparison.md
+      detail: docs/plans/intelligence_service_handoff.md
     - id: telegram-bot-api
       why: >-
         通知と操作の UI を自作せず、スマホで受けて、ボタンで返すため。
@@ -28,8 +29,9 @@ selection:
       why: >-
         すでにある、常時動いている Mac で動かすため。朝の batch は時刻で起動し、受信は常駐させる。
       alternatives: >-
-        受信を周期の実行でまとめて取り込む方式と比べ、常駐にした。ボタンへの応答が約 10 秒で
-        失効するため。ほかの起動の仕組みと比べた記録は、残っていない。
+        初期の構想で、アプリの中に常駐のスケジューラを持たせるより、OS のスケジューラで CLI を
+        定期実行する方が単純とした。受信は、周期の実行でまとめて取り込む方式と比べ、常駐にした。
+        ボタンへの応答が約 10 秒で失効するため。
       review_when: Mac ではない server に移すと決めたとき。
       detail: docs/design/00-architecture.md
     - id: obsidian
@@ -44,10 +46,11 @@ selection:
     - id: pydantic
       why: >-
         LLM の出力を、決めた形の JSON に限るため。形を pydantic の class で書き、そこから作った
-        JSON Schema を構造化出力として LLM に渡し、返った JSON を同じ class で検証する。
+        JSON Schema を LLM に渡す。主の Codex CLI には prompt に入れて渡し、Claude API には
+        構造化出力として渡す。返った JSON は、どちらも同じ class で検証する。
         URL やコマンドを表せる欄を形に置かず、外から来る指示への守りにもしている。
       alternatives: >-
         ほかの検証の道具と比べた記録は、残っていない。
-      review_when: LLM に出力の形を渡す方法を、構造化出力から変えるとき。
+      review_when: LLM の出力の形を、JSON Schema で渡せないエンジンに替えるとき。
       detail: docs/design/03-analysis-ranking.md
 exceptions: []
