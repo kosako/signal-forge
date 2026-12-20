@@ -747,17 +747,26 @@ def translation_messages(raw: str) -> list[str]:
     ):
         footer = TRANSLATION_TRUNCATED_NOTE
         body_raw = body_raw[: -len(TRANSLATION_TRUNCATED_NOTE)].rstrip()
+    # 見出しかどうかは、切る前の元の行で決める(切った断片の頭の # を見出しと読まない)
     pieces: list[str] = []
     for line in body_raw.split("\n"):
+        heading = _MARKDOWN_HEADING_RE.match(line)
+        if heading is not None:
+            line = heading.group(1)
+        rendered: list[str] = []
         while _utf16_len(line) > _TRANSLATION_BODY_BUDGET:
             cut = _utf16_prefix_chars(line, _TRANSLATION_BODY_BUDGET)
-            pieces.append(line[:cut])
+            rendered.append(line[:cut])
             line = line[cut:]
-        pieces.append(line)
+        rendered.append(line)
+        pieces.extend(
+            f"<b>{escape_text(text)}</b>" if heading is not None else escape_text(text)
+            for text in rendered
+        )
     chunks: list[list[str]] = [[]]
     used = 0
     for piece in pieces:
-        size = _utf16_len(piece) + 1  # 改行の分
+        size = visible_length(piece) + 1  # 改行の分
         if chunks[-1] and used + size > _TRANSLATION_BODY_BUDGET:
             chunks.append([])
             used = 0
@@ -773,7 +782,7 @@ def translation_messages(raw: str) -> list[str]:
         ]
     messages = []
     for index, chunk in enumerate(chunks, start=1):
-        body = "\n".join(_translation_line(line) for line in chunk).strip("\n")
+        body = "\n".join(chunk).strip("\n")
         if index == len(chunks):
             if cut:
                 body += f"\n\n{escape_text(_TRANSLATION_CUT_NOTE)}"
@@ -781,13 +790,6 @@ def translation_messages(raw: str) -> list[str]:
                 body += f"\n\n{escape_text(footer)}"
         messages.append(f"<b>🇯🇵 和訳 {index}/{len(chunks)}</b>\n\n{body}")
     return messages
-
-
-def _translation_line(line: str) -> str:
-    heading = _MARKDOWN_HEADING_RE.match(line)
-    if heading is not None:
-        return f"<b>{escape_text(heading.group(1))}</b>"
-    return escape_text(line)
 
 
 def _utf16_prefix_chars(text: str, budget: int) -> int:

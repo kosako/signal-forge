@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+from pydantic import ValidationError
+
 from app.config import Config, DigConfig
 from app.deepdive import (
     TranslatedBody,
@@ -52,6 +55,27 @@ def test_japanese_is_built_from_translations_only() -> None:
     )
 
 
+def test_heading_only_section_is_allowed_but_blank_section_is_not() -> None:
+    # チャンクの境目で見出しの段落だけが残ると、見出しだけの節になる。見出しも訳文も空白は不可
+    note, japanese = _translation_chunk_markdown(
+        ["Results"], "\n\n", chunk_result(([1], "結果", "")), 1, 2
+    )
+    assert note == f"## 結果\n\n{SOURCE}\n> Results"
+    assert japanese == "## 結果"
+    with pytest.raises(ValidationError):
+        TranslationSection(paragraphs=[1], heading=" ", translation="\u3000\n")
+
+
+def test_translate_body_with_heading_only_chunk(tmp_path, monkeypatch) -> None:
+    # 見出しの段落だけが最初のチャンクになる本文でも、深掘りは失敗しない
+    results = iter([chunk_result(([1], "結果", "")), chunk_result(([1], "", "売上が伸びた。"))])
+    monkeypatch.setattr("app.deepdive.complete_with_retry", lambda *a, **k: next(results))
+    monkeypatch.setattr("app.deepdive._TRANSLATE_CHUNK_CHARS", 12)
+    config = Config(config_dir=tmp_path)
+    result = _translate_body(config, lambda _effort: None, "Results\n\nSales rose.")
+    assert result.japanese == "## 結果\n\n売上が伸びた。"
+
+
 def test_translate_body_appends_truncation_note_to_japanese(tmp_path, monkeypatch) -> None:
     config = replace(Config(config_dir=tmp_path), dig=DigConfig(translation_max_chars=20))
     monkeypatch.setattr(
@@ -70,6 +94,13 @@ def test_translation_messages_escape_and_bold_headings() -> None:
         "&lt;i&gt;本文&lt;/i&gt; &amp; [リンク](https://x.example)"
     ]
     assert translation_messages("  \n\n") == []
+
+
+def test_fragment_of_a_long_line_is_not_read_as_a_heading() -> None:
+    # 見出しかどうかは切る前の元の行で決める。切った断片の頭の # は文字のまま
+    messages = translation_messages("あ" * 3879 + "C# の例")
+    assert len(messages) == 2
+    assert messages[1] == "<b>🇯🇵 和訳 2/2</b>\n\n# の例"
 
 
 def test_translation_messages_split_long_lines_within_the_limit() -> None:

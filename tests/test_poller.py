@@ -2406,6 +2406,24 @@ def test_translation_button_without_text_or_on_other_message(conn, tmp_path) -> 
     assert translation_sent_at(conn, translated) is None
 
 
+@pytest.mark.parametrize("arg", ["²", "99999999999999999999"])
+def test_callback_with_non_ascii_or_huge_number_is_discarded(conn, tmp_path, arg) -> None:
+    # 番号は ASCII の数字で SQLite の整数に収まるものだけ。外れたら不正形式として破棄する
+    api = FakeApi([[{
+        "update_id": 1,
+        "callback_query": {
+            "id": "cb1",
+            "from": {"id": OWNER_ID},
+            "data": f"d:{arg}:j",
+            "message": {"message_id": 700, "chat": {"id": CHAT_ID}},
+        },
+    }]])
+    poll_once(conn, answer_config(tmp_path), api, logger)
+
+    assert api.answered == [("cb1", None)]
+    assert api.sent == []
+
+
 def test_read_button_keeps_translation_button(conn, tmp_path) -> None:
     # 読んだ・不要で盤面を作り直しても、和訳のあるカードの 🇯🇵 和訳は残す
     _item_id, dig_id = add_translated_card(conn)

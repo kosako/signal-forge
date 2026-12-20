@@ -64,7 +64,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal, NamedTuple
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.analysis.llm import (
     DEFAULT_TIMEOUT_S,
@@ -257,7 +257,15 @@ class TranslationSection(BaseModel):
 
     paragraphs: list[int] = Field(min_length=1)  # 節に入る原文の段落の番号(1 始まり)
     heading: str = Field(max_length=200)  # 節の見出しの訳(無ければ空文字)
-    translation: str = Field(min_length=1)  # 節の訳文(原文は書き写さない)
+    translation: str  # 節の訳文(原文は書き写さない。見出しだけの節では空文字)
+
+    @model_validator(mode="after")
+    def _heading_or_translation(self) -> TranslationSection:
+        # 見出しだけの節(チャンクの境目で見出しの段落が 1 つだけ残ったときなど)は許し、
+        # 見出しも訳文も空白だけの節は許さない
+        if not self.heading.strip() and not self.translation.strip():
+            raise ValueError("見出しか訳文のどちらかが要る")
+        return self
 
 
 class TranslationChunk(BaseModel):
@@ -1817,7 +1825,8 @@ def _translate_body(
         )
         markdown, text = _translation_chunk_markdown(units, joiner, result, index, len(chunks))
         parts.append(markdown)
-        japanese.append(text)
+        if text:
+            japanese.append(text)
     markdown = "\n\n".join(parts)
     if truncated:
         markdown += f"\n\n{_TRANSLATION_TRUNCATED}\n"
@@ -1864,7 +1873,10 @@ def _translation_chunk_markdown(
         for section in result.sections
     ]
     japanese = "\n\n".join(
-        f"## {heading}\n\n{text}" if heading else text for heading, text, _ in sections
+        part
+        for heading, text, _ in sections
+        for part in (f"## {heading}" if heading else "", text)
+        if part
     )
     order = [number for _, _, numbers in sections for number in numbers]
     if order != list(range(1, len(units) + 1)):
@@ -1877,9 +1889,10 @@ def _translation_chunk_markdown(
         return f"{_source_callout(units, joiner)}\n\n{japanese}", japanese
     parts = []
     for heading, text, numbers in sections:
-        head = f"## {heading}\n\n" if heading else ""
         source = _source_callout([units[number - 1] for number in numbers], joiner)
-        parts.append(f"{head}{source}\n\n{text}")
+        parts.append(
+            "\n\n".join(part for part in (f"## {heading}" if heading else "", source, text) if part)
+        )
     return "\n\n".join(parts), japanese
 
 

@@ -126,6 +126,9 @@ TIMER_RETRY_S = 300
 # 子が台帳を読み終えた後に積まれた仕事を、子の終了後すぐ拾うための待ち時間(GH#620)。
 SHORT_POLL_S = 5
 
+# SQLite の INTEGER の最大(callback_data の番号の上限)
+_SQLITE_MAX_INT = 2**63 - 1
+
 
 def poller_last_ok_at(conn: sqlite3.Connection) -> datetime | None:
     value = get_state(conn, POLLER_LAST_OK_KEY)
@@ -479,6 +482,12 @@ def _handle_callback(
     # callback_data 種別のディスパッチ(形式の正本は設計 04 §3。64バイト以内・3要素)
     data = callback.get("data")
     parts = data.split(":") if isinstance(data, str) and len(data.encode()) <= 64 else []
+    # 数字の引数は ASCII の数字で、SQLite の整数に収まるものだけ。str.isdigit は ² なども通し
+    # (int にできない)、大きすぎる番号は照合で OverflowError になるので、不正形式として扱う
+    if len(parts) == 3 and parts[1].isdigit() and (
+        not parts[1].isascii() or int(parts[1]) > _SQLITE_MAX_INT
+    ):
+        parts = []
     if len(parts) == 3:
         prefix, arg, code = parts
         if prefix == "s" and arg.isdigit() and code in _REACTION_VALUES:
