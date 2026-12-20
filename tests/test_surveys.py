@@ -2277,7 +2277,7 @@ def test_no_skip_buttons_without_plan_or_when_daily_cap_zero(conn, tmp_path) -> 
     assert no_plan == {"inline_keyboard": [[dismiss_button(item)]]}  # 👎 不要だけ(GH#409)
 
 
-def test_skip_buttons_follow_rows_when_list_is_split(conn, tmp_path) -> None:
+def test_plan_row_buttons_follow_rows_when_list_is_split(conn, tmp_path) -> None:
     # 一覧が複数通に分かれても(GH#349)、どの 1 通も、その 1 通に載せた予定の行のボタンだけを持つ
     silence_watchdog(conn)
     planned = []
@@ -2300,7 +2300,7 @@ def test_skip_buttons_follow_rows_when_list_is_split(conn, tmp_path) -> None:
     assert all(markup is not None for _, _, markup in messages[:-1])
 
 
-def test_skip_buttons_per_message_are_capped(conn, tmp_path) -> None:
+def test_plan_row_buttons_per_message_are_capped(conn, tmp_path) -> None:
     # 短い行なら 1 通に多くの行が入る。ボタンは 1 通に DIG_BACKLOG_MAX_BUTTONS 個までにし、
     # 超える分は次の 1 通に分ける(Telegram の inline keyboard の上限)
     from app.delivery.surveys import DIG_BACKLOG_MAX_BUTTONS
@@ -2472,6 +2472,7 @@ def test_skip_button_rejected_unless_owner_presses_recorded_list(
     item = add_queued_bookmark(conn, "https://a/1", enqueued_at="2026-07-01T00:00:00Z")
     config = config_with_cap(tmp_path, 2)
     [(message_id, _, markup)] = sent_backlog(conn, config)
+    markup = with_skip(markup, item)  # GH#710 より前の一覧(盤面に ⏭️ があっても照合で拒む)
     options = {"message_id": message_id, **press}
 
     api = FakeApi([[skip_press(item, options.pop("message_id"), markup, **options)]])
