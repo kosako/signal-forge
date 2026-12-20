@@ -1093,13 +1093,14 @@ def _dig_one(
     is_tweet_body = _is_tweet_url(candidate.canonical_url)
     source_note_name: str | None = None
     source_note_body: str | None = None
+    translation_ja: str | None = None  # カードの 🇯🇵 和訳で送る日本語(GH#708)
     if not is_tweet_body:
         if _is_japanese_source(candidate):
             source_note_name = f"{date_prefix}-{candidate.item_id}-原文-{slug}"
             source_note_body = _source_note_ja(candidate, note_name)
         else:
             source_note_name = f"{date_prefix}-{candidate.item_id}-対訳-{slug}"
-            source_note_body = _source_note_translated(
+            source_note_body, translation_ja = _source_note_translated(
                 config, engine_factory, candidate, note_name
             )
 
@@ -1138,9 +1139,9 @@ def _dig_one(
             """
             INSERT INTO dig_results
               (item_id, run_id, note_name, source_note_name, angle, card_text,
-               note_markdown, source_note_markdown,
+               note_markdown, source_note_markdown, translation_ja,
                review_status, review_findings, review_cost_usd, on_demand, dig_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 candidate.item_id,
@@ -1151,6 +1152,7 @@ def _dig_one(
                 card_text,
                 note_body,
                 source_note_body,
+                translation_ja,
                 review.status if review is not None else None,
                 review_findings,
                 review.cost_usd if review is not None else 0.0,
@@ -1771,7 +1773,7 @@ def _translate_body(
     truncated = ""
     if len(body) > config.dig.translation_max_chars:
         body = body[: config.dig.translation_max_chars]
-        truncated = "\n\n> [!warning] 長さ上限により以降の対訳は打ち切り(原典 URL を参照)\n"
+        truncated = f"\n\n{_TRANSLATION_TRUNCATED}\n"
     chunks = _split_paragraphs(body, _TRANSLATE_CHUNK_CHARS)
     template = (_PROMPTS_DIR / f"{TRANSLATE_PROMPT_VERSION}.md").read_text(encoding="utf-8")
     parts: list[str] = []
@@ -1797,6 +1799,35 @@ def _translate_body(
     return "\n\n".join(parts) + truncated
 
 
+# 対訳を長さの上限で打ち切ったときの注記(ノートの callout)と、和訳で送るときの文(GH#708)
+_TRANSLATION_TRUNCATED = "> [!warning] 長さ上限により以降の対訳は打ち切り(原典 URL を参照)"
+_TRANSLATION_TRUNCATED_JA = "(長さの上限で、ここから後は訳していません。元記事を見てください)"
+_TRANSLATION_SOURCE_CALLOUT = "> [!quote]- 原文(英語)"
+
+
+def translation_ja_text(translation: str) -> str | None:
+    """対訳(_translate_body の結果)から、原文の折りたたみを除いた日本語の文(GH#708)。
+
+    原文の callout は _verified_translation_markdown が見出しの行を決まった形にそろえるので、
+    その行と続く引用の行をまとめて除く。打ち切りの注記は文に直す。残りの訳文(LLM の出力)は
+    そのまま返し、送るときに escape する。訳文が無ければ None。
+    """
+    lines = translation.splitlines()
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.strip() == _TRANSLATION_SOURCE_CALLOUT:
+            index += 1
+            while index < len(lines) and re.match(r"^[ \t]*>", lines[index]):
+                index += 1
+            continue
+        kept.append(_TRANSLATION_TRUNCATED_JA if line.strip() == _TRANSLATION_TRUNCATED else line)
+        index += 1
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    return text or None
+
+
 def _verified_translation_markdown(
     markdown: str, chunk: str, index: int, total: int
 ) -> str:
@@ -1807,7 +1838,7 @@ def _verified_translation_markdown(
     removed = 0
     line_index = 0
     while line_index < len(lines):
-        if lines[line_index].strip() != "> [!quote]- 原文(英語)":
+        if lines[line_index].strip() != _TRANSLATION_SOURCE_CALLOUT:
             kept.append(lines[line_index])
             line_index += 1
             continue
@@ -1832,7 +1863,7 @@ def _verified_translation_markdown(
         removed,
         extra={"stage": "dig"},
     )
-    original = "> [!quote]- 原文(英語)\n" + "\n".join(
+    original = f"{_TRANSLATION_SOURCE_CALLOUT}\n" + "\n".join(
         f"> {line}" for line in chunk.split("\n")
     )
     return f"{original}\n\n{''.join(kept).strip()}"
@@ -2003,8 +2034,9 @@ def _source_note_translated(
     engine_factory: Callable[[str], LLMEngine],
     candidate: DigCandidate,
     explainer_note_name: str,
-) -> str:
-    """非日本語ソースの対訳ノート(日本語地の文 + 原文折りたたみ。設計 06 §5.2)。"""
+) -> tuple[str, str | None]:
+    """非日本語ソースの対訳ノート(日本語地の文 + 原文折りたたみ。設計 06 §5.2)と、カードの
+    🇯🇵 和訳で送る日本語の文(GH#708。translation_ja_text)。"""
     translation = _translate_body(config, engine_factory, candidate.body or "")
     frontmatter = {
         "id": candidate.item_id,
@@ -2018,7 +2050,7 @@ def _source_note_translated(
     }
     # 対訳は LLM の出力で、原文の節も含む(GH#377)
     allowed = source_urls(candidate.body or "") | {candidate.canonical_url}
-    return render_frontmatter(frontmatter) + neutralize_untrusted_links(
+    note = render_frontmatter(frontmatter) + neutralize_untrusted_links(
         neutralize_markdown(
             f"\n> [!info] 全訳(私的利用)。解説と検証は [[{explainer_note_name}]] へ。"
             "原文は各節の折りたたみを開くと読めます。\n\n"
@@ -2027,6 +2059,7 @@ def _source_note_translated(
         ),
         allowed,
     )
+    return note, translation_ja_text(translation)
 
 
 def _card_text(

@@ -55,6 +55,7 @@ from app.delivery.poller_dig_cards import (
     _record_dig_dismiss,
     _record_dig_read,
     _record_dig_request,
+    _record_dig_translation,
 )
 from app.delivery.poller_focus import (
     _record_focus_toggle,
@@ -501,6 +502,11 @@ def _handle_callback(
             return
         if prefix == "d" and arg.isdigit() and code == "t":
             _record_dig_discuss(conn, config, api, callback, callback_id, int(arg), logger)
+            return
+        if prefix == "d" and arg.isdigit() and code == "j":
+            _record_dig_translation(
+                conn, config, api, callback, callback_id, int(arg), logger, now_fn()
+            )
             return
         if prefix == "d" and arg.isdigit() and code in _DIG_READ_CODES:
             _record_dig_read(

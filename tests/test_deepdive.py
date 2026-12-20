@@ -303,6 +303,10 @@ def test_dig_happy_path_en_article(conn, config) -> None:
     assert result["message_id"] == 901
     assert result["published_at"] is not None
     assert result["note_markdown"] is None  # 公開後は本文列を持たない(軽量化)
+    # 🇯🇵 和訳で送る日本語の文は、原文の折りたたみを除いて公開の後も残す(GH#708)
+    assert "訳文" in result["translation_ja"]
+    assert "原文(英語)" not in result["translation_ja"]
+    assert not any(line.startswith(">") for line in result["translation_ja"].splitlines())
     queue = conn.execute("SELECT status FROM dig_queue WHERE item_id = ?", (item,)).fetchone()
     assert queue["status"] == "done"
 
@@ -315,6 +319,9 @@ def test_dig_happy_path_en_article(conn, config) -> None:
     assert "あなたにとって" in card and "世の中にとって" in card
     assert f"SignalForge/DeepDive/{explainer}" in card
     assert "(対訳あり)" in card
+    assert {"text": "🇯🇵 和訳", "callback_data": f"d:{result['id']}:j"} in (
+        api.markups[0]["inline_keyboard"][0]
+    )  # GH#708
 
     # effort: 解説 = config(medium)/ 対訳 = low
     assert "medium" in engines and "low" in engines
@@ -392,6 +399,9 @@ def test_source_note_fetched_is_body_extraction_date(conn, config, language, kin
     source = next(deepdive_dir(config).glob(f"20260722-{item}-{kind}-*.md"))
     front = yaml.safe_load(source.read_text(encoding="utf-8").split("---\n", 2)[1])
     assert front["fetched"] == "2026-07-19"
+    # 🇯🇵 和訳の文は対訳を作った記事だけに残す(日本語の記事には無い。GH#708)
+    translation = conn.execute("SELECT translation_ja FROM dig_results").fetchone()[0]
+    assert (translation is not None) is (kind == "対訳")
 
 
 def test_dig_tweet_body_has_no_source_note(conn, config) -> None:
@@ -3120,7 +3130,7 @@ def test_explainer_and_translation_keep_only_source_links(conn, config, monkeypa
     monkeypatch.setattr(deepdive, "_translate_body", lambda *_: markdown)
     notes = (
         deepdive._explainer_note(candidate, draft, None),
-        deepdive._source_note_translated(config, lambda _: None, candidate, "解説"),
+        deepdive._source_note_translated(config, lambda _: None, candidate, "解説")[0],
     )
     for note in notes:
         assert "[元記事](https://blog.example/post)" in note

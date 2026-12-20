@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 
 from app.config import Config
 from app.delivery.answer_worker import AnswerWorker
@@ -14,8 +15,10 @@ from app.delivery.poller_common import (
     _processed_callback_exists,
 )
 from app.delivery.telegram import (
+    DeliveryError,
     TelegramApi,
     dig_card_keyboard,
+    translation_messages,
 )
 from app.dig import (
     dismiss_from_queue,
@@ -110,7 +113,8 @@ def _pressed_dig_card(
 ) -> sqlite3.Row | None:
     """押されたメッセージが、その深掘りカードとして owner の chat に送ったメッセージなら、その行。
 
-    callback_data だけを信じない(GH#141)。行は item_id と、盤面を作り直すための canonical_url。
+    callback_data だけを信じない(GH#141)。行は item_id と、盤面を作り直すための canonical_url と
+    has_translation(🇯🇵 和訳を付けるか。GH#708)。
     """
     message = callback.get("message")
     message_id = message.get("message_id") if isinstance(message, dict) else None
@@ -119,8 +123,9 @@ def _pressed_dig_card(
     if chat_id != config.telegram.owner_chat_id:
         return None
     return conn.execute(
-        "SELECT r.item_id, i.canonical_url FROM dig_results r "
-        "JOIN items i ON i.id = r.item_id WHERE r.id = ? AND r.message_id = ?",
+        "SELECT r.item_id, i.canonical_url, r.translation_ja IS NOT NULL AS has_translation"
+        " FROM dig_results r JOIN items i ON i.id = r.item_id"
+        " WHERE r.id = ? AND r.message_id = ?",
         (dig_result_id, message_id if type(message_id) is int else None),
     ).fetchone()
 
@@ -257,6 +262,7 @@ def _record_dig_read(
         with_requests=config.dig.answer_daily_cap > 0,
         read=current_read,
         dismissed=dismissed,
+        translation=bool(card["has_translation"]),
     )
     _edit_markup_best_effort(api, callback, keyboard, logger)
 
@@ -349,8 +355,102 @@ def _record_dig_dismiss(
         with_requests=config.dig.answer_daily_cap > 0,
         read=read,
         dismissed=current_dismissed,
+        translation=bool(card["has_translation"]),
     )
     _edit_markup_best_effort(api, callback, keyboard, logger)
+
+
+# 深掘りカードの 🇯🇵 和訳(GH#708)の answer
+_DIG_TRANSLATION_ANSWERS = {
+    "sending": "🇯🇵 和訳を送ります(このカードへの返信で届きます)",
+    "sent": "🇯🇵 和訳は送ってあります(このカードへの返信を見てください)",
+    "none": "和訳がありません(保存の期間を過ぎました。対訳ノートは PC の Obsidian にあります)",
+}
+# 送っている途中で送れなかったときの知らせ(送れた分はそのまま。押し直すと頭から送る)
+_DIG_TRANSLATION_FAILED = "⚠️ 和訳を送りきれませんでした。もう一度 🇯🇵 和訳を押してください"
+
+
+def _record_dig_translation(
+    conn: sqlite3.Connection,
+    config: Config,
+    api: TelegramApi,
+    callback: dict,
+    callback_id: str,
+    dig_result_id: int,
+    logger: logging.Logger,
+    now: datetime,
+) -> None:
+    """深掘りカードの 🇯🇵 和訳(GH#708)。対訳の日本語の文を、カードへの返信で数通に分けて送る。
+
+    押されたメッセージがそのカードであることを確かめる(読んだのボタンと同じ)。LLM は呼ばず、
+    深掘りのときに台帳に残した文(dig_results.translation_ja)を送る。同じカードの和訳は 1 回だけ
+    送る。送り終えたら translation_sent_at と callback の再配達の印を 1 つのトランザクションで
+    書き、二重押しと再配達では送り直さない。answer は送る前に返す(callback の応答の期限を
+    数通の送信で過ぎないため)。途中で送れなかったときは印を書かず、知らせを 1 通試みる(押し
+    直すと頭から送る。送る途中で止まったときの再配達も頭から送る = 無配信より二重送信)。
+    保存の期間を過ぎて purge が文を消したカードでは、ボタンは残るが送るものが無いと答える。
+    """
+    card = _pressed_dig_card(conn, config, callback, dig_result_id)
+    if card is None:
+        logger.warning("カードと結び付かない和訳のボタンを破棄", extra={"stage": "poll"})
+        api.answer_callback_query(callback_id, text="⚠️ このカードには対応できません")
+        return
+    log_extra = {"stage": "poll", "item_id": card["item_id"]}
+    try:
+        row = conn.execute(
+            "SELECT translation_ja, translation_sent_at, message_id FROM dig_results"
+            " WHERE id = ?",
+            (dig_result_id,),
+        ).fetchone()
+        duplicate = _processed_callback_exists(conn, callback_id)
+    except sqlite3.Error as e:
+        logger.error(f"和訳を読めなかった: {type(e).__name__}: {e}", extra=log_extra)
+        api.answer_callback_query(callback_id, text="⚠️ 読み込みに失敗、もう一度")
+        return
+    if duplicate or row["translation_sent_at"] is not None:
+        logger.info("和訳は送ってある(送らない)", extra=log_extra)
+        api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["sent"])
+        return
+    messages = translation_messages(row["translation_ja"] or "")
+    if not messages:
+        logger.info("和訳の文が無い(保存の期間を過ぎた)", extra=log_extra)
+        api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["none"])
+        return
+    api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["sending"])
+    chat_id = config.telegram.owner_chat_id
+    sent = 0
+    try:
+        for text in messages:
+            api.send_message(chat_id, text, reply_to_message_id=row["message_id"])
+            sent += 1
+    except DeliveryError as e:
+        logger.error(
+            f"和訳を送りきれなかった({sent}/{len(messages)} 通): {e}", extra=log_extra
+        )
+        with contextlib.suppress(DeliveryError):
+            api.send_message(
+                chat_id, _DIG_TRANSLATION_FAILED, reply_to_message_id=row["message_id"]
+            )
+        return
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                "UPDATE dig_results SET translation_sent_at = ?"
+                " WHERE id = ? AND translation_sent_at IS NULL",
+                (now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), dig_result_id),
+            )
+            _mark_processed_callback(conn, callback_id, "dig_translation")
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+    except sqlite3.Error as e:
+        # 送れているので知らせない。印が無いので、もう一度押すと送り直す(無配信より二重送信)
+        logger.error(f"和訳を送った印を書けなかった: {type(e).__name__}: {e}", extra=log_extra)
+        return
+    logger.info(f"和訳を送った({len(messages)} 通)", extra=log_extra)
 
 
 # 読んだのまとめ確認(GH#399)の行のボタンの code → 読んだにするか(False = 取り消す)。全部は c:0:a

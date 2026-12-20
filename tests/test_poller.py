@@ -81,13 +81,25 @@ class FakeApi:
         self.edited: list[tuple[int, int, dict]] = []
         self.sent: list[tuple[int, str]] = []
         self.markups: list[dict | None] = []  # sent と同じ順の reply_markup
+        self.replies_to: list[int | None] = []  # sent と同じ順の reply_to_message_id
+        self.fail_after: int | None = None  # この数を送った後の送信を失敗にする
 
-    def send_message(self, chat_id: int, text: str, *, reply_markup: dict | None = None) -> int:
+    def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        reply_markup: dict | None = None,
+        reply_to_message_id: int | None = None,
+    ) -> int:
         error = telegram_text_error(text)
         if error is not None:
             raise DeliveryError(f"Telegram sendMessage が失敗: HTTP 400: {error}")
+        if self.fail_after is not None and len(self.sent) >= self.fail_after:
+            raise DeliveryError("Telegram sendMessage が失敗: HTTP 500")
         self.sent.append((chat_id, text))
         self.markups.append(reply_markup)
+        self.replies_to.append(reply_to_message_id)
         return 900 + len(self.sent)
 
     def get_updates(self, offset: int | None) -> list[dict]:
@@ -2208,6 +2220,154 @@ def test_dig_card_keyboard_has_read_and_dismiss_row(read, dismissed, row) -> Non
     assert dig_card_keyboard(
         5, None, with_requests=False, read=read, dismissed=dismissed
     ) == {"inline_keyboard": [row]}
+
+
+TRANSLATION = {"text": "🇯🇵 和訳", "callback_data": "d:5:j"}
+
+
+def test_dig_card_keyboard_has_translation_button_only_when_asked() -> None:
+    # GH#708: 対訳の日本語があるカードにだけ、1 行目の最後に 🇯🇵 和訳。LLM を呼ばないので、返事を
+    # しない設定(詳しくが無い)でも付ける
+    keyboard = dig_card_keyboard(5, "https://a.example/1", with_requests=True, translation=True)
+    assert keyboard["inline_keyboard"][0][1:] == [
+        {"text": "📖 詳しく", "callback_data": "d:5:m"}, TRANSLATION,
+    ]
+    assert dig_card_keyboard(5, None, with_requests=False, translation=True) == {
+        "inline_keyboard": [[TRANSLATION], [READ]]
+    }
+    assert "d:5:j" not in str(dig_card_keyboard(5, "https://a.example/1", with_requests=True))
+
+
+# --- 深掘りカードの 🇯🇵 和訳(GH#708。設計 04 §3・06 §5.3) ---
+
+TRANSLATION_SENDING = "🇯🇵 和訳を送ります(このカードへの返信で届きます)"
+TRANSLATION_SENT = "🇯🇵 和訳は送ってあります(このカードへの返信を見てください)"
+
+
+def add_translated_card(
+    conn, text: str = "第一段落 <b>&\n\n## 見出し\n\n第二段落", *, message_id: int = 700
+) -> tuple[int, int]:
+    item_id, dig_id = add_dig_card(conn, message_id=message_id)
+    conn.execute("UPDATE dig_results SET translation_ja = ? WHERE id = ?", (text, dig_id))
+    conn.commit()
+    return item_id, dig_id
+
+
+def translation_sent_at(conn, dig_id: int) -> str | None:
+    return conn.execute(
+        "SELECT translation_sent_at FROM dig_results WHERE id = ?", (dig_id,)
+    ).fetchone()[0]
+
+
+def test_translation_button_sends_japanese_as_replies_once(conn, tmp_path) -> None:
+    # 押すと、台帳の和訳の文を escape してカードへの返信で送る(見出しの行は太字)。answer は送る
+    # 前に返す。二重押し・再配達では送り直さない。返事をしない設定でも送る(LLM を呼ばない)
+    _item_id, dig_id = add_translated_card(conn)
+    config = answer_config(tmp_path, cap=0)
+    api = FakeApi([
+        [dig_button(dig_id, "j")],
+        [dig_button(dig_id, "j", update_id=2)],
+        [dig_button(dig_id, "j")],  # 同じ callback の再配達
+    ])
+    for _ in range(3):
+        poll_once(conn, config, api, logger)
+
+    assert api.sent == [
+        (CHAT_ID, "<b>🇯🇵 和訳 1/1</b>\n\n第一段落 &lt;b&gt;&amp;\n\n<b>見出し</b>\n\n第二段落"),
+    ]
+    assert api.replies_to == [700]
+    assert api.answered == [
+        ("cb1", TRANSLATION_SENDING), ("cb2", TRANSLATION_SENT), ("cb1", TRANSLATION_SENT),
+    ]
+    assert translation_sent_at(conn, dig_id) is not None
+    assert api.edited == []  # 盤面は変えない
+
+
+def test_long_translation_is_split_into_numbered_replies(conn, tmp_path) -> None:
+    # 1 通は返事と同じ上限まで。段落の行の単位で分け、各通に「🇯🇵 和訳 N/M」を置く
+    paragraphs = [f"{index}" + "あ" * 3000 for index in range(3)]
+    _item_id, dig_id = add_translated_card(conn, "\n\n".join(paragraphs))
+    api = FakeApi([[dig_button(dig_id, "j")]])
+
+    poll_once(conn, answer_config(tmp_path), api, logger)
+
+    assert [text.split("\n", 1)[0] for _, text in api.sent] == [
+        f"<b>🇯🇵 和訳 {index}/3</b>" for index in (1, 2, 3)
+    ]
+    assert [text.split("\n\n", 1)[1] for _, text in api.sent] == paragraphs
+    assert api.replies_to == [700, 700, 700]
+
+
+def test_translation_send_failure_leaves_it_unsent(conn, tmp_path) -> None:
+    # 途中で送れなければ印を書かず(押し直すと頭から送る)、知らせを 1 通試みる
+    _item_id, dig_id = add_translated_card(conn, "あ" * 3000 + "\n\n" + "い" * 3000)
+    api = FakeApi([[dig_button(dig_id, "j")]])
+    api.fail_after = 1
+    poll_once(conn, answer_config(tmp_path), api, logger)
+
+    assert len(api.sent) == 1 and api.sent[0][1].startswith("<b>🇯🇵 和訳 1/2</b>")
+    assert translation_sent_at(conn, dig_id) is None
+    assert api.answered == [("cb1", TRANSLATION_SENDING)]
+
+    retry = FakeApi([[dig_button(dig_id, "j", update_id=2)]])
+    poll_once(conn, answer_config(tmp_path), retry, logger)
+    assert [text.split("\n", 1)[0] for _, text in retry.sent] == [
+        "<b>🇯🇵 和訳 1/2</b>", "<b>🇯🇵 和訳 2/2</b>",
+    ]
+    assert translation_sent_at(conn, dig_id) is not None
+
+
+def test_translation_failure_notice_is_sent_when_possible(conn, tmp_path) -> None:
+    # 2 通目で失敗し、知らせは送れたとき(FakeApi が 2 通目だけを落とす)
+    class FailSecond(FakeApi):
+        def send_message(self, chat_id, text, **options) -> int:
+            if text.startswith("<b>🇯🇵 和訳 2/2</b>"):
+                raise DeliveryError("Telegram sendMessage が失敗: HTTP 500")
+            return super().send_message(chat_id, text, **options)
+
+    _item_id, dig_id = add_translated_card(conn, "あ" * 3000 + "\n\n" + "い" * 3000)
+    api = FailSecond([[dig_button(dig_id, "j")]])
+    poll_once(conn, answer_config(tmp_path), api, logger)
+
+    assert api.sent[-1] == (
+        CHAT_ID, "⚠️ 和訳を送りきれませんでした。もう一度 🇯🇵 和訳を押してください"
+    )
+    assert api.replies_to == [700, 700]
+    assert translation_sent_at(conn, dig_id) is None
+
+
+def test_translation_button_without_text_or_on_other_message(conn, tmp_path) -> None:
+    # 文が無い(保存の期間を過ぎて purge が消した)カードは送るものが無いと答える。押された
+    # メッセージがそのカードでなければ送らない(callback_data だけを信じない)
+    _item_id, expired = add_dig_card(conn)
+    _item_id, translated = add_translated_card(conn, message_id=701)
+    api = FakeApi([
+        [dig_button(expired, "j")],
+        [dig_button(translated, "j", update_id=2, card_message_id=700)],
+        [dig_button(translated, "j", update_id=3, card_message_id=701, chat_id=CHAT_ID + 1)],
+    ])
+    for _ in range(3):
+        poll_once(conn, answer_config(tmp_path), api, logger)
+
+    assert api.sent == []
+    assert api.answered == [
+        ("cb1", "和訳がありません(保存の期間を過ぎました。対訳ノートは PC の Obsidian にあります)"),
+        ("cb2", "⚠️ このカードには対応できません"),
+        ("cb3", "⚠️ このカードには対応できません"),
+    ]
+    assert translation_sent_at(conn, translated) is None
+
+
+def test_read_button_keeps_translation_button(conn, tmp_path) -> None:
+    # 読んだ・不要で盤面を作り直しても、和訳のあるカードの 🇯🇵 和訳は残す
+    _item_id, dig_id = add_translated_card(conn)
+    api = FakeApi([[dig_button(dig_id, "r")], [dig_button(dig_id, "x", update_id=2)]])
+    poll_once(conn, answer_config(tmp_path), api, logger)
+    poll_once(conn, answer_config(tmp_path), api, logger)
+
+    translation = {"text": "🇯🇵 和訳", "callback_data": f"d:{dig_id}:j"}
+    assert all(translation in edited[2]["inline_keyboard"][0] for edited in api.edited)
+    assert len(api.edited) == 2
 
 
 # --- 深掘りカードの読んだのボタン(GH#398。設計 04 §3・06 §6) ---

@@ -715,6 +715,72 @@ def _utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
+# 深掘りカードの 🇯🇵 和訳(GH#708)。対訳の日本語の文をカードへの返信で送る。1 通は返事と同じ
+# ANSWER_TEXT_MAX_CHARS まで、通数は TRANSLATION_MAX_MESSAGES まで(対訳は入力の
+# [dig].translation_max_chars で打ち切っているので、ふつうは数通に収まる)
+TRANSLATION_MAX_MESSAGES = 8
+_TRANSLATION_CUT_NOTE = (
+    "(長いので、ここまでにしました。続きは PC の Obsidian の対訳ノートにあります)"
+)
+# 見出しの行(「🇯🇵 和訳 8/8」)と打ち切りの注記の分を、1 通の上限から空けておく
+_TRANSLATION_BODY_BUDGET = ANSWER_TEXT_MAX_CHARS - 120
+_MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
+
+
+def translation_messages(raw: str) -> list[str]:
+    """和訳の文(untrusted な LLM の出力)を、parse_mode=HTML の 1 通ずつの本文に分ける。
+
+    行の単位で詰め、1 行が上限を超えるときだけ行の途中で切る。各行は escape し、Markdown の
+    見出しの行だけを太字にする(リンクや強調の記法は文字のまま見せる)。各通の頭に
+    「🇯🇵 和訳 N/M」を置く。TRANSLATION_MAX_MESSAGES 通を超える分は送らず、最後の 1 通に
+    打ち切りの注記を足す。空の文なら空のリスト。
+    """
+    pieces: list[str] = []
+    for line in raw.strip().split("\n"):
+        while _utf16_len(line) > _TRANSLATION_BODY_BUDGET:
+            cut = _utf16_prefix_chars(line, _TRANSLATION_BODY_BUDGET)
+            pieces.append(line[:cut])
+            line = line[cut:]
+        pieces.append(line)
+    chunks: list[list[str]] = [[]]
+    used = 0
+    for piece in pieces:
+        size = _utf16_len(piece) + 1  # 改行の分
+        if chunks[-1] and used + size > _TRANSLATION_BODY_BUDGET:
+            chunks.append([])
+            used = 0
+        if chunks[-1] or piece.strip():  # 通の頭の空行は捨てる
+            chunks[-1].append(piece)
+            used += size
+    chunks = [chunk for chunk in chunks if any(line.strip() for line in chunk)]
+    cut = len(chunks) > TRANSLATION_MAX_MESSAGES
+    chunks = chunks[:TRANSLATION_MAX_MESSAGES]
+    messages = []
+    for index, chunk in enumerate(chunks, start=1):
+        body = "\n".join(_translation_line(line) for line in chunk).strip("\n")
+        if cut and index == len(chunks):
+            body += f"\n\n{escape_text(_TRANSLATION_CUT_NOTE)}"
+        messages.append(f"<b>🇯🇵 和訳 {index}/{len(chunks)}</b>\n\n{body}")
+    return messages
+
+
+def _translation_line(line: str) -> str:
+    heading = _MARKDOWN_HEADING_RE.match(line)
+    if heading is not None:
+        return f"<b>{escape_text(heading.group(1))}</b>"
+    return escape_text(line)
+
+
+def _utf16_prefix_chars(text: str, budget: int) -> int:
+    """text の先頭から、UTF-16 の長さが budget 以内に収まる文字の数(1 以上)。"""
+    used = 0
+    for index, char in enumerate(text):
+        used += _utf16_len(char)
+        if used > budget:
+            return max(index, 1)
+    return len(text)
+
+
 _TAG_RE = re.compile(r"<[^>]*>")
 
 
@@ -826,6 +892,9 @@ _DIG_READ_BUTTONS = {False: ("✅ 読んだ", "r"), True: ("↩️ 読んだを�
 # 👎 不要(x。GH#403)は付けない(GH#706。押されなかった。夜の一覧の行の不要は残す)。不要に
 # してある item のカードには、取り消す手段を残すため ↩️ 不要を取り消す(y)だけを付ける
 _DIG_UNDISMISS_BUTTON = ("↩️ 不要を取り消す", "y")
+# 🇯🇵 和訳(j。GH#708)。日本語以外の Web 記事で、深掘りのときに作った対訳の日本語の文が台帳に
+# あるカードにだけ付ける。返事を作らない(LLM を呼ばない)ので、返事をしない設定でも付ける
+_DIG_TRANSLATION_BUTTON = ("🇯🇵 和訳", "j")
 _URL_BUTTON_MAX = 2048  # 送信が恒久失敗しないよう、変な長さの URL にはボタンを付けない
 _HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
 
@@ -837,12 +906,14 @@ def dig_card_keyboard(
     with_requests: bool,
     read: bool = False,
     dismissed: bool = False,
+    translation: bool = False,
 ) -> dict:
-    """深掘りカードのボタン。1 行目は 🔗 元記事(URL ボタン)/ 📖 詳しく(GH#141・GH#403・
-    GH#706)。
+    """深掘りカードのボタン。1 行目は 🔗 元記事(URL ボタン)/ 📖 詳しく / 🇯🇵 和訳(GH#141・
+    GH#403・GH#706・GH#708)。
 
     URL ボタンは http(s) の URL のときだけ付ける(不正な URL があると sendMessage 自体が
-    400 になり、カードが届かなくなるため)。詳しくは返事をする設定のときだけ付ける。
+    400 になり、カードが届かなくなるため)。詳しくは返事をする設定のときだけ付ける。和訳は
+    translation(台帳に和訳の文がある)のときだけ付ける。
     2 行目は ✅ 読んだ(GH#398)。read(読んだにしてある)なら取り消すボタンに替える。dismissed
     (夜の一覧の行や前のカードで不要にしてある)なら、その右に ↩️ 不要を取り消すを付ける
     (GH#706)。返事をしない設定でも付ける(どちらの記録も返事を作らない)。
@@ -855,6 +926,9 @@ def dig_card_keyboard(
             {"text": label, "callback_data": f"d:{dig_result_id}:{code}"}
             for label, code in _DIG_REQUEST_BUTTONS
         )
+    if translation:
+        label, code = _DIG_TRANSLATION_BUTTON
+        row.append({"text": label, "callback_data": f"d:{dig_result_id}:{code}"})
     marks = [_DIG_READ_BUTTONS[read]]
     if dismissed:
         marks.append(_DIG_UNDISMISS_BUTTON)

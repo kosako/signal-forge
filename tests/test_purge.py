@@ -71,6 +71,25 @@ def test_processed_callbacks_older_than_thirty_days_are_purged(conn, tmp_path) -
     )] == ["recent"]
 
 
+def test_card_translations_older_than_cache_ttl_are_nullified(conn, tmp_path) -> None:
+    # 深掘りカードの 🇯🇵 和訳の文(GH#708)は、記事の本文と同じ cache_ttl_days(既定 30 日)を
+    # 過ぎたら NULL にする。カードの行と送った印は残す
+    item = add_item(conn, "https://a/1", source_id=2, fetched_days_ago=1)
+    for days, sent in ((31, "2026-07-01T00:00:00Z"), (29, None)):
+        conn.execute(
+            "INSERT INTO dig_results (item_id, note_name, card_text, translation_ja,"
+            " translation_sent_at, created_at) VALUES (?, ?, 'カード', '和訳', ?, ?)",
+            (item, f"n{days}", sent, utc_iso(timedelta(days=-days))),
+        )
+
+    counts = purge_expired(conn, Config(config_dir=tmp_path), logger)
+
+    assert counts["translations_nullified"] == 1
+    assert [tuple(row) for row in conn.execute(
+        "SELECT note_name, translation_ja, translation_sent_at FROM dig_results ORDER BY id"
+    )] == [("n31", None, "2026-07-01T00:00:00Z"), ("n29", "和訳", None)]
+
+
 def test_raw_payload_nullified_by_source_ttl(conn, tmp_path) -> None:
     rss_fresh = add_item(conn, "https://a/1", source_id=2, fetched_days_ago=10)  # 30日未満
     rss_old = add_item(conn, "https://a/2", source_id=2, fetched_days_ago=31)
@@ -223,6 +242,7 @@ def test_purge_is_idempotent(conn, tmp_path) -> None:
         "x_signal_excerpts_nullified": 0,
         "short_url_resolutions_deleted": 0,
         "processed_callbacks_deleted": 0,
+        "translations_nullified": 0,
     }
 
 
