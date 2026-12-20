@@ -1632,12 +1632,12 @@ def backlog_line(text: str, item_id: int) -> str:
     ("case", "expected_count", "expected_old_ids", "expected_digest"),
     [
         ("small", 1, [()], "e77815fc263c7e3d5f89f0a828df1dd08fe8694b173f6861d79ebb265e76583b"),
-        ("planned", 1, [()], "c82182f780885b85e8856e4619cbceda4e4c29c1f81bdf3a9b7f08aca32baa11"),
-        ("boundary", 1, [()], "ea5de3bf195497ec6d507f7847cbffaa89d8c1a88dd8a8996d6b064c15b4ee53"),
-        ("old", 1, [(21, 22)], "3e33fad17a9471ea466f66895b661c9a4730b1e9ea0c1bf1126f8ce59d9ee276"),
+        ("planned", 1, [()], "a7bf2cab105dc6ecea5aa1f9cc6b3430fe549d77d99518dfe1b711ec067e75db"),
+        ("boundary", 1, [()], "7e06aaf5913234702b86f4c6f7762dbd3d0172420af53b2c7fe4c1c5ac0f30e8"),
+        ("old", 1, [(21, 22)], "6ec52099c280d0c067c9b9624da2375ded6fd1928547256b5a118a05605508ae"),
         (
             "split", 5, [(), (), (), (31, 32), ()],
-            "4b4d82465265d804eabef0eb47a017faa5f01553c68b108c0249146e56fe1ad5",
+            "9ea1e6b218340524a790ce2c011ee4e967c9336ec5cd536b603ab26795904efa",
         ),
     ],
 )
@@ -1645,6 +1645,8 @@ def test_dig_backlog_render_matches_before_refactor(
     monkeypatch, case, expected_count, expected_old_ids, expected_digest
 ) -> None:
     # 各 digest は分割前の _dig_backlog_text の本文・全ボタン・古い記事 ID から固定した。
+    # 一覧から消える操作の案内の括弧の中を GH#706 で直したので、案内を含む 4 件は固定し直した
+    # (旧の文に戻すと旧の digest と一致することを確かめた)。
     def row(item_id, *, title=None):
         return {
             "item_id": item_id,
