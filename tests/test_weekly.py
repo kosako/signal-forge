@@ -871,8 +871,9 @@ def answer_week(conn, tmp_path) -> tuple[int, int, int, int]:
         ("fatigue", "紹介だけの記事は減らしていい?", None, "紹介するだけの記事"),
     ], start=1):
         ids.append(conn.execute(
-            "INSERT INTO weekly_questions (week_date, position, kind, question, prompt_version, "
-            "focus_topic_id, profile_line) VALUES (?, ?, ?, ?, 'weekly-v002', ?, ?)",
+            "INSERT INTO weekly_questions (week_date, position, kind, question, "
+            "prompt_version, focus_topic_id, profile_line) "
+            "VALUES (?, ?, ?, ?, 'weekly-v002', ?, ?)",
             (WEEK, position, kind, question, topic_id, line),
         ).lastrowid)
     conn.commit()

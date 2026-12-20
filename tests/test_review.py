@@ -573,7 +573,8 @@ def test_prompt_fences_first_analysis_and_strips_nonce(conn, tmp_path) -> None:
     batch = pending_reviews(conn, REVIEW_DAY)
     rows = {r["id"]: r for r in conn.execute(
         "SELECT items.*, documents.extracted_text, documents.extraction_status,"
-        " 'rss:feed-a' AS source_label FROM items JOIN documents ON documents.item_id = items.id"
+        " 'rss:feed-a' AS source_label FROM items"
+        " JOIN documents ON documents.item_id = items.id"
     )}
 
     prompt = build_review_prompt(make_config(tmp_path), "# 関心", [], batch, rows, nonce="abcd1234")
@@ -632,7 +633,8 @@ def test_review_prompt_marks_truncated_body_outside_fence(conn, tmp_path) -> Non
     batch = pending_reviews(conn, REVIEW_DAY)
     rows = {r["id"]: r for r in conn.execute(
         "SELECT items.*, documents.extracted_text, documents.extraction_status,"
-        " 'rss:feed-a' AS source_label FROM items JOIN documents ON documents.item_id = items.id"
+        " 'rss:feed-a' AS source_label FROM items"
+        " JOIN documents ON documents.item_id = items.id"
     )}
 
     prompt = build_review_prompt(make_config(tmp_path), "# 関心", [], batch, rows,
