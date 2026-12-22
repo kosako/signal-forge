@@ -36,7 +36,7 @@ from app.deliver_lock import delivery_lock
 from app.dig import items_with_material
 from app.digest.builder import BOOKMARK_SECTION_MAX
 from app.http import FatalError, FetchDeadlineError, request_bounded
-from app.item_translation_ledger import translation_source
+from app.item_translation_ledger import translatable_items
 from app.language import language_mark
 from app.models import (
     EXTRACTION_FAILED_NOTE,
@@ -355,11 +355,7 @@ def _deliver_locked(
     # 今すぐのボタン(GH#388)は、深掘りの段が動いていて、本文が材料に足りる記事にだけ付ける
     now_ids = items_with_material(conn, config, item_ids) if config.dig.daily_cap > 0 else set()
     # 和訳のボタン(GH#719)は、日本語以外の Web の記事にだけ付ける(X の投稿には付けない)
-    translation_ids = (
-        {i for i in item_ids if translation_source(conn, config, i) is not None}
-        if config.dig.translation_daily_cap > 0
-        else set()
-    )
+    translation_ids = translatable_items(conn, config, item_ids)
 
     sent = 0
     try:
@@ -909,17 +905,41 @@ def reaction_keyboard(
             for label, code in _REACTION_BUTTONS
         ]
     ]
-    second_row = [
-        {"text": f"{label} ✓" if marked else label, "callback_data": f"g:{item_id}:{code}"}
+    second_row = now_and_translation_buttons(
+        f"g:{item_id}",
+        now_code="n",
+        with_now=with_now,
+        now_marked=now_marked,
+        with_translation=with_translation,
+        translation_marked=translation_marked,
+    )
+    if second_row:
+        rows.append(second_row)
+    return {"inline_keyboard": rows}
+
+
+def now_and_translation_buttons(
+    prefix: str,
+    *,
+    now_code: str,
+    with_now: bool,
+    now_marked: bool,
+    with_translation: bool,
+    translation_marked: bool,
+) -> list[dict]:
+    """「⚡ 今すぐ深掘り」と「🇯🇵 和訳」のボタン。digest の記事と 🔖 の追い掛けが使う。
+
+    prefix は callback_data の前半(`g:{item_id}` か `f:{item_id}`)。今すぐの code は渡してもらう
+    (追い掛けの `n` は「いいえ」で使っているため)。
+    """
+    return [
+        {"text": f"{label} ✓" if marked else label, "callback_data": f"{prefix}:{code}"}
         for shown, label, code, marked in (
-            (with_now, _DIG_NOW_LABEL, "n", now_marked),
+            (with_now, _DIG_NOW_LABEL, now_code, now_marked),
             (with_translation, _TRANSLATION_LABEL, "j", translation_marked),
         )
         if shown
     ]
-    if second_row:
-        rows.append(second_row)
-    return {"inline_keyboard": rows}
 
 
 # 深掘りカードのボタン(GH#141。callback_data 形式の正本は設計 04 §3)。📝 要約(s)は付けない

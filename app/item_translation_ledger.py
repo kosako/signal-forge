@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Literal, NamedTuple
 
@@ -81,6 +82,15 @@ def translation_source(
     if ready is not None:
         return TranslationSource(None, ready["translation_ja"], ready["ready_at"])
     return TranslationSource(body, None, None) if body else None
+
+
+def translatable_items(
+    conn: sqlite3.Connection, config: Config, item_ids: Iterable[int]
+) -> set[int]:
+    """item のうち、和訳のボタンを付けるもの。和訳をしない設定(1 日の上限が 0)なら空。"""
+    if config.dig.translation_daily_cap <= 0:
+        return set()
+    return {i for i in item_ids if translation_source(conn, config, i) is not None}
 
 
 def request_translation(
