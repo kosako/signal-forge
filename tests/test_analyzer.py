@@ -787,6 +787,12 @@ def test_post_text_and_author_come_from_same_bookmark(conn, tmp_path) -> None:
     first = x.linked_tw("b1", url, text=POST) | {"author_id": "u1"}
     second = x.linked_tw("b2", url, text="別の人の紹介文 https://t.co/y") | {"author_id": "u2"}
     users = ({"id": "u1", "username": "alice"}, {"id": "u2", "username": "bob"})
+    # bob の投稿は、記事にひも付く前から行がある(取り込みが記事を作るようになる前の行)。
+    # 後から同じ記事にひも付いても、並び順で選ばれない
+    conn.execute(
+        "INSERT INTO x_signals (kind, tweet_id, author_id, author_username, text_excerpt) "
+        "VALUES ('bookmark', 'b2', 'u2', 'bob', '別の人の紹介文 https://t.co/y')"
+    )
     item_id = bookmarked_item(conn, tmp_path, first, httpx.Response(403), users=users)
     config = make_config(tmp_path)
     before = build_prompt(config, "p", [], analyzer._load_rows(conn, [item_id]), nonce="abcd1234")
@@ -805,13 +811,15 @@ def test_post_text_and_author_come_from_same_bookmark(conn, tmp_path) -> None:
         assert "bob" not in prompt and "別の人の紹介文" not in prompt
 
 
-def test_bookmark_merged_into_feed_item_keeps_its_material(conn, tmp_path) -> None:
-    # 既にある RSS の記事へ合流したブックマークには、別の人の投稿の文なので足さない
+@pytest.mark.parametrize("guid", ["guid-1", "b1"], ids=["other-id", "same-id-as-post"])
+def test_bookmark_merged_into_feed_item_keeps_its_material(conn, tmp_path, guid) -> None:
+    # 既にある RSS の記事へ合流したブックマークには、別の人の投稿の文なので足さない。external_id は
+    # ソースごとの番号なので、RSS の GUID が投稿の id と同じでも足さない
     url = "https://a.example/post"
     conn.execute(
         "INSERT INTO items (source_id, external_id, url, canonical_url, title, content_hash) "
-        "VALUES (2, 'guid-1', ?, ?, 'フィードの題', 'sha256:x')",
-        (url, url),
+        "VALUES (2, ?, ?, ?, 'フィードの題', 'sha256:x')",
+        (guid, url, url),
     )
     tweet = x.linked_tw("b1", url, text=POST)
     item_id = bookmarked_item(conn, tmp_path, tweet, httpx.Response(403))

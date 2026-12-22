@@ -499,6 +499,7 @@ def _load_rows(conn: sqlite3.Connection, ids: list[int]) -> list[sqlite3.Row]:
                sources.type || ':' || sources.name AS source_label,
                (SELECT text_excerpt FROM x_signals
                 WHERE x_signals.kind = 'bookmark' AND x_signals.item_id = items.id
+                  AND sources.type = 'x' AND sources.name = 'x:bookmark'
                   AND x_signals.tweet_id = items.external_id
                   AND items.canonical_url
                       <> 'https://x.com/i/web/status/' || items.external_id) AS bookmark_text
