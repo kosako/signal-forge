@@ -201,14 +201,16 @@ def test_x_pages_are_not_fetched_and_api_text_is_kept(conn, tmp_path) -> None:
 
 
 def test_x_api_text_is_not_parsed_as_html(conn, tmp_path) -> None:
-    # X の API の本文は HTML として読まない(GH#717)。HTML として読むと <repo> が消え、改行も
-    # つぶれていた。text(280 字まで)が置き換える &amp; &lt; &gt; の 3 字だけを戻す
-    note_tweet = "npx skills add <repo> -g\n\n" + "<p>コード例</p> の段落。\n" * 20
+    # X の API の本文は HTML として読まず、手を加えない(GH#717)。HTML として読むと <repo> が
+    # 消え、改行もつぶれていた。text の &amp; などは収集のとき tweet_full_text が戻してある
+    note_tweet = (
+        "npx skills add <repo> -g\n\n&lt;p&gt; と <p>\n" + "<p>コード例</p> の段落。\n" * 20
+    )
     long_post = "https://x.com/i/web/status/201"
     add_item(conn, source_id=3, url=long_post, raw_content=note_tweet)
     short_post = "https://x.com/i/web/status/202"
-    escaped = "S&amp;P500 +1.3%\ni want &gt;my&lt; software\n\n書いた &amp;lt; はそのまま"
-    add_item(conn, source_id=3, url=short_post, raw_content=escaped)
+    short_text = "S&P500 +1.3%\ni want >my< software\n\n書いた &lt; はそのまま"
+    add_item(conn, source_id=3, url=short_post, raw_content=short_text)
     calls: list[str] = []
     http = make_http(lambda request: httpx.Response(200, text=X_JS_WALL_HTML), calls)
 
@@ -224,7 +226,7 @@ def test_x_api_text_is_not_parsed_as_html(conn, tmp_path) -> None:
         )
     }
     assert texts[long_post] == note_tweet.strip()
-    assert texts[short_post] == "S&P500 +1.3%\ni want >my< software\n\n書いた &lt; はそのまま"
+    assert texts[short_post] == short_text
 
 
 def test_redirect_to_x_page_is_not_followed(conn, tmp_path) -> None:

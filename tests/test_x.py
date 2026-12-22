@@ -782,6 +782,20 @@ def test_tweet_full_text_falls_back_to_text(note_tweet) -> None:
     assert tweet_full_text(t) == "従来テキスト"
 
 
+def test_tweet_full_text_unescapes_only_text() -> None:
+    # GH#717: text は & < > を &amp; &lt; &gt; で返すので、この 3 つだけを戻す(&amp; は最後。
+    # 投稿者が書いた &lt; は text では &amp;lt; で届く)。note_tweet は置き換えずに返すので、
+    # 投稿者が書いた &lt; も < もそのまま残す
+    from app.connectors.x import tweet_full_text
+
+    escaped = {"id": "1", "text": "S&amp;P500 &gt;my&lt; &amp;lt;p&amp;gt; &amp;copy;"}
+    assert tweet_full_text(escaped) == "S&P500 >my< &lt;p&gt; &copy;"
+    raw = "&lt;p&gt; と <p> と S&P と &amp;"
+    long = {"id": "2", "text": "切り詰め…", "note_tweet": {"text": raw}}
+    assert tweet_full_text(long) == raw
+    assert tweet_full_text({"id": "3"}) is None
+
+
 def test_note_tweet_full_text_preferred() -> None:
     # GH#94: 長文ポストは note_tweet の全文を raw_content に(text は280字切り詰め)。
     # note_tweet が無い普通のポストは従来どおり text

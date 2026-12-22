@@ -196,14 +196,12 @@ def _extract_item(
 
 
 def _x_post_text(raw_content: str) -> str | None:
-    """X の API の投稿の本文(GH#717)。HTML として読まず、X が置き換えた 3 字だけを戻す。
+    """X の API の投稿の本文(GH#717)。HTML として読まず、そのまま使う。
 
-    X の API の text(280 字まで)は `&` `<` `>` を `&amp;` `&lt;` `&gt;` で返す。長文の note_tweet は
-    置き換えずに返す。HTML として読むと、`<repo>` のような文字列が消え、改行もつぶれる。`&amp;` を
-    最後に戻すので、投稿に書かれた `&amp;lt;`(`&lt;` という文字列)は `&lt;` のまま残る。
+    HTML として読むと、`<repo>` のような文字列が消え、改行もつぶれる。text が置き換える
+    `&amp;` `&lt;` `&gt;` は、収集のときに tweet_full_text が戻してある。
     """
-    text = raw_content.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-    return text.strip() or None
+    return raw_content.strip() or None
 
 
 def _not_x_url(url: str) -> bool:
