@@ -405,6 +405,7 @@ def translate(
     if chat_id is None or not is_telegram_configured(config, env):
         typer.echo("Telegram が未設定のため和訳を送れない", err=True)
         raise typer.Exit(code=1)
+    api = create_api(env)  # 依頼を台帳に積む前に、トークンが無ければ止める
     conn = connect(config.db_path)
     apply_migrations(conn, config.db_path)
     if item is not None:
@@ -434,7 +435,6 @@ def translate(
             typer.echo("この記事の和訳は送ってある")
             return
     logger = setup_logging(DEFAULT_LOG_DIR, "translate.log")  # ほかのプロセスとログを分ける
-    api = create_api(env)
     ran = run_translations(
         conn,
         config,

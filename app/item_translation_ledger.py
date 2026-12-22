@@ -20,11 +20,19 @@ RequestOutcome = Literal[
     "accepted", "requested", "running", "unsent", "done", "unavailable", "capped"
 ]
 
-# 送り終えていない行(訳した和訳か、作れなかった知らせ)。保存の期間が過ぎて和訳を消した行は、送る
-# ものが無いので含めない
-UNSENT = (
-    "sent_at IS NULL AND (status = 'failed' OR (status = 'done' AND translation_ja IS NOT NULL))"
-)
+# 送り終える前に保存の期間が過ぎ、purge が和訳を消した依頼の failure
+FAILURE_EXPIRED = "expired"
+
+# 送り終えていない行(訳した和訳か、作れなかった知らせ)。同じメッセージで頼み直された後の知らせは
+# 送らない(新しい依頼の和訳より後に、古い失敗の知らせが届かないように)
+UNSENT = """
+    sent_at IS NULL AND (status = 'done' OR (status = 'failed' AND NOT EXISTS (
+      SELECT 1 FROM item_translations AS newer
+      WHERE newer.item_id = item_translations.item_id
+        AND newer.reply_to_message_id = item_translations.reply_to_message_id
+        AND newer.id > item_translations.id
+    )))
+"""
 
 
 class TranslationSource(NamedTuple):
@@ -44,10 +52,11 @@ def translation_source(
     - X の投稿は和訳しない(2026-12-22 のユーザーの判断)。X の本文は 7 日で消す決まり(GH#2)だが、
       和訳を Telegram に送ると、その文がチャットに残り続けるため。RSS の記事が X の投稿を指すことも
       あるので、ソースの種類ではなく URL で見る
-    - 同じ記事の和訳が残っていれば(ほかのメッセージで作ったもの・深掘りの対訳)、それを使う
-    - 無ければ、本文が材料に足り(has_material)、言語が日本語以外と決まるときだけ訳す。言語は記事に
+    - 本文が材料に足り(has_material)、言語が日本語以外と決まる記事だけを対象にする。言語は記事に
       出す「🌐 英語」の印と同じ判定(detect_language)で決め、決まらない本文(短い日本語の記事、
       取り出しに失敗した PDF の中身など)は訳さない
+    - 同じ記事の和訳が残っていれば(ほかのメッセージで作ったもの・深掘りの対訳)、訳さずにそれを
+      使う。本文が先に消えていても使える
     """
     row = conn.execute(
         "SELECT items.canonical_url, documents.extracted_text FROM items "
@@ -55,6 +64,9 @@ def translation_source(
         (item_id,),
     ).fetchone()
     if row is None or is_x_url(row["canonical_url"]):
+        return None
+    body = row["extracted_text"]
+    if body and (not has_material(body, config) or detect_language(body) in (None, "ja")):
         return None
     ready = conn.execute(
         """
@@ -69,10 +81,7 @@ def translation_source(
     ).fetchone()
     if ready is not None:
         return TranslationSource(None, ready["translation_ja"], ready["ready_at"])
-    body = row["extracted_text"]
-    if not has_material(body, config) or detect_language(body) in (None, "ja"):
-        return None
-    return TranslationSource(body, None, None)
+    return TranslationSource(body, None, None) if body else None
 
 
 def request_translation(
@@ -86,17 +95,14 @@ def request_translation(
     呼び出し側はトランザクションの中で呼ぶ(状態の確認と反映の間に別の実行が書かない)。
     """
     row = conn.execute(
-        "SELECT status, sent_at, translation_ja FROM item_translations "
+        "SELECT status, sent_at FROM item_translations "
         "WHERE item_id = ? AND reply_to_message_id = ? AND status <> 'failed'",
         (item_id, message_id),
     ).fetchone()
     if row is not None:
         if row["status"] != "done":
             return row["status"]
-        if row["sent_at"] is not None:
-            return "done"
-        # 送れないまま保存の期間が過ぎ、purge が和訳を消した(本文も先に消えている)
-        return "unsent" if row["translation_ja"] is not None else "unavailable"
+        return "unsent" if row["sent_at"] is None else "done"
     if translation_source(conn, config, item_id) is None:
         return "unavailable"
     if requests_on(conn, day) >= config.dig.translation_daily_cap:

@@ -51,7 +51,7 @@ plist は `ops/launchd/` に置き、`~/Library/LaunchAgents/` に symlink せ�
 | `<DB>.export.lock` | Daily / Items のノートの export(見切った書き込みが、後の実行の書いたノートを古い内容で置き換えない。設計 04 §7・GH#341) | 10 秒待って諦める(export を段の失敗にして先へ進む。反映していない感想は次の実行で書く) | export の各関数の vault の読み書きの間。見切ったスレッドがあればその終わりまで |
 | `poller.lock`(DB と同じ置き場) | 受信と内蔵タイマーの単一起動(§1.2) | 待たずに終了する(「別の poller が実行中」を stderr に出す) | `intel poll` の実行の間 |
 | `answer.lock`(DB と同じ置き場) | 深掘りカードへの質問への返事と take の追記(§1.2・GH#126・GH#145) | 待たずに何もしない(「別の answer が実行中」で終わる) | `intel answer` のプロセスの終了まで |
-| `<DB>.translate.lock` | 記事の和訳(`intel translate`)を 1 つにする。この中で、作り始めた印の残った依頼を途中で止まったものと見分ける(設計 06 §10・GH#719) | 待たずに何もしない(依頼は実行中の `intel translate` が作る) | `intel translate` の実行の間 |
+| `<DB>.translate.lock` | 記事の和訳(`intel translate`)を 1 つにする。この中で、作り始めた印の残った依頼を途中で止まったものと見分ける(設計 06 §10・GH#719) | 待たずに何もしない(依頼は実行中の `intel translate` が作る。実行の側は、ロックを放した後に台帳を見直し、終わり際に頼まれた分も拾う) | `intel translate` の実行の間 |
 | `x-oauth2-token.lock`(config_dir) | X の OAuth2 の token のローテーション(設計 02 §2・GH#233) | 待つ(refresh の後の側は、先に保存された token を採用する) | refresh の往復から保存まで。`intel x-auth` は code の交換から保存まで(ブラウザ待ちは持たない) |
 
 ## 2. `intel doctor` チェック項目

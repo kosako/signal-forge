@@ -17,7 +17,12 @@ from app.analysis.llm import LLMEngine
 from app.config import Config
 from app.deepdive import _db_side_lock, _translate_body
 from app.delivery.telegram import translation_messages
-from app.item_translation_ledger import UNSENT, translation_source
+from app.item_translation_ledger import (
+    FAILURE_EXPIRED,
+    UNSENT,
+    TranslationSource,
+    translation_source,
+)
 
 # DB の隣の `<DB>.translate.lock`(ほかの実行のロックと同じ名付け。設計 05 §1.2)
 _LOCK_SUFFIX = ".translate.lock"
@@ -27,8 +32,8 @@ _NOW_UTC = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 CUT_NOTE = "(長いので、ここまでにしました。続きは元の記事を見てください)"
 # 作れなかった知らせ。固定の文言だけにする(例外の文や記事の題名を入れない)
 FAILED_NOTICE = "⚠️ この記事の和訳を作れませんでした。もう一度頼むと、作り直します"
-NO_SOURCE_NOTICE = "⚠️ この記事の本文の保存の期間が過ぎたため、和訳を作れませんでした"
-# item_translations.failure の値(ほかは例外の型名)
+EXPIRED_NOTICE = "⚠️ この記事の本文の保存の期間が過ぎたため、和訳を送れませんでした"
+# item_translations.failure の値(ほかは例外の型名と、purge が書く FAILURE_EXPIRED)
 _INTERRUPTED = "interrupted"
 _NO_SOURCE = "no_source"
 _EMPTY = "empty"
@@ -49,25 +54,35 @@ def run_translations(
 
     作り始めた印(running)の残った依頼は、ロックを取れた時点で前の実行が途中で止まったものと分かる。
     作り直さずに失敗として閉じて知らせる(同じ記事で止まり続けても、LLM を繰り返し呼ばない)。
+
+    最後の依頼を終えてからロックを放すまでの間に頼まれた分は、頼んだ側の実行がロックを取れずに
+    終わっている。放した後に台帳を見直し、残っていればもう一度回る。
     """
-    with _db_side_lock(conn, _LOCK_SUFFIX) as acquired:
-        if not acquired:
-            return False
-        interrupted = conn.execute(
-            f"UPDATE item_translations SET status = 'failed', failure = ?, "
-            f"finished_at = {_NOW_UTC} WHERE status = 'running'",
-            (_INTERRUPTED,),
-        ).rowcount
-        if interrupted:
-            logger.warning(
-                f"途中で止まった和訳の依頼を失敗として閉じた: {interrupted} 件", extra=_extra()
-            )
-        sender = _Sender(conn, send_reply, logger)
-        sender.flush()  # 前回の実行で送れなかった分から
-        while (row := _claim(conn)) is not None:
-            _translate_one(conn, config, engine_factory, row, logger)
-            sender.flush()
-        return True
+    sender = _Sender(conn, send_reply, logger)
+    ran = False
+    while True:
+        with _db_side_lock(conn, _LOCK_SUFFIX) as acquired:
+            if not acquired:
+                return ran
+            ran = True
+            interrupted = conn.execute(
+                f"UPDATE item_translations SET status = 'failed', failure = ?, "
+                f"finished_at = {_NOW_UTC} WHERE status = 'running'",
+                (_INTERRUPTED,),
+            ).rowcount
+            if interrupted:
+                logger.warning(
+                    f"途中で止まった和訳の依頼を失敗として閉じた: {interrupted} 件", extra=_extra()
+                )
+            sender.flush()  # 前回の実行で送れなかった分から
+            while (row := _claim(conn)) is not None:
+                _translate_one(conn, config, engine_factory, row, logger)
+                sender.flush()
+        left = conn.execute(
+            "SELECT 1 FROM item_translations WHERE status = 'requested' LIMIT 1"
+        ).fetchone()
+        if left is None:
+            return True
 
 
 def _claim(conn: sqlite3.Connection) -> sqlite3.Row | None:
@@ -89,16 +104,15 @@ def _translate_one(
     """1 件を done / failed へ必ず進める(失敗は 1 件に閉じ、知らせを送る)。"""
     extra = _extra(row["item_id"])
     try:
-        source = translation_source(conn, config, row["item_id"])
+        source = _take_source(conn, config, row)
         if source is None:
             _close_failed(conn, row["id"], _NO_SOURCE)
             logger.warning("本文が無くなったため、和訳を作れない", extra=extra)
             return
         if source.ready_text is not None:
-            text, translated_at = source.ready_text, source.ready_at
-        else:
-            text = _translate_body(config, engine_factory, source.body).japanese
-            translated_at = None
+            logger.info("作ってある和訳を使った", extra=extra)
+            return
+        text = _translate_body(config, engine_factory, source.body).japanese
     except Exception as e:
         _close_failed(conn, row["id"], type(e).__name__)
         logger.error(f"和訳を作れなかった: {type(e).__name__}: {e}", extra=extra)
@@ -107,13 +121,38 @@ def _translate_one(
         _close_failed(conn, row["id"], _EMPTY)
         logger.error("和訳の文が空だった", extra=extra)
         return
+    _close_done(conn, row["id"], text, None)
+    logger.info("和訳を作った", extra=extra)
+
+
+def _take_source(
+    conn: sqlite3.Connection, config: Config, row: sqlite3.Row
+) -> TranslationSource | None:
+    """和訳の材料を読む。作ってある和訳は、同じトランザクションでこの依頼に写して done にする。
+
+    読んでから写すまでの間に purge が元の和訳を消すと、期限の過ぎた文が台帳に戻ってしまうため。
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        source = translation_source(conn, config, row["item_id"])
+        if source is not None and source.ready_text is not None:
+            _close_done(conn, row["id"], source.ready_text, source.ready_at)
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return source
+
+
+def _close_done(
+    conn: sqlite3.Connection, translation_id: int, text: str, translated_at: str | None
+) -> None:
+    """translated_at は、使い回す和訳を最初に訳した時刻(今訳したなら None)。"""
     conn.execute(
         f"UPDATE item_translations SET status = 'done', finished_at = {_NOW_UTC}, "
         f"translation_ja = ?, translated_at = coalesce(?, {_NOW_UTC}) WHERE id = ?",
-        (text, translated_at, row["id"]),
-    )
-    logger.info(
-        "作ってある和訳を使った" if translated_at is not None else "和訳を作った", extra=extra
+        (text, translated_at, translation_id),
     )
 
 
@@ -141,11 +180,17 @@ class _Sender:
         self._failed: set[int] = set()
 
     def flush(self) -> None:
-        rows = self._conn.execute(
-            f"SELECT * FROM item_translations WHERE {UNSENT} ORDER BY id"
+        ids = self._conn.execute(
+            f"SELECT id FROM item_translations WHERE {UNSENT} ORDER BY id"
         ).fetchall()
-        for row in rows:
-            if row["id"] in self._failed:
+        for (translation_id,) in ids:
+            if translation_id in self._failed:
+                continue
+            # 前の行を送っている間に purge が和訳を消すことがあるので、送る直前に読み直す
+            row = self._conn.execute(
+                f"SELECT * FROM item_translations WHERE id = ? AND {UNSENT}", (translation_id,)
+            ).fetchone()
+            if row is None:
                 continue
             extra = _extra(row["item_id"])
             try:
@@ -160,14 +205,16 @@ class _Sender:
             self._logger.info(f"和訳の依頼に返信した(状態={row['status']})", extra=extra)
 
     def _send(self, row: sqlite3.Row) -> None:
+        sent_parts = 0  # 知らせは 1 通。和訳の途中まで送ってから期限が過ぎた行でも、最初から送る
         if row["status"] == "done":
             messages = translation_messages(row["translation_ja"], cut_note=CUT_NOTE)
-        elif row["failure"] == _NO_SOURCE:
-            messages = [NO_SOURCE_NOTICE]
+            sent_parts = row["sent_parts"]
+        elif row["failure"] in (_NO_SOURCE, FAILURE_EXPIRED):
+            messages = [EXPIRED_NOTICE]
         else:
             messages = [FAILED_NOTICE]
         for sent, text in enumerate(messages, start=1):
-            if sent <= row["sent_parts"]:
+            if sent <= sent_parts:
                 continue
             self._send_reply(row["reply_to_message_id"], text)
             self._conn.execute(

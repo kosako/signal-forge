@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from app import item_translation
 from app.config import Config, DigConfig
 from app.db import apply_migrations, connect
 from app.deepdive import TranslationChunk, TranslationSection, _db_side_lock
@@ -17,8 +18,8 @@ from app.delivery.telegram import TRANSLATION_MAX_MESSAGES
 from app.item_translation import (
     _LOCK_SUFFIX,
     CUT_NOTE,
+    EXPIRED_NOTICE,
     FAILED_NOTICE,
-    NO_SOURCE_NOTICE,
     run_translations,
 )
 from app.item_translation_ledger import (
@@ -27,6 +28,7 @@ from app.item_translation_ledger import (
     translation_source,
 )
 from app.jst import today_jst
+from app.purge import purge_expired
 
 logger = logging.getLogger("test-item-translation")
 
@@ -137,8 +139,17 @@ def test_unavailable_items_are_not_accepted(conn, config, url, body) -> None:
     assert conn.execute("SELECT count(*) FROM item_translations").fetchone()[0] == 0
 
 
-def test_x_post_is_unavailable_even_with_a_stored_translation(conn, config) -> None:
-    item = add_item(conn, "https://x.com/a/status/1")
+@pytest.mark.parametrize(
+    ("url", "body"),
+    [
+        ("https://x.com/a/status/1", ENGLISH),
+        # 深掘りの対訳は、言語の決まらない本文からも作られることがある。本文があれば同じ条件で断る
+        ("https://a.example/1", "%PDF-1.7 " + ENGLISH),
+        ("https://a.example/1", "The sales rose in the quarter."),
+    ],
+)
+def test_stored_translation_does_not_bypass_the_conditions(conn, config, url, body) -> None:
+    item = add_item(conn, url, body)
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, translation_ja) "
         "VALUES (?, 'n', 'カード', '和訳')",
@@ -252,7 +263,7 @@ def test_body_expired_after_request_is_notified(conn, config) -> None:
     engine, replies = Engine(), Replies()
     run(conn, config, engine, replies)
     assert engine.calls == 0
-    assert replies.sent == [(100, NO_SOURCE_NOTICE)]
+    assert replies.sent == [(100, EXPIRED_NOTICE)]
 
 
 def test_interrupted_request_is_closed_without_calling_llm(conn, config) -> None:
@@ -302,16 +313,95 @@ def test_send_failure_of_one_item_does_not_stop_the_next(conn, config) -> None:
     assert [reply_to for reply_to, _ in replies.sent] == [102]
 
 
-def test_unsent_translation_removed_by_purge_is_not_sent(conn, config) -> None:
+def purge(conn, config) -> None:
+    """保存の期間を過ぎた和訳を消す(本物の purge)。"""
+    conn.execute(
+        "UPDATE item_translations SET translated_at = '2026-01-01T00:00:00Z' "
+        "WHERE translation_ja IS NOT NULL"
+    )
+    purge_expired(conn, config, logger)
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_translation_expired_before_sending_is_notified_and_can_be_requested_again(
+    conn, config, fail_at
+) -> None:
+    # 送れないまま保存の期間が過ぎた。途中の通まで送ってあっても、知らせは届く
     item = add_item(conn)
     request(conn, config, item)
-    run(conn, config, Engine(), Replies(fail_at=1))
-    conn.execute("UPDATE item_translations SET translation_ja = NULL")
-    conn.execute("DELETE FROM documents")
+    long = Engine("\n".join("訳" * 500 for _ in range(20)))
+    run(conn, config, long, Replies(fail_at=fail_at))
+    purge(conn, config)
+    row = only_row(conn)
+    assert (row["status"], row["failure"], row["translation_ja"]) == ("failed", "expired", None)
+
     replies = Replies()
     run(conn, config, Engine(), replies)
-    assert replies.sent == []
-    assert request(conn, config, item) == "unavailable"
+    assert replies.sent == [(100, EXPIRED_NOTICE)]
+    # 本文を取り直した後(今すぐの深掘りなど)なら、もう一度頼める
+    assert request(conn, config, item) == "accepted"
+
+
+def test_purge_while_sending_another_item_is_respected(conn, config) -> None:
+    # 1 件目を送っている間に、2 件目の和訳の期限が過ぎて消えた。読んであった文を送らない
+    for index in (1, 2):
+        request(conn, config, add_item(conn, f"https://a.example/{index}"), 100 + index)
+    run(conn, config, Engine(), Replies(fail_at=1))
+    conn.execute("UPDATE item_translations SET sent_at = NULL, sent_parts = 0")
+    sent: list[tuple[int, str]] = []
+
+    def send(reply_to: int, text: str) -> None:
+        if not sent:
+            purge(conn, config)
+        sent.append((reply_to, text))
+
+    run_translations(conn, config, lambda _effort: Engine(), send, logger)
+
+    assert [reply_to for reply_to, _ in sent] == [101, 102]
+    assert sent[1][1] == EXPIRED_NOTICE
+
+
+def test_failure_notice_is_dropped_after_requesting_again(conn, config) -> None:
+    # 失敗の知らせを送れないうちに頼み直され、和訳が届いた。後から古い失敗の知らせを送らない
+    item = add_item(conn)
+    request(conn, config, item)
+    run(conn, config, Engine(error=RuntimeError("故障")), Replies(fail_at=1))
+    assert request(conn, config, item) == "accepted"
+    replies = Replies()
+    run(conn, config, Engine(), replies)
+    run(conn, config, Engine(), replies)
+    assert [text for _, text in replies.sent] == ["<b>🇯🇵 和訳 1/1</b>\n\n売上が伸びた。"]
+
+
+def test_stored_translation_is_copied_before_purge_can_remove_it(conn, config, monkeypatch) -> None:
+    # 使い回す和訳を読んでから写すまでの間に、別の接続の purge が割り込めない
+    item = add_item(conn, body=None)
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text, translation_ja, created_at) "
+        "VALUES (?, 'n', 'カード', '深掘りの和訳', '2026-01-01T00:00:00Z')",
+        (item,),
+    )
+    assert request(conn, config, item) == "accepted"
+    # Config の既定の db_path は本番の DB なので使わない。conn と同じ test 用の DB を開く
+    db_file = conn.execute("SELECT file FROM pragma_database_list WHERE name = 'main'").fetchone()
+    other = connect(Path(db_file[0]))
+    other.execute("PRAGMA busy_timeout = 0")
+    blocked: list[str] = []
+
+    def source(*args):
+        found = translation_source(*args)
+        try:
+            purge_expired(other, config, logger)
+        except sqlite3.OperationalError as e:
+            blocked.append(str(e))
+        return found
+
+    monkeypatch.setattr(item_translation, "translation_source", source)
+    run(conn, config, Engine(), Replies(fail_at=1))
+    assert blocked == ["database is locked"]
+    purge_expired(other, config, logger)  # 写した後の purge は、写した先も同じ期限で消す
+    other.close()
+    assert only_row(conn)["translation_ja"] is None
 
 
 def test_too_long_translation_points_to_the_article_not_a_note(conn, config) -> None:
@@ -333,11 +423,33 @@ def test_second_run_does_nothing_while_another_holds_the_lock(conn, config) -> N
     assert only_row(conn)["status"] == "requested"
 
 
+def test_request_during_the_last_moment_of_a_run_is_not_left_behind(
+    conn, config, monkeypatch
+) -> None:
+    # 残りが無いと見てからロックを放すまでに頼まれた。頼んだ側はロックを取れずに終わっている
+    first, late = add_item(conn), add_item(conn, "https://a.example/2")
+    request(conn, config, first)
+    engine, replies = Engine(), Replies()
+    claim = item_translation._claim
+
+    def claim_then_request(conn):
+        row = claim(conn)
+        if row is None and request(conn, config, late, 200) == "accepted":
+            assert run(conn, config, engine, replies) is False  # 頼んだ側の実行
+        return row
+
+    monkeypatch.setattr(item_translation, "_claim", claim_then_request)
+
+    assert run(conn, config, engine, replies)
+
+    assert [reply_to for reply_to, _ in replies.sent] == [100, 200]
+
+
 # --- intel translate ---
 
 
 def test_translate_command_requests_item_and_runs(tmp_path, monkeypatch) -> None:
-    from app import cli, item_translation, logs
+    from app import cli, logs
 
     monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")  # 本物のログに書かない
     (tmp_path / "config.toml").write_text(
@@ -346,7 +458,7 @@ def test_translate_command_requests_item_and_runs(tmp_path, monkeypatch) -> None
         encoding="utf-8",
     )
     env = tmp_path / ".env"
-    env.write_text("TELEGRAM_BOT_TOKEN=test-token\n", encoding="utf-8")
+    env.write_text("TELEGRAM_BOT_TOKEN=\n", encoding="utf-8")
     env.chmod(0o600)
     conn = connect(tmp_path / "intel.db")
     apply_migrations(conn, tmp_path / "intel.db")
@@ -374,6 +486,11 @@ def test_translate_command_requests_item_and_runs(tmp_path, monkeypatch) -> None
 
     def invoke(*args: str):
         return CliRunner().invoke(cli.app, ["translate", *args, "--config-dir", str(tmp_path)])
+
+    # トークンが無ければ、依頼を積む前に止める(積むと 1 日の上限を使い、後の実行が送ってしまう)
+    assert invoke("--item", str(sent)).exit_code == 1
+    assert conn.execute("SELECT count(*) FROM item_translations").fetchone()[0] == 0
+    env.write_text("TELEGRAM_BOT_TOKEN=test-token\n", encoding="utf-8")
 
     result = invoke("--item", str(unsent))
     assert result.exit_code == 1 and "メッセージが無い" in result.output

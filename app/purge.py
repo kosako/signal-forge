@@ -11,7 +11,8 @@
 4. 処理済み callback の台帳は 30 日より前の行を消す
 5. 深掘りカードの 🇯🇵 和訳の文(dig_results.translation_ja。GH#708)は、記事の本文と同じ
    cache_ttl_days を過ぎたら NULL にする(カードを作った時刻から数える。和訳は Web 記事だけ)。記事の
-   和訳(item_translations.translation_ja。GH#719)も同じで、訳した時刻から数える
+   和訳(item_translations.translation_ja。GH#719)も同じで、訳した時刻から数える。送り終える前に
+   消した依頼は、失敗として閉じる
 6. 削除行+NULL 化行の合計が 1,000 行を超えた回は VACUUM(空き回収の意図)
 """
 
@@ -21,6 +22,7 @@ import logging
 import sqlite3
 
 from app.config import Config
+from app.item_translation_ledger import FAILURE_EXPIRED
 
 VACUUM_THRESHOLD_ROWS = 1000
 SHORT_URL_RESOLUTION_DAYS = 30
@@ -111,10 +113,14 @@ def purge_expired(
         (config.retention.cache_ttl_days,),
     ).rowcount
 
+    # 送り終える前に消す和訳は、依頼を失敗として閉じる(本人に知らせ、頼み直せるようにする)
     item_translations_nullified = conn.execute(
-        "UPDATE item_translations SET translation_ja = NULL WHERE translation_ja IS NOT NULL"
+        "UPDATE item_translations SET translation_ja = NULL,"
+        " status = iif(sent_at IS NULL, 'failed', status),"
+        " failure = iif(sent_at IS NULL, ?, failure)"
+        " WHERE translation_ja IS NOT NULL"
         " AND translated_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || ? || ' days')",
-        (config.retention.cache_ttl_days,),
+        (FAILURE_EXPIRED, config.retention.cache_ttl_days),
     ).rowcount
 
     # 設計 01 §6 の文言は「削除行 >1,000」だが、raw_payload の NULL 化も大きな空き
