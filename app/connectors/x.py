@@ -435,13 +435,19 @@ def _merge_same_original(items: list[RawItem]) -> list[RawItem]:
 def tweet_full_text(tweet: dict) -> str | None:
     """本文は note_tweet(長文ポストの全文)優先・無ければ従来の text(GH#94)。
 
+    text は `&` `<` `>` を `&amp;` `&lt;` `&gt;` で返すので、この 3 つだけを戻す。note_tweet は
+    置き換えずに返すので、そのまま使う(投稿者が書いた `&lt;` を `<` に変えない。GH#717)。
+    `&amp;` を最後に戻すので、text の `&amp;lt;`(投稿者が書いた `&lt;`)は `&lt;` に戻る。
     RT された長文ポストの元ツイ全文は referenced_tweets.id expansion が要るため対象外
     (Issue #94 の境界)。検索コネクタと共用。
     """
     note = tweet.get("note_tweet")
     if isinstance(note, dict) and note.get("text"):
         return note["text"]
-    return tweet.get("text")
+    text = tweet.get("text")
+    if not isinstance(text, str):
+        return text
+    return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
 
 def parse_created_at(value: str | None) -> datetime | None:
