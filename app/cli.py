@@ -382,6 +382,73 @@ def answer(
     typer.echo(f"answer 完了(送信 {sent} 通・take の記録 {recorded} 件)")
 
 
+@app.command()
+def translate(
+    item: int | None = typer.Option(
+        None, "--item", min=1, help="和訳を頼む記事の番号(ダイジェストで送った記事)"
+    ),
+    config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
+) -> None:
+    """頼まれた記事の和訳を作り、Telegram の記事のメッセージへの返信で送る(GH#719)。"""
+    from app.analysis.fallback import fallback_engine_factory
+    from app.config import load_config, load_env
+    from app.db import apply_migrations, connect
+    from app.delivery.telegram import create_api, is_telegram_configured
+    from app.item_translation import run_translations
+    from app.item_translation_ledger import latest_digest_message, request_translation
+    from app.jst import today_jst
+    from app.logs import DEFAULT_LOG_DIR, setup_logging
+
+    config = load_config(config_dir)
+    env = load_env(config_dir)
+    chat_id = config.telegram.owner_chat_id
+    if chat_id is None or not is_telegram_configured(config, env):
+        typer.echo("Telegram が未設定のため和訳を送れない", err=True)
+        raise typer.Exit(code=1)
+    conn = connect(config.db_path)
+    apply_migrations(conn, config.db_path)
+    if item is not None:
+        message_id = latest_digest_message(conn, item)
+        if message_id is None:
+            typer.echo(f"記事 {item} を送ったダイジェストのメッセージが無い", err=True)
+            raise typer.Exit(code=1)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            outcome = request_translation(conn, config, item, message_id, today_jst())
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        if outcome == "unavailable":
+            typer.echo("和訳しない記事(日本語の記事・X の投稿・本文が無いか短い記事)", err=True)
+            raise typer.Exit(code=1)
+        if outcome == "capped":
+            typer.echo(
+                f"今日の上限([dig].translation_daily_cap = {config.dig.translation_daily_cap})"
+                "に達しているため、受け付けない",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        if outcome == "done":
+            typer.echo("この記事の和訳は送ってある")
+            return
+    logger = setup_logging(DEFAULT_LOG_DIR, "translate.log")  # ほかのプロセスとログを分ける
+    api = create_api(env)
+    ran = run_translations(
+        conn,
+        config,
+        # 予備の台帳(llm_fallback_calls)の段は、同じ prompt を使う深掘りと同じにする
+        fallback_engine_factory(conn, config, env, logger, stage="dig"),
+        lambda reply_to, text: api.send_message(chat_id, text, reply_to_message_id=reply_to),
+        logger,
+    )
+    if not ran:  # 依頼は台帳に残り、動いている実行が作る
+        typer.echo("別の実行が和訳を作っているため、今は作らなかった")
+        return
+    typer.echo("translate 完了(生成・送信の内訳はログ参照)")
+
+
 @app.command(name="x-auth")
 def x_auth(
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),

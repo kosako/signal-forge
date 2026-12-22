@@ -902,3 +902,20 @@ tail -n 100 ~/.local/state/intel/logs/poller.log
 launchctl kickstart -k "gui/$(id -u)/com.intel.poller"
 uv run intel doctor
 ```
+
+## 21. 記事の和訳(GH#719・設計 06 §10)
+
+ダイジェストで届いた日本語以外の Web の記事を訳し、記事のメッセージへの返信で送る。
+
+```sh
+uv run intel translate --item <記事の番号>   # 依頼して、その場で訳して送る
+uv run intel translate                       # 残っている依頼と、送り終えていない和訳を進める
+```
+
+- 記事の番号は `items.id`。ダイジェストで送った記事だけを受け付ける(返信先のメッセージが要るため)。
+- 「和訳しない記事」と出るのは、X の投稿・日本語の記事・本文が無いか短い記事・言語が決まらない記事。
+- 1 日の上限は `[dig].translation_daily_cap`(既定 20)。`0` にすると受け付けない。
+- 詳細ログは `~/.local/state/intel/logs/translate.log`。作れなかったときは「⚠️ この記事の和訳を作れません
+  でした」が返信で届く。もう一度頼めば作り直す。続くときは `translate.log` の ERROR を見る(codex の失敗なら
+  §11 の PATH と §14 の予備を確かめる)。
+- 送信に失敗した和訳は台帳に残り、次の `intel translate` が、送り終えた通の続きから送る。

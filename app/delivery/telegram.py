@@ -734,14 +734,14 @@ _TRANSLATION_BODY_BUDGET = ANSWER_TEXT_MAX_CHARS - 120
 _MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 
 
-def translation_messages(raw: str) -> list[str]:
+def translation_messages(raw: str, *, cut_note: str = _TRANSLATION_CUT_NOTE) -> list[str]:
     """和訳の文(untrusted な LLM の出力)を、parse_mode=HTML の 1 通ずつの本文に分ける。
 
     行の単位で詰め、1 行が上限を超えるときだけ行の途中で切る。各行は escape し、Markdown の
     見出しの行だけを太字にする(リンクや強調の記法は文字のまま見せる)。各通の頭に
     「🇯🇵 和訳 N/M」を置く。TRANSLATION_MAX_MESSAGES 通を超える分は送らず、最後の 1 通に
-    打ち切りの注記を足す(送らない訳文があるときだけ)。最後の行が TRANSLATION_TRUNCATED_NOTE
-    なら本文と分け、最後の 1 通の末尾に必ず置く。空の文なら空のリスト。
+    打ち切りの注記(cut_note)を足す(送らない訳文があるときだけ)。最後の行が
+    TRANSLATION_TRUNCATED_NOTE なら本文と分け、最後の 1 通の末尾に必ず置く。空の文なら空のリスト。
     """
     body_raw = raw.strip()
     footer = None
@@ -786,7 +786,7 @@ def translation_messages(raw: str) -> list[str]:
         body = "\n".join(chunk).strip("\n")
         if index == len(chunks):
             if cut:
-                body += f"\n\n{escape_text(_TRANSLATION_CUT_NOTE)}"
+                body += f"\n\n{escape_text(cut_note)}"
             if footer is not None:
                 body += f"\n\n{escape_text(footer)}"
         messages.append(f"<b>🇯🇵 和訳 {index}/{len(chunks)}</b>\n\n{body}")
