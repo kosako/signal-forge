@@ -43,23 +43,51 @@ def _record_digest_translation(
     logger: logging.Logger,
     translate_worker: TranslateWorker | None,
 ) -> None:
-    """朝の digest の記事の「🇯🇵 和訳」。依頼を台帳に積み、`intel translate` を起動する。
+    """朝の digest の記事の「🇯🇵 和訳」。
 
     押されたメッセージが、その記事として送った digest のメッセージであることを確かめる
-    (_digest_item_message)。状態の確認と反映は 1 つのトランザクションで行う。受け付けた callback
-    も、今ある依頼に当てて答えた callback も記録し、再配達では受け付け直さない(poller が答えた後、
-    offset を保存する前に止まり、その間に依頼が失敗して閉じていても、2 回目を作らない)。断った
-    callback は記録せず、再配達でも今の状態から理由を答える。押した後は、記事の反応の ✓ を残した
-    まま和訳に ✓ を付ける。
+    (_digest_item_message)。受け付けは追い掛けのボタンと共通(_accept_translation)。押した後は、
+    記事の反応の ✓ を残したまま和訳に ✓ を付ける。
     """
     message_id = _digest_item_message(conn, config, callback, item_id)
     if message_id is None:
         logger.warning("digest の記事と結び付かない和訳のボタンを破棄", extra={"stage": "poll"})
         api.answer_callback_query(callback_id, text="⚠️ この記事には対応できません")
         return
+    if _accept_translation(
+        conn, config, api, callback_id, item_id, message_id, logger, translate_worker
+    ):
+        _edit_markup_best_effort(
+            api,
+            callback,
+            _digest_item_keyboard(
+                conn, callback, item_id, selected=_latest_reaction_code(conn, item_id)
+            ),
+            logger,
+        )
+
+
+def _accept_translation(
+    conn: sqlite3.Connection,
+    config: Config,
+    api: TelegramApi,
+    callback_id: str,
+    item_id: int,
+    message_id: int,
+    logger: logging.Logger,
+    translate_worker: TranslateWorker | None,
+) -> bool:
+    """和訳の依頼を台帳に積み、`intel translate` を起動して答える。盤面を差し替えてよければ True。
+
+    message_id は押されたメッセージ(和訳の返信先)。呼び出し側が確かめておく。状態の確認と反映は
+    1 つのトランザクションで行う。受け付けた callback も、今ある依頼に当てて答えた callback も
+    記録し、再配達では受け付け直さない(poller が答えた後、offset を保存する前に止まり、その間に
+    依頼が失敗して閉じていても、2 回目を作らない)。断った callback は記録せず、再配達でも今の
+    状態から理由を答える。
+    """
     if config.dig.translation_daily_cap <= 0:  # ボタンも付かないので、前のメッセージのボタン
         api.answer_callback_query(callback_id, text="和訳をしない設定です")
-        return
+        return False
     log_extra = {"stage": "poll", "item_id": item_id}
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -78,7 +106,7 @@ def _record_digest_translation(
     except sqlite3.Error as e:
         logger.error(f"和訳のボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 受け付けに失敗、もう一度押してください")
-        return
+        return False
     logger.info(f"和訳のボタン: {outcome or '再配達'}", extra=log_extra)
     if outcome in _KICK and translate_worker is not None:
         translate_worker.kick(logger)
@@ -88,11 +116,4 @@ def _record_digest_translation(
         else _ANSWERS[outcome].format(cap=config.dig.translation_daily_cap)
     )
     api.answer_callback_query(callback_id, text=text)
-    _edit_markup_best_effort(
-        api,
-        callback,
-        _digest_item_keyboard(
-            conn, callback, item_id, selected=_latest_reaction_code(conn, item_id)
-        ),
-        logger,
-    )
+    return True

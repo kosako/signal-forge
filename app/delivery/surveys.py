@@ -36,12 +36,14 @@ from app.delivery.telegram import (
     escape_and_truncate,
     escape_attr,
     escape_text,
+    now_and_translation_buttons,
     pack_line_groups,
     visible_length,
 )
 from app.dig import (
     DigCandidate,
     DigState,
+    dig_now_marked,
     dig_states,
     dug_on,
     items_with_cards,
@@ -49,6 +51,7 @@ from app.dig import (
     refetchable_items,
 )
 from app.dig_take import dismissed_items, read_items
+from app.item_translation_ledger import translatable_items
 from app.jst import JST, jst_day_bounds_utc, today_jst
 from app.source_health import X_FAILURE_ALERT, source_failure_alerts
 from app.weekly import (
@@ -285,16 +288,37 @@ def focus_x_text(row: Mapping, slots: Sequence[str], activated_at: str | None) -
     return "\n".join(lines)
 
 
-def followup_keyboard(item_id: int, *, selected: str | None = None) -> dict:
-    """🔖追い掛け(深掘りした?)。selected は y|n。"""
-    return {
-        "inline_keyboard": [
-            [
-                {"text": _mark("はい", selected == "y"), "callback_data": f"f:{item_id}:y"},
-                {"text": _mark("いいえ", selected == "n"), "callback_data": f"f:{item_id}:n"},
-            ]
+def followup_keyboard(
+    item_id: int,
+    *,
+    selected: str | None = None,
+    with_now: bool = False,
+    now_marked: bool = False,
+    with_translation: bool = False,
+    translation_marked: bool = False,
+) -> dict:
+    """🔖追い掛け(深掘りした?)。selected は y|n。
+
+    2 行目は、digest の記事と同じ「⚡ 今すぐ深掘り」と「🇯🇵 和訳」(GH#720)。使える記事にだけ付ける。
+    今すぐの code は w(n は「いいえ」)。
+    """
+    rows = [
+        [
+            {"text": _mark("はい", selected == "y"), "callback_data": f"f:{item_id}:y"},
+            {"text": _mark("いいえ", selected == "n"), "callback_data": f"f:{item_id}:n"},
         ]
-    }
+    ]
+    second_row = now_and_translation_buttons(
+        f"f:{item_id}",
+        now_code="w",
+        with_now=with_now,
+        now_marked=now_marked,
+        with_translation=with_translation,
+        translation_marked=translation_marked,
+    )
+    if second_row:
+        rows.append(second_row)
+    return {"inline_keyboard": rows}
 
 
 class BacklogButtons(NamedTuple):
@@ -629,11 +653,24 @@ def send_evening_survey(
         if backlog_failure is None:
             backlog_failure = e
     followups = _followup_targets(conn, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
+    followup_ids = [row["item_id"] for row in followups]
+    keyboards_failure: sqlite3.Error | None = None
+    try:
+        keyboards = _followup_keyboards(conn, config, followup_ids, today)
+    except sqlite3.Error as e:
+        # 追加のボタンを決められなくても、追い掛けは はい / いいえ だけで送る(夜の送信は送る前に
+        # 記録済みなので、止めるとその日は 1 通も届かない)。失敗は送った後に投げ直す
+        logger.error(
+            f"追い掛けの追加のボタンを決められない(付けずに送る): {type(e).__name__}: {e}",
+            extra={"stage": "poll"},
+        )
+        keyboards_failure = e
+        keyboards = {item_id: followup_keyboard(item_id) for item_id in followup_ids}
     for row in followups:
         api.send_message(
             chat_id,
             f"🔖 深掘りした?\n{_linked_title(row, TITLE_MAX_CHARS)}",
-            reply_markup=followup_keyboard(row["item_id"]),
+            reply_markup=keyboards[row["item_id"]],
         )
     logger.info(
         "夜アンケート送信",
@@ -648,6 +685,8 @@ def send_evening_survey(
     )
     if backlog_failure is not None:
         raise backlog_failure
+    if keyboards_failure is not None:
+        raise keyboards_failure
 
 
 class SentBacklogMessage(NamedTuple):
@@ -1088,9 +1127,8 @@ def _backlog_entries(
     refetchable: Collection[int],
 ) -> tuple[list[BacklogEntry], list[BacklogEntry], list[BacklogEntry]]:
     def now_ok(item_id: int) -> bool:
-        state = states.get(item_id)
-        return item_id not in dug_today and (
-            state in DIG_NOW_STATES or (state == "no_body" and item_id in refetchable)
+        return item_id not in dug_today and _can_dig_now(
+            states.get(item_id), item_id in refetchable
         )
 
     planned = [
@@ -1386,6 +1424,45 @@ def _followup_targets(conn: sqlite3.Connection, dig_date: str) -> list[sqlite3.R
         """,
         (start, end),
     ).fetchall()
+
+
+def _followup_keyboards(
+    conn: sqlite3.Connection, config: Config, item_ids: Sequence[int], today: str
+) -> dict[int, dict]:
+    """追い掛けの 1 通ごとのボタン(item id → 盤面。GH#720)。today は送る日(JST)。
+
+    ⚡ 今すぐは夜の一覧の行と同じ条件(_can_dig_now)で、深掘りの段が動いているときだけ付ける。
+    今すぐの依頼を受け付けてある記事には、✓ を付けて送る。🇯🇵 和訳は digest の記事と同じ条件。
+    """
+    now_ids: set[int] = set()
+    if config.dig.daily_cap > 0:
+        states = dig_states(conn, config, item_ids, set())
+        refetchable = refetchable_items(conn, item_ids)
+        now_ids = {
+            item_id
+            for item_id in item_ids
+            if not dug_on(conn, item_id, today)
+            and _can_dig_now(states.get(item_id), item_id in refetchable)
+        }
+    now_marked = dig_now_marked(conn, now_ids)
+    translation_ids = translatable_items(conn, config, item_ids)
+    return {
+        item_id: followup_keyboard(
+            item_id,
+            with_now=item_id in now_ids,
+            now_marked=item_id in now_marked,
+            with_translation=item_id in translation_ids,
+        )
+        for item_id in item_ids
+    }
+
+
+def _can_dig_now(state: DigState | None, refetchable: bool) -> bool:
+    """その状態の記事を今すぐ掘れるか(今日もう掘ったかは、呼び出し側が別に見る)。
+
+    本文が消えていても(no_body)、リンク先から取り直せるなら掘れる(GH#446)。
+    """
+    return state in DIG_NOW_STATES or (state == "no_body" and refetchable)
 
 
 def has_dig_backlog_message(backlog: Sequence[sqlite3.Row], plan: Sequence[DigCandidate]) -> bool:

@@ -13,9 +13,9 @@ from app.delivery.poller_common import (
     _edit_markup_best_effort,
     _latest_reaction_code,
 )
+from app.delivery.poller_followup import _followup_board
 from app.delivery.surveys import (
     READ_MIN_CHOICES,
-    followup_keyboard,
     q1_keyboard,
     q2_keyboard,
     survey_deadline,
@@ -204,13 +204,7 @@ def _record_followup(
                 "extra": {"value": value, "signal_date": latest["signal_date"]},
             },
         )
-    current = conn.execute(
-        "SELECT value FROM signals WHERE kind = 'followup_dig' AND item_id = ? "
-        "ORDER BY created_at DESC, id DESC LIMIT 1",
-        (item_id,),
-    ).fetchone()
-    selected = "y" if current["value"] == "yes" else "n"
-    _edit_markup_best_effort(api, callback, followup_keyboard(item_id, selected=selected), logger)
+    _edit_markup_best_effort(api, callback, _followup_board(conn, callback, item_id), logger)
 
 
 def _signal_callback_exists(

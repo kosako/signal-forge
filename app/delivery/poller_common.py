@@ -53,6 +53,30 @@ def _latest_reaction_code(conn: sqlite3.Connection, item_id: int) -> str | None:
     return _REACTION_CODES.get(row["value"]) if row is not None else None
 
 
+def _owner_message_id(config: Config, callback: dict) -> int | None:
+    """押されたメッセージが owner の chat にあれば、その id(正の整数)。形が不正なら None。"""
+    message = callback.get("message")
+    message_id = message.get("message_id") if isinstance(message, dict) else None
+    chat = message.get("chat") if isinstance(message, dict) else None
+    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    if type(message_id) is not int or message_id < 1:
+        return None
+    return message_id if chat_id == config.telegram.owner_chat_id else None
+
+
+def _shown_callback_data(callback: dict) -> set[str]:
+    """押されたメッセージの盤面にあるボタンの callback_data。Telegram の値の文言は使わない。"""
+    message = callback.get("message")
+    markup = message.get("reply_markup") if isinstance(message, dict) else None
+    rows = markup.get("inline_keyboard") if isinstance(markup, dict) else None
+    return {
+        button["callback_data"]
+        for buttons in (rows if isinstance(rows, list) else [])
+        for button in (buttons if isinstance(buttons, list) else [])
+        if isinstance(button, dict) and isinstance(button.get("callback_data"), str)
+    }
+
+
 def _digest_item_message(
     conn: sqlite3.Connection, config: Config, callback: dict, item_id: int
 ) -> int | None:
@@ -61,11 +85,8 @@ def _digest_item_message(
     digest_messages(置換の前の世代も含む)と照合する(callback_data だけを信じない)。結び付かなければ
     None。
     """
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    chat = message.get("chat") if isinstance(message, dict) else None
-    chat_id = chat.get("id") if isinstance(chat, dict) else None
-    if type(message_id) is not int or chat_id != config.telegram.owner_chat_id:
+    message_id = _owner_message_id(config, callback)
+    if message_id is None:
         return None
     row = conn.execute(
         "SELECT 1 FROM digest_messages WHERE message_id = ? AND item_id = ?",
@@ -83,15 +104,8 @@ def _digest_item_keyboard(
     (送ったときに条件に合わなかった記事と、そのボタンができる前の配信には付いていない)。Telegram の
     値の文言は使わず、callback_data だけを読む。
     """
+    shown = _shown_callback_data(callback)
     message = callback.get("message")
-    markup = message.get("reply_markup") if isinstance(message, dict) else None
-    rows = markup.get("inline_keyboard") if isinstance(markup, dict) else None
-    shown = {
-        button["callback_data"]
-        for buttons in (rows if isinstance(rows, list) else [])
-        for button in (buttons if isinstance(buttons, list) else [])
-        if isinstance(button, dict) and isinstance(button.get("callback_data"), str)
-    }
     with_now = f"g:{item_id}:n" in shown
     with_translation = f"g:{item_id}:j" in shown
     message_id = message.get("message_id") if isinstance(message, dict) else None
