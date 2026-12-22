@@ -67,7 +67,8 @@ LONG_POLL_S = 50  # getUpdates の long polling 秒(設計 05 §8)
 # 送信できた message の記帳だけのやり直し(GH#225)。待ちは BACKOFF_S
 RECORD_RETRIES = 3
 
-ITEM_TEXT_MAX_CHARS = 1000  # 1通の上限(概算)。超過は要約側で吸収(設計 04 §2)
+# 1通の上限(概算。頭の番号は数えない)。超過は要約側で吸収(設計 04 §2)
+ITEM_TEXT_MAX_CHARS = 1000
 # タイトルは RSS 由来で長さ未検証。異常に長い1件で Telegram の 4096 字上限を超えて
 # 配信全体が failed になるのを防ぐ(通常のタイトルはこの上限に届かない)
 TITLE_MAX_CHARS = 300
@@ -399,7 +400,7 @@ def _deliver_locked(
                 continue
             message_id = api.send_message(
                 chat_id,
-                _item_text(position, row),
+                f"{position}. {_item_text(row)}",
                 reply_markup=reaction_keyboard(
                     row["item_id"],
                     with_now=row["item_id"] in now_ids,
@@ -650,22 +651,18 @@ def _load_bookmark_rows(conn: sqlite3.Connection, digest: sqlite3.Row) -> list[s
 def item_card_text(conn: sqlite3.Connection, item_id: int) -> str | None:
     """digest の記事のメッセージと同じ本文(頭の番号は付けない)。分析が無ければ None。
 
-    追い掛けの 📖 詳しくが送る(GH#720)。保存済みの分析から作り、LLM は呼ばない。長い要約は番号も
-    含めた長さで切るので、載った digest での番号を付けて作ってから外す(同じ所で切れるようにする)。
+    追い掛けの 📖 詳しくが送る(GH#720)。保存済みの分析から作り、LLM は呼ばない。
     """
     row = _items_by_id(conn, [item_id]).get(item_id)
-    if row is None:
-        return None
-    listed = conn.execute(
-        "SELECT je.key + 1 AS position FROM digests, json_each(digests.item_ids) AS je "
-        "WHERE je.value = ? ORDER BY digests.digest_date DESC LIMIT 1",
-        (item_id,),
-    ).fetchone()
-    position = listed["position"] if listed is not None else 1
-    return _item_text(position, row).removeprefix(f"{position}. ")
+    return _item_text(row) if row is not None else None
 
 
-def _item_text(position: int, row: sqlite3.Row) -> str:
+def _item_text(row: sqlite3.Row) -> str:
+    """記事のメッセージの本文。頭の番号は配信のときに付ける。
+
+    番号を長さの上限に数えないので、要約を切る位置は番号に左右されない(詳しくの返信も同じ所で
+    切れる。GH#720)。
+    """
     # 見出しは日本語タイトル優先(analyze-v002)。NULL / 空は原文に fallback
     raw_title = row["title_ja"] or row["title"] or "(タイトルなし)"
     title = escape_and_truncate(raw_title.strip(), TITLE_MAX_CHARS)
@@ -681,7 +678,7 @@ def _item_text(position: int, row: sqlite3.Row) -> str:
     if mark:
         source_line += f" ・{mark}"
 
-    fixed_lines = [f"{position}. <b>{title}</b>", source_line]
+    fixed_lines = [f"<b>{title}</b>", source_line]
     # 本文を読めず見出しだけで作った分析は、本文に基づく要約と見分けられるよう印を出す(GH#240)。
     # 切り詰め対象外の行として予算に含める。degraded は分析が無いので出さない
     if row["extraction_failed"] and not row["degraded"]:

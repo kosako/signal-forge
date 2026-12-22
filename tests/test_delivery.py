@@ -417,7 +417,7 @@ def test_long_summary_truncated_but_title_url_implication_kept(conn, tmp_path) -
     deliver_digest(conn, make_config(tmp_path), recorder.api(), digest_id, logger)
 
     text = recorder.texts()[1]
-    assert len(text) <= ITEM_TEXT_MAX_CHARS
+    assert len(text.removeprefix("1. ")) <= ITEM_TEXT_MAX_CHARS
     assert "…" in text  # 要約が切り詰められた
     assert text.endswith("🎯 理由は残る。\n💡 示唆は残る。")  # 推薦の理由と示唆は削らない
     assert '<a href="https://a/1">' in text  # URL も削らない
@@ -512,7 +512,8 @@ def test_long_summary_with_extraction_note_stays_within_limit(conn, tmp_path) ->
     deliver_digest(conn, make_config(tmp_path), recorder.api(), digest_id, logger)
 
     text = recorder.texts()[1]
-    assert len(text) == ITEM_TEXT_MAX_CHARS  # 上限ちょうどまで要約で埋まる
+    # 番号を除いて、上限ちょうどまで要約で埋まる
+    assert len(text.removeprefix("1. ")) == ITEM_TEXT_MAX_CHARS
     assert "…" in text
     assert text.splitlines()[2] == "⚠️ 本文を読めていない(見出しだけで分析)"
     assert text.endswith("🎯 理由は残る。\n💡 示唆は残る。")
@@ -527,7 +528,7 @@ def test_truncation_never_splits_html_entity(conn, tmp_path) -> None:
     deliver_digest(conn, make_config(tmp_path), recorder.api(), digest_id, logger)
 
     text = recorder.texts()[1]
-    assert len(text) <= ITEM_TEXT_MAX_CHARS
+    assert len(text.removeprefix("1. ")) <= ITEM_TEXT_MAX_CHARS
     # 出現する & はすべて完全な entity(&amp;)である
     stripped = text.replace("&amp;", "").replace("&lt;", "").replace("&gt;", "")
     assert "&" not in stripped
@@ -548,7 +549,7 @@ def test_truncation_boundary_chars_stay_wellformed(conn, tmp_path, boundary_char
     deliver_digest(conn, make_config(tmp_path), recorder.api(), digest_id, logger)
 
     text = recorder.texts()[1]
-    assert len(text) <= ITEM_TEXT_MAX_CHARS
+    assert len(text.removeprefix("1. ")) <= ITEM_TEXT_MAX_CHARS
     # 要約行(タイトル・ソース行の次)は生の & < > を含まない(entity のみ)
     summary_line = text.splitlines()[2]
     stripped = summary_line.replace("&amp;", "").replace("&lt;", "").replace("&gt;", "")

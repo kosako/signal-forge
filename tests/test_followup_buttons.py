@@ -431,7 +431,8 @@ def failed_updates(conn) -> int:
 @pytest.mark.parametrize("position", [1, 10])
 @pytest.mark.parametrize("summary", ["要約テキスト。", "長い要約。" * 300])
 def test_detail_button_replies_with_the_digest_text(conn, config, position, summary) -> None:
-    # 長い要約は番号も含めた長さで切るので、番号の桁が違っても朝と同じ所で切れることを見る
+    # 長い要約は、番号の桁が違っても朝と同じ所で切れる。記事が載った後に digest を作り直して選外に
+    # なっても変わらない
     others = [add_item(conn, f"https://o.example/{n}") for n in range(position - 1)]
     item = add_marked_item(conn)
     conn.execute("UPDATE analyses SET summary = ? WHERE item_id = ?", (summary, item))
@@ -440,6 +441,7 @@ def test_detail_button_replies_with_the_digest_text(conn, config, position, summ
     deliver_digest(conn, config, digest, digest_id, logger, sleep=lambda _: None)
     card = next(text for _, text in digest.sent if text.startswith(f"{position}. <b>"))
     assert ("…" in card) == (len(summary) > 1000)
+    conn.execute("UPDATE digests SET item_ids = '[]' WHERE id = ?", (digest_id,))
 
     api, now_worker, translate_worker = poll(conn, config, press(item, "m"))
 
