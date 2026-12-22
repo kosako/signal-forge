@@ -15,8 +15,9 @@ from app.config import Config, DigConfig
 from app.db import apply_migrations, connect
 from app.delivery.poller import poll_once
 from app.delivery.surveys import followup_keyboard, pending_dig_items, send_evening_survey
+from app.delivery.telegram import DeliveryError, deliver_digest
 from app.jst import JST
-from tests.test_delivery import add_item
+from tests.test_delivery import add_digest, add_item
 from tests.test_poller import CHAT_ID, FakeApi, FakeWorker, make_callback_update, make_config
 
 logger = logging.getLogger("test-followup-buttons")
@@ -95,7 +96,8 @@ def press(
     update["callback_query"]["message"] = {
         "message_id": message_id,
         "chat": {"id": chat_id},
-        "reply_markup": markup or followup_keyboard(item, with_now=True, with_translation=True),
+        "reply_markup": markup
+        or followup_keyboard(item, with_now=True, with_translation=True, with_detail=True),
     }
     return update
 
@@ -141,13 +143,30 @@ def test_keyboard_without_extra_buttons_is_unchanged() -> None:
     }
 
 
-def test_keyboard_puts_now_and_translation_in_second_row() -> None:
-    board = followup_keyboard(7, with_now=True, now_marked=True, with_translation=True)
+NOW_BUTTON = {"text": "⚡ 今すぐ深掘り ✓", "callback_data": "f:7:w"}
+TRANSLATION_BUTTON = {"text": "🇯🇵 和訳", "callback_data": "f:7:j"}
+DETAIL_BUTTON = {"text": "📖 詳しく", "callback_data": "f:7:m"}
 
-    assert board["inline_keyboard"][1] == [
-        {"text": "⚡ 今すぐ深掘り ✓", "callback_data": "f:7:w"},
-        {"text": "🇯🇵 和訳", "callback_data": "f:7:j"},
-    ]
+
+@pytest.mark.parametrize(
+    ("with_now", "with_translation", "rows"),
+    [
+        (True, True, [[NOW_BUTTON, TRANSLATION_BUTTON], [DETAIL_BUTTON]]),
+        (True, False, [[NOW_BUTTON, DETAIL_BUTTON]]),
+        (False, True, [[TRANSLATION_BUTTON, DETAIL_BUTTON]]),
+        (False, False, [[DETAIL_BUTTON]]),
+    ],
+)
+def test_keyboard_puts_two_buttons_per_row(with_now, with_translation, rows) -> None:
+    board = followup_keyboard(
+        7,
+        with_now=with_now,
+        now_marked=True,
+        with_translation=with_translation,
+        with_detail=True,
+    )
+
+    assert board["inline_keyboard"][1:] == rows
 
 
 # --- 送るときに付けるボタン ---
@@ -173,7 +192,9 @@ def test_buttons_are_attached_only_where_they_work(
     item_id = add_marked_item(conn, **item)
 
     assert send_followups(conn, config) == [
-        followup_keyboard(item_id, with_now=with_now, with_translation=with_translation)
+        followup_keyboard(
+            item_id, with_now=with_now, with_translation=with_translation, with_detail=True
+        )
     ]
 
 
@@ -182,8 +203,8 @@ def test_each_followup_gets_its_own_buttons(conn, config) -> None:
     japanese = add_marked_item(conn, "https://a.example/2", body=JAPANESE)
 
     assert send_followups(conn, config) == [
-        followup_keyboard(english, with_now=True, with_translation=True),
-        followup_keyboard(japanese, with_now=True),
+        followup_keyboard(english, with_now=True, with_translation=True, with_detail=True),
+        followup_keyboard(japanese, with_now=True, with_detail=True),
     ]
 
 
@@ -197,7 +218,9 @@ def test_each_followup_gets_its_own_buttons(conn, config) -> None:
 def test_buttons_are_not_attached_when_turned_off(conn, config, dig, board) -> None:
     item = add_marked_item(conn)
 
-    assert send_followups(conn, replace(config, dig=dig)) == [followup_keyboard(item, **board)]
+    assert send_followups(conn, replace(config, dig=dig)) == [
+        followup_keyboard(item, with_detail=True, **board)
+    ]
 
 
 def test_now_button_is_not_attached_to_item_dug_today(conn, config) -> None:
@@ -208,7 +231,9 @@ def test_now_button_is_not_attached_to_item_dug_today(conn, config) -> None:
         (item,),
     )
 
-    assert send_followups(conn, config) == [followup_keyboard(item, with_translation=True)]
+    assert send_followups(conn, config) == [
+        followup_keyboard(item, with_translation=True, with_detail=True)
+    ]
 
 
 def test_now_button_is_sent_marked_when_already_requested(conn, config) -> None:
@@ -216,11 +241,13 @@ def test_now_button_is_sent_marked_when_already_requested(conn, config) -> None:
     conn.execute("UPDATE dig_queue SET now_requested_at = '2026-12-22T12:00:00Z'")
 
     assert send_followups(conn, config) == [
-        followup_keyboard(item, with_now=True, now_marked=True, with_translation=True)
+        followup_keyboard(
+            item, with_now=True, now_marked=True, with_translation=True, with_detail=True
+        )
     ]
 
 
-def test_followups_are_sent_without_extra_buttons_when_they_cannot_be_decided(
+def test_followups_are_sent_without_now_and_translation_when_they_cannot_be_decided(
     conn, config, monkeypatch
 ) -> None:
     # 2 件目の判定だけが失敗しても、どの追い掛けも 1 通ずつ届き、失敗は送った後に投げ直す
@@ -240,7 +267,7 @@ def test_followups_are_sent_without_extra_buttons_when_they_cannot_be_decided(
         send_evening_survey(conn, config, api, logger, NOW)
 
     boards = [m for (_, t), m in zip(api.sent, api.markups, strict=True) if "深掘りした?" in t]
-    assert boards == [followup_keyboard(first), followup_keyboard(second)]
+    assert boards == [followup_keyboard(item, with_detail=True) for item in (first, second)]
 
 
 # --- 押したとき ---
@@ -257,7 +284,9 @@ def test_now_button_requests_dig_without_answering_the_followup(conn, config) ->
     assert row["backlog_op_question_id"] is None  # 夜の一覧への操作ではない
     assert api.answered == [("cb1", f"⚡ {item} を今すぐ掘ります。数分でカードが届きます")]
     assert (now_worker.kicks, translate_worker.kicks) == (1, 0)
-    board = followup_keyboard(item, with_now=True, now_marked=True, with_translation=True)
+    board = followup_keyboard(
+        item, with_now=True, now_marked=True, with_translation=True, with_detail=True
+    )
     assert api.edited == [(CHAT_ID, MESSAGE_ID, board)]
     # 読んだことにはしない。まだ読んでいない記事の一覧に残る
     assert followup_answers(conn) == []
@@ -272,7 +301,9 @@ def test_translation_button_requests_reply_to_the_followup(conn, config) -> None
     assert translation_rows(conn) == [(item, MESSAGE_ID, "requested")]
     assert api.answered == [("cb1", "🇯🇵 和訳します。数分で届きます")]
     assert (now_worker.kicks, translate_worker.kicks) == (0, 1)
-    board = followup_keyboard(item, with_now=True, with_translation=True, translation_marked=True)
+    board = followup_keyboard(
+        item, with_now=True, with_translation=True, translation_marked=True, with_detail=True
+    )
     assert api.edited == [(CHAT_ID, MESSAGE_ID, board)]
     assert followup_answers(conn) == []
     assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
@@ -301,7 +332,7 @@ def test_board_keeps_every_mark(conn, config) -> None:
 
     api, _, _ = poll(conn, config, *presses)
 
-    shown = {"with_now": True, "with_translation": True, "now_marked": True}
+    shown = {"with_now": True, "with_translation": True, "with_detail": True, "now_marked": True}
     assert [markup for _, _, markup in api.edited] == [
         followup_keyboard(item, **shown),
         followup_keyboard(item, selected="n", **shown),
@@ -319,7 +350,7 @@ def test_answer_does_not_add_buttons_to_older_followup(conn, config) -> None:
     assert api.edited == [(CHAT_ID, MESSAGE_ID, followup_keyboard(item, selected="y"))]
 
 
-@pytest.mark.parametrize("code", ["w", "j"])
+@pytest.mark.parametrize("code", ["w", "j", "m"])
 @pytest.mark.parametrize(
     "change",
     [
@@ -328,7 +359,9 @@ def test_answer_does_not_add_buttons_to_older_followup(conn, config) -> None:
         {"message_id": 0},
         {"message_id": -55},
         {"markup": followup_keyboard(1)},  # 押したボタンの無い盤面(前の追い掛け)
-        {"markup": followup_keyboard(999, with_now=True, with_translation=True)},  # 別の記事
+        {  # 別の記事
+            "markup": followup_keyboard(999, with_now=True, with_translation=True, with_detail=True)
+        },
         {"markup": {"inline_keyboard": "壊れた値"}},
     ],
 )
@@ -340,7 +373,7 @@ def test_buttons_are_rejected_unless_shown_on_the_pressed_message(
     api, now_worker, translate_worker = poll(conn, config, press(item, code, **change))
 
     assert api.answered == [("cb1", "⚠️ この記事には対応できません")]
-    assert api.edited == []
+    assert (api.edited, api.sent) == ([], [])
     assert (now_worker.kicks, translate_worker.kicks) == (0, 0)
     assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
     assert translation_rows(conn) == []
@@ -379,3 +412,130 @@ def test_press_after_turned_off_is_refused(conn, config, code, dig, answer) -> N
 
     assert api.answered == [("cb1", answer)]
     assert (api.edited, now_worker.kicks, translate_worker.kicks) == ([], 0, 0)
+
+
+# --- 📖 詳しく ---
+
+
+class ExpiredApi(FakeApi):
+    """answer がどれも期限切れになる Telegram。"""
+
+    def answer_callback_query(self, callback_query_id, *, text=None):
+        raise DeliveryError("query is too old")
+
+
+def failed_updates(conn) -> int:
+    return conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0]
+
+
+@pytest.mark.parametrize("position", [1, 10])
+@pytest.mark.parametrize("summary", ["要約テキスト。", "長い要約。" * 300])
+def test_detail_button_replies_with_the_digest_text(conn, config, position, summary) -> None:
+    # 長い要約は、番号の桁が違っても朝と同じ所で切れる。記事が載った後に digest を作り直して選外に
+    # なっても変わらない
+    others = [add_item(conn, f"https://o.example/{n}") for n in range(position - 1)]
+    item = add_marked_item(conn)
+    conn.execute("UPDATE analyses SET summary = ? WHERE item_id = ?", (summary, item))
+    digest = FakeApi()
+    digest_id = add_digest(conn, [*others, item])
+    deliver_digest(conn, config, digest, digest_id, logger, sleep=lambda _: None)
+    card = next(text for _, text in digest.sent if text.startswith(f"{position}. <b>"))
+    assert ("…" in card) == (len(summary) > 1000)
+    conn.execute("UPDATE digests SET item_ids = '[]' WHERE id = ?", (digest_id,))
+
+    api, now_worker, translate_worker = poll(conn, config, press(item, "m"))
+
+    assert api.sent == [(CHAT_ID, card.removeprefix(f"{position}. "))]
+    assert api.replies_to == [MESSAGE_ID]
+    assert summary[:7] in api.sent[0][1] and "💡 示唆テキスト。" in api.sent[0][1]
+    assert api.answered == [("cb1", "📖 返信で送りました")]
+    assert (api.edited, now_worker.kicks, translate_worker.kicks) == ([], 0, 0)
+    assert followup_answers(conn) == []
+
+
+def test_detail_button_sends_again_only_for_another_press(conn, config) -> None:
+    item = add_marked_item(conn)
+
+    api, _, _ = poll(
+        conn,
+        config,
+        press(item, "m"),
+        press(item, "m", update_id=2),  # 同じ callback の再配達
+        press(item, "m", update_id=3, callback_id="cb3"),  # 押し直し
+    )
+
+    assert len(api.sent) == 2
+    assert api.answered == [
+        ("cb1", "📖 返信で送りました"),
+        ("cb1", "📖 返信で送ってあります"),
+        ("cb3", "📖 返信で送りました"),
+    ]
+
+
+def test_detail_send_failure_is_answered_and_can_be_pressed_again(conn, config) -> None:
+    item = add_marked_item(conn)
+    failing = FakeApi([[press(item, "m")]])
+    failing.fail_after = 0
+    poll_once(conn, config, failing, logger)
+    assert failing.answered == [
+        ("cb1", "⚠️ 送信を確認できませんでした。届いていなければ、もう一度押してください")
+    ]
+
+    # 送れたと分からなかった callback は記録しない。再配達でも送る
+    api, _, _ = poll(conn, config, press(item, "m", update_id=2))
+
+    assert len(api.sent) == 1
+    assert api.answered == [("cb1", "📖 返信で送りました")]
+
+
+@pytest.mark.parametrize("fail_after", [None, 0])
+def test_detail_answer_failure_is_not_a_failed_update(conn, config, fail_after) -> None:
+    # 送れたとき・送れなかったとき・再配達のどれでも、answer の失敗を処理の失敗にしない
+    item = add_marked_item(conn)
+    api = ExpiredApi([[press(item, "m"), press(item, "m", update_id=2)]])
+    if fail_after is not None:
+        api.fail_after = fail_after
+
+    poll_once(conn, config, api, logger)
+
+    assert len(api.sent) == (1 if fail_after is None else 0)
+    assert failed_updates(conn) == 0
+
+
+def test_detail_redelivery_is_answered_as_sent_without_reading_the_text(conn, config) -> None:
+    item = add_marked_item(conn)
+    poll(conn, config, press(item, "m"))
+    conn.execute("DROP TABLE analyses")
+
+    api, _, _ = poll(conn, config, press(item, "m", update_id=2))
+
+    assert (api.sent, api.answered) == ([], [("cb1", "📖 返信で送ってあります")])
+
+
+@pytest.mark.parametrize(
+    ("setup", "answer"),
+    [
+        ("DELETE FROM analyses", "⚠️ この記事の要約が見つかりません"),
+        ("DROP TABLE processed_callbacks", "⚠️ 読み込みに失敗、もう一度押してください"),
+    ],
+)
+def test_detail_without_readable_text_is_answered(conn, config, setup, answer) -> None:
+    item = add_marked_item(conn)
+    conn.execute(setup)
+
+    api, _, _ = poll(conn, config, press(item, "m"))
+
+    assert (api.sent, api.answered) == ([], [("cb1", answer)])
+
+
+def test_detail_is_answered_as_sent_when_the_mark_cannot_be_written(conn, config) -> None:
+    item = add_marked_item(conn)
+    conn.execute(
+        "CREATE TRIGGER broken BEFORE INSERT ON processed_callbacks "
+        "BEGIN SELECT RAISE(ABORT, 'disk'); END"
+    )
+
+    api, _, _ = poll(conn, config, press(item, "m"))
+
+    assert len(api.sent) == 1
+    assert api.answered == [("cb1", "📖 返信で送りました")]

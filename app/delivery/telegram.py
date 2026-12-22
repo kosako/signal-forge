@@ -67,7 +67,8 @@ LONG_POLL_S = 50  # getUpdates の long polling 秒(設計 05 §8)
 # 送信できた message の記帳だけのやり直し(GH#225)。待ちは BACKOFF_S
 RECORD_RETRIES = 3
 
-ITEM_TEXT_MAX_CHARS = 1000  # 1通の上限(概算)。超過は要約側で吸収(設計 04 §2)
+# 1通の上限(概算。頭の番号は数えない)。超過は要約側で吸収(設計 04 §2)
+ITEM_TEXT_MAX_CHARS = 1000
 # タイトルは RSS 由来で長さ未検証。異常に長い1件で Telegram の 4096 字上限を超えて
 # 配信全体が failed になるのを防ぐ(通常のタイトルはこの上限に届かない)
 TITLE_MAX_CHARS = 300
@@ -399,7 +400,7 @@ def _deliver_locked(
                 continue
             message_id = api.send_message(
                 chat_id,
-                _item_text(position, row),
+                f"{position}. {_item_text(row)}",
                 reply_markup=reaction_keyboard(
                     row["item_id"],
                     with_now=row["item_id"] in now_ids,
@@ -647,7 +648,21 @@ def _load_bookmark_rows(conn: sqlite3.Connection, digest: sqlite3.Row) -> list[s
     return [by_id[i] for i in ids if i in by_id]
 
 
-def _item_text(position: int, row: sqlite3.Row) -> str:
+def item_card_text(conn: sqlite3.Connection, item_id: int) -> str | None:
+    """digest の記事のメッセージと同じ本文(頭の番号は付けない)。分析が無ければ None。
+
+    追い掛けの 📖 詳しくが送る(GH#720)。保存済みの分析から作り、LLM は呼ばない。
+    """
+    row = _items_by_id(conn, [item_id]).get(item_id)
+    return _item_text(row) if row is not None else None
+
+
+def _item_text(row: sqlite3.Row) -> str:
+    """記事のメッセージの本文。頭の番号は配信のときに付ける。
+
+    番号を長さの上限に数えないので、要約を切る位置は番号に左右されない(詳しくの返信も同じ所で
+    切れる。GH#720)。
+    """
     # 見出しは日本語タイトル優先(analyze-v002)。NULL / 空は原文に fallback
     raw_title = row["title_ja"] or row["title"] or "(タイトルなし)"
     title = escape_and_truncate(raw_title.strip(), TITLE_MAX_CHARS)
@@ -663,7 +678,7 @@ def _item_text(position: int, row: sqlite3.Row) -> str:
     if mark:
         source_line += f" ・{mark}"
 
-    fixed_lines = [f"{position}. <b>{title}</b>", source_line]
+    fixed_lines = [f"<b>{title}</b>", source_line]
     # 本文を読めず見出しだけで作った分析は、本文に基づく要約と見分けられるよう印を出す(GH#240)。
     # 切り詰め対象外の行として予算に含める。degraded は分析が無いので出さない
     if row["extraction_failed"] and not row["degraded"]:
@@ -1016,8 +1031,17 @@ def _is_button_url(url: str | None) -> bool:
 
 
 def _load_items(conn: sqlite3.Connection, item_ids: list[int]) -> list[sqlite3.Row]:
+    by_id = _items_by_id(conn, item_ids)
+    missing = [i for i in item_ids if i not in by_id]
+    if missing:
+        raise DeliveryError(f"digest の item が items/analyses に無い: {missing}")
+    return [by_id[i] for i in item_ids]  # 配信順を維持
+
+
+def _items_by_id(conn: sqlite3.Connection, item_ids: list[int]) -> dict[int, sqlite3.Row]:
+    """記事のメッセージの本文に使う列(item id → 行)。分析の無い item は入らない。"""
     if not item_ids:
-        return []
+        return {}
     placeholders = ",".join("?" * len(item_ids))
     rows = conn.execute(
         f"""
@@ -1036,11 +1060,7 @@ def _load_items(conn: sqlite3.Connection, item_ids: list[int]) -> list[sqlite3.R
         """,
         item_ids,
     ).fetchall()
-    by_id = {row["item_id"]: row for row in rows}
-    missing = [i for i in item_ids if i not in by_id]
-    if missing:
-        raise DeliveryError(f"digest の item が items/analyses に無い: {missing}")
-    return [by_id[i] for i in item_ids]  # 配信順を維持
+    return {row["item_id"]: row for row in rows}
 
 
 def _load_ledger(conn: sqlite3.Connection, digest_id: int) -> tuple[set[int], bool]:

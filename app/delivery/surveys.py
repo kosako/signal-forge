@@ -296,11 +296,14 @@ def followup_keyboard(
     now_marked: bool = False,
     with_translation: bool = False,
     translation_marked: bool = False,
+    with_detail: bool = False,
 ) -> dict:
     """🔖追い掛け(深掘りした?)。selected は y|n。
 
-    2 行目は、digest の記事と同じ「⚡ 今すぐ深掘り」と「🇯🇵 和訳」(GH#720)。使える記事にだけ付ける。
-    今すぐの code は w(n は「いいえ」)。
+    2 行目からは GH#720 のボタンで、1 行に 2 つまで並べる(3 つ並べると、携帯の幅で文言が切れる)。
+    digest の記事と同じ「⚡ 今すぐ深掘り」と「🇯🇵 和訳」は、使える記事にだけ付ける。今すぐの code は
+    w(n は「いいえ」)。「📖 詳しく」は digest の記事の本文を返信で送る。何度でも押せるので、✓ は
+    付けない。
     """
     rows = [
         [
@@ -308,7 +311,7 @@ def followup_keyboard(
             {"text": _mark("いいえ", selected == "n"), "callback_data": f"f:{item_id}:n"},
         ]
     ]
-    second_row = now_and_translation_buttons(
+    extra = now_and_translation_buttons(
         f"f:{item_id}",
         now_code="w",
         with_now=with_now,
@@ -316,8 +319,9 @@ def followup_keyboard(
         with_translation=with_translation,
         translation_marked=translation_marked,
     )
-    if second_row:
-        rows.append(second_row)
+    if with_detail:
+        extra.append({"text": "📖 詳しく", "callback_data": f"f:{item_id}:m"})
+    rows += [extra[i : i + 2] for i in range(0, len(extra), 2)]
     return {"inline_keyboard": rows}
 
 
@@ -658,14 +662,14 @@ def send_evening_survey(
     try:
         keyboards = _followup_keyboards(conn, config, followup_ids, today)
     except sqlite3.Error as e:
-        # 追加のボタンを決められなくても、追い掛けは はい / いいえ だけで送る(夜の送信は送る前に
+        # ⚡ と 🇯🇵 を付けるか決められなくても、追い掛けはその 2 つ無しで送る(夜の送信は送る前に
         # 記録済みなので、止めるとその日は 1 通も届かない)。失敗は送った後に投げ直す
         logger.error(
-            f"追い掛けの追加のボタンを決められない(付けずに送る): {type(e).__name__}: {e}",
+            f"追い掛けの今すぐと和訳のボタンを決められない(付けずに送る): {type(e).__name__}: {e}",
             extra={"stage": "poll"},
         )
         keyboards_failure = e
-        keyboards = {item_id: followup_keyboard(item_id) for item_id in followup_ids}
+        keyboards = {i: followup_keyboard(i, with_detail=True) for i in followup_ids}
     for row in followups:
         api.send_message(
             chat_id,
@@ -1433,6 +1437,7 @@ def _followup_keyboards(
 
     ⚡ 今すぐは夜の一覧の行と同じ条件(_can_dig_now)で、深掘りの段が動いているときだけ付ける。
     今すぐの依頼を受け付けてある記事には、✓ を付けて送る。🇯🇵 和訳は digest の記事と同じ条件。
+    📖 詳しくはどの記事にも付ける(🔖 は digest に載せた記事にだけ付き、どれにも分析がある)。
     """
     now_ids: set[int] = set()
     if config.dig.daily_cap > 0:
@@ -1452,6 +1457,7 @@ def _followup_keyboards(
             with_now=item_id in now_ids,
             now_marked=item_id in now_marked,
             with_translation=item_id in translation_ids,
+            with_detail=True,
         )
         for item_id in item_ids
     }

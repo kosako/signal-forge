@@ -17,10 +17,11 @@
   保存しない)で破棄し、応答も返さない(bot の存在を確認させない。設計 04 §6)
 - 夜アンケート(`q1:`/`q2:`)と追い掛け(`f:`)、未消化一覧の skip と今すぐのボタン(`b:`。
   GH#349・GH#388)、朝の digest の記事の今すぐと和訳のボタン(`g:`。GH#388・GH#719)の callback も
-  本デーモンで処理する(送信は surveys.py の内蔵タイマー)。追い掛けにも、今すぐと和訳のボタンを
-  付ける(GH#720)。今すぐの依頼は台帳に積み、深掘りは
-  別プロセスの `intel dig-now` が作る(DigNowWorker)。和訳の依頼も同じく台帳に積み、
-  `intel translate` が作る(TranslateWorker)
+  本デーモンで処理する(送信は surveys.py の内蔵タイマー)。追い掛けにも、今すぐ・和訳・
+  詳しくのボタンを付ける(GH#720)。今すぐの依頼は台帳に積み、深掘りは別プロセスの
+  `intel dig-now` が作る(DigNowWorker)。和訳の依頼も同じく台帳に積み、`intel translate` が作る
+  (TranslateWorker)。詳しくは digest の記事の本文で、保存済みの分析から作れるので、本デーモンが
+  その場で返信する
 """
 
 from __future__ import annotations
@@ -65,6 +66,7 @@ from app.delivery.poller_focus import (
     _record_investigation,
 )
 from app.delivery.poller_followup import (
+    _record_followup_detail,
     _record_followup_now,
     _record_followup_translation,
 )
@@ -559,7 +561,7 @@ def _handle_callback(
         if prefix == "f" and arg.isdigit() and code in ("y", "n"):
             _record_followup(conn, api, callback, callback_id, int(arg), code, logger)
             return
-        # 追い掛けの ⚡ 今すぐ(w)と 🇯🇵 和訳(j)。GH#720
+        # 追い掛けの ⚡ 今すぐ(w)・🇯🇵 和訳(j)・📖 詳しく(m)。GH#720
         if prefix == "f" and arg.isdigit() and code == "w":
             _record_followup_now(
                 conn,
@@ -572,6 +574,9 @@ def _handle_callback(
                 now_fn(),
                 dig_now_worker,
             )
+            return
+        if prefix == "f" and arg.isdigit() and code == "m":
+            _record_followup_detail(conn, config, api, callback, callback_id, int(arg), logger)
             return
         if prefix == "f" and arg.isdigit() and code == "j":
             _record_followup_translation(
