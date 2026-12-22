@@ -43,6 +43,7 @@ from app.config import Config
 from app.db import record_budget_cut
 from app.language import detect_language, has_language_text
 from app.models import body_unread
+from app.normalize import is_x_url
 from app.prompting import fill_template, sanitize, sanitize_body
 
 PROMPT_VERSION = "analyze-v004"
@@ -405,8 +406,8 @@ def build_prompt(
 
 
 def _item_block(row: sqlite3.Row, nonce: str, body_max_chars: int) -> str:
-    sanitized_body = sanitize_body(row["extracted_text"] or "", nonce)
-    extraction = _extraction_status(row)
+    extraction, material = _material(row)
+    sanitized_body = sanitize_body(material, nonce)
     truncated = (
         f"truncated: 先頭 {body_max_chars} 字のみ (全 {len(sanitized_body)} 字)\n"
         if extraction != "failed" and len(sanitized_body) > body_max_chars
@@ -432,6 +433,27 @@ def _item_block(row: sqlite3.Row, nonce: str, body_max_chars: int) -> str:
         f"DATA-{nonce}>>>\n"
         "</item>"
     )
+
+
+def _material(row: sqlite3.Row) -> tuple[str, str]:
+    """プロンプトに渡す(抽出の状態, 本文の欄の文)。
+
+    題の無いリンク付きのブックマークは、リンク先を読めないか短いと、材料がほとんど無い。
+    ブックマークした投稿の文(x_signals.text_excerpt)を本文の頭に足す(GH#729)。題の欄には
+    入れない: 日本語の題は見出しにそのまま使われ(prompts/)、X の投稿の文が analyses に残って
+    しまう(X の本文は恒久保存しない。設計 01 §6)。リンクの無いブックマークは、本文が投稿の文
+    そのものなので足さない。
+    """
+    extraction = _extraction_status(row)
+    body = row["extracted_text"] or ""
+    if row["title"] or extraction == "ok" or is_x_url(row["canonical_url"]):
+        return extraction, body
+    post = row["bookmark_text"]
+    if not post:
+        return extraction, body
+    # failed のまま渡すと、確かめ(prompts/analyze-review)が本文の無い記事とみなし、投稿の文から
+    # 書いた要約を、題名から言える範囲を超えたものとして直しうる
+    return "partial", f"{post}\n\n{body}" if body else post
 
 
 def _extraction_status(row: sqlite3.Row) -> str:
@@ -476,7 +498,11 @@ def _load_rows(conn: sqlite3.Connection, ids: list[int]) -> list[sqlite3.Row]:
         f"""
         SELECT items.*, documents.extracted_text, documents.extraction_status,
                documents.extraction_error,
-               sources.type || ':' || sources.name AS source_label
+               sources.type || ':' || sources.name AS source_label,
+               (SELECT text_excerpt FROM x_signals
+                WHERE x_signals.item_id = items.id AND x_signals.kind = 'bookmark'
+                  AND text_excerpt IS NOT NULL
+                ORDER BY x_signals.id DESC LIMIT 1) AS bookmark_text
         FROM items
         JOIN sources ON sources.id = items.source_id
         LEFT JOIN documents ON documents.item_id = items.id

@@ -40,7 +40,7 @@ class RankedItem:
     degraded: bool
     # 日本語見出し(analyze-v002)。None = v001 世代 / degraded(表示は原文 title に fallback)
     title_ja: str | None = None
-    # 本文の抽出に失敗し、見出しだけで分析した(analyses.extraction_failed。GH#240)。表示用
+    # 記事の本文を読めずに分析した(analyses.extraction_failed。GH#240・GH#729)。表示用
     extraction_failed: bool = False
     # 元の記事の言語(analyses.source_language。GH#439)。表示用。None = 未判定
     source_language: str | None = None

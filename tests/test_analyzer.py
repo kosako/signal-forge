@@ -22,7 +22,8 @@ from app.config import AnalysisConfig, Config
 from app.db import apply_migrations, connect
 from app.extraction import extract_pending
 from app.jst import JST, today_jst
-from tests.test_extraction import make_http
+from tests import test_x_signals as x
+from tests.test_extraction import ARTICLE_HTML, make_http
 
 logger = logging.getLogger("test-analyzer")
 
@@ -669,6 +670,98 @@ def test_partial_without_page_body_is_marked(conn, tmp_path, url, response, expe
     assert tuple(row) == (0, expected)
     # LLM に渡す抽出の状態は変えない(説明文は渡している)
     assert "extraction: partial" in engine.prompts[0]
+
+
+POST = "この記事の設計の話が良かった https://t.co/x"
+
+
+def bookmarked_item(conn, tmp_path, tweet: dict, response: httpx.Response) -> int:
+    """ブックマークの取り込みから本文の抽出までを通し、item の id を返す。"""
+    session = x.session_with([x.page(tweet)], [])
+    x.collect_x_signals(conn, x.make_config(tmp_path), session, logger)
+    extract_pending(conn, make_config(tmp_path), make_http(lambda request: response), logger)
+    return x.item_for(conn, tweet["id"])["id"]
+
+
+def prompt_body(engine: FakeEngine) -> str:
+    return engine.prompts[0].rsplit("\nbody:\n", 1)[1].split("\nDATA-", 1)[0].split("\n", 1)[1]
+
+
+@pytest.mark.parametrize(
+    ("response", "expected", "unread"),
+    [
+        (httpx.Response(403), POST, 1),
+        (
+            httpx.Response(200, html="<p>JavaScript is required</p>"),
+            f"{POST}\n\nJavaScript is required",
+            0,
+        ),
+    ],
+    ids=["failed", "short-page"],
+)
+def test_linked_bookmark_without_article_uses_post_text(
+    conn, tmp_path, response, expected, unread
+) -> None:
+    # リンク先を読めない(短い)ブックマークは、題も本文も空(わずか)になる。ブックマークした投稿の
+    # 文を本文の欄で渡す(GH#729)。題の欄は空のまま: 日本語の題は見出しにそのまま使われ、X の
+    # 投稿の文が残るため
+    tweet = x.linked_tw("b1", "https://a.example/post", text=POST)
+    item_id = bookmarked_item(conn, tmp_path, tweet, response)
+    engine = FakeEngine([AnalysisBatch(results=[analysis_for(item_id)])])
+
+    analyze_selected(conn, make_config(tmp_path), engine, "p", [item_id], logger)
+
+    assert prompt_body(engine) == expected
+    assert f'<item id="{item_id}">\ntitle: \n' in engine.prompts[0]
+    # 投稿の文があるので、本文なし(failed)とは伝えない。記事を読めていない印は残す
+    assert "extraction: partial" in engine.prompts[0]
+    assert conn.execute("SELECT extraction_failed FROM analyses").fetchone()[0] == unread
+    # 投稿の文は、7 日で消す x_signals にだけ置く
+    item = conn.execute("SELECT title, raw_payload FROM items WHERE id = ?", (item_id,)).fetchone()
+    assert item["title"] is None and POST not in item["raw_payload"]
+    text = conn.execute("SELECT extracted_text FROM documents").fetchone()[0]
+    assert POST not in (text or "")
+
+
+def test_unread_bookmark_post_text_is_not_kept_in_degraded_row(conn, tmp_path) -> None:
+    # LLM の失敗で題だけを記録する行にも、投稿の文を入れない
+    tweet = x.linked_tw("b1", "https://a.example/post", text=POST)
+    item_id = bookmarked_item(conn, tmp_path, tweet, httpx.Response(403))
+    engine = FakeEngine([LLMError("落ちた")] * 2)
+    with pytest.raises(FullDegradationError):
+        analyze_selected(conn, make_config(tmp_path), engine, "p", [item_id], logger)
+    assert conn.execute("SELECT summary FROM analyses").fetchone()[0] == "(タイトルなし)"
+
+
+def test_post_text_is_not_added_when_body_is_enough(conn, tmp_path) -> None:
+    # リンク先を読めた記事と、本文が投稿の文そのもの(リンクの無い投稿)のブックマークは、今のまま
+    linked = x.linked_tw("b1", "https://a.example/post", text=POST)
+    read = bookmarked_item(conn, tmp_path, linked, httpx.Response(200, html=ARTICLE_HTML))
+    engine = FakeEngine([AnalysisBatch(results=[analysis_for(read)])])
+    analyze_selected(conn, make_config(tmp_path), engine, "p", [read], logger)
+    assert POST not in engine.prompts[0]
+
+    plain = bookmarked_item(conn, tmp_path, x.tw("b2", text="短い投稿"), httpx.Response(500))
+    engine = FakeEngine([AnalysisBatch(results=[analysis_for(plain)])])
+    analyze_selected(conn, make_config(tmp_path), engine, "p", [plain], logger)
+    assert prompt_body(engine) == "短い投稿"
+
+
+def test_unread_bookmark_with_title_keeps_its_material(conn, tmp_path) -> None:
+    # 既にある RSS の記事へ合流したブックマークは題があるので、投稿の文を足さない
+    url = "https://a.example/post"
+    conn.execute(
+        "INSERT INTO items (source_id, url, canonical_url, title, content_hash) "
+        "VALUES (2, ?, ?, 'フィードの題', 'sha256:x')",
+        (url, url),
+    )
+    tweet = x.linked_tw("b1", url, text=POST)
+    item_id = bookmarked_item(conn, tmp_path, tweet, httpx.Response(403))
+    engine = FakeEngine([AnalysisBatch(results=[analysis_for(item_id)])])
+    analyze_selected(conn, make_config(tmp_path), engine, "p", [item_id], logger)
+    assert "title: フィードの題\n" in engine.prompts[0]
+    assert "extraction: failed" in engine.prompts[0]
+    assert prompt_body(engine) == ""
 
 
 def test_extraction_failure_recorded_on_degraded_row_too(conn, tmp_path) -> None:

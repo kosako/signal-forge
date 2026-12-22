@@ -421,7 +421,7 @@ def _item_generated_body(row: sqlite3.Row, notes: list[sqlite3.Row]) -> str:
     mark = language_mark(row["source_language"])
     if mark:
         lines += [f"> {mark}の記事", ""]
-    # 本文を読めず見出しだけで作った要約であることを示す(GH#240)。degraded は分析が無いので出さない
+    # 記事の本文を読めずに作った要約であることを示す(GH#240)。degraded は分析が無いので出さない
     if row["extraction_failed"] and not row["degraded"]:
         lines += [f"> {EXTRACTION_FAILED_NOTE}", ""]
     lines.append(row["summary"] or "(なし)")
