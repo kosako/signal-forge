@@ -42,6 +42,7 @@ from app.analysis.llm import (
 from app.config import Config
 from app.db import record_budget_cut
 from app.language import detect_language, has_language_text
+from app.models import body_unread
 from app.prompting import fill_template, sanitize, sanitize_body
 
 PROMPT_VERSION = "analyze-v004"
@@ -474,6 +475,7 @@ def _load_rows(conn: sqlite3.Connection, ids: list[int]) -> list[sqlite3.Row]:
     return conn.execute(
         f"""
         SELECT items.*, documents.extracted_text, documents.extraction_status,
+               documents.extraction_error,
                sources.type || ':' || sources.name AS source_label
         FROM items
         JOIN sources ON sources.id = items.source_id
@@ -575,9 +577,9 @@ def _source_language(row: sqlite3.Row) -> str | None:
 
 
 def _extraction_failed(row: sqlite3.Row) -> int:
-    """本文の抽出に失敗し、本文なしで LLM に渡したか(analyses.extraction_failed。GH#240)。
+    """記事のページの本文を読めないまま LLM に渡したか(analyses.extraction_failed。GH#240・GH#729)。
 
     degraded(LLM の失敗)とは別の印。LLM が正常に答えた分析は degraded にせず、本文を読めて
     いないことだけをこの印で配信とノートに出す(設計 03 §2)。
     """
-    return int(_extraction_status(row) == "failed")
+    return int(body_unread(row["extraction_status"], row["extraction_error"]))

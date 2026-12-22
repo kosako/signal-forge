@@ -98,7 +98,7 @@ CREATE TABLE documents (
   extracted_text    TEXT,
   language          TEXT,                    -- 本文抽出では書かない(NULL)。深掘りは NULL なら本文から判定する(設計 06 §5.2・GH#173)。配信に出す元の言語は analyses.source_language(GH#439)
   extraction_status TEXT NOT NULL CHECK (extraction_status IN ('ok','partial','failed')),
-  extraction_error  TEXT,
+  extraction_error  TEXT,                    -- 本文を読めなかった・ページを取りに行かなかった理由。partial の行にも残る(設計 03 §2・GH#729)
   extracted_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
   expires_at        TEXT NOT NULL            -- §6: 挿入時に TTL から確定
 ) STRICT;
@@ -132,7 +132,8 @@ CREATE TABLE analyses (
                                                       -- NULL = v001 世代 / degraded。表示側は
                                                       -- title_ja 優先・無ければ items.title)
   extraction_failed     INTEGER NOT NULL DEFAULT 0 CHECK (extraction_failed IN (0,1)),
-                                                      -- 021(GH#240)。1 = 本文の抽出に失敗し、本文なしで
+                                                      -- 021(GH#240・GH#729)。1 = 記事のページの本文を
+                                                      -- 読めず、見出しとフィードの説明文(あれば)だけを
                                                       -- LLM に渡した(degraded とは別。設計 03 §2)。
                                                       -- 021 より前の行は 0
   source_language       TEXT CHECK (source_language IN ('ja','en','zh','ko','other'))

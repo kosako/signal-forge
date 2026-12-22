@@ -12,6 +12,7 @@ from app.config import Config
 from app.db import apply_migrations, connect
 from app.extraction import extract_pending, extractor
 from app.http import MAX_RESPONSE_BYTES, HttpClient
+from app.models import body_unread
 
 logger = logging.getLogger("test-extract")
 
@@ -229,7 +230,7 @@ def test_x_api_text_is_not_parsed_as_html(conn, tmp_path) -> None:
     assert texts[short_post] == short_text
 
 
-def test_redirect_to_x_page_is_not_followed(conn, tmp_path) -> None:
+def test_redirect_to_x_page_is_not_followed(conn, tmp_path, caplog) -> None:
     # X 以外の記事の転送先が X のページでも、そのホップは送らない(GH#717)。短い本文は残る
     add_item(conn, url="https://example.com/r", raw_content="<p>フィード同梱の短い本文</p>")
     calls: list[str] = []
@@ -245,7 +246,10 @@ def test_redirect_to_x_page_is_not_followed(conn, tmp_path) -> None:
     assert counts == {"ok": 0, "partial": 1, "failed": 0}
     doc = conn.execute("SELECT * FROM documents").fetchone()
     assert doc["extracted_text"] == "フィード同梱の短い本文"
-    assert "取りに行かない URL" in doc["extraction_error"]
+    # 取りに行かない決まりの host と同じく、「本文を読めていない」には数えない(GH#729)
+    assert doc["extraction_error"].startswith("FatalError: 取りに行かない URL")
+    assert not body_unread(doc["extraction_status"], doc["extraction_error"])
+    assert "本文を読めなかった記事" not in caplog.text
 
 
 def test_no_raw_content_fetches_http(conn, tmp_path) -> None:
@@ -304,6 +308,81 @@ def test_partial_from_fetch_failure_records_error(conn, tmp_path) -> None:
     doc = conn.execute("SELECT * FROM documents").fetchone()
     assert doc["extraction_status"] == "partial"
     assert doc["extraction_error"] is not None  # 「短い記事」と「取得失敗」を区別できる
+
+
+SUMMARY = "フィードの説明文です。" * 5  # 55 字
+
+
+@pytest.mark.parametrize(
+    ("page", "error"),
+    [
+        ("", "ページに本文が無い"),
+        ("<html><body><script>render()</script></body></html>", "ページに本文が無い"),
+        (f"<p>{SUMMARY[:54]}</p>", "ページの本文がフィードの説明文より長くない"),
+        # 同じ長さの別の文(ログインの案内など)も、読めた本文ではない
+        (f"<p>{'会員だけが読めるページ' * 5}</p>", "ページの本文がフィードの説明文より長くない"),
+    ],
+)
+def test_page_without_usable_body_records_reason(conn, tmp_path, page, error) -> None:
+    # 200 でも、ページの文を使わずにフィードの説明文で済ませたなら、理由を残す(GH#729)
+    add_item(conn, raw_content=f"<p>{SUMMARY}</p>")
+    extract_pending(
+        conn, config(tmp_path), make_http(lambda r: httpx.Response(200, html=page)), logger
+    )
+    doc = conn.execute("SELECT * FROM documents").fetchone()
+    assert (doc["extraction_status"], doc["extraction_error"]) == ("partial", error)
+    assert doc["extracted_text"] == SUMMARY
+
+
+@pytest.mark.parametrize("extra", ["", "続きの文。"], ids=["same", "longer"])
+def test_short_page_body_is_used_without_reason(conn, tmp_path, extra) -> None:
+    # 短くてもページの文を読めた記事(フィードの説明文と同じ文のページを含む)には、理由を残さない
+    page = f"<html><body><p>{SUMMARY}{extra}</p></body></html>"
+    add_item(conn, raw_content=f"<p>{SUMMARY}</p>")
+    extract_pending(
+        conn, config(tmp_path), make_http(lambda r: httpx.Response(200, html=page)), logger
+    )
+    doc = conn.execute("SELECT * FROM documents").fetchone()
+    assert (doc["extraction_status"], doc["extraction_error"]) == ("partial", None)
+    assert doc["extracted_text"] == SUMMARY + extra
+
+
+def test_page_with_same_text_in_other_whitespace_is_read(conn, tmp_path) -> None:
+    # 改行の入り方だけが違う同じ文のページは、本文を読めている
+    add_item(conn, raw_content="<p>First sentence. Second sentence.</p>")
+    page = "<html><body><p>First sentence.<br>Second sentence.</p></body></html>"
+    extract_pending(
+        conn, config(tmp_path), make_http(lambda r: httpx.Response(200, html=page)), logger
+    )
+    doc = conn.execute("SELECT * FROM documents").fetchone()
+    assert (doc["extraction_status"], doc["extraction_error"]) == ("partial", None)
+
+
+def test_unread_pages_are_counted_in_one_warning(conn, tmp_path, caplog) -> None:
+    # 取得が全滅した朝に気付けるよう、説明文で済ませた記事も数えて 1 行で残す(GH#729)。
+    # 取りに行かない決まりの host と、読めた記事は数えない
+    for n in range(3):
+        add_item(conn, url=f"https://example.com/{n}", raw_content=f"<p>{SUMMARY}</p>")
+    add_item(conn, url="https://example.com/none")
+    add_item(conn, url="https://example.com/full", raw_content=ARTICLE_HTML)
+    add_item(conn, url="https://www.reddit.com/r/a/1/", raw_content=f"<p>{SUMMARY}</p>")
+    add_item(conn, source_id=3, url="https://x.com/i/web/status/1", raw_content="短い投稿")
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        extract_pending(conn, config(tmp_path), make_http(lambda r: httpx.Response(403)), logger)
+    [record] = [r for r in caplog.records if "本文を読めなかった記事" in r.getMessage()]
+    assert "4 件ある(抽出した 7 件のうち)" in record.getMessage()
+
+
+def test_no_unread_warning_when_every_page_is_read(conn, tmp_path, caplog) -> None:
+    add_item(conn)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        extract_pending(
+            conn,
+            config(tmp_path),
+            make_http(lambda r: httpx.Response(200, html=ARTICLE_HTML)),
+            logger,
+        )
+    assert not [r for r in caplog.records if r.name == logger.name]
 
 
 def test_broken_raw_payload_isolated_and_rest_processed(conn, tmp_path) -> None:

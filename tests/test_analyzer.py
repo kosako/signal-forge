@@ -4,6 +4,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 
 import app.analysis.analyzer as analyzer
@@ -19,7 +20,9 @@ from app.analysis.llm import CodexCliEngine, LLMError, LLMUnavailableError, pars
 from app.analysis.stage1 import analyzed_on, preselect
 from app.config import AnalysisConfig, Config
 from app.db import apply_migrations, connect
+from app.extraction import extract_pending
 from app.jst import JST, today_jst
+from tests.test_extraction import make_http
 
 logger = logging.getLogger("test-analyzer")
 
@@ -626,6 +629,46 @@ def test_extraction_failure_recorded_without_degrading_normal_answer(conn, tmp_p
     assert all(rows[i]["degraded"] == 0 for i in ids)
     # プロンプトの extraction と同じ判定(無い documents も failed として渡している)
     assert engine.prompts[0].count("extraction: failed") == 2
+
+
+SUMMARY = "フィードの説明文です。" * 5
+
+
+@pytest.mark.parametrize(
+    ("url", "response", "expected"),
+    [
+        ("https://a.example/1", httpx.Response(403), 1),
+        ("https://a.example/1", httpx.Response(200, html=""), 1),
+        ("https://a.example/1", httpx.Response(200, html="<p>短い</p>"), 1),
+        ("https://a.example/1", httpx.Response(200, content=b"%PDF-1.7\n" + b"\xff" * 300), 1),
+        ("https://a.example/1", httpx.Response(200, html=f"<p>{SUMMARY}続きの文。</p>"), 0),
+        ("https://www.reddit.com/r/a/1/", httpx.Response(403), 0),
+        ("https://x.com/i/web/status/1", httpx.Response(403), 0),
+        ("https://a.example/1", httpx.Response(302, headers={"location": "https://x.com/a"}), 0),
+    ],
+    ids=["403", "empty", "shorter", "pdf", "page-used", "slow-host", "x-post", "to-x"],
+)
+def test_partial_without_page_body_is_marked(conn, tmp_path, url, response, expected) -> None:
+    # 説明文があって partial でも、ページを読めなかった記事には「本文を読めていない」の印を残す
+    # (GH#729)。取りに行かない決まりの host(転送先を含む)と、短くてもページの文を使った記事には
+    # 残さない
+    payload = json.dumps({"raw_content": f"<p>{SUMMARY}</p>"}, ensure_ascii=False)
+    item_id = conn.execute(
+        "INSERT INTO items (source_id, url, canonical_url, title, content_hash, raw_payload) "
+        "VALUES (2, ?, ?, '題', 'sha256:x', ?)",
+        (url, url, payload),
+    ).lastrowid
+    config = make_config(tmp_path)
+    counts = extract_pending(conn, config, make_http(lambda request: response), logger)
+    assert counts == {"ok": 0, "partial": 1, "failed": 0}
+    engine = FakeEngine([AnalysisBatch(results=[analysis_for(item_id)])])
+
+    analyze_selected(conn, config, engine, "p", [item_id], logger)
+
+    row = conn.execute("SELECT degraded, extraction_failed FROM analyses").fetchone()
+    assert tuple(row) == (0, expected)
+    # LLM に渡す抽出の状態は変えない(説明文は渡している)
+    assert "extraction: partial" in engine.prompts[0]
 
 
 def test_extraction_failure_recorded_on_degraded_row_too(conn, tmp_path) -> None:

@@ -369,7 +369,7 @@ def test_all_extraction_failed_today_is_not_full_degradation(conn, tmp_path, fix
     assert json.loads(row["item_ids"]) == [a, b]
     md = row["markdown"]
     assert "degraded" not in md  # 全滅の注記は付かない
-    assert md.count("- ⚠️ 本文を読めていない(見出しだけで分析)") == 2
+    assert md.count("- ⚠️ 本文を読めていない(見出しなど限られた情報だけで分析)") == 2
     assert md.count("\n要約\n") == 2  # 要約はそのまま
     assert md.count("**推薦理由**: 理由") == 2  # 理由・示唆もそのまま
 
@@ -413,7 +413,7 @@ def test_extraction_note_only_on_failed_item(conn, tmp_path) -> None:
     row = conn.execute("SELECT * FROM digests WHERE id = ?", (digest_id,)).fetchone()
     assert json.loads(row["item_ids"]) == [failed, normal]
     first, second = row["markdown"].split("## 2. ")
-    assert "- ⚠️ 本文を読めていない(見出しだけで分析)" in first
+    assert "- ⚠️ 本文を読めていない(見出しなど限られた情報だけで分析)" in first
     assert "本文を読めていない" not in second
     assert "- カテゴリ: 課題直結\n\n要約\n" in second
 
