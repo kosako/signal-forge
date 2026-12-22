@@ -679,7 +679,7 @@ def _item_text(row: sqlite3.Row) -> str:
         source_line += f" ・{mark}"
 
     fixed_lines = [f"<b>{title}</b>", source_line]
-    # 本文を読めず見出しだけで作った分析は、本文に基づく要約と見分けられるよう印を出す(GH#240)。
+    # 記事の本文を読めずに作った分析は、本文に基づく要約と見分けられるよう印を出す(GH#240)。
     # 切り詰め対象外の行として予算に含める。degraded は分析が無いので出さない
     if row["extraction_failed"] and not row["degraded"]:
         fixed_lines.append(EXTRACTION_FAILED_NOTE)

@@ -405,8 +405,8 @@ def build_prompt(
 
 
 def _item_block(row: sqlite3.Row, nonce: str, body_max_chars: int) -> str:
-    sanitized_body = sanitize_body(row["extracted_text"] or "", nonce)
-    extraction = _extraction_status(row)
+    extraction, material = _material(row)
+    sanitized_body = sanitize_body(material, nonce)
     truncated = (
         f"truncated: 先頭 {body_max_chars} 字のみ (全 {len(sanitized_body)} 字)\n"
         if extraction != "failed" and len(sanitized_body) > body_max_chars
@@ -432,6 +432,26 @@ def _item_block(row: sqlite3.Row, nonce: str, body_max_chars: int) -> str:
         f"DATA-{nonce}>>>\n"
         "</item>"
     )
+
+
+def _material(row: sqlite3.Row) -> tuple[str, str]:
+    """プロンプトに渡す(抽出の状態, 本文の欄の文)。
+
+    リンク付きのブックマークから作った記事は題を持たず、リンク先を読めないか短いと、材料が
+    ほとんど無い。その投稿の文(_load_rows の bookmark_text)を本文の頭に足す(GH#729)。題の欄には
+    入れない: 日本語の題は見出しにそのまま使われ(prompts/)、X の投稿の文が analyses に残って
+    しまう(X の本文は恒久保存しない。設計 01 §6)。
+    """
+    extraction = _extraction_status(row)
+    body = row["extracted_text"] or ""
+    if extraction == "ok":
+        return extraction, body
+    post = row["bookmark_text"]
+    if not post:
+        return extraction, body
+    # failed のまま渡すと、確かめ(prompts/analyze-review)が本文の無い記事とみなし、投稿の文から
+    # 書いた要約を、題名から言える範囲を超えたものとして直しうる
+    return "partial", f"{post}\n\n{body}" if body else post
 
 
 def _extraction_status(row: sqlite3.Row) -> str:
@@ -476,7 +496,13 @@ def _load_rows(conn: sqlite3.Connection, ids: list[int]) -> list[sqlite3.Row]:
         f"""
         SELECT items.*, documents.extracted_text, documents.extraction_status,
                documents.extraction_error,
-               sources.type || ':' || sources.name AS source_label
+               sources.type || ':' || sources.name AS source_label,
+               (SELECT text_excerpt FROM x_signals
+                WHERE x_signals.kind = 'bookmark' AND x_signals.item_id = items.id
+                  AND sources.type = 'x' AND sources.name = 'x:bookmark'
+                  AND x_signals.tweet_id = items.external_id
+                  AND items.canonical_url
+                      <> 'https://x.com/i/web/status/' || items.external_id) AS bookmark_text
         FROM items
         JOIN sources ON sources.id = items.source_id
         LEFT JOIN documents ON documents.item_id = items.id
