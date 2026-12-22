@@ -23,8 +23,8 @@ EXTRACTION_FAILED_NOTE = "⚠️ 本文を読めていない(見出しなど限�
 # 取りに行かない決まりの host の記事の記録(documents.extraction_error)の頭(GH#424・GH#717)。
 # 抽出が書き、body_unread が見分ける
 FETCH_SKIPPED_PREFIX = "取得しない host"
-# 上の決まりで取りに行かなかった記事の理由の頭。2 つ目は、転送先が X のページだったので送らずに
-# 止めた記録(app/http.py の allow_url。GH#717)
+# 上の決まりで取りに行かなかった記事の理由の頭。2 つ目は、転送先がその host だったので送らずに
+# 止めた記録(app/http.py の allow_url。GH#717・GH#733)
 _FETCH_SKIPPED_REASONS = (FETCH_SKIPPED_PREFIX, "FatalError: 取りに行かない URL")
 
 

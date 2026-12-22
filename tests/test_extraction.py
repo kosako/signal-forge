@@ -418,6 +418,43 @@ def test_excerpt_with_failed_page_is_marked_unread(conn, tmp_path) -> None:
     assert body_unread(doc["extraction_status"], doc["extraction_error"])
 
 
+@pytest.mark.parametrize(
+    ("url", "error"),
+    [
+        ("https://example.com/broken-gzip", "DecodingError"),
+        ("https://日本語.example/1", "UnicodeEncodeError"),
+    ],
+)
+def test_unexpected_page_error_keeps_excerpt(conn, tmp_path, url, error) -> None:
+    # 取得が想定外の例外で落ちても、手元の抜粋は失わない(GH#733)
+    excerpt = feed_text(259)
+    add_item(conn, url=url, raw_content=f"<p>{excerpt}</p>")
+    http = make_http(
+        lambda r: httpx.Response(
+            200, headers={"content-encoding": "gzip"}, stream=httpx.ByteStream(b"not gzip")
+        )
+    )
+    assert extract_pending(conn, config(tmp_path), http, logger)["partial"] == 1
+    doc = conn.execute("SELECT * FROM documents").fetchone()
+    assert doc["extracted_text"] == excerpt
+    assert doc["extraction_error"].startswith(error)
+    assert body_unread(doc["extraction_status"], doc["extraction_error"])
+
+
+@pytest.mark.parametrize("target", ["https://www.reddit.com/r/a/comments/1/", "https://x.com/a/1"])
+def test_excerpt_page_redirected_to_never_fetched_host(conn, tmp_path, target) -> None:
+    # 転送先が取りに行かない決まりの host なら、そこへは送らずに抜粋を使う(GH#733)
+    excerpt = feed_text(259)
+    add_item(conn, raw_content=f"<p>{excerpt}</p>")
+    calls: list[str] = []
+    http = make_http(lambda r: httpx.Response(302, headers={"location": target}), calls)
+    extract_pending(conn, config(tmp_path), http, logger)
+    assert len(calls) == 1
+    doc = conn.execute("SELECT * FROM documents").fetchone()
+    assert (doc["extraction_status"], doc["extracted_text"]) == ("partial", excerpt)
+    assert not body_unread(doc["extraction_status"], doc["extraction_error"])
+
+
 def test_page_shorter_than_excerpt_keeps_excerpt_as_ok(conn, tmp_path) -> None:
     # ページにも 200 字以上の本文があるなら、記事は読めている。長い方の抜粋を使う
     excerpt = feed_text(900)

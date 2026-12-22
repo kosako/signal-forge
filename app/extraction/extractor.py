@@ -223,9 +223,7 @@ def _extract_item(
             # X のページ(X の API の投稿と、RSS の記事が指す x.com の投稿)は取りに行かない(GH#717)
             error = _X_POST_SKIPPED
         else:
-            # 転送先が X のページでも取りに行かない(送らずに FatalError になり、理由は
-            # extraction_error に残る)
-            page_text, error = _fetch_and_extract(http, row["canonical_url"], allow_url=_not_x_url)
+            page_text, error = _fetch_page(http, row["canonical_url"])
             # HTTP 側が失敗しても raw_content 由来の本文があればそちらを使う
             if error is None:
                 text, error = _choose_body(feed_text, page_text)
@@ -250,13 +248,24 @@ def _needs_page(row: sqlite3.Row, text: str | None) -> bool:
         return True
     # 200 字以上あっても、RSS の文は抜粋かもしれない(GH#733)。取りに行かない決まりの host では、
     # 今どおり同梱の文で足りたものとする
-    url = row["canonical_url"]
     return (
         row["source_type"] == "rss"
         and len(text) < FULL_TEXT_CHARS
-        and not is_slow_host(url)
-        and not is_x_url(url)
+        and _may_fetch(row["canonical_url"])
     )
+
+
+def _fetch_page(http: HttpClient, url: str) -> tuple[str | None, str | None]:
+    """記事のページの (本文, 読めなかった理由)。例外を送出しない。
+
+    転送先が取りに行かない決まりの host なら、送らずに FatalError になる。想定外の例外(壊れた
+    圧縮の応答・日本語の domain など)も理由にして返す。ページ側の失敗で、手元のフィードの文まで
+    失わないため(GH#733)。
+    """
+    try:
+        return _fetch_and_extract(http, url, allow_url=_may_fetch)
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
 
 
 def _choose_body(feed_text: str | None, page_text: str | None) -> tuple[str | None, str | None]:
@@ -293,9 +302,9 @@ def _x_post_text(raw_content: str) -> str | None:
     return raw_content.strip() or None
 
 
-def _not_x_url(url: str) -> bool:
-    """本文抽出が取りに行ってよい URL か(X のページでない。HttpClient.get の allow_url)。"""
-    return not is_x_url(url)
+def _may_fetch(url: str) -> bool:
+    """本文抽出が取りに行ってよい URL か。最初の URL と、転送先のどのホップにも当てる。"""
+    return not is_x_url(url) and not is_slow_host(url)
 
 
 def _insert_document(
