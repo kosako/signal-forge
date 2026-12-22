@@ -5,6 +5,7 @@ from app.normalize import (
     UnsupportedSchemeError,
     content_hash,
     is_dedup_eligible,
+    is_x_url,
     normalize_text_for_hash,
     normalize_url,
 )
@@ -298,3 +299,28 @@ def test_dedup_eligibility_threshold() -> None:
     assert is_dedup_eligible("x" * 20) is True
     assert is_dedup_eligible("x" * 19) is False
     assert is_dedup_eligible(normalize_text_for_hash(None, None)) is False  # manual 相当
+
+
+# --- is_x_url(本文抽出と今すぐの深掘りの取り直しが X のページを取りに行かない判定。GH#717) ---
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://x.com/i/web/status/1", True),
+        ("https://www.x.com/a/status/1", True),
+        ("https://twitter.com/a/status/1", True),
+        ("https://mobile.twitter.com/a/status/1", True),
+        ("http://x.com./i/web/status/1", True),  # 末尾のドット
+        ("https://X.COM/i/web/status/1", True),
+        ("https://m.twitter.com/a/status/1", True),  # X_HOSTS に無い subdomain
+        ("https://mobile.x.com/i/web/status/1", True),
+        ("https://notx.com/a", False),  # 名前が似ているだけの別の domain
+        ("https://x.com.example.com/a", False),
+        ("https://example.com/?u=https://x.com/a", False),  # host でなく query に入っているだけ
+        ("http://[::1/a", False),  # 分解できない URL
+        ("", False),
+    ],
+)
+def test_is_x_url(url: str, expected: bool) -> None:
+    assert is_x_url(url) is expected

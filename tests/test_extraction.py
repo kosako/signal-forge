@@ -157,6 +157,68 @@ def test_slow_host_uses_only_feed_content(conn, tmp_path) -> None:
     assert docs["https://old.reddit.com/r/a/comments/3/none/"]["extraction_status"] == "failed"
 
 
+# x.com が名乗らない取得に返す案内のページ(GH#717)。抽出すると API の短い本文より長くなる
+X_JS_WALL_HTML = (
+    "<!doctype html><html><body><noscript><h1>JavaScript is not available.</h1><p>"
+    + "We've detected that JavaScript is disabled in this browser. " * 5
+    + "</p></noscript></body></html>"
+)
+
+
+def test_x_pages_are_not_fetched_and_api_text_is_kept(conn, tmp_path) -> None:
+    # X のページは取りに行かず、API かフィードの本文だけを使う(GH#717)。取りに行くと案内のページの
+    # 文が API の本文より長く、本文がそれで上書きされていた
+    short_post = "https://x.com/i/web/status/101"
+    add_item(conn, source_id=3, url=short_post, raw_content="短い投稿の本文 https://t.co/abc")
+    long_post = "https://x.com/i/web/status/102"
+    add_item(conn, source_id=3, url=long_post, raw_content="長文ポストの全文。" * 30)
+    # RSS の記事が X の投稿を指すとき(本文が無い)と、X の domain の subdomain・大文字・末尾のドット
+    rss_to_x = "https://twitter.com/someone/status/103"
+    add_item(conn, source_id=2, url=rss_to_x)
+    add_item(conn, source_id=2, url="https://MOBILE.X.COM./someone/status/104")
+    calls: list[str] = []
+    http = make_http(lambda request: httpx.Response(200, text=X_JS_WALL_HTML), calls)
+
+    counts = extract_pending(conn, config(tmp_path), http, logger)
+
+    assert calls == []
+    assert counts == {"ok": 1, "partial": 1, "failed": 2}
+    docs = {
+        row["url"]: row
+        for row in conn.execute(
+            "SELECT items.url, d.* FROM documents AS d JOIN items ON items.id = d.item_id"
+        )
+    }
+    short = docs[short_post]
+    assert short["extracted_text"] == "短い投稿の本文 https://t.co/abc"
+    assert short["extraction_status"] == "partial"
+    assert short["extraction_error"] == extractor._X_POST_SKIPPED
+    assert docs[long_post]["extraction_status"] == "ok"
+    assert docs[long_post]["extraction_error"] is None  # 十分な本文はもともと取りに行かない
+    assert docs[rss_to_x]["extraction_status"] == "failed"
+    assert docs[rss_to_x]["extraction_error"] == extractor._X_POST_SKIPPED
+    assert not any("JavaScript" in (row["extracted_text"] or "") for row in docs.values())
+
+
+def test_redirect_to_x_page_is_not_followed(conn, tmp_path) -> None:
+    # X 以外の記事の転送先が X のページでも、そのホップは送らない(GH#717)。短い本文は残る
+    add_item(conn, url="https://example.com/r", raw_content="<p>フィード同梱の短い本文</p>")
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers["host"] == "example.com":
+            return httpx.Response(302, headers={"location": "https://x.com/i/web/status/1"})
+        return httpx.Response(200, text=X_JS_WALL_HTML)
+
+    counts = extract_pending(conn, config(tmp_path), make_http(handler, calls), logger)
+
+    assert calls == ["https://example.com/r"]
+    assert counts == {"ok": 0, "partial": 1, "failed": 0}
+    doc = conn.execute("SELECT * FROM documents").fetchone()
+    assert doc["extracted_text"] == "フィード同梱の短い本文"
+    assert "取りに行かない URL" in doc["extraction_error"]
+
+
 def test_no_raw_content_fetches_http(conn, tmp_path) -> None:
     add_item(conn)
     calls: list[str] = []

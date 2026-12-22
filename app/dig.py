@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 from app.config import Config
 from app.http import is_slow_host
-from app.normalize import X_HOSTS
+from app.normalize import is_x_url
 
 # パス判定: 番号の直後の残りが「(助詞)+ パス語 (+軽い述語)」だけのとき除外。
 # 観点の文中に現れるパス語(「クリティカルパスの観点で」)は除外にしない
@@ -321,7 +321,7 @@ def has_material(body: str | None, config: Config) -> bool:
 def refetchable(url: str | None) -> bool:
     """本文が消えた記事を、今すぐの深掘りのときにリンク先から取り直せるか(GH#446)。
 
-    http(s) の記事で、X の投稿そのもの(X_HOSTS。取り直すと X の API の費用がかかる)と、1 分に 1 回
+    http(s) の記事で、X の投稿そのもの(is_x_url。取り直すと X の API の費用がかかる)と、1 分に 1 回
     しか受けない host(is_slow_host。GH#424)でないもの。取り直すのは `intel dig-now` だけで、受信
     デーモンは外へ取りに行かない(app.deepdive)。
     """
@@ -329,16 +329,17 @@ def refetchable(url: str | None) -> bool:
         return False
     try:
         parts = urlsplit(url)
-        # 大文字小文字と末尾のドット(`x.com.`)を揃えてから比べる。X の domain は subdomain も含めて
-        # 外す(X_HOSTS に無い別名の subdomain へ転送されても取りに行かない)
         host = (parts.hostname or "").lower().rstrip(".")
     except ValueError:  # 分解できない URL は取りに行かない
         return False
-    x_domains = {h.removeprefix("www.").removeprefix("mobile.") for h in X_HOSTS}
-    is_x = host in X_HOSTS or any(
-        host == domain or host.endswith("." + domain) for domain in x_domains
+    # X の domain は subdomain も含めて外す(X_HOSTS に無い別名の subdomain へ転送されても
+    # 取りに行かない)
+    return (
+        parts.scheme in ("http", "https")
+        and bool(host)
+        and not is_x_url(url)
+        and not is_slow_host(url)
     )
-    return parts.scheme in ("http", "https") and bool(host) and not is_x and not is_slow_host(url)
 
 
 def refetchable_items(conn: sqlite3.Connection, item_ids: Iterable[int]) -> set[int]:

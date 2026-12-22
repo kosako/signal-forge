@@ -28,6 +28,8 @@ _TRACKING_PARAMS = frozenset(
 # u1 手順3: X のホストの別名。ブックマークの内部リンクの判定(connectors/x_signals)も
 # 同じ集合を使う(GH#232)。www つきは GH#232 から(それより前の行は遡及しない)
 X_HOSTS = frozenset({"x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"})
+# X の domain(X_HOSTS から www. と mobile. を除いたもの)。is_x_url は、その subdomain も X とみなす
+_X_DOMAINS = frozenset(h.removeprefix("www.").removeprefix("mobile.") for h in X_HOSTS)
 _X_STATUS_PATH = re.compile(r"^/(?:[A-Za-z0-9_]+|i/web)/status(?:es)?/(\d+)")
 
 _URL_IN_TEXT = re.compile(r"https?://\S+")
@@ -147,6 +149,23 @@ def _split_url(url: str, error_message: str) -> SplitResult:
         return urlsplit(url)
     except ValueError as e:
         raise InvalidUrlError(error_message) from e
+
+
+def is_x_url(url: str) -> bool:
+    """URL の host が X か(X_HOSTS と、X の domain の subdomain)。
+
+    X の投稿のページは HTTP で取りに行かない。本文抽出(GH#717。x.com は JavaScript の案内の
+    ページを返す)と、今すぐの深掘りの取り直し(GH#446。X の API の費用がかかる)が使う。
+    大文字小文字と末尾のドット(`x.com.`)をそろえてから比べ、X_HOSTS に無い別名の subdomain も
+    X とみなす。分解できない URL は X とみなさない(取りに行く側が URL の形の検査で止める)。
+    """
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    return host in X_HOSTS or any(
+        host == domain or host.endswith("." + domain) for domain in _X_DOMAINS
+    )
 
 
 def normalize_text_for_hash(title: str | None, body: str | None) -> str:

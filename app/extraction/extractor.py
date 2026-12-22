@@ -4,6 +4,8 @@
 - raw_payload の raw_content(RSS 全文フィード等)から十分な本文が取れれば HTTP を
   節約する。取れないときのみ共通 HTTP クライアント(SSRF ガード付き)で取得し、HTTP の
   charset と HTML 内の meta の宣言を考慮して復号する(GH#187)
+- X のページ(x.com・twitter.com)は取りに行かず、API かフィードの本文だけを使う。x.com は
+  投稿の中身を返さず、JavaScript の案内のページを返す(GH#717)
 - failed も documents 行を作って黙って脱落させない(本文なしでタイトル+メタだけの分析に
   回り、配信とノートに「本文を読めていない」と出る。設計 00 §6・GH#240)
 - expires_at は挿入時に確定: ソース別 TTL(RSS/manual 30日・X 7日。設計 01 §6)
@@ -30,6 +32,7 @@ from app.config import Config
 from app.connectors.base import FatalError, RetryableError
 from app.db import record_budget_cut
 from app.http import HttpClient, is_slow_host
+from app.normalize import is_x_url
 
 with warnings.catch_warnings():
     warnings.filterwarnings(
@@ -43,6 +46,9 @@ with warnings.catch_warnings():
 MIN_OK_CHARS = 200
 # 1 分に 1 回の host のページを取りに行かなかった記録(extraction_error。GH#424)
 _SLOW_HOST_SKIPPED = "取得しない host(フィードの中身だけを使う)"
+# X のページを取りに行かなかった記録(extraction_error。GH#717)。x.com は名乗らない取得に
+# 投稿の中身を返さず、JavaScript の案内のページを 200 で返す(その文で API の本文を上書きしていた)
+_X_POST_SKIPPED = "取得しない host(X の投稿は API かフィードの本文だけを使う)"
 
 # HTML 内の文字コード宣言。宣言は <head> の冒頭に置かれるので先頭だけを、WHATWG の prescan と
 # 同じく先頭から順に、コメント・タグ(引用符の中の値は値として読み飛ばす)・<! や <? の区切りに
@@ -165,8 +171,15 @@ def _extract_item(
             # 1 分に 1 回しか受けない host(Reddit。GH#424)のページは記事ごとに取りに行かない
             # (段の時間を使い切る)。フィードの中身だけで、足りなければ短いまま分析に回す
             error = _SLOW_HOST_SKIPPED
+        elif is_x_url(row["canonical_url"]):
+            # X のページ(X の API の投稿と、RSS の記事が指す x.com の投稿)は取りに行かない(GH#717)
+            error = _X_POST_SKIPPED
         else:
-            fetched_text, error = _fetch_and_extract(http, row["canonical_url"])
+            # 転送先が X のページでも取りに行かない(送らずに FatalError になり、理由は
+            # extraction_error に残る)
+            fetched_text, error = _fetch_and_extract(
+                http, row["canonical_url"], allow_url=_not_x_url
+            )
             # HTTP 側が失敗しても raw_content 由来の短い本文があればそちらを使う
             if fetched_text is not None and len(fetched_text) > len(text or ""):
                 text = fetched_text
@@ -176,6 +189,11 @@ def _extract_item(
     # 劣化」を DB 上で区別できるようにする)
     inserted = _insert_document(conn, config, row, text=text, status=status, error=error)
     return status if inserted else None
+
+
+def _not_x_url(url: str) -> bool:
+    """本文抽出が取りに行ってよい URL か(X のページでない。HttpClient.get の allow_url)。"""
+    return not is_x_url(url)
 
 
 def _insert_document(
