@@ -673,7 +673,6 @@ def _handle_callback(
                 callback_id,
                 int(arg),
                 logger,
-                now_fn(),
                 translate_worker,
             )
             return

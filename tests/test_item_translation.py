@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,6 @@ from app.item_translation_ledger import (
     request_translation,
     translation_source,
 )
-from app.jst import today_jst
 from app.purge import purge_expired
 
 logger = logging.getLogger("test-item-translation")
@@ -67,7 +67,7 @@ def add_item(conn, url: str = "https://a.example/1", body: str | None = ENGLISH)
 
 
 def request(conn, config, item_id: int, message_id: int = 100) -> str:
-    return request_translation(conn, config, item_id, message_id, today_jst())
+    return request_translation(conn, config, item_id, message_id)
 
 
 def only_row(conn) -> sqlite3.Row:
@@ -224,8 +224,13 @@ def test_daily_cap_counts_failed_requests_and_resets_next_day(conn, config) -> N
     assert request(conn, config, item) == "capped"
     # JST の暦日で数える(UTC の 15:00 が JST の翌日 0:00)
     conn.execute("UPDATE item_translations SET requested_at = '2026-12-21T14:59:59Z'")
-    assert request_translation(conn, config, item, 100, "2026-12-21") == "capped"
-    assert request_translation(conn, config, item, 100, "2026-12-22") == "accepted"
+    before = datetime(2026, 12, 21, 14, 59, 59, tzinfo=UTC)
+    assert request_translation(conn, config, item, 100, now=before) == "capped"
+    after = before + timedelta(seconds=1)
+    assert request_translation(conn, config, item, 100, now=after) == "accepted"
+    # 数えた日と同じ時刻で記帳する
+    requested_at = "SELECT requested_at FROM item_translations ORDER BY id DESC LIMIT 1"
+    assert conn.execute(requested_at).fetchone()[0] == "2026-12-21T15:00:00Z"
 
 
 def test_zero_cap_accepts_nothing(conn, config) -> None:

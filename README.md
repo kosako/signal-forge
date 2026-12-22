@@ -258,7 +258,7 @@ repo 固有の決まり:
 | `app/analysis/` | LLM の抽象層、事前選別(Stage 1)、本分析(Stage 2)、トレンドまとめ、関心プロファイルの読み込み |
 | `app/ranking/` | ランキング式 |
 | `app/digest/` | ダイジェストの生成 |
-| `app/delivery/` | Telegram の配信、受信デーモン、夜アンケートと watchdog と失敗通知、`intel answer`・`intel dig-now` の起動 |
+| `app/delivery/` | Telegram の配信、受信デーモン、夜アンケートと watchdog と失敗通知、`intel answer`・`intel dig-now`・`intel translate` の起動 |
 | `app/export/` | Obsidian への書き出し |
 | `app/dig.py`・`app/deepdive.py`・`app/dig_answer.py`・`app/dig_take.py`・`app/investigate.py`・`app/investigate_ledger.py`・`app/item_translation.py`・`app/item_translation_ledger.py` | 深掘りのキュー(夜の入口と今すぐの依頼)、朝の調査段と今すぐの深掘り、カードへの質問への返事、take の記録、今日の IT ニュースの出来事の調査(ヘッダの「🔎 N」のボタンか `intel investigate --event N`)、記事の和訳(`intel translate --item N`) |
 | `migrations/` | 番号付きの SQL。`app/db.py` が順に当てる |

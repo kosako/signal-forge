@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from datetime import datetime
 
 from app.config import Config
 from app.delivery.answer_worker import TranslateWorker
@@ -18,7 +17,6 @@ from app.delivery.poller_common import (
 )
 from app.delivery.telegram import TelegramApi
 from app.item_translation_ledger import request_translation
-from app.jst import JST
 
 # ボタンの答え。固定の文言だけ(記事の題名などを入れない)
 _ANSWERS = {
@@ -31,6 +29,8 @@ _ANSWERS = {
     "capped": "⚠️ 今日の和訳の上限({cap} 件)に達しました。明日また押してください",
 }
 _KICK = frozenset({"accepted", "unsent"})  # intel translate を起動する答え
+# 今ある依頼に当てて答えた callback。その依頼が後で失敗して閉じても、再配達で受け付け直さない
+_RECORDED = frozenset({"accepted", "requested", "running", "unsent"})
 
 
 def _record_digest_translation(
@@ -41,16 +41,16 @@ def _record_digest_translation(
     callback_id: str,
     item_id: int,
     logger: logging.Logger,
-    now: datetime,
     translate_worker: TranslateWorker | None,
 ) -> None:
     """朝の digest の記事の「🇯🇵 和訳」。依頼を台帳に積み、`intel translate` を起動する。
 
     押されたメッセージが、その記事として送った digest のメッセージであることを確かめる
-    (_digest_item_message)。状態の確認と反映は 1 つのトランザクションで行う。受け付けた callback は
-    記録し、再配達では受け付け直さない(poller が答えた後、offset を保存する前に止まり、その間に
-    依頼が失敗して閉じていても、2 回目を作らない)。断った callback は記録せず、再配達でも
-    今の状態から同じ理由を答える。押した後は、記事の反応の ✓ を残したまま和訳に ✓ を付ける。
+    (_digest_item_message)。状態の確認と反映は 1 つのトランザクションで行う。受け付けた callback
+    も、今ある依頼に当てて答えた callback も記録し、再配達では受け付け直さない(poller が答えた後、
+    offset を保存する前に止まり、その間に依頼が失敗して閉じていても、2 回目を作らない)。断った
+    callback は記録せず、再配達でも今の状態から理由を答える。押した後は、記事の反応の ✓ を残した
+    まま和訳に ✓ を付ける。
     """
     message_id = _digest_item_message(conn, config, callback, item_id)
     if message_id is None:
@@ -67,10 +67,8 @@ def _record_digest_translation(
             if _processed_callback_exists(conn, callback_id):
                 outcome = None
             else:
-                outcome = request_translation(
-                    conn, config, item_id, message_id, now.astimezone(JST).date().isoformat()
-                )
-                if outcome == "accepted":
+                outcome = request_translation(conn, config, item_id, message_id)
+                if outcome in _RECORDED:
                     _mark_processed_callback(conn, callback_id, "item_translation")
             conn.execute("COMMIT")
         except BaseException:

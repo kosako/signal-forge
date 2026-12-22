@@ -446,3 +446,25 @@ def test_translate_worker_reports_pending_only_while_child_runs(conn, tmp_path) 
     assert worker.has_pending_while_running(conn)
     conn.execute("UPDATE item_translations SET status = 'done'")
     assert not worker.has_pending_while_running(conn)
+
+
+def test_translate_worker_retries_failed_send_once_at_once_then_at_interval(conn, tmp_path) -> None:
+    # 押されて起動した子が、訳した後の送信に失敗した。次の見回りで 1 回だけすぐに試し、その後は
+    # 間を置く
+    popen, clock = FakePopen(), Clock()
+    worker = TranslateWorker(tmp_path, popen=popen, clock=clock)
+    add_translation(conn, "done", text="和訳")
+    worker.kick(logger)
+    popen.procs[0].code = 0
+
+    worker.sweep(conn, logger)
+    assert len(popen.calls) == 2
+    popen.procs[1].code = 0
+
+    clock.now += RETRY_UNSENT_S - 1
+    worker.sweep(conn, logger)
+    assert len(popen.calls) == 2
+
+    clock.now += 1
+    worker.sweep(conn, logger)
+    assert len(popen.calls) == 3

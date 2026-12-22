@@ -3352,6 +3352,37 @@ def test_digest_translation_button_redelivery_does_not_request_again(conn, tmp_p
     assert api.edited == [(CHAT_ID, 55, board)]
 
 
+@pytest.mark.parametrize(
+    ("setup", "answer", "kicks"),
+    [
+        ("status = 'requested'", "⏳ 受け付け済みです。順番に作っています", 0),
+        ("status = 'running'", "✍️ 和訳を作っています", 0),
+        ("status = 'done', translation_ja = '和訳'", "🇯🇵 和訳を送り直します", 1),
+    ],
+)
+def test_digest_translation_button_redelivery_after_second_press_does_not_request_again(
+    conn, tmp_path, setup, answer, kicks
+) -> None:
+    # 待っている依頼に別の押下で答えた後に止まり、その間に依頼が失敗して閉じた。その押下の再配達で
+    # 新しい依頼を作らない
+    [item] = add_digest_item_messages(conn, body=ENGLISH_BODY)
+    conn.execute(
+        "INSERT INTO item_translations (item_id, reply_to_message_id) VALUES (?, 55)", (item,)
+    )
+    conn.execute(f"UPDATE item_translations SET {setup}")
+    worker = FakeWorker()
+    api = FakeApi([[translation_press(item)], [translation_press(item, update_id=2)]])
+    config = make_config(tmp_path)
+
+    poll_once(conn, config, api, logger, translate_worker=worker)
+    conn.execute("UPDATE item_translations SET status = 'failed', translation_ja = NULL")
+    poll_once(conn, config, api, logger, translate_worker=worker)
+
+    assert api.answered == [("cb1", answer), ("cb1", "🇯🇵 受け付け済みです")]
+    assert translation_rows(conn) == [(item, 55, "failed")]
+    assert worker.kicks == kicks
+
+
 def test_digest_translation_button_redelivery_of_refused_press_repeats_the_reason(
     conn, tmp_path
 ) -> None:
@@ -3417,7 +3448,7 @@ def test_digest_translation_button_answers_capped_and_unavailable(conn, tmp_path
 
 
 def test_digest_translation_board_keeps_other_marks(conn, tmp_path) -> None:
-    # 反応・今すぐ・和訳を順に押しても、前に押したボタンの ✓ は残る
+    # 和訳・反応・今すぐを順に押しても、前に押したボタンの ✓ は残る
     [item] = add_digest_item_messages(conn, body=ENGLISH_BODY)
     config = make_config(tmp_path)
     sent = reaction_keyboard(item, with_now=True, with_translation=True)
@@ -3446,11 +3477,42 @@ def test_digest_translation_board_keeps_other_marks(conn, tmp_path) -> None:
     ]
 
 
-def test_digest_translation_button_db_error_asks_to_press_again(conn, tmp_path) -> None:
+def test_digest_translation_press_keeps_earlier_marks(conn, tmp_path) -> None:
+    # 反応と今すぐを先に押してから和訳を押しても、先の ✓ は残る
+    [item] = add_digest_item_messages(conn, body=ENGLISH_BODY)
+    sent = reaction_keyboard(item, with_now=True, with_translation=True)
+    presses = [
+        reaction_press(item, "up", update_id=1, markup=sent),
+        digest_now_press(item, update_id=2, markup=sent),
+        translation_press(item, update_id=3, callback_id="t", markup=sent),
+    ]
+    api = FakeApi([presses])
+
+    poll_once(
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
+        dig_now_worker=FakeWorker(),
+        translate_worker=FakeWorker(),
+    )
+
+    assert api.edited[-1][2] == reaction_keyboard(
+        item,
+        selected="up",
+        with_now=True,
+        now_marked=True,
+        with_translation=True,
+        translation_marked=True,
+    )
+
+
+# 2 つ目の台帳だけが書けないときも、依頼だけを残さない
+@pytest.mark.parametrize("table", ["item_translations", "processed_callbacks"])
+def test_digest_translation_button_db_error_asks_to_press_again(conn, tmp_path, table) -> None:
     [item] = add_digest_item_messages(conn, body=ENGLISH_BODY)
     conn.execute(
-        "CREATE TRIGGER refuse BEFORE INSERT ON item_translations "
-        "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        f"CREATE TRIGGER refuse BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'refused'); END"
     )
     worker = FakeWorker()
     api = FakeApi([[translation_press(item)]])
@@ -3459,6 +3521,7 @@ def test_digest_translation_button_db_error_asks_to_press_again(conn, tmp_path) 
 
     assert api.answered == [("cb1", "⚠️ 受け付けに失敗、もう一度押してください")]
     assert (api.edited, worker.kicks) == ([], 0)
+    assert translation_rows(conn) == []
     # callback を処理済みにしていないので、押し直しも再配達も受け付けられる
     assert conn.execute("SELECT count(*) FROM processed_callbacks").fetchone()[0] == 0
 
