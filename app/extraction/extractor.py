@@ -5,7 +5,8 @@
   節約する。取れないときのみ共通 HTTP クライアント(SSRF ガード付き)で取得し、HTTP の
   charset と HTML 内の meta の宣言を考慮して復号する(GH#187)
 - X のページ(x.com・twitter.com)は取りに行かず、API かフィードの本文だけを使う。x.com は
-  投稿の中身を返さず、JavaScript の案内のページを返す(GH#717)
+  投稿の中身を返さず、JavaScript の案内のページを返す(GH#717)。X の API の本文は HTML として
+  読まない
 - failed も documents 行を作って黙って脱落させない(本文なしでタイトル+メタだけの分析に
   回り、配信とノートに「本文を読めていない」と出る。設計 00 §6・GH#240)
 - expires_at は挿入時に確定: ソース別 TTL(RSS/manual 30日・X 7日。設計 01 §6)
@@ -163,8 +164,11 @@ def _extract_item(
 
     raw_content = _raw_content(row)
     if raw_content:
-        # 全文フィード等の同梱本文から先に試み、十分ならネットワークに出ない
-        text = _extract_text(raw_content)
+        # 全文フィード等の同梱本文から先に試み、十分ならネットワークに出ない。X の API の本文は
+        # HTML でないので、HTML として読まない(GH#717)
+        text = (
+            _x_post_text(raw_content) if row["source_type"] == "x" else _extract_text(raw_content)
+        )
 
     if not _is_sufficient(text):
         if is_slow_host(row["canonical_url"]):
@@ -189,6 +193,17 @@ def _extract_item(
     # 劣化」を DB 上で区別できるようにする)
     inserted = _insert_document(conn, config, row, text=text, status=status, error=error)
     return status if inserted else None
+
+
+def _x_post_text(raw_content: str) -> str | None:
+    """X の API の投稿の本文(GH#717)。HTML として読まず、X が置き換えた 3 字だけを戻す。
+
+    X の API の text(280 字まで)は `&` `<` `>` を `&amp;` `&lt;` `&gt;` で返す。長文の note_tweet は
+    置き換えずに返す。HTML として読むと、`<repo>` のような文字列が消え、改行もつぶれる。`&amp;` を
+    最後に戻すので、投稿に書かれた `&amp;lt;`(`&lt;` という文字列)は `&lt;` のまま残る。
+    """
+    text = raw_content.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    return text.strip() or None
 
 
 def _not_x_url(url: str) -> bool:
