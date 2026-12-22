@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 
+from app.config import Config
 from app.delivery.telegram import (
     DeliveryError,
     TelegramApi,
@@ -13,6 +14,7 @@ from app.delivery.telegram import (
 from app.dig import (
     dig_now_marked,
 )
+from app.item_translation_ledger import translation_accepted
 
 # callback_data の code → signals.value(設計 04 §3 / 01 §7)
 _REACTION_VALUES = {"up": "useful", "dig": "dig", "knw": "known", "no": "noise"}
@@ -51,28 +53,57 @@ def _latest_reaction_code(conn: sqlite3.Connection, item_id: int) -> str | None:
     return _REACTION_CODES.get(row["value"]) if row is not None else None
 
 
+def _digest_item_message(
+    conn: sqlite3.Connection, config: Config, callback: dict, item_id: int
+) -> int | None:
+    """押されたのが、その記事として owner の chat に送った digest のメッセージなら、その id。
+
+    digest_messages(置換の前の世代も含む)と照合する(callback_data だけを信じない)。結び付かなければ
+    None。
+    """
+    message = callback.get("message")
+    message_id = message.get("message_id") if isinstance(message, dict) else None
+    chat = message.get("chat") if isinstance(message, dict) else None
+    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    if type(message_id) is not int or chat_id != config.telegram.owner_chat_id:
+        return None
+    row = conn.execute(
+        "SELECT 1 FROM digest_messages WHERE message_id = ? AND item_id = ?",
+        (message_id, item_id),
+    ).fetchone()
+    return message_id if row is not None else None
+
+
 def _digest_item_keyboard(
     conn: sqlite3.Connection, callback: dict, item_id: int, *, selected: str | None
 ) -> dict:
-    """digest の記事の盤面を作り直す(反応の ✓ = selected、今すぐの ✓ = 今の状態。GH#388)。
+    """digest の記事の盤面を作り直す(反応の ✓ = selected、今すぐと和訳の ✓ = 今の状態)。
 
-    今すぐのボタンは、押されたメッセージに付いていたときだけ残す(送ったときに材料の無かった記事と、
-    GH#388 より前の配信には付いていない)。Telegram の値の文言は使わず、callback_data だけを読む。
+    今すぐ(GH#388)と和訳(GH#719)のボタンは、押されたメッセージに付いていたときだけ残す
+    (送ったときに条件に合わなかった記事と、そのボタンができる前の配信には付いていない)。Telegram の
+    値の文言は使わず、callback_data だけを読む。
     """
     message = callback.get("message")
     markup = message.get("reply_markup") if isinstance(message, dict) else None
     rows = markup.get("inline_keyboard") if isinstance(markup, dict) else None
-    now_data = f"g:{item_id}:n"
-    with_now = any(
-        isinstance(button, dict) and button.get("callback_data") == now_data
+    shown = {
+        button["callback_data"]
         for buttons in (rows if isinstance(rows, list) else [])
         for button in (buttons if isinstance(buttons, list) else [])
-    )
+        if isinstance(button, dict) and isinstance(button.get("callback_data"), str)
+    }
+    with_now = f"g:{item_id}:n" in shown
+    with_translation = f"g:{item_id}:j" in shown
+    message_id = message.get("message_id") if isinstance(message, dict) else None
     return reaction_keyboard(
         item_id,
         selected=selected,
         with_now=with_now,
         now_marked=with_now and item_id in dig_now_marked(conn, [item_id]),
+        with_translation=with_translation,
+        translation_marked=with_translation
+        and type(message_id) is int
+        and translation_accepted(conn, item_id, message_id),
     )
 
 

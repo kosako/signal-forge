@@ -36,6 +36,7 @@ from app.deliver_lock import delivery_lock
 from app.dig import items_with_material
 from app.digest.builder import BOOKMARK_SECTION_MAX
 from app.http import FatalError, FetchDeadlineError, request_bounded
+from app.item_translation_ledger import translation_source
 from app.language import language_mark
 from app.models import (
     EXTRACTION_FAILED_NOTE,
@@ -106,6 +107,8 @@ _REACTION_BUTTONS = (
 )
 # digest の記事の今すぐのボタン(GH#388。callback_data `g:{item_id}:n` の正本は設計 04 §3)
 _DIG_NOW_LABEL = "⚡ 今すぐ深掘り"
+# 和訳のボタン。digest の記事(GH#719。callback_data `g:{item_id}:j`)と深掘りカード(GH#708)で共通
+_TRANSLATION_LABEL = "🇯🇵 和訳"
 # ヘッダの出来事の調査のボタン(GH#415 の 4 本目。callback_data `e:{digest_id}:{N}` の正本は設計
 # 04 §3)。N はヘッダの今日の IT ニュースの番号。1 行に 3 つまで並べる
 INVESTIGATE_LABEL = "🔎 {n}"
@@ -351,6 +354,12 @@ def _deliver_locked(
     sent_item_ids, header_sent = _load_ledger(conn, digest_id)
     # 今すぐのボタン(GH#388)は、深掘りの段が動いていて、本文が材料に足りる記事にだけ付ける
     now_ids = items_with_material(conn, config, item_ids) if config.dig.daily_cap > 0 else set()
+    # 和訳のボタン(GH#719)は、日本語以外の Web の記事にだけ付ける(X の投稿には付けない)
+    translation_ids = (
+        {i for i in item_ids if translation_source(conn, config, i) is not None}
+        if config.dig.translation_daily_cap > 0
+        else set()
+    )
 
     sent = 0
     try:
@@ -395,7 +404,11 @@ def _deliver_locked(
             message_id = api.send_message(
                 chat_id,
                 _item_text(position, row),
-                reply_markup=reaction_keyboard(row["item_id"], with_now=row["item_id"] in now_ids),
+                reply_markup=reaction_keyboard(
+                    row["item_id"],
+                    with_now=row["item_id"] in now_ids,
+                    with_translation=row["item_id"] in translation_ids,
+                ),
             )
             _record_message(conn, digest_id, row["item_id"], message_id, logger, run_id, sleep)
             sent += 1
@@ -878,11 +891,14 @@ def reaction_keyboard(
     selected: str | None = None,
     with_now: bool = False,
     now_marked: bool = False,
+    with_translation: bool = False,
+    translation_marked: bool = False,
 ) -> dict:
     """4ボタン InlineKeyboard。selected(up|dig|knw|no)のボタンに ✓ を付ける。
 
-    with_now なら 2 行目に「⚡ 今すぐ深掘り」(GH#388)を付け、now_marked(今すぐの依頼を受け付けた・
-    掘り終えた)なら ✓ を付ける。
+    2 行目は、with_now なら「⚡ 今すぐ深掘り」(GH#388)、with_translation なら「🇯🇵 和訳」(GH#719)。
+    now_marked(今すぐの依頼を受け付けた・掘り終えた)と translation_marked(和訳を受け付けた・送った)
+    なら、それぞれに ✓ を付ける。
     """
     rows = [
         [
@@ -893,15 +909,16 @@ def reaction_keyboard(
             for label, code in _REACTION_BUTTONS
         ]
     ]
-    if with_now:
-        rows.append(
-            [
-                {
-                    "text": f"{_DIG_NOW_LABEL} ✓" if now_marked else _DIG_NOW_LABEL,
-                    "callback_data": f"g:{item_id}:n",
-                }
-            ]
+    second_row = [
+        {"text": f"{label} ✓" if marked else label, "callback_data": f"g:{item_id}:{code}"}
+        for shown, label, code, marked in (
+            (with_now, _DIG_NOW_LABEL, "n", now_marked),
+            (with_translation, _TRANSLATION_LABEL, "j", translation_marked),
         )
+        if shown
+    ]
+    if second_row:
+        rows.append(second_row)
     return {"inline_keyboard": rows}
 
 
@@ -916,7 +933,7 @@ _DIG_READ_BUTTONS = {False: ("✅ 読んだ", "r"), True: ("↩️ 読んだを�
 _DIG_UNDISMISS_BUTTON = ("↩️ 不要を取り消す", "y")
 # 🇯🇵 和訳(j。GH#708)。日本語以外の Web 記事で、深掘りのときに作った対訳の日本語の文が台帳に
 # あるカードにだけ付ける。返事を作らない(LLM を呼ばない)ので、返事をしない設定でも付ける
-_DIG_TRANSLATION_BUTTON = ("🇯🇵 和訳", "j")
+_DIG_TRANSLATION_BUTTON = (_TRANSLATION_LABEL, "j")
 _URL_BUTTON_MAX = 2048  # 送信が恒久失敗しないよう、変な長さの URL にはボタンを付けない
 _HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
 

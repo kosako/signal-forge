@@ -396,7 +396,6 @@ def translate(
     from app.delivery.telegram import DeliveryError, create_api
     from app.item_translation import run_translations
     from app.item_translation_ledger import latest_digest_message, request_translation
-    from app.jst import today_jst
     from app.logs import DEFAULT_LOG_DIR, setup_logging
 
     config = load_config(config_dir)
@@ -419,7 +418,7 @@ def translate(
             raise typer.Exit(code=1)
         conn.execute("BEGIN IMMEDIATE")
         try:
-            outcome = request_translation(conn, config, item, message_id, today_jst())
+            outcome = request_translation(conn, config, item, message_id)
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:

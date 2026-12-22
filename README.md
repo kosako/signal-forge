@@ -34,6 +34,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
    内蔵タイマー: 夜の未消化一覧と追い掛け(既定 21:30)/ watchdog(既定 07:15)/ 処理できなかった操作の通知(毎周期、1 日 1 通)/ ソースの健康診断・読んだのまとめ確認・週の仮説の問い(日曜の夜)
    質問 → intel answer(別プロセス)→ Telegram のリプライで返事
    今すぐの深掘り → intel dig-now(別プロセス)→ 解説ノートと概要カード
+   記事の和訳 → intel translate(別プロセス)→ Telegram のリプライで和訳
 ```
 
 - **朝バッチ `intel run`**: 上の段を順に実行して終わる。段の順序の正本は [設計 00 §2](docs/design/00-architecture.md)。
@@ -44,7 +45,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
   - 冪等なので再実行してよい。配信済みのダイジェストは送り直さない(`--force` を付けたときを除く)。
   - analyze 段が失敗して載せる記事が無い日は、空のダイジェストを作らず送らない。失敗の知らせにそう出るので、直してから同じ日のうちに再実行すれば届く。
 - **受信デーモン `intel poll`**: Telegram から次のものを受けて DB に記録する。
-  - 反応ボタン(👍 価値あり / 🔖 深掘り / ✅ 既知 / 👎 不要)と、本文のある記事の ⚡ 今すぐ深掘り。
+  - 反応ボタン(👍 価値あり / 🔖 深掘り / ✅ 既知 / 👎 不要)と、本文のある記事の ⚡ 今すぐ深掘りと、日本語以外の Web の記事の 🇯🇵 和訳(X の投稿には付かない。1 日 20 件まで。[設計 06 §10](docs/design/06-deepdive-experience.md))。
   - ヘッダの「📰 今日の IT ニュース」の出来事の「🔎 N」(出来事の調査)。poller が `intel dig-now` を別プロセスで起動し、報じた記事・検索した報道・X の反応をまとめた調査のカードとノートが数分で届く([設計 06 §9](docs/design/06-deepdive-experience.md))。
   - URL のメッセージ。手動投入として items に入り、翌朝のダイジェストで分析される。
   - ダイジェストの記事・ヘッダへのリプライ(感想)。翌朝の export で Obsidian の Items / Daily ノートに反映する。
@@ -257,7 +258,7 @@ repo 固有の決まり:
 | `app/analysis/` | LLM の抽象層、事前選別(Stage 1)、本分析(Stage 2)、トレンドまとめ、関心プロファイルの読み込み |
 | `app/ranking/` | ランキング式 |
 | `app/digest/` | ダイジェストの生成 |
-| `app/delivery/` | Telegram の配信、受信デーモン、夜アンケートと watchdog と失敗通知、`intel answer`・`intel dig-now` の起動 |
+| `app/delivery/` | Telegram の配信、受信デーモン、夜アンケートと watchdog と失敗通知、`intel answer`・`intel dig-now`・`intel translate` の起動 |
 | `app/export/` | Obsidian への書き出し |
 | `app/dig.py`・`app/deepdive.py`・`app/dig_answer.py`・`app/dig_take.py`・`app/investigate.py`・`app/investigate_ledger.py`・`app/item_translation.py`・`app/item_translation_ledger.py` | 深掘りのキュー(夜の入口と今すぐの依頼)、朝の調査段と今すぐの深掘り、カードへの質問への返事、take の記録、今日の IT ニュースの出来事の調査(ヘッダの「🔎 N」のボタンか `intel investigate --event N`)、記事の和訳(`intel translate --item N`) |
 | `migrations/` | 番号付きの SQL。`app/db.py` が順に当てる |

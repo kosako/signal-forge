@@ -301,6 +301,37 @@ def test_item_message_has_dig_now_button_when_body_is_enough(conn, tmp_path, dai
     assert [len(row) for row in rows] == ([2, 1, 1] if daily_cap > 0 else [1, 1, 1])
 
 
+ENGLISH_BODY = "The company said that sales rose in the quarter. " * 10
+
+
+@pytest.mark.parametrize(("daily_cap", "translation_cap"), [(2, 20), (0, 20), (2, 0)])
+def test_item_message_has_translation_button_only_for_foreign_web_articles(
+    conn, tmp_path, daily_cap, translation_cap
+) -> None:
+    # 和訳のボタン(GH#719)は、本文のある日本語以外の Web の記事にだけ付ける。X の投稿には付けない
+    english = add_item(conn, "https://a/1")
+    japanese = add_item(conn, "https://a/2")
+    x_post = add_item(conn, "https://x.com/i/web/status/9")
+    no_body = add_item(conn, "https://a/3")
+    add_document(conn, english, ENGLISH_BODY)
+    add_document(conn, japanese, DIG_BODY)
+    add_document(conn, x_post, ENGLISH_BODY)
+    digest_id = add_digest(conn, [english, japanese, x_post, no_body])
+    dig = DigConfig(daily_cap=daily_cap, translation_daily_cap=translation_cap)
+    recorder = ApiRecorder()
+    deliver_digest(conn, replace(make_config(tmp_path), dig=dig), recorder.api(), digest_id, logger)
+
+    markups = [json.loads(r["reply_markup"]) for r in recorder.requests[1:5]]
+    second = [
+        [b["callback_data"] for row in m["inline_keyboard"][1:] for b in row] for m in markups
+    ]
+    now = [[f"g:{i}:n"] if daily_cap else [] for i in (english, japanese, x_post)]
+    translation = [f"g:{english}:j"] if translation_cap else []
+    assert second == [now[0] + translation, now[1], now[2], []]
+    assert all(len(m["inline_keyboard"]) <= 2 for m in markups)  # 今すぐと同じ行に並べる
+    assert len(f"g:{2**63 - 1}:j".encode()) <= 64
+
+
 def test_html_escaping_of_title_and_url(conn, tmp_path) -> None:
     a = add_item(
         conn,

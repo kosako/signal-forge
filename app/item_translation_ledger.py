@@ -8,11 +8,12 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime
 from typing import Literal, NamedTuple
 
 from app.config import Config
 from app.dig import has_material
-from app.jst import jst_day_bounds_utc
+from app.jst import JST, jst_day_bounds_utc
 from app.language import detect_language
 from app.normalize import is_x_url
 
@@ -83,15 +84,23 @@ def translation_source(
 
 
 def request_translation(
-    conn: sqlite3.Connection, config: Config, item_id: int, message_id: int, day: str
+    conn: sqlite3.Connection,
+    config: Config,
+    item_id: int,
+    message_id: int,
+    *,
+    now: datetime | None = None,
 ) -> RequestOutcome:
-    """記事の和訳を依頼する。message_id は返信先(押されたメッセージ)、day は今日の JST の暦日。
+    """記事の和訳を依頼する。message_id は返信先(押されたメッセージ)。
 
     戻り値は accepted(受け付けた)・requested / running(受け付け済みで、待っている / 作っている)・
     unsent(作り終えたが、送り終えていない)・done(送った)・unavailable(和訳しない記事か、本文の保存の
     期間が過ぎた)・capped(1 日の上限に達した)。失敗した依頼は、もう一度頼めば受け付け直す。
-    呼び出し側はトランザクションの中で呼ぶ(状態の確認と反映の間に別の実行が書かない)。
+    呼び出し側はトランザクションの中で呼ぶ(状態の確認と反映の間に別の実行が書かない)。受け付けた
+    時刻はここで 1 回だけ決め、上限の数え方と記帳に使う(ロックを待つ間に JST の日付が変わっても、
+    数えた日と記帳した日がずれない)。now は test が時刻を決めるときだけ渡す。
     """
+    now = now or datetime.now(UTC)
     row = conn.execute(
         "SELECT status, sent_at FROM item_translations "
         "WHERE item_id = ? AND reply_to_message_id = ? AND status <> 'failed'",
@@ -103,11 +112,13 @@ def request_translation(
         return "unsent" if row["sent_at"] is None else "done"
     if translation_source(conn, config, item_id) is None:
         return "unavailable"
-    if requests_on(conn, day) >= config.dig.translation_daily_cap:
+    today = now.astimezone(JST).date().isoformat()
+    if requests_on(conn, today) >= config.dig.translation_daily_cap:
         return "capped"
     conn.execute(
-        "INSERT INTO item_translations (item_id, reply_to_message_id) VALUES (?, ?)",
-        (item_id, message_id),
+        "INSERT INTO item_translations (item_id, reply_to_message_id, requested_at) "
+        "VALUES (?, ?, ?)",
+        (item_id, message_id, now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")),
     )
     return "accepted"
 
@@ -118,6 +129,40 @@ def requests_on(conn: sqlite3.Connection, day: str) -> int:
         "SELECT count(*) AS n FROM item_translations WHERE requested_at >= ? AND requested_at < ?",
         jst_day_bounds_utc(day),
     ).fetchone()["n"]
+
+
+def has_translation_requests(conn: sqlite3.Connection) -> bool:
+    """作っていない依頼か、作り始めた印の残った依頼があるか。
+
+    poller が `intel translate` を起動する合図。印の残った依頼は、作っている途中か、前の実行が途中で
+    止まったもの。作っている途中なら、起動した実行はロックが取れずに何もせず終わる。
+    """
+    return (
+        conn.execute(
+            "SELECT 1 FROM item_translations WHERE status IN ('requested', 'running') LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
+def has_unsent_translations(conn: sqlite3.Connection) -> bool:
+    """作り終えたが、送り終えていない和訳(か、作れなかった知らせ)があるか。"""
+    return (
+        conn.execute(f"SELECT 1 FROM item_translations WHERE {UNSENT} LIMIT 1").fetchone()
+        is not None
+    )
+
+
+def translation_accepted(conn: sqlite3.Connection, item_id: int, message_id: int) -> bool:
+    """そのメッセージの和訳を受け付けてあるか(盤面の ✓)。作れなかった依頼は押し直せるので除く。"""
+    return (
+        conn.execute(
+            "SELECT 1 FROM item_translations "
+            "WHERE item_id = ? AND reply_to_message_id = ? AND status <> 'failed'",
+            (item_id, message_id),
+        ).fetchone()
+        is not None
+    )
 
 
 def latest_digest_message(conn: sqlite3.Connection, item_id: int) -> int | None:

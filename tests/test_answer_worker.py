@@ -10,7 +10,12 @@ from pathlib import Path
 import pytest
 
 from app.db import apply_migrations, connect
-from app.delivery.answer_worker import RETRY_UNSENT_S, AnswerWorker, DigNowWorker
+from app.delivery.answer_worker import (
+    RETRY_UNSENT_S,
+    AnswerWorker,
+    DigNowWorker,
+    TranslateWorker,
+)
 
 logger = logging.getLogger("test-answer-worker")
 
@@ -385,3 +390,124 @@ def test_dig_now_worker_sweeps_investigations(conn, tmp_path, status, message_id
     worker.sweep(conn, logger)
 
     assert len(popen.calls) == int(starts)
+
+
+def add_translation(conn, status: str, *, text: str | None = None, sent: bool = False) -> None:
+    conn.execute(
+        "INSERT INTO item_translations (item_id, reply_to_message_id, status, translation_ja, "
+        "sent_at) VALUES (1, 100, ?, ?, ?)",
+        (status, text, "2026-07-22T12:00:00Z" if sent else None),
+    )
+    conn.commit()
+
+
+def test_translate_worker_starts_translate_in_its_own_session(conn, tmp_path) -> None:
+    popen = FakePopen()
+    worker = TranslateWorker(tmp_path, popen=popen)
+    add_translation(conn, "requested")
+
+    worker.sweep(conn, logger)
+
+    [(command, kwargs)] = popen.calls
+    assert command == [sys.executable, "-m", "app.cli", "translate", "--config-dir", str(tmp_path)]
+    assert kwargs == {"stdin": subprocess.DEVNULL, "start_new_session": True}
+
+
+@pytest.mark.parametrize(
+    ("status", "text", "sent", "starts"),
+    [
+        ("requested", None, False, True),  # 作っていない依頼
+        ("running", None, False, True),  # 前の実行が途中で止まった(子が失敗として閉じて知らせる)
+        ("done", "和訳", False, True),  # 送り終えていない
+        ("done", "和訳", True, False),
+        ("failed", None, False, True),  # 作れなかった知らせを送っていない
+        ("failed", None, True, False),
+    ],
+)
+def test_translate_worker_sweeps_pending_and_unsent(
+    conn, tmp_path, status, text, sent, starts
+) -> None:
+    popen = FakePopen()
+    worker = TranslateWorker(tmp_path, popen=popen)
+    add_translation(conn, status, text=text, sent=sent)
+
+    worker.sweep(conn, logger)
+
+    assert len(popen.calls) == int(starts)
+
+
+def test_translate_worker_reports_pending_only_while_child_runs(conn, tmp_path) -> None:
+    popen = FakePopen()
+    worker = TranslateWorker(tmp_path, popen=popen)
+    add_translation(conn, "requested")
+
+    assert not worker.has_pending_while_running(conn)
+    worker.sweep(conn, logger)
+    assert worker.has_pending_while_running(conn)
+    conn.execute("UPDATE item_translations SET status = 'done'")
+    assert not worker.has_pending_while_running(conn)
+
+
+def test_translate_worker_retries_failed_send_once_at_once_then_at_interval(conn, tmp_path) -> None:
+    # 押されて起動した子が、訳した後の送信に失敗した。次の見回りで 1 回だけすぐに試し、その後は
+    # 間を置く
+    popen, clock = FakePopen(), Clock()
+    worker = TranslateWorker(tmp_path, popen=popen, clock=clock)
+    add_translation(conn, "done", text="和訳")
+    worker.kick(logger)
+    popen.procs[0].code = 0
+
+    worker.sweep(conn, logger)
+    assert len(popen.calls) == 2
+    popen.procs[1].code = 0
+
+    clock.now += RETRY_UNSENT_S - 1
+    worker.sweep(conn, logger)
+    assert len(popen.calls) == 2
+
+    clock.now += 1
+    worker.sweep(conn, logger)
+    assert len(popen.calls) == 3
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        ("requested", 1),  # 設定の誤りなどで、台帳に触れる前に終わった
+        ("running", 0),  # 手で実行した intel translate がロックを持っていて、何もせず終わった
+    ],
+)
+def test_translate_worker_spaces_restarts_while_requests_do_not_move(
+    conn, tmp_path, status, code
+) -> None:
+    popen, clock = FakePopen(), Clock()
+    worker = TranslateWorker(tmp_path, popen=popen, clock=clock)
+    add_translation(conn, status)
+    worker.kick(logger)
+    popen.procs[0].code = code
+
+    clock.now += 59
+    worker.sweep(conn, logger)
+    assert len(popen.calls) == 1
+
+    clock.now += 1
+    worker.sweep(conn, logger)
+    assert len(popen.calls) == 2
+    popen.procs[1].code = code
+
+    worker.kick(logger)  # 押されたときは、間をあけずに起動する
+    assert len(popen.calls) == 3
+
+
+def test_translate_worker_restarts_at_once_after_a_long_child_died(conn, tmp_path) -> None:
+    popen, clock = FakePopen(), Clock()
+    worker = TranslateWorker(tmp_path, popen=popen, clock=clock)
+    add_translation(conn, "running")
+    worker.kick(logger)
+    clock.now += 180
+    worker.sweep(conn, logger)  # まだ動いている
+    popen.procs[0].code = -9
+
+    worker.sweep(conn, logger)
+
+    assert len(popen.calls) == 2
