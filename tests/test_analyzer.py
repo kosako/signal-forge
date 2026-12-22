@@ -644,12 +644,14 @@ SUMMARY = "フィードの説明文です。" * 5
         ("https://a.example/1", httpx.Response(200, html=f"<p>{SUMMARY}続きの文。</p>"), 0),
         ("https://www.reddit.com/r/a/1/", httpx.Response(403), 0),
         ("https://x.com/i/web/status/1", httpx.Response(403), 0),
+        ("https://a.example/1", httpx.Response(302, headers={"location": "https://x.com/a"}), 0),
     ],
-    ids=["403", "empty", "shorter", "pdf", "page-used", "slow-host", "x-post"],
+    ids=["403", "empty", "shorter", "pdf", "page-used", "slow-host", "x-post", "to-x"],
 )
 def test_partial_without_page_body_is_marked(conn, tmp_path, url, response, expected) -> None:
     # 説明文があって partial でも、ページを読めなかった記事には「本文を読めていない」の印を残す
-    # (GH#729)。取りに行かない決まりの host と、短くてもページの文を使った記事には残さない
+    # (GH#729)。取りに行かない決まりの host(転送先を含む)と、短くてもページの文を使った記事には
+    # 残さない
     payload = json.dumps({"raw_content": f"<p>{SUMMARY}</p>"}, ensure_ascii=False)
     item_id = conn.execute(
         "INSERT INTO items (source_id, url, canonical_url, title, content_hash, raw_payload) "

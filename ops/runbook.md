@@ -568,13 +568,17 @@ sqlite3 -readonly -header -column "$db" \
   1 回に取り込む新しい記事の上限 `[collect].rss_max_items`(既定 100)を上げるか、ソースを見直す。
 - **「⚠️ 本文を読めていない」の記事が多い(GH#729)**: ページの取得を断るサイトや PDF の記事に付くので、
   1 日に数件なら何もしなくてよい。ほとんどの記事に付く朝は、取得そのものが壊れている。`morning.log` の
-  「本文を読めなかった記事が N 件ある」の WARNING で件数を見て、理由を次で数える。
+  「本文を読めなかった記事が N 件ある」の WARNING で件数を見て、直近 24 時間の理由を次で
+  数える。
   ```sh
   sqlite3 "$db" "SELECT count(*), substr(extraction_error, 1, 60) FROM documents
-    WHERE extracted_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day') AND extraction_error IS NOT NULL
+    WHERE extracted_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')
+      AND (extraction_status = 'failed' OR extraction_status = 'partial'
+        AND extraction_error NOT LIKE '取得しない host%'
+        AND extraction_error NOT LIKE 'FatalError: 取りに行かない URL%')
     GROUP BY 2 ORDER BY 1 DESC;"
   ```
-  「取得しない host」は決まりどおりの動きで、「本文を読めなかった記事」には数えない(説明文も無いときを除く)。
+  取りに行かない決まりの host の記事は、この表示も件数も付かないので除いてある(説明文も無い記事は数える)。
 - **通算期限で打ち切った(⏱️。GH#522)**: 表示された段と秒数を確認する。残りの記事は次の実行で事前選別される。既定の `[run].pre_delivery_budget_s` は 1680 秒で、06:30 起動なら 7:00 までの digest・export・deliver に約 2 分を見込む。予備が有効なときは 1 束の最悪の待ちが 480 秒なので、新しい束を始められるのは期限の 480 秒前まで。毎日続くなら配信時刻を確認し、期限を上げるか、ソース数や `[analysis].daily_llm_limit` を減らす。期限を上げる場合は、7:00 までの digest・export・deliver の時間が残る値にする。
 - 新しい RSS を足すときも同じ表に行を入れる。SQL は引用符付きのヒアドキュメントで渡す(シェルに
   展開させない)。名前や URL に `'` が含まれるときは `''` と重ねる。

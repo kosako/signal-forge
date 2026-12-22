@@ -43,7 +43,7 @@ extraction_status=failed の items は除外**しない**(本文なしでタイ�
 
 読める種類の一覧にはしない。種類を書かないサイトや誤って書くサイトの、読めている記事まで落とすため。PDF から本文を取り出す機能は持たない。⚡ 今すぐの深掘りの取り直しと出来事の調査も同じ関数(`_fetch_and_extract`)を通るので、同じ扱いになる(設計 06)。
 
-ページを取りに行って読めなかった記事は、フィードの説明文があって partial になっても見分ける(GH#729)。取得の失敗(HTTP 403・タイムアウトなど)と上の読めない応答のほかに、200 でも本文が無いページと、ページの文がフィードの説明文より短いページで、理由を `extraction_error` に残す。この理由のある partial も、failed と同じく `analyses.extraction_failed=1` にする(判定は `app/models.py` の `body_unread`)。次の記事には付けない。
+ページを取りに行って読めなかった記事は、フィードの説明文があって partial になっても見分ける(GH#729)。取得の失敗(HTTP 403・タイムアウトなど)と上の読めない応答のほかに、200 でも本文が無いページと、ページの文がフィードの説明文より長くないページ(同じ文を除く)で、理由を `extraction_error` に残す。この理由のある partial も、failed と同じく `analyses.extraction_failed=1` にする(判定は `app/models.py` の `body_unread`)。次の記事には付けない。
 
 - 取りに行かない決まりの host(X のページ、1 分に 1 回しか受けない host)の partial。フィードや API の文をそのまま使う決まりのため
 - ページの文を使った記事。200 字に満たなくても、フィードの説明文と同じ文のページでも同じ
@@ -156,7 +156,7 @@ class AnalysisBatch(BaseModel):
 
 単発再分析の上限に達した後の欠落 item は、単発を呼ばず同じ degraded 記録にする。数値は設計 05 §8 を参照。
 
-analyses への写像(01 §3 の列に対応): `relevance` → relevance_score / `novelty` → novelty(enum のまま)/ `negative` → negative_labels(JSON 配列のまま保存。ペナルティ計算は ranking/)/ `topic` → topic / `title_ja` → title_ja(表示は title_ja 優先・無ければ items.title)/ `summary`・`category`・`reason`・`implication` → 同名系列。`total_score` は analyze 段では書かず、ranking/ が §6 の式で算出して書き戻す。`extraction_failed` は LLM の出力でなく入力から決める(§3.2 の `extraction` が `failed` = 本文なしで渡した記事が 1。degraded 記録の行にも同じ値を入れる。GH#240)。`source_language`(元の記事の言語。GH#439)も LLM には聞かず、入力からコードで決める(`app/language.py` の detect_language。prompt は変えない)。取り出した本文(`documents.extracted_text`)で決め、使える本文が無い(空・文字が無い・PDF のバイト列)ときだけ見出しで決める。本文で決めなかった(下の規則で迷うもの)ときは見出しに戻らない。日本語の本文に英語の見出し(製品名など)が付いた記事に、外国語の印を付けないため。degraded 記録の行と、確かめ(§3.6)が直した行にも同じ値を入れる。判定の規則は次のとおりで、日本語にして出す記事に元の言語を示す印なので、迷うものは NULL にする(誤った言語を示すより、示さない方がよい)。
+analyses への写像(01 §3 の列に対応): `relevance` → relevance_score / `novelty` → novelty(enum のまま)/ `negative` → negative_labels(JSON 配列のまま保存。ペナルティ計算は ranking/)/ `topic` → topic / `title_ja` → title_ja(表示は title_ja 優先・無ければ items.title)/ `summary`・`category`・`reason`・`implication` → 同名系列。`total_score` は analyze 段では書かず、ranking/ が §6 の式で算出して書き戻す。`extraction_failed` は LLM の出力でなく入力から決める(§2 の「ページを取りに行って読めなかった記事」なら 1。フィードの説明文がある記事は、プロンプトの `extraction` が `partial` のままでも 1 になる。degraded 記録の行にも同じ値を入れる。GH#240・GH#729)。`source_language`(元の記事の言語。GH#439)も LLM には聞かず、入力からコードで決める(`app/language.py` の detect_language。prompt は変えない)。取り出した本文(`documents.extracted_text`)で決め、使える本文が無い(空・文字が無い・PDF のバイト列)ときだけ見出しで決める。本文で決めなかった(下の規則で迷うもの)ときは見出しに戻らない。日本語の本文に英語の見出し(製品名など)が付いた記事に、外国語の印を付けないため。degraded 記録の行と、確かめ(§3.6)が直した行にも同じ値を入れる。判定の規則は次のとおりで、日本語にして出す記事に元の言語を示す印なので、迷うものは NULL にする(誤った言語を示すより、示さない方がよい)。
 
 - 日本語(深掘りの原文・対訳の判定と同じ looks_japanese。設計 06 §5.2)なら ja。
 - 引用を除いた地の文に、かなが 1 字でもあれば NULL。英語を長く引く日本語の記事や、X の画面の文字(Log in・Show translation など)に埋もれた日本語の投稿を、外国語と誤らないため。

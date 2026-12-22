@@ -55,7 +55,7 @@ _SLOW_HOST_SKIPPED = f"{FETCH_SKIPPED_PREFIX}(フィードの中身だけを使�
 _X_POST_SKIPPED = f"{FETCH_SKIPPED_PREFIX}(X の投稿は API かフィードの本文だけを使う)"
 # ページは取れたが、その文を使わなかった記録(extraction_error。GH#729)
 _EMPTY_PAGE = "ページに本文が無い"
-_SHORTER_PAGE = "ページの本文がフィードの説明文より短い"
+_NOT_LONGER_PAGE = "ページの本文がフィードの説明文より長くない"
 
 # 本文として読めない応答(GH#729)。中身を文字にしても長さだけは足りるので、読む前に見分ける。
 # 読める種類の一覧にはしない: 種類を書かない・誤って書くサイトの、読めている記事まで落とすため。
@@ -226,11 +226,11 @@ def _extract_item(
                 text = fetched_text
             elif error is None:
                 # 取れたのにページの文を使わないなら、理由を残す(GH#729)。フィードの説明文と同じ
-                # 長さ(同じ文のページ)なら、本文は読めているので残さない
+                # 文(空白の違いを除く)のページなら、本文は読めているので残さない
                 if fetched_text is None:
                     error = _EMPTY_PAGE
-                elif len(fetched_text) < len(text or ""):
-                    error = _SHORTER_PAGE
+                elif fetched_text.split() != (text or "").split():
+                    error = _NOT_LONGER_PAGE
 
     status = ("ok" if len(text) >= MIN_OK_CHARS else "partial") if text else "failed"
     # partial でも HTTP 失敗の経緯は記録する(「短い記事」と「取得失敗して raw_content に

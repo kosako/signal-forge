@@ -12,6 +12,7 @@ from app.config import Config
 from app.db import apply_migrations, connect
 from app.extraction import extract_pending, extractor
 from app.http import MAX_RESPONSE_BYTES, HttpClient
+from app.models import body_unread
 
 logger = logging.getLogger("test-extract")
 
@@ -229,7 +230,7 @@ def test_x_api_text_is_not_parsed_as_html(conn, tmp_path) -> None:
     assert texts[short_post] == short_text
 
 
-def test_redirect_to_x_page_is_not_followed(conn, tmp_path) -> None:
+def test_redirect_to_x_page_is_not_followed(conn, tmp_path, caplog) -> None:
     # X 以外の記事の転送先が X のページでも、そのホップは送らない(GH#717)。短い本文は残る
     add_item(conn, url="https://example.com/r", raw_content="<p>フィード同梱の短い本文</p>")
     calls: list[str] = []
@@ -245,7 +246,10 @@ def test_redirect_to_x_page_is_not_followed(conn, tmp_path) -> None:
     assert counts == {"ok": 0, "partial": 1, "failed": 0}
     doc = conn.execute("SELECT * FROM documents").fetchone()
     assert doc["extracted_text"] == "フィード同梱の短い本文"
-    assert "取りに行かない URL" in doc["extraction_error"]
+    # 取りに行かない決まりの host と同じく、「本文を読めていない」には数えない(GH#729)
+    assert doc["extraction_error"].startswith("FatalError: 取りに行かない URL")
+    assert not body_unread(doc["extraction_status"], doc["extraction_error"])
+    assert "本文を読めなかった記事" not in caplog.text
 
 
 def test_no_raw_content_fetches_http(conn, tmp_path) -> None:
@@ -314,7 +318,9 @@ SUMMARY = "フィードの説明文です。" * 5  # 55 字
     [
         ("", "ページに本文が無い"),
         ("<html><body><script>render()</script></body></html>", "ページに本文が無い"),
-        (f"<p>{SUMMARY[:54]}</p>", "ページの本文がフィードの説明文より短い"),
+        (f"<p>{SUMMARY[:54]}</p>", "ページの本文がフィードの説明文より長くない"),
+        # 同じ長さの別の文(ログインの案内など)も、読めた本文ではない
+        (f"<p>{'会員だけが読めるページ' * 5}</p>", "ページの本文がフィードの説明文より長くない"),
     ],
 )
 def test_page_without_usable_body_records_reason(conn, tmp_path, page, error) -> None:
@@ -339,6 +345,17 @@ def test_short_page_body_is_used_without_reason(conn, tmp_path, extra) -> None:
     doc = conn.execute("SELECT * FROM documents").fetchone()
     assert (doc["extraction_status"], doc["extraction_error"]) == ("partial", None)
     assert doc["extracted_text"] == SUMMARY + extra
+
+
+def test_page_with_same_text_in_other_whitespace_is_read(conn, tmp_path) -> None:
+    # 改行の入り方だけが違う同じ文のページは、本文を読めている
+    add_item(conn, raw_content="<p>First sentence. Second sentence.</p>")
+    page = "<html><body><p>First sentence.<br>Second sentence.</p></body></html>"
+    extract_pending(
+        conn, config(tmp_path), make_http(lambda r: httpx.Response(200, html=page)), logger
+    )
+    doc = conn.execute("SELECT * FROM documents").fetchone()
+    assert (doc["extraction_status"], doc["extraction_error"]) == ("partial", None)
 
 
 def test_unread_pages_are_counted_in_one_warning(conn, tmp_path, caplog) -> None:
