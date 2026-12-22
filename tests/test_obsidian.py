@@ -410,7 +410,10 @@ def test_item_note_marks_summary_made_without_body(conn, tmp_path) -> None:
     def note_text(item_id: int) -> str:
         return next(p for p in items_dir.glob("*.md") if f"-{item_id}-" in p.name).read_text()
 
-    assert "## 要約\n> ⚠️ 本文を読めていない(見出しだけで分析)\n\n要約文\n" in note_text(failed)
+    assert (
+        "## 要約\n> ⚠️ 本文を読めていない(見出しとフィードの説明文だけで分析)\n\n要約文\n"
+        in note_text(failed)
+    )
     assert "## 要約\n要約文\n" in note_text(normal)
     assert "本文を読めていない" not in note_text(normal)
     assert "本文を読めていない" not in note_text(degraded)

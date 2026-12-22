@@ -35,6 +35,7 @@ from app.config import Config
 from app.connectors.base import FatalError, RetryableError
 from app.db import record_budget_cut
 from app.http import HttpClient, is_slow_host
+from app.models import FETCH_SKIPPED_PREFIX, body_unread
 from app.normalize import is_x_url
 
 with warnings.catch_warnings():
@@ -48,10 +49,13 @@ with warnings.catch_warnings():
 # これ未満の抽出結果は partial(本文の体をなしていない可能性が高く、分析品質に注意が要る)
 MIN_OK_CHARS = 200
 # 1 分に 1 回の host のページを取りに行かなかった記録(extraction_error。GH#424)
-_SLOW_HOST_SKIPPED = "取得しない host(フィードの中身だけを使う)"
+_SLOW_HOST_SKIPPED = f"{FETCH_SKIPPED_PREFIX}(フィードの中身だけを使う)"
 # X のページを取りに行かなかった記録(extraction_error。GH#717)。x.com は名乗らない取得に
 # 投稿の中身を返さず、JavaScript の案内のページを 200 で返す(その文で API の本文を上書きしていた)
-_X_POST_SKIPPED = "取得しない host(X の投稿は API かフィードの本文だけを使う)"
+_X_POST_SKIPPED = f"{FETCH_SKIPPED_PREFIX}(X の投稿は API かフィードの本文だけを使う)"
+# ページは取れたが、その文を使わなかった記録(extraction_error。GH#729)
+_EMPTY_PAGE = "ページに本文が無い"
+_SHORTER_PAGE = "ページの本文がフィードの説明文より短い"
 
 # 本文として読めない応答(GH#729)。中身を文字にしても長さだけは足りるので、読む前に見分ける。
 # 読める種類の一覧にはしない: 種類を書かない・誤って書くサイトの、読めている記事まで落とすため。
@@ -108,6 +112,7 @@ def extract_pending(
 ) -> dict[str, int]:
     """未抽出の items を新しい記事から処理し、status 別件数を返す。アイテム単位でエラー隔離する。"""
     counts = {"ok": 0, "partial": 0, "failed": 0}
+    unread = 0  # 本文を読めないまま分析に回る記事(failed と、説明文で済ませた partial)
     stage_deadline = clock() + config.extract.time_budget_s
     deadline = (
         min(stage_deadline, pre_delivery_deadline)
@@ -157,20 +162,28 @@ def extract_pending(
         if row is None:
             continue
         try:
-            status = _extract_item(conn, config, http, row)
+            outcome = _extract_item(conn, config, http, row)
         except Exception as e:  # 予期しない例外(壊れた raw_payload 等)も隔離して続行
-            inserted = _insert_document(
-                conn, config, row, text=None, status="failed", error=f"{type(e).__name__}: {e}"
-            )
-            status = "failed" if inserted else None
-        if status is None:
+            error = f"{type(e).__name__}: {e}"
+            inserted = _insert_document(conn, config, row, text=None, status="failed", error=error)
+            outcome = ("failed", error) if inserted else None
+        if outcome is None:
             continue
+        status, error = outcome
         counts[status] += 1
+        unread += body_unread(status, error)
         if status == "failed":
             logger.warning(
                 "本文抽出に失敗(本文なしで分析に回る)",
                 extra={"run_id": run_id, "stage": "extract", "item_id": row["id"]},
             )
+    if unread:
+        # 取得が全滅しても、説明文があれば partial になり、上の WARNING が出ない。件数で気付けるよう
+        # 1 行で残す(GH#729)。記事ごとの理由は documents.extraction_error にある
+        logger.warning(
+            f"本文を読めなかった記事が {unread} 件ある(抽出した {sum(counts.values())} 件のうち)",
+            extra={"run_id": run_id, "stage": "extract", "extra": {"unread": unread}},
+        )
     logger.info(
         "extract 完了",
         extra={"run_id": run_id, "stage": "extract", "extra": counts},
@@ -180,7 +193,9 @@ def extract_pending(
 
 def _extract_item(
     conn: sqlite3.Connection, config: Config, http: HttpClient, row: sqlite3.Row
-) -> str | None:
+) -> tuple[str, str | None] | None:
+    """1 件を抽出して documents に残す。(extraction_status, extraction_error)。別の実行が先に
+    残していたら None。"""
     text: str | None = None
     error: str | None = None
 
@@ -209,12 +224,19 @@ def _extract_item(
             # HTTP 側が失敗しても raw_content 由来の短い本文があればそちらを使う
             if fetched_text is not None and len(fetched_text) > len(text or ""):
                 text = fetched_text
+            elif error is None:
+                # 取れたのにページの文を使わないなら、理由を残す(GH#729)。フィードの説明文と同じ
+                # 長さ(同じ文のページ)なら、本文は読めているので残さない
+                if fetched_text is None:
+                    error = _EMPTY_PAGE
+                elif len(fetched_text) < len(text or ""):
+                    error = _SHORTER_PAGE
 
     status = ("ok" if len(text) >= MIN_OK_CHARS else "partial") if text else "failed"
     # partial でも HTTP 失敗の経緯は記録する(「短い記事」と「取得失敗して raw_content に
     # 劣化」を DB 上で区別できるようにする)
     inserted = _insert_document(conn, config, row, text=text, status=status, error=error)
-    return status if inserted else None
+    return (status, error) if inserted else None
 
 
 def _x_post_text(raw_content: str) -> str | None:

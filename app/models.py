@@ -15,10 +15,31 @@ from urllib.parse import urlsplit
 
 RAW_CONTENT_MAX_CHARS = 50_000  # items.raw_payload の切り詰め上限(設計 01 §6)
 
-# 本文の抽出に失敗し、見出しとメタ情報だけで作った分析(analyses.extraction_failed)の印(GH#240)。
-# digest・Telegram・Items ノートの 3 つの段で共通なので共通の層に置く(設計 00 §3)。degraded(LLM の
-# 失敗でタイトルのみ)とは別で、分析がある記事にだけ付ける
-EXTRACTION_FAILED_NOTE = "⚠️ 本文を読めていない(見出しだけで分析)"
+# 記事のページの本文を読めず、見出しとフィードの説明文(あれば)だけで作った分析
+# (analyses.extraction_failed)の印(GH#240・GH#729)。digest・Telegram・Items ノートの 3 つの段で
+# 共通なので共通の層に置く(設計 00 §3)。degraded(LLM の失敗でタイトルのみ)とは別で、分析が
+# ある記事にだけ付ける
+EXTRACTION_FAILED_NOTE = "⚠️ 本文を読めていない(見出しとフィードの説明文だけで分析)"
+# 取りに行かない決まりの host の記事の記録(documents.extraction_error)の頭(GH#424・GH#717)。
+# 抽出が書き、body_unread が見分ける
+FETCH_SKIPPED_PREFIX = "取得しない host"
+
+
+def body_unread(extraction_status: str | None, extraction_error: str | None) -> bool:
+    """記事の本文を読めないまま分析に回るか(documents の 2 つの列から決める。GH#729)。
+
+    本文が無い(failed・documents の行が無い)記事と、フィードの説明文はあるが、ページを取りに
+    行って読めなかった(partial で理由が残っている)記事。取りに行かない決まりの host の partial は、
+    フィードや API の文をそのまま使う決まりなので除く。
+    """
+    if extraction_status in (None, "failed"):
+        return True
+    return (
+        extraction_status == "partial"
+        and extraction_error is not None
+        and not extraction_error.startswith(FETCH_SKIPPED_PREFIX)
+    )
+
 
 # 冒頭の「今日の IT ニュース」節(GH#413)。trend の段が作り、digest 段が digests に残し、Telegram と
 # Daily ノートがリンク付きで出す。3 つの段で共通なので共通の層に置く(設計 00 §3)

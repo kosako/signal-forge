@@ -441,7 +441,7 @@ def test_extraction_failed_item_shows_note_and_keeps_reason(conn, tmp_path) -> N
     assert "⚠️" not in recorder.texts()[0]
     lines = recorder.texts()[1].splitlines()
     assert lines[2:] == [
-        "⚠️ 本文を読めていない(見出しだけで分析)",
+        "⚠️ 本文を読めていない(見出しとフィードの説明文だけで分析)",
         "見出しからの要約。",
         "🎯 理由。",
         "💡 示唆。",
@@ -515,7 +515,7 @@ def test_long_summary_with_extraction_note_stays_within_limit(conn, tmp_path) ->
     # 番号を除いて、上限ちょうどまで要約で埋まる
     assert len(text.removeprefix("1. ")) == ITEM_TEXT_MAX_CHARS
     assert "…" in text
-    assert text.splitlines()[2] == "⚠️ 本文を読めていない(見出しだけで分析)"
+    assert text.splitlines()[2] == "⚠️ 本文を読めていない(見出しとフィードの説明文だけで分析)"
     assert text.endswith("🎯 理由は残る。\n💡 示唆は残る。")
 
 
