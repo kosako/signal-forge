@@ -12,6 +12,7 @@ from app.config import Config
 from app.delivery.answer_worker import DigNowWorker
 from app.delivery.poller_common import (
     _digest_item_keyboard,
+    _digest_item_message,
     _edit_markup_best_effort,
     _latest_reaction_code,
     _mark_processed_callback,
@@ -663,18 +664,7 @@ def _record_digest_now(
     未消化一覧のボタンと共通(_accept_dig_now)。未消化一覧への操作ではないので、受付の順序の印
     (GH#235)は付けない。押した後は、記事の反応の ✓ を残したまま今すぐに ✓ を付ける。
     """
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    chat = message.get("chat") if isinstance(message, dict) else None
-    chat_id = chat.get("id") if isinstance(chat, dict) else None
-    listed = type(message_id) is int and (
-        conn.execute(
-            "SELECT 1 FROM digest_messages WHERE message_id = ? AND item_id = ?",
-            (message_id, item_id),
-        ).fetchone()
-        is not None
-    )
-    if not listed or chat_id != config.telegram.owner_chat_id:
+    if _digest_item_message(conn, config, callback, item_id) is None:
         logger.warning("digest の記事と結び付かない今すぐのボタンを破棄", extra={"stage": "poll"})
         api.answer_callback_query(callback_id, text="⚠️ この記事には対応できません")
         return

@@ -16,9 +16,10 @@
 - allowlist 不一致は WARN 1行(from.id・update 種別・受信時刻のみ。本文ペイロードは
   保存しない)で破棄し、応答も返さない(bot の存在を確認させない。設計 04 §6)
 - 夜アンケート(`q1:`/`q2:`)と追い掛け(`f:`)、未消化一覧の skip と今すぐのボタン(`b:`。
-  GH#349・GH#388)、朝の digest の記事の今すぐのボタン(`g:`。GH#388)の callback も本デーモンで
-  処理する(送信は surveys.py の内蔵タイマー)。今すぐの依頼は台帳に積み、深掘りは別プロセスの
-  `intel dig-now` が作る(DigNowWorker)
+  GH#349・GH#388)、朝の digest の記事の今すぐと和訳のボタン(`g:`。GH#388・GH#719)の callback も
+  本デーモンで処理する(送信は surveys.py の内蔵タイマー)。今すぐの依頼は台帳に積み、深掘りは
+  別プロセスの `intel dig-now` が作る(DigNowWorker)。和訳の依頼も同じく台帳に積み、
+  `intel translate` が作る(TranslateWorker)
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from app.config import Config
-from app.delivery.answer_worker import AnswerWorker, DigNowWorker
+from app.delivery.answer_worker import AnswerWorker, DigNowWorker, TranslateWorker
 from app.delivery.poller_backlog import (
     _BACKLOG_DISMISS_CODES,
     _BACKLOG_READ_CODES,
@@ -93,6 +94,7 @@ from app.delivery.poller_signals import (
     _record_survey,
     _survey_value,
 )
+from app.delivery.poller_translation import _record_digest_translation
 from app.delivery.poller_weekly import (
     _record_profile_proposal,
     _record_weekly_answer,
@@ -160,6 +162,7 @@ def run_poller(
     now_fn: Callable[[], datetime] = lambda: datetime.now(JST),
     answer_worker: AnswerWorker | None = None,
     dig_now_worker: DigNowWorker | None = None,
+    translate_worker: TranslateWorker | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """常駐ループ。失敗は即時再接続、連続失敗は30s間隔(設計 05 §8)。
@@ -180,6 +183,8 @@ def run_poller(
         answer_worker = AnswerWorker(config.config_dir)
     if dig_now_worker is None:
         dig_now_worker = DigNowWorker(config.config_dir)
+    if translate_worker is None:
+        translate_worker = TranslateWorker(config.config_dir)
     logger.info("poller 起動", extra={"stage": "poll"})
     # 一時的な失敗で再処理を待つ update の、続けて失敗した回数(周期をまたいで持つ。GH#181)
     transient_failures: dict[int, int] = {}
@@ -215,6 +220,7 @@ def run_poller(
             # 今すぐの深掘りも同じ(GH#388)。朝バッチの dig 段の間に押された依頼は、段が終わった
             # 後の周期で作る
             dig_now_worker.sweep(conn, logger)
+            translate_worker.sweep(conn, logger)  # 記事の和訳(GH#719)
             if timer_failed_at is None or clock() - timer_failed_at >= TIMER_RETRY_S:
                 timer_ok = _run_timers(
                     conn,
@@ -229,9 +235,10 @@ def run_poller(
                 timer_failed_at = None if timer_ok else clock()
             poll_timeout_s = LONG_POLL_S
             try:
-                if answer_worker.has_pending_while_running(
-                    conn
-                ) or dig_now_worker.has_pending_while_running(conn):
+                if any(
+                    worker.has_pending_while_running(conn)
+                    for worker in (answer_worker, dig_now_worker, translate_worker)
+                ):
                     poll_timeout_s = SHORT_POLL_S
             except sqlite3.Error as e:
                 # 待ちの判定だけが失敗しても受信を続ける。通常の待ちに戻す。
@@ -247,6 +254,7 @@ def run_poller(
                 now_fn=now_fn,
                 answer_worker=answer_worker,
                 dig_now_worker=dig_now_worker,
+                translate_worker=translate_worker,
                 transient_failures=transient_failures,
                 on_get_updates_success=record_get_updates_success,
                 poll_timeout_s=poll_timeout_s,
@@ -322,6 +330,7 @@ def poll_once(
     now_fn: Callable[[], datetime] = lambda: datetime.now(JST),
     answer_worker: AnswerWorker | None = None,
     dig_now_worker: DigNowWorker | None = None,
+    translate_worker: TranslateWorker | None = None,
     transient_failures: dict[int, int] | None = None,
     on_get_updates_success: Callable[[], None] | None = None,
     poll_timeout_s: int = LONG_POLL_S,
@@ -361,6 +370,7 @@ def poll_once(
                 now_fn=now_fn,
                 answer_worker=answer_worker,
                 dig_now_worker=dig_now_worker,
+                translate_worker=translate_worker,
             )
         except Exception as e:
             if not _is_transient_db_error(e):
@@ -446,6 +456,7 @@ def handle_update(
     now_fn: Callable[[], datetime] = lambda: datetime.now(JST),
     answer_worker: AnswerWorker | None = None,
     dig_now_worker: DigNowWorker | None = None,
+    translate_worker: TranslateWorker | None = None,
 ) -> None:
     callback = update.get("callback_query")
     if isinstance(callback, dict):
@@ -458,6 +469,7 @@ def handle_update(
             now_fn=now_fn,
             answer_worker=answer_worker,
             dig_now_worker=dig_now_worker,
+            translate_worker=translate_worker,
         )
         return
     message = update.get("message")
@@ -482,6 +494,7 @@ def _handle_callback(
     now_fn: Callable[[], datetime],
     answer_worker: AnswerWorker | None = None,
     dig_now_worker: DigNowWorker | None = None,
+    translate_worker: TranslateWorker | None = None,
 ) -> None:
     # 外部 API 由来のネスト値は形を仮定しない(型不正は未認可と同じ扱いで破棄)
     sender = callback.get("from")
@@ -649,6 +662,19 @@ def _handle_callback(
                 logger,
                 now_fn(),
                 dig_now_worker,
+            )
+            return
+        if prefix == "g" and arg.isdigit() and code == "j":
+            _record_digest_translation(
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                int(arg),
+                logger,
+                now_fn(),
+                translate_worker,
             )
             return
         # ASCII の数字だけ(isdigit は int にできない数字の文字も通す)。N はヘッダの件数まで

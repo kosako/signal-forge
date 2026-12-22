@@ -120,6 +120,40 @@ def requests_on(conn: sqlite3.Connection, day: str) -> int:
     ).fetchone()["n"]
 
 
+def has_translation_requests(conn: sqlite3.Connection) -> bool:
+    """作っていない依頼か、作り始めた印の残った依頼があるか。
+
+    poller が `intel translate` を起動する合図。印の残った依頼は、作っている途中か、前の実行が途中で
+    止まったもの。作っている途中なら、起動した実行はロックが取れずに何もせず終わる。
+    """
+    return (
+        conn.execute(
+            "SELECT 1 FROM item_translations WHERE status IN ('requested', 'running') LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
+def has_unsent_translations(conn: sqlite3.Connection) -> bool:
+    """作り終えたが、送り終えていない和訳(か、作れなかった知らせ)があるか。"""
+    return (
+        conn.execute(f"SELECT 1 FROM item_translations WHERE {UNSENT} LIMIT 1").fetchone()
+        is not None
+    )
+
+
+def translation_accepted(conn: sqlite3.Connection, item_id: int, message_id: int) -> bool:
+    """そのメッセージの和訳を受け付けてあるか(盤面の ✓)。作れなかった依頼は押し直せるので除く。"""
+    return (
+        conn.execute(
+            "SELECT 1 FROM item_translations "
+            "WHERE item_id = ? AND reply_to_message_id = ? AND status <> 'failed'",
+            (item_id, message_id),
+        ).fetchone()
+        is not None
+    )
+
+
 def latest_digest_message(conn: sqlite3.Connection, item_id: int) -> int | None:
     """その記事を最後に送ったダイジェストのメッセージ(`intel translate --item` の返信先)。"""
     row = conn.execute(

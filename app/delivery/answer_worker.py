@@ -1,5 +1,6 @@
-"""質問への返事(GH#126 / 設計 06 §6)と今すぐの深掘り(GH#388 / 設計 06 §3)の起動係。poller から
-`intel answer`・`intel dig-now` を別プロセスで起動する。
+"""質問への返事(GH#126 / 設計 06 §6)・今すぐの深掘り(GH#388 / 設計 06 §3)・記事の和訳(GH#719 /
+設計 06 §10)の起動係。poller から `intel answer`・`intel dig-now`・`intel translate` を別プロセスで
+起動する。
 
 - LLM の待ち(数十秒〜数分)で poller の受信(getUpdates)と内蔵タイマーを止めないため、
   返事は別プロセスで作る。子は poller とは別のセッションで動かし、poller が再起動しても
@@ -28,6 +29,7 @@ from app.dig import has_now_requests, has_unsent_cards
 from app.dig_answer import has_pending, has_unsent
 from app.dig_take import has_unrecorded_take
 from app.investigate_ledger import has_investigation_requests, has_unsent_investigations
+from app.item_translation_ledger import has_translation_requests, has_unsent_translations
 
 RETRY_UNSENT_S = 600
 
@@ -142,3 +144,15 @@ class DigNowWorker(_ChildWorker):
 
     def _has_unsent(self, conn: sqlite3.Connection) -> bool:
         return has_unsent_cards(conn) or has_unsent_investigations(conn)
+
+
+class TranslateWorker(_ChildWorker):
+    """記事の和訳(GH#719)。作っていない依頼と、送り終えていない和訳を見る。"""
+
+    subcommand = "translate"
+
+    def _has_pending(self, conn: sqlite3.Connection) -> bool:
+        return has_translation_requests(conn)
+
+    def _has_unsent(self, conn: sqlite3.Connection) -> bool:
+        return has_unsent_translations(conn)

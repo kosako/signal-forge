@@ -1387,7 +1387,7 @@ def test_reply_to_dig_card_records_note(conn, tmp_path) -> None:
 
 
 class FakeWorker:
-    """AnswerWorker・DigNowWorker の代わり(別プロセスを起動しない)。呼び出しを記録する。"""
+    """AnswerWorker・DigNowWorker・TranslateWorker の代わり(別プロセスを起動しない)。"""
 
     def __init__(self):
         self.kicks = 0
@@ -1696,6 +1696,7 @@ def test_run_poller_sweeps_answers_each_cycle(conn, tmp_path, fail_updates) -> N
 
     worker = FakeWorker()
     dig_now_worker = FakeWorker()  # 今すぐの深掘り(GH#388)も同じく見回る
+    translate_worker = FakeWorker()  # 記事の和訳(GH#719)も
     calls = {"n": 0}
 
     def should_stop() -> bool:
@@ -1711,12 +1712,14 @@ def test_run_poller_sweeps_answers_each_cycle(conn, tmp_path, fail_updates) -> N
         should_stop=should_stop,
         answer_worker=worker,
         dig_now_worker=dig_now_worker,
+        translate_worker=translate_worker,
     )
     assert worker.sweeps == 2
     assert dig_now_worker.sweeps == 2
+    assert translate_worker.sweeps == 2
 
 
-@pytest.mark.parametrize("active_worker", ["answer", "dig-now"])
+@pytest.mark.parametrize("active_worker", ["answer", "dig-now", "translate"])
 @pytest.mark.parametrize(
     "running,pending,expected",
     [
@@ -1743,9 +1746,8 @@ def test_run_poller_shortens_wait_only_for_running_worker_with_pending_work(
             return super().get_updates(offset)
 
     api = TimeoutApi()
-    answer_worker = FakeWorker()
-    dig_now_worker = FakeWorker()
-    worker = answer_worker if active_worker == "answer" else dig_now_worker
+    workers = {name: FakeWorker() for name in ("answer", "dig-now", "translate")}
+    worker = workers[active_worker]
     worker.running = running
     worker.pending = pending
     calls = 0
@@ -1761,8 +1763,9 @@ def test_run_poller_shortens_wait_only_for_running_worker_with_pending_work(
         api,
         logger,
         should_stop=should_stop,
-        answer_worker=answer_worker,
-        dig_now_worker=dig_now_worker,
+        answer_worker=workers["answer"],
+        dig_now_worker=workers["dig-now"],
+        translate_worker=workers["translate"],
     )
     assert api.timeouts == [expected]
 
@@ -3228,6 +3231,236 @@ def test_digest_now_button_without_body_answers_and_writes_nothing(conn, tmp_pat
     assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
     assert api.answered == [("cb1", f"⚠️ {item} は本文が無いため掘れません")]
     assert worker.kicks == 0
+
+
+ENGLISH_BODY = "The company said that sales rose in the quarter. " * 10
+
+
+def translation_press(item_id: int, *, callback_id: str = "cb1", **kwargs) -> dict:
+    """digest の記事の「🇯🇵 和訳」(GH#719)。"""
+    kwargs.setdefault("markup", reaction_keyboard(item_id, with_now=True, with_translation=True))
+    update = digest_now_press(item_id, **kwargs)
+    update["callback_query"].update({"id": callback_id, "data": f"g:{item_id}:j"})
+    return update
+
+
+def translation_rows(conn) -> list[tuple]:
+    return [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT item_id, reply_to_message_id, status FROM item_translations ORDER BY id"
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("marks", "second_row"),
+    [
+        ({}, ["⚡ 今すぐ深掘り", "🇯🇵 和訳"]),
+        ({"now_marked": True}, ["⚡ 今すぐ深掘り ✓", "🇯🇵 和訳"]),
+        ({"translation_marked": True}, ["⚡ 今すぐ深掘り", "🇯🇵 和訳 ✓"]),
+        ({"with_now": False, "translation_marked": True}, ["🇯🇵 和訳 ✓"]),
+    ],
+)
+def test_reaction_keyboard_marks_now_and_translation_separately(marks, second_row) -> None:
+    board = reaction_keyboard(7, **{"with_now": True, "with_translation": True, **marks})
+
+    assert [b["text"] for b in board["inline_keyboard"][1]] == second_row
+    assert board["inline_keyboard"][1][-1]["callback_data"] == "g:7:j"
+
+
+def test_digest_translation_button_accepts_request(conn, tmp_path) -> None:
+    [item] = add_digest_item_messages(conn, body=ENGLISH_BODY)
+    worker, now_worker = FakeWorker(), FakeWorker()
+    api = FakeApi([[translation_press(item)]])
+
+    poll_once(
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
+        dig_now_worker=now_worker,
+        translate_worker=worker,
+    )
+
+    assert translation_rows(conn) == [(item, 55, "requested")]
+    assert api.answered == [("cb1", "🇯🇵 和訳します。数分で届きます")]
+    assert (worker.kicks, now_worker.kicks) == (1, 0)
+    board = reaction_keyboard(item, with_now=True, with_translation=True, translation_marked=True)
+    assert api.edited == [(CHAT_ID, 55, board)]
+    assert api.sent == []  # 受信デーモンは和訳を作らず、送らない
+    assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 0  # KPI には書かない
+    assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("setup", "answer", "kicks", "marked"),
+    [
+        ("status = 'requested'", "⏳ 受け付け済みです。順番に作っています", 0, True),
+        ("status = 'running'", "✍️ 和訳を作っています", 0, True),
+        ("status = 'done', translation_ja = '和訳'", "🇯🇵 和訳を送り直します", 1, True),
+        (
+            "status = 'done', translation_ja = '和訳', sent_at = '2026-07-05T00:00:00Z'",
+            "🇯🇵 和訳は送ってあります",
+            0,
+            True,
+        ),
+        # 作れなかった依頼は、押し直すと新しく受け付ける
+        (
+            "status = 'failed', sent_at = '2026-07-05T00:00:00Z'",
+            "🇯🇵 和訳します。数分で届きます",
+            1,
+            True,
+        ),
+    ],
+)
+def test_digest_translation_button_pressed_again(
+    conn, tmp_path, setup, answer, kicks, marked
+) -> None:
+    [item] = add_digest_item_messages(conn, body=ENGLISH_BODY)
+    conn.execute(
+        "INSERT INTO item_translations (item_id, reply_to_message_id) VALUES (?, 55)", (item,)
+    )
+    conn.execute(f"UPDATE item_translations SET {setup}")
+    worker = FakeWorker()
+    api = FakeApi([[translation_press(item)]])
+
+    poll_once(conn, make_config(tmp_path), api, logger, translate_worker=worker)
+
+    assert api.answered == [("cb1", answer)]
+    assert worker.kicks == kicks
+    board = reaction_keyboard(item, with_now=True, with_translation=True, translation_marked=marked)
+    assert api.edited == [(CHAT_ID, 55, board)]
+
+
+def test_digest_translation_button_redelivery_does_not_request_again(conn, tmp_path) -> None:
+    # 答えた後、offset を保存する前に止まり、その間に依頼が失敗して閉じた。再配達で 2 回目を作らない
+    [item] = add_digest_item_messages(conn, body=ENGLISH_BODY)
+    worker = FakeWorker()
+    config = make_config(tmp_path)
+    poll_once(conn, config, FakeApi([[translation_press(item)]]), logger, translate_worker=worker)
+    conn.execute("UPDATE item_translations SET status = 'failed'")
+    api = FakeApi([[translation_press(item, update_id=2)]])
+
+    poll_once(conn, config, api, logger, translate_worker=worker)
+
+    assert translation_rows(conn) == [(item, 55, "failed")]
+    assert api.answered == [("cb1", "🇯🇵 受け付け済みです")]
+    assert worker.kicks == 1
+    # 盤面は今の状態で作り直す。作れなかった依頼には ✓ を付けない(押し直せる)
+    board = reaction_keyboard(item, with_now=True, with_translation=True)
+    assert api.edited == [(CHAT_ID, 55, board)]
+
+
+def test_digest_translation_button_redelivery_of_refused_press_repeats_the_reason(
+    conn, tmp_path
+) -> None:
+    # 上限で断った後、offset を保存する前に止まった。再配達でも、受け付け済みとは答えない
+    first, second = add_digest_item_messages(conn, (55, 56), body=ENGLISH_BODY)
+    config = replace(make_config(tmp_path), dig=DigConfig(translation_daily_cap=1))
+    press = translation_press(second, message_id=56, update_id=2, callback_id="cb2")
+    api = FakeApi([[translation_press(first), press], [{**press, "update_id": 3}]])
+    for _ in range(2):
+        poll_once(conn, config, api, logger, translate_worker=FakeWorker())
+
+    refused = "⚠️ 今日の和訳の上限(1 件)に達しました。明日また押してください"
+    assert [text for callback, text in api.answered if callback == "cb2"] == [refused] * 2
+    assert translation_rows(conn) == [(first, 55, "requested")]
+
+
+@pytest.mark.parametrize("press", [{"message_id": 9999}, {"chat_id": CHAT_ID + 1}])
+def test_digest_translation_button_rejected_unless_recorded_message(conn, tmp_path, press) -> None:
+    [item] = add_digest_item_messages(conn, body=ENGLISH_BODY)
+    worker = FakeWorker()
+    api = FakeApi([[translation_press(item, **press)]])
+
+    poll_once(conn, make_config(tmp_path), api, logger, translate_worker=worker)
+
+    assert translation_rows(conn) == []
+    assert api.answered == [("cb1", "⚠️ この記事には対応できません")]
+    assert (api.edited, worker.kicks) == ([], 0)
+
+
+def test_digest_translation_button_refused_when_off(conn, tmp_path) -> None:
+    [item] = add_digest_item_messages(conn, body=ENGLISH_BODY)
+    config = replace(make_config(tmp_path), dig=DigConfig(translation_daily_cap=0))
+    worker = FakeWorker()
+    api = FakeApi([[translation_press(item)]])
+
+    poll_once(conn, config, api, logger, translate_worker=worker)
+
+    assert translation_rows(conn) == []
+    assert api.answered == [("cb1", "和訳をしない設定です")]
+    assert worker.kicks == 0
+
+
+def test_digest_translation_button_answers_capped_and_unavailable(conn, tmp_path) -> None:
+    first, second, expired = add_digest_item_messages(conn, (55, 56, 57), body=ENGLISH_BODY)
+    conn.execute("UPDATE documents SET extracted_text = NULL WHERE item_id = ?", (expired,))
+    config = replace(make_config(tmp_path), dig=DigConfig(translation_daily_cap=1))
+    worker = FakeWorker()
+    presses = [
+        translation_press(item, message_id=message_id, update_id=n, callback_id=f"cb{n}")
+        for n, (item, message_id) in enumerate(((first, 55), (second, 56), (expired, 57)), start=1)
+    ]
+    api = FakeApi([presses])
+
+    poll_once(conn, config, api, logger, now_fn=lambda: datetime.now(JST), translate_worker=worker)
+
+    assert translation_rows(conn) == [(first, 55, "requested")]
+    assert [text for _, text in api.answered] == [
+        "🇯🇵 和訳します。数分で届きます",
+        "⚠️ 今日の和訳の上限(1 件)に達しました。明日また押してください",
+        "⚠️ この記事は和訳できません(本文の保存の期間が過ぎました)",
+    ]
+    assert worker.kicks == 1
+
+
+def test_digest_translation_board_keeps_other_marks(conn, tmp_path) -> None:
+    # 反応・今すぐ・和訳を順に押しても、前に押したボタンの ✓ は残る
+    [item] = add_digest_item_messages(conn, body=ENGLISH_BODY)
+    config = make_config(tmp_path)
+    sent = reaction_keyboard(item, with_now=True, with_translation=True)
+    api = FakeApi(
+        [
+            [translation_press(item, update_id=1, callback_id="t")],
+            [reaction_press(item, "up", update_id=2, markup=sent)],
+            [digest_now_press(item, update_id=3, markup=sent)],
+        ]
+    )
+    for _ in range(3):
+        poll_once(
+            conn,
+            config,
+            api,
+            logger,
+            dig_now_worker=FakeWorker(),
+            translate_worker=FakeWorker(),
+        )
+
+    marks = {"with_now": True, "with_translation": True, "translation_marked": True}
+    assert [markup for _, _, markup in api.edited] == [
+        reaction_keyboard(item, **marks),
+        reaction_keyboard(item, selected="up", **marks),
+        reaction_keyboard(item, selected="up", now_marked=True, **marks),
+    ]
+
+
+def test_digest_translation_button_db_error_asks_to_press_again(conn, tmp_path) -> None:
+    [item] = add_digest_item_messages(conn, body=ENGLISH_BODY)
+    conn.execute(
+        "CREATE TRIGGER refuse BEFORE INSERT ON item_translations "
+        "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+    )
+    worker = FakeWorker()
+    api = FakeApi([[translation_press(item)]])
+
+    poll_once(conn, make_config(tmp_path), api, logger, translate_worker=worker)
+
+    assert api.answered == [("cb1", "⚠️ 受け付けに失敗、もう一度押してください")]
+    assert (api.edited, worker.kicks) == ([], 0)
+    # callback を処理済みにしていないので、押し直しも再配達も受け付けられる
+    assert conn.execute("SELECT count(*) FROM processed_callbacks").fetchone()[0] == 0
 
 
 def test_digest_now_board_uses_latest_reaction_by_created_at(conn, tmp_path) -> None:

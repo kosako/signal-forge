@@ -10,7 +10,12 @@ from pathlib import Path
 import pytest
 
 from app.db import apply_migrations, connect
-from app.delivery.answer_worker import RETRY_UNSENT_S, AnswerWorker, DigNowWorker
+from app.delivery.answer_worker import (
+    RETRY_UNSENT_S,
+    AnswerWorker,
+    DigNowWorker,
+    TranslateWorker,
+)
 
 logger = logging.getLogger("test-answer-worker")
 
@@ -385,3 +390,59 @@ def test_dig_now_worker_sweeps_investigations(conn, tmp_path, status, message_id
     worker.sweep(conn, logger)
 
     assert len(popen.calls) == int(starts)
+
+
+def add_translation(conn, status: str, *, text: str | None = None, sent: bool = False) -> None:
+    conn.execute(
+        "INSERT INTO item_translations (item_id, reply_to_message_id, status, translation_ja, "
+        "sent_at) VALUES (1, 100, ?, ?, ?)",
+        (status, text, "2026-07-22T12:00:00Z" if sent else None),
+    )
+    conn.commit()
+
+
+def test_translate_worker_starts_translate_in_its_own_session(conn, tmp_path) -> None:
+    popen = FakePopen()
+    worker = TranslateWorker(tmp_path, popen=popen)
+    add_translation(conn, "requested")
+
+    worker.sweep(conn, logger)
+
+    [(command, kwargs)] = popen.calls
+    assert command == [sys.executable, "-m", "app.cli", "translate", "--config-dir", str(tmp_path)]
+    assert kwargs == {"stdin": subprocess.DEVNULL, "start_new_session": True}
+
+
+@pytest.mark.parametrize(
+    ("status", "text", "sent", "starts"),
+    [
+        ("requested", None, False, True),  # 作っていない依頼
+        ("running", None, False, True),  # 前の実行が途中で止まった(子が失敗として閉じて知らせる)
+        ("done", "和訳", False, True),  # 送り終えていない
+        ("done", "和訳", True, False),
+        ("failed", None, False, True),  # 作れなかった知らせを送っていない
+        ("failed", None, True, False),
+    ],
+)
+def test_translate_worker_sweeps_pending_and_unsent(
+    conn, tmp_path, status, text, sent, starts
+) -> None:
+    popen = FakePopen()
+    worker = TranslateWorker(tmp_path, popen=popen)
+    add_translation(conn, status, text=text, sent=sent)
+
+    worker.sweep(conn, logger)
+
+    assert len(popen.calls) == int(starts)
+
+
+def test_translate_worker_reports_pending_only_while_child_runs(conn, tmp_path) -> None:
+    popen = FakePopen()
+    worker = TranslateWorker(tmp_path, popen=popen)
+    add_translation(conn, "requested")
+
+    assert not worker.has_pending_while_running(conn)
+    worker.sweep(conn, logger)
+    assert worker.has_pending_while_running(conn)
+    conn.execute("UPDATE item_translations SET status = 'done'")
+    assert not worker.has_pending_while_running(conn)
