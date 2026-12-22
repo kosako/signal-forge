@@ -506,6 +506,7 @@ def fetch_document(conn, tmp_path, content: bytes, content_type: str | None, *, 
         (b"\xff\xd8\xff\xe0", "text/html", "JPEG"),
         (b"GIF89a", "text/html", "GIF"),
         (b"PK\x03\x04", "application/octet-stream", "zip"),
+        (b"PK\x05\x06", "application/octet-stream", "zip"),
         (b"\x00\x00\x00\x20ftypisom", "text/html", "mp4 など"),
     ],
 )
@@ -551,9 +552,11 @@ def test_garbled_limit_is_a_tenth_of_the_text(conn, tmp_path, replaced, status) 
         assert doc["extracted_text"].count("\ufffd") == replaced
 
 
-def test_html_without_content_type_is_read(conn, tmp_path) -> None:
-    # 応答の種類を書かないサイトのページは、今までどおり読む(読める種類の一覧にはしない)
-    doc = fetch_document(conn, tmp_path, ARTICLE_HTML.encode(), None)
+@pytest.mark.parametrize("head", ["", "<h1>ftype コマンドの使い方</h1>"], ids=["article", "ftype"])
+def test_html_without_content_type_is_read(conn, tmp_path, head) -> None:
+    # 応答の種類を書かないサイトのページは、今までどおり読む(読める種類の一覧にはしない)。
+    # mp4 の署名(5 バイト目からの ftyp)と同じ位置に同じ字が来るだけの HTML も、動画と誤らない
+    doc = fetch_document(conn, tmp_path, (head + ARTICLE_HTML).encode(), None)
     assert doc["extraction_status"] == "ok"
     assert doc["extraction_error"] is None
 

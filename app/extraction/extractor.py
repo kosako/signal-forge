@@ -57,15 +57,15 @@ _X_POST_SKIPPED = "取得しない host(X の投稿は API かフィードの本
 # 読める種類の一覧にはしない: 種類を書かない・誤って書くサイトの、読めている記事まで落とすため。
 # 理由(extraction_error)は下の表の語だけで作り、応答から取った文字列を入れない
 _UNREADABLE = "本文として読めない応答({kind})"
-# 先頭の署名(位置・バイト列・種類の名前)。種類を text/html と書いた PDF なども見分ける
+# 先頭の署名と種類の名前。種類を text/html と書いた PDF なども見分ける
 _BINARY_SIGNATURES = (
-    (0, b"%PDF-", "PDF"),
-    (0, b"\x89PNG\r\n\x1a\n", "PNG"),
-    (0, b"\xff\xd8\xff", "JPEG"),
-    (0, b"GIF87a", "GIF"),
-    (0, b"GIF89a", "GIF"),
-    (0, b"PK\x03\x04", "zip"),
-    (4, b"ftyp", "mp4 など"),
+    (b"%PDF-", "PDF"),
+    (b"\x89PNG\r\n\x1a\n", "PNG"),
+    (b"\xff\xd8\xff", "JPEG"),
+    (b"GIF87a", "GIF"),
+    (b"GIF89a", "GIF"),
+    (b"PK\x03\x04", "zip"),
+    (b"PK\x05\x06", "zip"),  # 中身の無い zip
 )
 _BINARY_TYPES = {"application/pdf": "PDF", "application/zip": "zip"}
 _BINARY_TYPE_PREFIXES = (("image/", "画像"), ("audio/", "音声"), ("video/", "動画"))
@@ -320,9 +320,13 @@ def _fetch_and_extract(
 def _binary_kind(response: httpx.Response) -> str | None:
     """本文として読めない応答の種類の名前(PDF・画像など)。HTML や平文とみてよければ None。"""
     head = response.content[:1024].lstrip()  # PDF は、署名の前に改行の入ったものがある
-    for offset, signature, kind in _BINARY_SIGNATURES:
-        if head.startswith(signature, offset):
+    for signature, kind in _BINARY_SIGNATURES:
+        if head.startswith(signature):
             return kind
+    # mp4 の仲間は、4 バイトの大きさの後ろに ftyp が来る。大きさ(数十バイト)の上位は 0 なので、
+    # それも見る(ftyp の位置だけでは、<h1>ftype … で始まる HTML も当たる)
+    if head.startswith(b"\0\0") and head[4:8] == b"ftyp":
+        return "mp4 など"
     content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
     for prefix, kind in _BINARY_TYPE_PREFIXES:
         if content_type.startswith(prefix):
