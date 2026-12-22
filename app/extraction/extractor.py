@@ -7,6 +7,8 @@
 - X のページ(x.com・twitter.com)は取りに行かず、API かフィードの本文だけを使う。x.com は
   投稿の中身を返さず、JavaScript の案内のページを返す(GH#717)。X の API の本文は HTML として
   読まない
+- PDF・画像などの応答と、置換文字だらけの(文字コードの分からない)ページは、本文なしにして
+  理由を extraction_error に残す(GH#729)。PDF から本文を取り出す機能は持たない
 - failed も documents 行を作って黙って脱落させない(本文なしでタイトル+メタだけの分析に
   回り、配信とノートに「本文を読めていない」と出る。設計 00 §6・GH#240)
 - expires_at は挿入時に確定: ソース別 TTL(RSS/manual 30日・X 7日。設計 01 §6)
@@ -50,6 +52,26 @@ _SLOW_HOST_SKIPPED = "取得しない host(フィードの中身だけを使う)
 # X のページを取りに行かなかった記録(extraction_error。GH#717)。x.com は名乗らない取得に
 # 投稿の中身を返さず、JavaScript の案内のページを 200 で返す(その文で API の本文を上書きしていた)
 _X_POST_SKIPPED = "取得しない host(X の投稿は API かフィードの本文だけを使う)"
+
+# 本文として読めない応答(GH#729)。中身を文字にしても長さだけは足りるので、読む前に見分ける。
+# 読める種類の一覧にはしない: 種類を書かない・誤って書くサイトの、読めている記事まで落とすため。
+# 理由(extraction_error)は下の表の語だけで作り、応答から取った文字列を入れない
+_UNREADABLE = "本文として読めない応答({kind})"
+# 先頭の署名(位置・バイト列・種類の名前)。種類を text/html と書いた PDF なども見分ける
+_BINARY_SIGNATURES = (
+    (0, b"%PDF-", "PDF"),
+    (0, b"\x89PNG\r\n\x1a\n", "PNG"),
+    (0, b"\xff\xd8\xff", "JPEG"),
+    (0, b"GIF87a", "GIF"),
+    (0, b"GIF89a", "GIF"),
+    (0, b"PK\x03\x04", "zip"),
+    (4, b"ftyp", "mp4 など"),
+)
+_BINARY_TYPES = {"application/pdf": "PDF", "application/zip": "zip"}
+_BINARY_TYPE_PREFIXES = (("image/", "画像"), ("audio/", "音声"), ("video/", "動画"))
+# 取り出した文に占める置換文字の割合が、これ以上なら文字化けとみなす。PDF・画像・宣言の無い
+# Shift_JIS のページは 5 割前後かそれ以上、読めている記事は多くても数 % だった(2026-12-23 に実測)
+_GARBLED_SHARE = 0.1
 
 # HTML 内の文字コード宣言。宣言は <head> の冒頭に置かれるので先頭だけを、WHATWG の prescan と
 # 同じく先頭から順に、コメント・タグ(引用符の中の値は値として読み飛ばす)・<! や <? の区切りに
@@ -269,7 +291,7 @@ def fetch_article_text(
     出来事の調査が、検索で見つけた報道の本文を取るのに使う(GH#415)。取り方(SSRF の守り・
     リトライ・受信量の上限・文字コードの判定・本文の抽出)は記事の抽出と同じ。allow_url は、
     最初の URL と転送先のどのホップも確かめる条件(HttpClient.get。今すぐの深掘りの取り直し。
-    GH#446)。
+    GH#446)。PDF などの読めない応答も、取れなかったものとして None にする(GH#729)。
     """
     text, _error = _fetch_and_extract(http, url, allow_url=allow_url)
     return text
@@ -283,9 +305,29 @@ def _fetch_and_extract(
         fetched = http.get(url) if allow_url is None else http.get(url, allow_url=allow_url)
     except (RetryableError, FatalError) as e:
         return None, f"{type(e).__name__}: {e}"
-    if fetched.response.status_code != 200:
-        return None, f"HTTP {fetched.response.status_code}"
-    return _extract_text(_decode_html(fetched.response)), None
+    response = fetched.response
+    if response.status_code != 200:
+        return None, f"HTTP {response.status_code}"
+    kind = _binary_kind(response)
+    if kind is not None:
+        return None, _UNREADABLE.format(kind=kind)
+    text = _extract_text(_decode_html(response))
+    if text is not None and text.count("\ufffd") >= len(text) * _GARBLED_SHARE:
+        return None, _UNREADABLE.format(kind="文字化け")
+    return text, None
+
+
+def _binary_kind(response: httpx.Response) -> str | None:
+    """本文として読めない応答の種類の名前(PDF・画像など)。HTML や平文とみてよければ None。"""
+    head = response.content[:1024].lstrip()  # PDF は、署名の前に改行の入ったものがある
+    for offset, signature, kind in _BINARY_SIGNATURES:
+        if head.startswith(signature, offset):
+            return kind
+    content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    for prefix, kind in _BINARY_TYPE_PREFIXES:
+        if content_type.startswith(prefix):
+            return kind
+    return _BINARY_TYPES.get(content_type)
 
 
 def _decode_html(response: httpx.Response) -> str:

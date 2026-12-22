@@ -65,6 +65,7 @@ from tests.test_extraction import make_http
 logger = logging.getLogger("test-deepdive")
 
 BODY = "本文の段落です。" * 50  # min_body_chars(既定 200)を確実に超える
+PDF_BYTES = b"%PDF-1.7\n" + bytes(range(256)) * 20  # 文字として読んでも 200 字を超える
 
 
 @pytest.fixture
@@ -247,6 +248,22 @@ def test_select_short_body_is_insufficient(conn, config) -> None:
     item = add_item(conn, "https://a.example/1", body="短い")
     enqueue(conn, item)
     selected, skipped = _select_candidates(conn, config, 2, "2026-07-22")
+    assert selected == [] and skipped == []
+
+
+def test_select_skips_item_whose_page_is_a_pdf(conn, config) -> None:
+    # 説明文の無い PDF の記事は、抽出で本文なしになり、朝の深掘りの枠を使わない(GH#729)
+    item = add_item(conn, "https://a.example/paper.pdf", body=None)
+    http = make_http(
+        lambda request: httpx.Response(
+            200, content=PDF_BYTES, headers={"content-type": "application/pdf"}
+        )
+    )
+    assert extract_pending(conn, config, http, logger) == {"ok": 0, "partial": 0, "failed": 1}
+    enqueue(conn, item)
+
+    selected, skipped = _select_candidates(conn, config, 2, "2026-07-22")
+
     assert selected == [] and skipped == []
 
 
@@ -3566,6 +3583,27 @@ def test_dig_now_closes_when_the_refetched_body_cannot_be_saved_and_goes_on(
     assert queue_state(conn, lost)["now_requested_at"] is None
     assert (10, REFETCH_FAILED.format(id=lost)) in api.sent
     assert queue_state(conn, kept)["status"] == "done"  # 後ろの依頼は作った
+
+
+def test_dig_now_does_not_dig_a_refetched_pdf(conn, config) -> None:
+    # 取り直した先が PDF なら、読めない中身を材料にせず、閉じて知らせる(GH#729)
+    item = add_item(conn, "https://ja.example/資料", language="ja")
+    enqueue(conn, item)
+    request_now(conn, config, item)
+    conn.execute("DELETE FROM documents")
+    conn.commit()
+    http = make_http(
+        lambda request: httpx.Response(
+            200, content=PDF_BYTES, headers={"content-type": "application/pdf"}
+        )
+    )
+    api = FakeApi()
+
+    assert run_dig_now(conn, config, make_factory({}), api, logger, http=http) is True
+
+    assert conn.execute("SELECT count(*) FROM documents").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM dig_results").fetchone()[0] == 0
+    assert api.sent == [(10, REFETCH_FAILED.format(id=item))]
 
 
 @pytest.mark.parametrize("status", [404, 200])

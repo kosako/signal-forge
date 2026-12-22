@@ -481,6 +481,91 @@ def test_unusable_header_charset_falls_back_to_utf8(conn, tmp_path, label) -> No
     assert LONG_BODY in text
 
 
+def binary(head: bytes) -> bytes:
+    """署名の後ろに、UTF-8 として読めないバイトが続く中身(長さは ok の基準を超える)。"""
+    return head + bytes(range(256)) * 20
+
+
+def fetch_document(conn, tmp_path, content: bytes, content_type: str | None, *, summary=None):
+    add_item(conn, raw_content=summary)
+    headers = {} if content_type is None else {"Content-Type": content_type}
+    http = make_http(lambda request: httpx.Response(200, headers=headers, content=content))
+    extract_pending(conn, config(tmp_path), http, logger)
+    return conn.execute(
+        "SELECT extraction_status, extraction_error, extracted_text FROM documents"
+    ).fetchone()
+
+
+@pytest.mark.parametrize(
+    ("head", "content_type", "kind"),
+    [
+        (b"%PDF-1.7\n", "application/pdf", "PDF"),
+        (b"%PDF-1.7\n", "text/html; charset=utf-8", "PDF"),
+        (b"\r\n%PDF-1.7\n", None, "PDF"),
+        (b"\x89PNG\r\n\x1a\n", "text/html", "PNG"),
+        (b"\xff\xd8\xff\xe0", "text/html", "JPEG"),
+        (b"GIF89a", "text/html", "GIF"),
+        (b"PK\x03\x04", "application/octet-stream", "zip"),
+        (b"\x00\x00\x00\x20ftypisom", "text/html", "mp4 など"),
+    ],
+)
+def test_binary_signature_is_not_stored_as_body(conn, tmp_path, head, content_type, kind) -> None:
+    # PDF や画像の中身を、本文として ok にしない(GH#729)。種類が HTML でも、先頭の署名で見分ける
+    doc = fetch_document(conn, tmp_path, binary(head), content_type)
+    assert tuple(doc) == ("failed", f"本文として読めない応答({kind})", None)
+
+
+@pytest.mark.parametrize(
+    ("content_type", "kind"),
+    [
+        ("application/pdf", "PDF"),
+        ("Application/PDF; qs=0.001", "PDF"),
+        ("application/zip", "zip"),
+        ("image/webp", "画像"),
+        ("audio/mpeg", "音声"),
+        ("video/webm", "動画"),
+    ],
+)
+def test_binary_content_type_is_not_stored_as_body(conn, tmp_path, content_type, kind) -> None:
+    # 署名の表に無い形は、応答の種類で見分ける。中身が文字として読めても本文にしない
+    doc = fetch_document(conn, tmp_path, LONG_BODY.encode(), content_type)
+    assert tuple(doc) == ("failed", f"本文として読めない応答({kind})", None)
+
+
+@pytest.mark.parametrize("encoding", ["cp932", "euc_jp"])
+def test_garbled_page_is_not_stored_as_body(conn, tmp_path, encoding) -> None:
+    # 宣言の無い Shift_JIS・EUC-JP のページは置換文字だらけになる。長さだけで ok にしない
+    doc = fetch_document(conn, tmp_path, legacy_html("", LONG_BODY).encode(encoding), "text/html")
+    assert tuple(doc) == ("failed", "本文として読めない応答(文字化け)", None)
+
+
+@pytest.mark.parametrize(
+    ("replaced", "status"), [(1, "ok"), (99, "ok"), (100, "failed")], ids=["one", "under", "limit"]
+)
+def test_garbled_limit_is_a_tenth_of_the_text(conn, tmp_path, replaced, status) -> None:
+    # 読めないバイトが少し混じるだけのページは今までどおり読む。境は、取り出した文の 1 割
+    content = b"<html><body><p>" + b"\xff" * replaced + b"a" * (1000 - replaced)
+    doc = fetch_document(conn, tmp_path, content + b"</p></body></html>", "text/html")
+    assert doc["extraction_status"] == status
+    if status == "ok":
+        assert doc["extracted_text"].count("\ufffd") == replaced
+
+
+def test_html_without_content_type_is_read(conn, tmp_path) -> None:
+    # 応答の種類を書かないサイトのページは、今までどおり読む(読める種類の一覧にはしない)
+    doc = fetch_document(conn, tmp_path, ARTICLE_HTML.encode(), None)
+    assert doc["extraction_status"] == "ok"
+    assert doc["extraction_error"] is None
+
+
+def test_unreadable_page_keeps_feed_summary_and_reason(conn, tmp_path) -> None:
+    # フィードの説明文があれば、それだけを残し、ページを読めなかった理由も残す
+    doc = fetch_document(
+        conn, tmp_path, binary(b"%PDF-1.7\n"), "application/pdf", summary="<p>短い説明</p>"
+    )
+    assert tuple(doc) == ("partial", "本文として読めない応答(PDF)", "短い説明")
+
+
 def test_time_budget_processes_newest_first_and_defers_rest(conn, tmp_path) -> None:
     # 段全体の時間の上限(GH#340)。新しい記事(公開日時、無ければ取得日時)から処理し、
     # 上限に達したら残りは documents を作らず new のまま次の実行へ回す
