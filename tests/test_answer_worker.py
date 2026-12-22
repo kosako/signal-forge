@@ -468,3 +468,46 @@ def test_translate_worker_retries_failed_send_once_at_once_then_at_interval(conn
     clock.now += 1
     worker.sweep(conn, logger)
     assert len(popen.calls) == 3
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        ("requested", 1),  # 設定の誤りなどで、台帳に触れる前に終わった
+        ("running", 0),  # 手で実行した intel translate がロックを持っていて、何もせず終わった
+    ],
+)
+def test_translate_worker_spaces_restarts_while_requests_do_not_move(
+    conn, tmp_path, status, code
+) -> None:
+    popen, clock = FakePopen(), Clock()
+    worker = TranslateWorker(tmp_path, popen=popen, clock=clock)
+    add_translation(conn, status)
+    worker.kick(logger)
+    popen.procs[0].code = code
+
+    clock.now += 59
+    worker.sweep(conn, logger)
+    assert len(popen.calls) == 1
+
+    clock.now += 1
+    worker.sweep(conn, logger)
+    assert len(popen.calls) == 2
+    popen.procs[1].code = code
+
+    worker.kick(logger)  # 押されたときは、間をあけずに起動する
+    assert len(popen.calls) == 3
+
+
+def test_translate_worker_restarts_at_once_after_a_long_child_died(conn, tmp_path) -> None:
+    popen, clock = FakePopen(), Clock()
+    worker = TranslateWorker(tmp_path, popen=popen, clock=clock)
+    add_translation(conn, "running")
+    worker.kick(logger)
+    clock.now += 180
+    worker.sweep(conn, logger)  # まだ動いている
+    popen.procs[0].code = -9
+
+    worker.sweep(conn, logger)
+
+    assert len(popen.calls) == 2

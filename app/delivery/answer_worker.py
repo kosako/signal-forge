@@ -10,7 +10,7 @@
 - 送れていない返事・記録できていない take(GH#106)・送れていない深掘りのカードだけが
   残っているときは RETRY_UNSENT_S おきにだけ起動する(送信先や vault の障害が続く間に毎周期
   起動しない)。間隔は、この理由で起動した時刻から数える。作ってすぐの送信に失敗したときは、次の
-  見回りが 1 回だけ間を置かずに試す(一時的な失敗なら、すぐに届く)
+  見回りが、最大 1 回だけ間を置かずに試す(一時的な失敗なら、すぐに届く)
 - 今すぐの深掘りは朝バッチの dig 段とロックを共有する。段の間に起動した子は何もせず終わり、
   依頼が残るので、見回りが次の周期に起動し直す(段が終わった後に作る)
 """
@@ -42,6 +42,8 @@ class _ChildWorker(ABC):
     """
 
     subcommand: str
+    # 作っていない仕事を見回りで拾うとき、前の起動からあける秒数。0 なら、残っていれば毎周期起動する
+    pending_interval_s: float = 0
 
     def __init__(
         self,
@@ -61,11 +63,12 @@ class _ChildWorker(ABC):
         self._popen = popen
         self._clock = clock
         self._proc: subprocess.Popen | None = None
+        self._last_start: float | None = None
         self._last_unsent_start: float | None = None
 
     @abstractmethod
     def _has_pending(self, conn: sqlite3.Connection) -> bool:
-        """子がすぐに片付ける仕事があるか(あれば毎周期でも起動する)。"""
+        """子がすぐに片付ける仕事があるか(pending_interval_s だけあけて起動する)。"""
 
     @abstractmethod
     def _has_unsent(self, conn: sqlite3.Connection) -> bool:
@@ -81,7 +84,11 @@ class _ChildWorker(ABC):
         if self._running(logger):
             return
         if self._has_pending(conn):
-            self._start(logger)
+            if (
+                self._last_start is None
+                or self._clock() - self._last_start >= self.pending_interval_s
+            ):
+                self._start(logger)
             return
         if self._has_unsent(conn) and (
             self._last_unsent_start is None
@@ -109,6 +116,7 @@ class _ChildWorker(ABC):
         return False
 
     def _start(self, logger: logging.Logger) -> None:
+        self._last_start = self._clock()
         try:
             # 標準出力・エラーは poller のもの(launchd のログ)を引き継ぐ。詳細は子のログ
             self._proc = self._popen(
@@ -148,9 +156,15 @@ class DigNowWorker(_ChildWorker):
 
 
 class TranslateWorker(_ChildWorker):
-    """記事の和訳(GH#719)。作っていない依頼と、送り終えていない和訳を見る。"""
+    """記事の和訳(GH#719)。作っていない依頼と、送り終えていない和訳を見る。
+
+    作っていない依頼の見回りは、前の起動から間をあける。設定の誤りなどで子が台帳に触れる前に終わり
+    続けるときと、手で実行した `intel translate` がロックを持っている間に、毎周期起動しない。子は
+    ロックを放した後に残った依頼を見直すので、返事と違い、終わった直後に起動し直さなくてよい。
+    """
 
     subcommand = "translate"
+    pending_interval_s = 60
 
     def _has_pending(self, conn: sqlite3.Connection) -> bool:
         return has_translation_requests(conn)
