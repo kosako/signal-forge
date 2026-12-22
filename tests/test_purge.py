@@ -96,24 +96,22 @@ def test_card_translations_older_than_cache_ttl_are_nullified(conn, tmp_path) ->
 def test_item_translations_older_than_cache_ttl_are_nullified(conn, tmp_path) -> None:
     # 記事の和訳(GH#719)も同じ期間で消す。数え始めは、頼まれた時刻ではなく訳した時刻
     item = add_item(conn, "https://a/1", source_id=2, fetched_days_ago=1)
-    # 送り終える前に消したら、失敗として閉じる(本人に知らせ、頼み直せるようにする)
-    for message_id, days, sent_at in ((1, 31, utc_iso()), (2, 29, None), (3, 31, None)):
+    for message_id, days in ((1, 31), (2, 29)):
         conn.execute(
             "INSERT INTO item_translations (item_id, reply_to_message_id, status, translation_ja,"
-            " translated_at, sent_at) VALUES (?, ?, 'done', '和訳', ?, ?)",
-            (item, message_id, utc_iso(timedelta(days=-days)), sent_at),
+            " translated_at) VALUES (?, ?, 'done', '和訳', ?)",
+            (item, message_id, utc_iso(timedelta(days=-days))),
         )
 
     counts = purge_expired(conn, Config(config_dir=tmp_path), logger)
 
-    assert counts["item_translations_nullified"] == 2
+    assert counts["item_translations_nullified"] == 1
     assert [
         tuple(row)
         for row in conn.execute(
-            "SELECT reply_to_message_id, status, failure, translation_ja FROM item_translations"
-            " ORDER BY id"
+            "SELECT reply_to_message_id, status, translation_ja FROM item_translations ORDER BY id"
         )
-    ] == [(1, "done", None, None), (2, "done", None, "和訳"), (3, "failed", "expired", None)]
+    ] == [(1, "done", None), (2, "done", "和訳")]
 
 
 def test_raw_payload_nullified_by_source_ttl(conn, tmp_path) -> None:

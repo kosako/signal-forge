@@ -338,12 +338,12 @@ def test_translation_expired_before_sending_is_notified_and_can_be_requested_aga
     long = Engine("\n".join("訳" * 500 for _ in range(20)))
     run(conn, config, long, Replies(fail_at=fail_at))
     purge(conn, config)
-    row = only_row(conn)
-    assert (row["status"], row["failure"], row["translation_ja"]) == ("failed", "expired", None)
 
     replies = Replies()
     run(conn, config, Engine(), replies)
     assert replies.sent == [(100, EXPIRED_NOTICE)]
+    row = only_row(conn)
+    assert (row["status"], row["failure"], row["translation_ja"]) == ("failed", "expired", None)
     # 本文を取り直した後(今すぐの深掘りなど)なら、もう一度頼める
     assert request(conn, config, item) == "accepted"
 
@@ -383,6 +383,26 @@ def test_purge_between_parts_stops_the_rest_and_notifies(conn, config) -> None:
     assert sent[0].startswith("<b>🇯🇵 和訳 1/")
     assert sent[1:] == [EXPIRED_NOTICE]
     assert only_row(conn)["sent_at"] is not None
+
+
+def test_purge_during_the_last_part_leaves_the_request_done(conn, config) -> None:
+    # 最後の通を送っている間に消えても、和訳はすべて届いた。知らせず、頼み直しも受け付けない
+    item = add_item(conn)
+    request(conn, config, item)
+    sent: list[str] = []
+    during: list[str] = []
+
+    def send(_reply_to: int, text: str) -> None:
+        sent.append(text)
+        purge(conn, config)
+        during.append(request(conn, config, item))  # 送っている間の頼み直しも、新しい行にしない
+
+    run_translations(conn, config, lambda _effort: Engine(), send, logger)
+
+    assert sent == ["<b>🇯🇵 和訳 1/1</b>\n\n売上が伸びた。"]
+    assert during == ["unsent"]
+    assert request(conn, config, item) == "done"
+    assert only_row(conn)["status"] == "done"
 
 
 @pytest.mark.parametrize("error", [None, RuntimeError("故障")])

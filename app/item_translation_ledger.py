@@ -20,10 +20,8 @@ RequestOutcome = Literal[
     "accepted", "requested", "running", "unsent", "done", "unavailable", "capped"
 ]
 
-# 送り終える前に保存の期間が過ぎ、purge が和訳を消した依頼の failure
-FAILURE_EXPIRED = "expired"
-
-# 送り終えていない行(訳した和訳か、作れなかった知らせ)。同じメッセージで頼み直された後の知らせは
+# 送り終えていない行(訳した和訳か、作れなかった知らせ)。purge が和訳を消した行も含める(送る側が
+# 期限切れとして閉じ、知らせる)。同じメッセージで頼み直された後の知らせは
 # 送らない(新しい依頼の和訳より後に、古い失敗の知らせが届かないように)
 UNSENT = """
     sent_at IS NULL AND (status = 'done' OR (status = 'failed' AND NOT EXISTS (

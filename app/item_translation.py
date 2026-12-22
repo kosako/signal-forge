@@ -17,12 +17,7 @@ from app.analysis.llm import LLMEngine
 from app.config import Config
 from app.deepdive import _db_side_lock, _translate_body
 from app.delivery.telegram import translation_messages
-from app.item_translation_ledger import (
-    FAILURE_EXPIRED,
-    UNSENT,
-    TranslationSource,
-    translation_source,
-)
+from app.item_translation_ledger import UNSENT, TranslationSource, translation_source
 
 # DB の隣の `<DB>.translate.lock`(ほかの実行のロックと同じ名付け。設計 05 §1.2)
 _LOCK_SUFFIX = ".translate.lock"
@@ -34,11 +29,12 @@ CUT_NOTE = "(長いので、ここまでにしました。続きは元の記事�
 FAILED_NOTICE = "⚠️ この記事の和訳を作れませんでした。もう一度頼むと、作り直します"
 EXPIRED_NOTICE = "⚠️ この記事の本文の保存の期間が過ぎたため、和訳を送れませんでした"
 NO_SOURCE_NOTICE = "⚠️ この記事は、和訳できる本文が無くなったため、和訳を作れませんでした"
-# item_translations.failure の値(ほかは例外の型名と、purge が書く FAILURE_EXPIRED)
+# item_translations.failure の値(ほかは例外の型名)
 _INTERRUPTED = "interrupted"
 _NO_SOURCE = "no_source"
 _EMPTY = "empty"
-_NOTICES = {_NO_SOURCE: NO_SOURCE_NOTICE, FAILURE_EXPIRED: EXPIRED_NOTICE}
+_EXPIRED = "expired"  # 送り終える前に保存の期間が過ぎ、purge が和訳を消した
+_NOTICES = {_NO_SOURCE: NO_SOURCE_NOTICE, _EXPIRED: EXPIRED_NOTICE}
 
 
 # 返信を 1 通送る(返信先の message_id, HTML の本文)
@@ -201,8 +197,9 @@ class _Sender:
         """送り終えるまで 1 通ずつ送る。
 
         1 通ごとに行を読み直す。送っている間に purge が和訳を消したら、読んであった続きは送らず、
-        期間が過ぎた知らせに切り替わる。最後の通は、送った数と送り終えた時刻を 1 回で書く(最後の通を
-        送っている間に消えても、和訳はすべて届いているので、知らせない)。
+        期限切れとして閉じて知らせる。依頼の状態を変えるのは、ロックを持つこの実行だけにする
+        (purge は文を消すだけ)。最後の通を送っている間に消えても、すべて届いた依頼は done の
+        まま終わる。最後の通は、送った数と送り終えた時刻を 1 回で書く。
         """
         while True:
             row = self._conn.execute(
@@ -210,6 +207,9 @@ class _Sender:
             ).fetchone()
             if row is None:
                 return
+            if row["status"] == "done" and row["translation_ja"] is None:
+                _close_failed(self._conn, translation_id, _EXPIRED)
+                continue
             if row["status"] == "done":
                 messages = translation_messages(row["translation_ja"], cut_note=CUT_NOTE)
                 part = row["sent_parts"] + 1
