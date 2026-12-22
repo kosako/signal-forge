@@ -902,3 +902,26 @@ tail -n 100 ~/.local/state/intel/logs/poller.log
 launchctl kickstart -k "gui/$(id -u)/com.intel.poller"
 uv run intel doctor
 ```
+
+## 21. 記事の和訳(GH#719・設計 06 §10)
+
+ダイジェストで届いた日本語以外の Web の記事を訳し、記事のメッセージへの返信で送る。
+
+```sh
+uv run intel translate --item <記事の番号>   # 依頼して、その場で訳して送る
+uv run intel translate                       # 残っている依頼と、送り終えていない和訳を進める
+```
+
+- 記事の番号は `items.id`。ダイジェストで送った記事だけを受け付ける(返信先のメッセージが要るため)。
+- 「和訳しない記事」と出るのは、X の投稿・日本語の記事・本文が無いか短い記事・言語が決まらない記事。
+- 1 日の上限は `[dig].translation_daily_cap`(既定 20)。`0` にすると受け付けない。
+- 詳細ログは `~/.local/state/intel/logs/translate.log`。
+- 「和訳を作れませんでした。もう一度頼むと、作り直します」が届いたら、もう一度頼む。続くときは
+  `translate.log` の ERROR を見る(codex の失敗なら §11 の PATH と §14 の予備を確かめる)。訳している途中で
+  実行が止まったときは、ERROR ではなく「途中で止まった和訳の依頼」の WARNING が残る。
+- 「和訳できる本文が無くなったため」は、頼んだ後に本文が消えたか、`[dig].min_body_chars` などの設定を変えて
+  条件に合わなくなったとき。`translate.log` には WARNING が残る。そのままでは頼み直しても受け付けない。
+- 「本文の保存の期間が過ぎたため、和訳を送れませんでした」は、送り終える前に `[retention].cache_ttl_days` を
+  過ぎたとき。送信に失敗していたなら、その理由が `translate.log` の ERROR に残る。
+- あとの 2 つは、今すぐの深掘り(⚡)が本文を取り直した後なら、もう一度頼める。
+- 送信に失敗した和訳は台帳に残り、次の `intel translate` が、送り終えた通の続きから送る。

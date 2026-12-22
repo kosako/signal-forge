@@ -133,6 +133,8 @@ class DigConfig:
     timeout_s: int = 600  # LLM 1 呼び出しの上限(解説・対訳チャンク共通)
     body_max_chars: int = 40_000  # 解説生成に渡す本文の上限(超過は切り詰め注記)
     translation_max_chars: int = 24_000  # 対訳対象の本文上限(超過分は打ち切り注記)
+    # 1 日に受け付ける記事の和訳の上限(GH#719。JST 暦日。暴走と費用の歯止め)。0 = 受け付けない
+    translation_daily_cap: int = 20
     min_body_chars: int = 200  # これ未満は材料不足(自動選出は skip・指定は失敗)
     # カードへの質問への返事(GH#126)。スマホで待つので effort は既定 low(応答の速さ優先)
     answer_reasoning_effort: str = "low"
@@ -650,6 +652,7 @@ def _validate(path: Path, config: Config) -> None:
         ("x_signals", "daily_read_cap", config.x_signals.daily_read_cap),
         ("dig", "daily_cap", config.dig.daily_cap),
         ("dig", "answer_daily_cap", config.dig.answer_daily_cap),
+        ("dig", "translation_daily_cap", config.dig.translation_daily_cap),
         ("dig", "backlog_old_min_days", config.dig.backlog_old_min_days),
         ("dig", "backlog_old_max_rows", config.dig.backlog_old_max_rows),
         ("investigate", "news_articles", config.investigate.news_articles),

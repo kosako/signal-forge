@@ -148,6 +148,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (55, "055_investigation_generation.sql"),
         (56, "056_processed_callbacks.sql"),
         (57, "057_dig_results_translation.sql"),
+        (58, "058_item_translations.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -175,6 +176,7 @@ def test_processed_callbacks_migration_preserves_existing_rows(tmp_path: Path) -
     assert apply_migrations(conn, db_path) == [
         "056_processed_callbacks.sql",
         "057_dig_results_translation.sql",
+        "058_item_translations.sql",
     ]
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
     assert conn.execute("PRAGMA table_list('processed_callbacks')").fetchone()["strict"] == 1
@@ -206,6 +208,7 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
         "055_investigation_generation.sql",
         "056_processed_callbacks.sql",
         "057_dig_results_translation.sql",
+        "058_item_translations.sql",
     ]
     rows = conn.execute("SELECT kind, value, signal_date, callback_id FROM signals").fetchall()
     assert [tuple(row) for row in rows] == [("survey_patrol", "yes", "2026-11-20", None)]
@@ -247,6 +250,7 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
         "055_investigation_generation.sql",
         "056_processed_callbacks.sql",
         "057_dig_results_translation.sql",
+        "058_item_translations.sql",
     ]
     assert [
         tuple(row)
@@ -295,6 +299,7 @@ def test_investigation_generation_migration_preserves_children(tmp_path: Path) -
         "055_investigation_generation.sql",
         "056_processed_callbacks.sql",
         "057_dig_results_translation.sql",
+        "058_item_translations.sql",
     ]
     rows = conn.execute(
         "SELECT id, generation_key, event_index, request_callback_id "

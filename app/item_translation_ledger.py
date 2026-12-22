@@ -1,0 +1,129 @@
+"""記事の和訳(GH#719。設計 06 §10)の依頼の台帳(item_translations)の受け付け側。
+
+和訳の生成(app.item_translation)は深掘りの対訳(app.deepdive)を使い、app.deepdive は app.delivery
+を読み込む。Telegram のボタンの側から生成を直に読むと循環するので、台帳の受け付けと、和訳できる記事
+かの判定だけをここに分ける(出来事の調査の app.investigate_ledger と同じ)。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Literal, NamedTuple
+
+from app.config import Config
+from app.dig import has_material
+from app.jst import jst_day_bounds_utc
+from app.language import detect_language
+from app.normalize import is_x_url
+
+RequestOutcome = Literal[
+    "accepted", "requested", "running", "unsent", "done", "unavailable", "capped"
+]
+
+# 送り終えていない行(訳した和訳か、作れなかった知らせ)。purge が和訳を消した行も含める(送る側が
+# 期限切れとして閉じ、知らせる)。同じメッセージで頼み直された後の知らせは
+# 送らない(新しい依頼の和訳より後に、古い失敗の知らせが届かないように)
+UNSENT = """
+    sent_at IS NULL AND (status = 'done' OR (status = 'failed' AND NOT EXISTS (
+      SELECT 1 FROM item_translations AS newer
+      WHERE newer.item_id = item_translations.item_id
+        AND newer.reply_to_message_id = item_translations.reply_to_message_id
+        AND newer.id > item_translations.id
+    )))
+"""
+
+
+class TranslationSource(NamedTuple):
+    """和訳の材料。作ってある和訳(ready_text と、訳した時刻の ready_at)か、訳す本文(body)。"""
+
+    body: str | None
+    ready_text: str | None
+    ready_at: str | None
+
+
+def translation_source(
+    conn: sqlite3.Connection, config: Config, item_id: int
+) -> TranslationSource | None:
+    """その記事の和訳の材料。和訳しない記事なら None。
+
+    ボタンを付けるとき・依頼を受けるとき・作るときの 3 か所が、この 1 つの判定を使う。
+    - X の投稿は和訳しない(2026-12-22 のユーザーの判断)。X の本文は 7 日で消す決まり(GH#2)だが、
+      和訳を Telegram に送ると、その文がチャットに残り続けるため。RSS の記事が X の投稿を指すことも
+      あるので、ソースの種類ではなく URL で見る
+    - 本文が材料に足り(has_material)、言語が日本語以外と決まる記事だけを対象にする。言語は記事に
+      出す「🌐 英語」の印と同じ判定(detect_language)で決め、決まらない本文(短い日本語の記事、
+      取り出しに失敗した PDF の中身など)は訳さない
+    - 同じ記事の和訳が残っていれば(ほかのメッセージで作ったもの・深掘りの対訳)、訳さずにそれを
+      使う。本文が先に消えていても使える
+    """
+    row = conn.execute(
+        "SELECT items.canonical_url, documents.extracted_text FROM items "
+        "LEFT JOIN documents ON documents.item_id = items.id WHERE items.id = ?",
+        (item_id,),
+    ).fetchone()
+    if row is None or is_x_url(row["canonical_url"]):
+        return None
+    body = row["extracted_text"]
+    if body and (not has_material(body, config) or detect_language(body) in (None, "ja")):
+        return None
+    ready = conn.execute(
+        """
+        SELECT translation_ja, translated_at AS ready_at FROM item_translations
+        WHERE item_id = :item AND translation_ja IS NOT NULL
+        UNION ALL
+        SELECT translation_ja, created_at FROM dig_results
+        WHERE item_id = :item AND translation_ja IS NOT NULL
+        ORDER BY ready_at DESC LIMIT 1
+        """,
+        {"item": item_id},
+    ).fetchone()
+    if ready is not None:
+        return TranslationSource(None, ready["translation_ja"], ready["ready_at"])
+    return TranslationSource(body, None, None) if body else None
+
+
+def request_translation(
+    conn: sqlite3.Connection, config: Config, item_id: int, message_id: int, day: str
+) -> RequestOutcome:
+    """記事の和訳を依頼する。message_id は返信先(押されたメッセージ)、day は今日の JST の暦日。
+
+    戻り値は accepted(受け付けた)・requested / running(受け付け済みで、待っている / 作っている)・
+    unsent(作り終えたが、送り終えていない)・done(送った)・unavailable(和訳しない記事か、本文の保存の
+    期間が過ぎた)・capped(1 日の上限に達した)。失敗した依頼は、もう一度頼めば受け付け直す。
+    呼び出し側はトランザクションの中で呼ぶ(状態の確認と反映の間に別の実行が書かない)。
+    """
+    row = conn.execute(
+        "SELECT status, sent_at FROM item_translations "
+        "WHERE item_id = ? AND reply_to_message_id = ? AND status <> 'failed'",
+        (item_id, message_id),
+    ).fetchone()
+    if row is not None:
+        if row["status"] != "done":
+            return row["status"]
+        return "unsent" if row["sent_at"] is None else "done"
+    if translation_source(conn, config, item_id) is None:
+        return "unavailable"
+    if requests_on(conn, day) >= config.dig.translation_daily_cap:
+        return "capped"
+    conn.execute(
+        "INSERT INTO item_translations (item_id, reply_to_message_id) VALUES (?, ?)",
+        (item_id, message_id),
+    )
+    return "accepted"
+
+
+def requests_on(conn: sqlite3.Connection, day: str) -> int:
+    """その JST 暦日に受け付けた依頼の数(1 日の上限の判定。失敗した依頼も数える)。"""
+    return conn.execute(
+        "SELECT count(*) AS n FROM item_translations WHERE requested_at >= ? AND requested_at < ?",
+        jst_day_bounds_utc(day),
+    ).fetchone()["n"]
+
+
+def latest_digest_message(conn: sqlite3.Connection, item_id: int) -> int | None:
+    """その記事を最後に送ったダイジェストのメッセージ(`intel translate --item` の返信先)。"""
+    row = conn.execute(
+        "SELECT message_id FROM digest_messages WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+        (item_id,),
+    ).fetchone()
+    return row["message_id"] if row is not None else None

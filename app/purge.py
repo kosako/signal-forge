@@ -10,7 +10,9 @@
    行を消す(フィードに残る期間を超えたら既知の判定に要らない。消しても解決し直すだけ)
 4. 処理済み callback の台帳は 30 日より前の行を消す
 5. 深掘りカードの 🇯🇵 和訳の文(dig_results.translation_ja。GH#708)は、記事の本文と同じ
-   cache_ttl_days を過ぎたら NULL にする(カードを作った時刻から数える。和訳は Web 記事だけ)
+   cache_ttl_days を過ぎたら NULL にする(カードを作った時刻から数える。和訳は Web 記事だけ)。記事の
+   和訳(item_translations.translation_ja。GH#719)も同じで、訳した時刻から数える。依頼の
+   状態は変えない(送り終えていない依頼は、次の intel translate が期限切れとして閉じる)
 6. 削除行+NULL 化行の合計が 1,000 行を超えた回は VACUUM(空き回収の意図)
 """
 
@@ -110,6 +112,12 @@ def purge_expired(
         (config.retention.cache_ttl_days,),
     ).rowcount
 
+    item_translations_nullified = conn.execute(
+        "UPDATE item_translations SET translation_ja = NULL WHERE translation_ja IS NOT NULL"
+        " AND translated_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || ? || ' days')",
+        (config.retention.cache_ttl_days,),
+    ).rowcount
+
     # 設計 01 §6 の文言は「削除行 >1,000」だが、raw_payload の NULL 化も大きな空き
     # ページを生む(X full_text 等)ため、空き回収の意図に沿って合算で判定する
     total_changed = (
@@ -119,6 +127,7 @@ def purge_expired(
         + resolutions_deleted
         + callbacks_deleted
         + translations_nullified
+        + item_translations_nullified
     )
     if total_changed > VACUUM_THRESHOLD_ROWS:
         conn.execute("VACUUM")
@@ -130,6 +139,7 @@ def purge_expired(
         "short_url_resolutions_deleted": resolutions_deleted,
         "processed_callbacks_deleted": callbacks_deleted,
         "translations_nullified": translations_nullified,
+        "item_translations_nullified": item_translations_nullified,
     }
     logger.info("purge 完了", extra={"run_id": run_id, "stage": "purge", "extra": counts})
     return counts

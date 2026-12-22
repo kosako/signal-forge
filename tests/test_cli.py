@@ -504,6 +504,7 @@ class _StopAtFactory(Exception):
         ("dig", "dig"),
         ("dig-now", "dig"),
         ("answer", "answer"),
+        ("translate", "dig"),
     ],
 )
 def test_commands_build_engines_through_fallback(tmp_path, monkeypatch, command, stage) -> None:
