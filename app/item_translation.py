@@ -33,10 +33,12 @@ CUT_NOTE = "(長いので、ここまでにしました。続きは元の記事�
 # 作れなかった知らせ。固定の文言だけにする(例外の文や記事の題名を入れない)
 FAILED_NOTICE = "⚠️ この記事の和訳を作れませんでした。もう一度頼むと、作り直します"
 EXPIRED_NOTICE = "⚠️ この記事の本文の保存の期間が過ぎたため、和訳を送れませんでした"
+NO_SOURCE_NOTICE = "⚠️ この記事は、和訳できる本文が無くなったため、和訳を作れませんでした"
 # item_translations.failure の値(ほかは例外の型名と、purge が書く FAILURE_EXPIRED)
 _INTERRUPTED = "interrupted"
 _NO_SOURCE = "no_source"
 _EMPTY = "empty"
+_NOTICES = {_NO_SOURCE: NO_SOURCE_NOTICE, FAILURE_EXPIRED: EXPIRED_NOTICE}
 
 
 # 返信を 1 通送る(返信先の message_id, HTML の本文)
@@ -107,7 +109,7 @@ def _translate_one(
         source = _take_source(conn, config, row)
         if source is None:
             _close_failed(conn, row["id"], _NO_SOURCE)
-            logger.warning("本文が無くなったため、和訳を作れない", extra=extra)
+            logger.warning("和訳できる本文が無くなった(消えたか、条件に合わない)", extra=extra)
             return
         if source.ready_text is not None:
             logger.info("作ってある和訳を使った", extra=extra)
@@ -186,43 +188,45 @@ class _Sender:
         for (translation_id,) in ids:
             if translation_id in self._failed:
                 continue
-            # 前の行を送っている間に purge が和訳を消すことがあるので、送る直前に読み直す
+            try:
+                self._send(translation_id)
+            except Exception as e:
+                self._failed.add(translation_id)
+                self._logger.error(
+                    f"和訳の送信に失敗(次の実行で続きから送る): {type(e).__name__}: {e}",
+                    extra={**_extra(), "extra": {"translation_id": translation_id}},
+                )
+
+    def _send(self, translation_id: int) -> None:
+        """送り終えるまで 1 通ずつ送る。
+
+        1 通ごとに行を読み直す。送っている間に purge が和訳を消したら、読んであった続きは送らず、
+        期間が過ぎた知らせに切り替わる。最後の通は、送った数と送り終えた時刻を 1 回で書く(最後の通を
+        送っている間に消えても、和訳はすべて届いているので、知らせない)。
+        """
+        while True:
             row = self._conn.execute(
                 f"SELECT * FROM item_translations WHERE id = ? AND {UNSENT}", (translation_id,)
             ).fetchone()
             if row is None:
-                continue
-            extra = _extra(row["item_id"])
-            try:
-                self._send(row)
-            except Exception as e:
-                self._failed.add(row["id"])
-                self._logger.error(
-                    f"和訳の送信に失敗(次の実行で続きから送る): {type(e).__name__}: {e}",
-                    extra=extra,
-                )
-                continue
-            self._logger.info(f"和訳の依頼に返信した(状態={row['status']})", extra=extra)
-
-    def _send(self, row: sqlite3.Row) -> None:
-        sent_parts = 0  # 知らせは 1 通。和訳の途中まで送ってから期限が過ぎた行でも、最初から送る
-        if row["status"] == "done":
-            messages = translation_messages(row["translation_ja"], cut_note=CUT_NOTE)
-            sent_parts = row["sent_parts"]
-        elif row["failure"] in (_NO_SOURCE, FAILURE_EXPIRED):
-            messages = [EXPIRED_NOTICE]
-        else:
-            messages = [FAILED_NOTICE]
-        for sent, text in enumerate(messages, start=1):
-            if sent <= sent_parts:
-                continue
-            self._send_reply(row["reply_to_message_id"], text)
+                return
+            if row["status"] == "done":
+                messages = translation_messages(row["translation_ja"], cut_note=CUT_NOTE)
+                part = row["sent_parts"] + 1
+            else:  # 知らせは 1 通。和訳を途中まで送ってから期限が過ぎた行でも送る
+                messages = [_NOTICES.get(row["failure"], FAILED_NOTICE)]
+                part = 1
+            self._send_reply(row["reply_to_message_id"], messages[part - 1])
+            finished = part == len(messages)
             self._conn.execute(
-                "UPDATE item_translations SET sent_parts = ? WHERE id = ?", (sent, row["id"])
+                "UPDATE item_translations SET sent_parts = ?, "
+                f"sent_at = iif(?, {_NOW_UTC}, NULL) WHERE id = ?",
+                (part, finished, translation_id),
             )
-        self._conn.execute(
-            f"UPDATE item_translations SET sent_at = {_NOW_UTC} WHERE id = ?", (row["id"],)
-        )
+            if finished:
+                self._logger.info(
+                    f"和訳の依頼に返信した(状態={row['status']})", extra=_extra(row["item_id"])
+                )
 
 
 def _extra(item_id: int | None = None) -> dict[str, object]:

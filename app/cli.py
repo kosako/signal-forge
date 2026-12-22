@@ -393,7 +393,7 @@ def translate(
     from app.analysis.fallback import fallback_engine_factory
     from app.config import load_config, load_env
     from app.db import apply_migrations, connect
-    from app.delivery.telegram import create_api, is_telegram_configured
+    from app.delivery.telegram import DeliveryError, create_api
     from app.item_translation import run_translations
     from app.item_translation_ledger import latest_digest_message, request_translation
     from app.jst import today_jst
@@ -402,10 +402,14 @@ def translate(
     config = load_config(config_dir)
     env = load_env(config_dir)
     chat_id = config.telegram.owner_chat_id
-    if chat_id is None or not is_telegram_configured(config, env):
+    if chat_id is None:
         typer.echo("Telegram が未設定のため和訳を送れない", err=True)
         raise typer.Exit(code=1)
-    api = create_api(env)  # 依頼を台帳に積む前に、トークンが無ければ止める
+    try:
+        api = create_api(env)  # 依頼を台帳に積む前に、トークンが無ければ止める
+    except DeliveryError as e:
+        typer.echo(f"和訳を送れない: {e}", err=True)
+        raise typer.Exit(code=1) from None
     conn = connect(config.db_path)
     apply_migrations(conn, config.db_path)
     if item is not None:

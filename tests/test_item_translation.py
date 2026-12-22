@@ -20,6 +20,7 @@ from app.item_translation import (
     CUT_NOTE,
     EXPIRED_NOTICE,
     FAILED_NOTICE,
+    NO_SOURCE_NOTICE,
     run_translations,
 )
 from app.item_translation_ledger import (
@@ -256,14 +257,19 @@ def test_failure_is_notified_and_can_be_requested_again(conn, config) -> None:
     assert len(replies.sent) == 3  # 前の失敗は知らせ直さない
 
 
-def test_body_expired_after_request_is_notified(conn, config) -> None:
+@pytest.mark.parametrize("gone", [True, False])
+def test_source_lost_after_request_is_notified(conn, config, gone) -> None:
+    # 頼まれた後に、本文が消えたか、設定を変えて条件に合わなくなった
     item = add_item(conn)
     request(conn, config, item)
-    conn.execute("DELETE FROM documents")
+    if gone:
+        conn.execute("DELETE FROM documents")
+    else:
+        config = replace(config, dig=DigConfig(min_body_chars=10_000))
     engine, replies = Engine(), Replies()
     run(conn, config, engine, replies)
     assert engine.calls == 0
-    assert replies.sent == [(100, EXPIRED_NOTICE)]
+    assert replies.sent == [(100, NO_SOURCE_NOTICE)]
 
 
 def test_interrupted_request_is_closed_without_calling_llm(conn, config) -> None:
@@ -359,6 +365,39 @@ def test_purge_while_sending_another_item_is_respected(conn, config) -> None:
 
     assert [reply_to for reply_to, _ in sent] == [101, 102]
     assert sent[1][1] == EXPIRED_NOTICE
+
+
+def test_purge_between_parts_stops_the_rest_and_notifies(conn, config) -> None:
+    # 1 通目を送っている間に期限が過ぎて消えた。読んであった続きは送らない
+    request(conn, config, add_item(conn))
+    sent: list[str] = []
+
+    def send(_reply_to: int, text: str) -> None:
+        sent.append(text)
+        if len(sent) == 1:
+            purge(conn, config)
+
+    long = Engine("\n".join("訳" * 500 for _ in range(20)))
+    run_translations(conn, config, lambda _effort: long, send, logger)
+
+    assert sent[0].startswith("<b>🇯🇵 和訳 1/")
+    assert sent[1:] == [EXPIRED_NOTICE]
+    assert only_row(conn)["sent_at"] is not None
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("故障")])
+def test_last_part_and_completion_are_recorded_at_once(conn, config, error) -> None:
+    # 送った数だけを書いて止まると、知らせは二重に届き、送り終えた和訳は期限切れの失敗に変わりうる
+    request(conn, config, add_item(conn))
+    updates: list[str] = []
+    conn.set_trace_callback(
+        lambda sql: updates.append(sql) if sql.startswith("UPDATE") and "sent_" in sql else None
+    )
+    run(conn, config, Engine(error=error), Replies())
+    conn.set_trace_callback(None)
+    assert len(updates) == 1
+    row = only_row(conn)
+    assert row["sent_parts"] == 1 and row["sent_at"] is not None
 
 
 def test_failure_notice_is_dropped_after_requesting_again(conn, config) -> None:
@@ -488,7 +527,8 @@ def test_translate_command_requests_item_and_runs(tmp_path, monkeypatch) -> None
         return CliRunner().invoke(cli.app, ["translate", *args, "--config-dir", str(tmp_path)])
 
     # トークンが無ければ、依頼を積む前に止める(積むと 1 日の上限を使い、後の実行が送ってしまう)
-    assert invoke("--item", str(sent)).exit_code == 1
+    result = invoke("--item", str(sent))
+    assert result.exit_code == 1 and "TELEGRAM_BOT_TOKEN がない" in result.output
     assert conn.execute("SELECT count(*) FROM item_translations").fetchone()[0] == 0
     env.write_text("TELEGRAM_BOT_TOKEN=test-token\n", encoding="utf-8")
 
