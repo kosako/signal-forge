@@ -3,7 +3,8 @@
 - 対象: status='new' かつ documents 未生成の items(duplicate/skipped/error は対象外)
 - raw_payload の raw_content(RSS 全文フィード等)から十分な本文が取れれば HTTP を
   節約する。取れないときのみ共通 HTTP クライアント(SSRF ガード付き)で取得し、HTTP の
-  charset と HTML 内の meta の宣言を考慮して復号する(GH#187)
+  charset と HTML 内の meta の宣言を考慮して復号する(GH#187)。RSS の文は抜粋のことが
+  多いので、2,000 字に届かなければページも見て、長い方を使う(GH#733)
 - X のページ(x.com・twitter.com)は取りに行かず、API かフィードの本文だけを使う。x.com は
   投稿の中身を返さず、JavaScript の案内のページを返す(GH#717)。X の API の本文は HTML として
   読まない
@@ -48,6 +49,10 @@ with warnings.catch_warnings():
 
 # これ未満の抽出結果は partial(本文の体をなしていない可能性が高く、分析品質に注意が要る)
 MIN_OK_CHARS = 200
+# RSS の記事は、フィードに同梱の文がこの長さに届かなければ、抜粋かもしれないとみてページも取りに
+# 行く(GH#733)。分析に渡す本文の長さ([analysis].body_max_chars の既定)と同じにする。抜粋は
+# content と summary のどちらにも入るので、欄では見分けない
+FULL_TEXT_CHARS = 2000
 # 1 分に 1 回の host のページを取りに行かなかった記録(extraction_error。GH#424)
 _SLOW_HOST_SKIPPED = f"{FETCH_SKIPPED_PREFIX}(フィードの中身だけを使う)"
 # X のページを取りに行かなかった記録(extraction_error。GH#717)。x.com は名乗らない取得に
@@ -197,6 +202,7 @@ def _extract_item(
     """1 件を抽出して documents に残す。(extraction_status, extraction_error)。別の実行が先に
     残していたら None。"""
     text: str | None = None
+    page_text: str | None = None
     error: str | None = None
 
     raw_content = _raw_content(row)
@@ -207,7 +213,8 @@ def _extract_item(
             _x_post_text(raw_content) if row["source_type"] == "x" else _extract_text(raw_content)
         )
 
-    if not _is_sufficient(text):
+    feed_text = text
+    if _needs_page(row, feed_text):
         if is_slow_host(row["canonical_url"]):
             # 1 分に 1 回しか受けない host(Reddit。GH#424)のページは記事ごとに取りに行かない
             # (段の時間を使い切る)。フィードの中身だけで、足りなければ短いまま分析に回す
@@ -218,25 +225,63 @@ def _extract_item(
         else:
             # 転送先が X のページでも取りに行かない(送らずに FatalError になり、理由は
             # extraction_error に残る)
-            fetched_text, error = _fetch_and_extract(
-                http, row["canonical_url"], allow_url=_not_x_url
-            )
-            # HTTP 側が失敗しても raw_content 由来の短い本文があればそちらを使う
-            if fetched_text is not None and len(fetched_text) > len(text or ""):
-                text = fetched_text
-            elif error is None:
-                # 取れたのにページの文を使わないなら、理由を残す(GH#729)。フィードの説明文と同じ
-                # 文(空白の違いを除く)のページなら、本文は読めているので残さない
-                if fetched_text is None:
-                    error = _EMPTY_PAGE
-                elif fetched_text.split() != (text or "").split():
-                    error = _NOT_LONGER_PAGE
+            page_text, error = _fetch_and_extract(http, row["canonical_url"], allow_url=_not_x_url)
+            # HTTP 側が失敗しても raw_content 由来の本文があればそちらを使う
+            if error is None:
+                text, error = _choose_body(feed_text, page_text)
 
-    status = ("ok" if len(text) >= MIN_OK_CHARS else "partial") if text else "failed"
+    # ページを読めずに抜粋で済ませた記事は、抜粋が長くても ok にしない(GH#733)。長さはフィードの
+    # 文とページの文を別々に見る。短い文を 2 つ並べて 200 字を超えても、本文が足りたとはしない
+    if not text:
+        status = "failed"
+    elif error is None and (_is_sufficient(feed_text) or _is_sufficient(page_text)):
+        status = "ok"
+    else:
+        status = "partial"
     # partial でも HTTP 失敗の経緯は記録する(「短い記事」と「取得失敗して raw_content に
     # 劣化」を DB 上で区別できるようにする)
     inserted = _insert_document(conn, config, row, text=text, status=status, error=error)
     return (status, error) if inserted else None
+
+
+def _needs_page(row: sqlite3.Row, text: str | None) -> bool:
+    """記事のページも見るか。text はフィードや API に同梱の文。"""
+    if not _is_sufficient(text):
+        return True
+    # 200 字以上あっても、RSS の文は抜粋かもしれない(GH#733)。取りに行かない決まりの host では、
+    # 今どおり同梱の文で足りたものとする
+    url = row["canonical_url"]
+    return (
+        row["source_type"] == "rss"
+        and len(text) < FULL_TEXT_CHARS
+        and not is_slow_host(url)
+        and not is_x_url(url)
+    )
+
+
+def _choose_body(feed_text: str | None, page_text: str | None) -> tuple[str | None, str | None]:
+    """フィードの文と、取れたページの文から、(使う本文, 読めなかった理由)を決める。
+
+    ページの文が 200 字以上あるか、フィードの文を含んでいれば、記事を読めたとみて長い方を使う。
+    どちらでもない短いページは、短い記事のことも、案内文(ログイン・JavaScript など)のことも
+    ある。長さでは見分けられないので、フィードの文より長ければ両方を残す(GH#733)。長くなければ
+    フィードの文だけを使い、理由を残す(GH#729)。
+    """
+    if page_text is None:
+        return feed_text, _EMPTY_PAGE
+    if feed_text is None:
+        return page_text, None
+    longer = len(page_text) > len(feed_text)
+    if _is_sufficient(page_text) or _squash(feed_text) in _squash(page_text):
+        return (page_text if longer else feed_text), None
+    if longer:
+        return f"{feed_text}\n\n{page_text}", None
+    return feed_text, _NOT_LONGER_PAGE
+
+
+def _squash(text: str) -> str:
+    """空白と改行の違いを無くした文(同じ文かを比べるため)。"""
+    return "".join(text.split())
 
 
 def _x_post_text(raw_content: str) -> str | None:

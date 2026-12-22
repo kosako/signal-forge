@@ -16,7 +16,7 @@ from app.models import body_unread
 
 logger = logging.getLogger("test-extract")
 
-LONG_BODY = "本文の段落。" * 100  # 600字 — ok 判定に十分
+LONG_BODY = "本文の段落。" * 400  # 2,400 字。フィードに同梱なら全文とみなす長さ(GH#733)
 ARTICLE_HTML = f"""<!doctype html><html><head><title>t</title></head>
 <body><nav>menu menu</nav><article><h1>見出し</h1><p>{LONG_BODY}</p></article></body></html>"""
 
@@ -356,6 +356,101 @@ def test_page_with_same_text_in_other_whitespace_is_read(conn, tmp_path) -> None
     )
     doc = conn.execute("SELECT * FROM documents").fetchone()
     assert (doc["extraction_status"], doc["extraction_error"]) == ("partial", None)
+
+
+def feed_text(length: int) -> str:
+    """フィードに同梱の抜粋。length 字ちょうど。"""
+    return ("抜粋の文。" * (length // 5 + 1))[:length]
+
+
+def extract_one(conn, tmp_path, *, page=None, status=200, calls=None, **item):
+    add_item(conn, **item)
+    http = make_http(lambda r: httpx.Response(status, html=page or ""), calls)
+    extract_pending(conn, config(tmp_path), http, logger)
+    return conn.execute("SELECT * FROM documents").fetchone()
+
+
+@pytest.mark.parametrize("length", [259, 1999])
+def test_feed_excerpt_is_replaced_by_longer_page(conn, tmp_path, length) -> None:
+    # 200 字以上でも 2,000 字に届かないフィードの文は抜粋かもしれないので、ページを読む(GH#733)
+    calls: list[str] = []
+    doc = extract_one(
+        conn, tmp_path, raw_content=f"<p>{feed_text(length)}</p>", page=ARTICLE_HTML, calls=calls
+    )
+    assert len(calls) == 1
+    assert (doc["extraction_status"], doc["extraction_error"]) == ("ok", None)
+    assert LONG_BODY in doc["extracted_text"]
+
+
+def test_feed_text_of_full_length_skips_http(conn, tmp_path) -> None:
+    calls: list[str] = []
+    doc = extract_one(conn, tmp_path, raw_content=f"<p>{feed_text(2000)}</p>", calls=calls)
+    assert calls == []
+    assert (doc["extraction_status"], doc["extracted_text"]) == ("ok", feed_text(2000))
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"source_id": 3, "url": "https://example.com/from-x"},
+        {"url": "https://x.com/someone/status/1"},
+        {"url": "https://www.reddit.com/r/a/comments/1/"},
+    ],
+    ids=["x-source", "x-page", "slow-host"],
+)
+def test_excerpt_length_rule_keeps_pages_never_fetched(conn, tmp_path, item) -> None:
+    # X の投稿と、取りに行かない決まりの host は、200 字あれば今どおり足りたものとする
+    calls: list[str] = []
+    doc = extract_one(
+        conn, tmp_path, raw_content=feed_text(259), page=ARTICLE_HTML, calls=calls, **item
+    )
+    assert calls == []
+    assert (doc["extraction_status"], doc["extraction_error"]) == ("ok", None)
+
+
+def test_excerpt_with_failed_page_is_marked_unread(conn, tmp_path) -> None:
+    # 抜粋が 200 字以上でも、ページを読めなければ ok にしない。理由を残し、表示の対象にする
+    excerpt = feed_text(259)
+    doc = extract_one(conn, tmp_path, raw_content=f"<p>{excerpt}</p>", status=403)
+    assert doc["extraction_status"] == "partial"
+    assert "403" in doc["extraction_error"]
+    assert doc["extracted_text"] == excerpt
+    assert body_unread(doc["extraction_status"], doc["extraction_error"])
+
+
+def test_page_shorter_than_excerpt_keeps_excerpt_as_ok(conn, tmp_path) -> None:
+    # ページにも 200 字以上の本文があるなら、記事は読めている。長い方の抜粋を使う
+    excerpt = feed_text(900)
+    page = f"<html><body><p>{'ページの本文。' * 40}</p></body></html>"
+    doc = extract_one(conn, tmp_path, raw_content=f"<p>{excerpt}</p>", page=page)
+    assert (doc["extraction_status"], doc["extraction_error"]) == ("ok", None)
+    assert doc["extracted_text"] == excerpt
+
+
+NOTICE = "この記事を読むには会員登録とログインが必要です。" * 5  # 120 字。SUMMARY より長い
+
+
+def test_short_unrelated_page_is_added_to_summary(conn, tmp_path) -> None:
+    # 短いページの文は、短い記事のことも案内文のこともある。説明文を消さずに両方を残す(GH#733)。
+    # 足して 200 字を超えても、本文が足りたとはしない
+    summary = "正しい要約の文。" * 14  # 112 字
+    page = f"<html><body><p>{NOTICE}</p></body></html>"
+    doc = extract_one(conn, tmp_path, raw_content=f"<p>{summary}</p>", page=page)
+    assert doc["extracted_text"] == f"{summary}\n\n{NOTICE}"
+    assert len(doc["extracted_text"]) > 200
+    assert (doc["extraction_status"], doc["extraction_error"]) == ("partial", None)
+
+
+def test_short_page_does_not_make_long_excerpt_ok(conn, tmp_path) -> None:
+    # 抜粋が 200 字以上でも、ページが短い案内文だけなら、記事を読めたことにしない
+    excerpt = feed_text(259)
+    page = f"<html><body><p>{NOTICE}</p></body></html>"
+    doc = extract_one(conn, tmp_path, raw_content=f"<p>{excerpt}</p>", page=page)
+    assert doc["extracted_text"] == excerpt
+    assert (doc["extraction_status"], doc["extraction_error"]) == (
+        "partial",
+        "ページの本文がフィードの説明文より長くない",
+    )
 
 
 def test_unread_pages_are_counted_in_one_warning(conn, tmp_path, caplog) -> None:

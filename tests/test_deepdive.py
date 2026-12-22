@@ -506,7 +506,7 @@ def test_extracted_article_language_picks_source_note(
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(str(request.url))
-        return httpx.Response(404)
+        return httpx.Response(200, html=html)
 
     http = HttpClient(
         transport=httpx.MockTransport(handler),
@@ -514,7 +514,7 @@ def test_extracted_article_language_picks_source_note(
         sleep=lambda _s: None,
     )
     assert extract_pending(conn, config, http, logger) == {"ok": 1, "partial": 0, "failed": 0}
-    assert calls == []  # 本文は raw_content から取れる
+    assert len(calls) == 1  # フィードの文が 2,000 字に届かないので、ページも見る(GH#733)
     enqueue(conn, item)
     engines: dict[str, ScriptedEngine] = {}
 
