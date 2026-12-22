@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from app import item_translation_ledger
 from app.config import Config, DigConfig
 from app.db import apply_migrations, connect
 from app.delivery.poller import poll_once
@@ -219,6 +220,29 @@ def test_now_button_is_sent_marked_when_already_requested(conn, config) -> None:
     ]
 
 
+def test_followups_are_sent_without_extra_buttons_when_they_cannot_be_decided(
+    conn, config, monkeypatch
+) -> None:
+    # 2 件目の判定だけが失敗しても、どの追い掛けも 1 通ずつ届き、失敗は送った後に投げ直す
+    first = add_marked_item(conn, "https://a.example/1")
+    second = add_marked_item(conn, "https://a.example/2")
+    real = item_translation_ledger.translation_source
+
+    def fail_on_second(conn, config, item_id):
+        if item_id == second:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(conn, config, item_id)
+
+    monkeypatch.setattr(item_translation_ledger, "translation_source", fail_on_second)
+    api = FakeApi()
+
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        send_evening_survey(conn, config, api, logger, NOW)
+
+    boards = [m for (_, t), m in zip(api.sent, api.markups, strict=True) if "深掘りした?" in t]
+    assert boards == [followup_keyboard(first), followup_keyboard(second)]
+
+
 # --- 押したとき ---
 
 
@@ -301,6 +325,8 @@ def test_answer_does_not_add_buttons_to_older_followup(conn, config) -> None:
     [
         {"chat_id": CHAT_ID + 1},
         {"message_id": "55"},
+        {"message_id": 0},
+        {"message_id": -55},
         {"markup": followup_keyboard(1)},  # 押したボタンの無い盤面(前の追い掛け)
         {"markup": followup_keyboard(999, with_now=True, with_translation=True)},  # 別の記事
         {"markup": {"inline_keyboard": "壊れた値"}},

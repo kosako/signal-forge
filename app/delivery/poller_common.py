@@ -54,14 +54,14 @@ def _latest_reaction_code(conn: sqlite3.Connection, item_id: int) -> str | None:
 
 
 def _owner_message_id(config: Config, callback: dict) -> int | None:
-    """押されたメッセージが owner の chat にあれば、その id。形が不正なら None。"""
+    """押されたメッセージが owner の chat にあれば、その id(正の整数)。形が不正なら None。"""
     message = callback.get("message")
     message_id = message.get("message_id") if isinstance(message, dict) else None
     chat = message.get("chat") if isinstance(message, dict) else None
     chat_id = chat.get("id") if isinstance(chat, dict) else None
-    if type(message_id) is not int or chat_id != config.telegram.owner_chat_id:
+    if type(message_id) is not int or message_id < 1:
         return None
-    return message_id
+    return message_id if chat_id == config.telegram.owner_chat_id else None
 
 
 def _shown_callback_data(callback: dict) -> set[str]:

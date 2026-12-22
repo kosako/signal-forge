@@ -653,7 +653,19 @@ def send_evening_survey(
         if backlog_failure is None:
             backlog_failure = e
     followups = _followup_targets(conn, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
-    keyboards = _followup_keyboards(conn, config, [row["item_id"] for row in followups], today)
+    followup_ids = [row["item_id"] for row in followups]
+    keyboards_failure: sqlite3.Error | None = None
+    try:
+        keyboards = _followup_keyboards(conn, config, followup_ids, today)
+    except sqlite3.Error as e:
+        # 追加のボタンを決められなくても、追い掛けは はい / いいえ だけで送る(夜の送信は送る前に
+        # 記録済みなので、止めるとその日は 1 通も届かない)。失敗は送った後に投げ直す
+        logger.error(
+            f"追い掛けの追加のボタンを決められない(付けずに送る): {type(e).__name__}: {e}",
+            extra={"stage": "poll"},
+        )
+        keyboards_failure = e
+        keyboards = {item_id: followup_keyboard(item_id) for item_id in followup_ids}
     for row in followups:
         api.send_message(
             chat_id,
@@ -673,6 +685,8 @@ def send_evening_survey(
     )
     if backlog_failure is not None:
         raise backlog_failure
+    if keyboards_failure is not None:
+        raise keyboards_failure
 
 
 class SentBacklogMessage(NamedTuple):
