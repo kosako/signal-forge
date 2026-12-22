@@ -17,8 +17,9 @@
   同じトランザクションで source = 'digest'・status = 'done' の行を足す
 - 材料不足(本文抽出なし・短すぎ)は、自動選出なら skip(未消化一覧には残る)、
   リプライ指定なら段の失敗として loud に報告する(明示依頼を黙って放置しない)。報告は 1 回に
-  して指定を外す(本文を取り直す経路は無く、毎朝の失敗を続けない。GH#197)。外すのは朝バッチが
-  失敗の通知を送れた後(release_material_request。GH#337)
+  して指定を外す(朝の深掘りは本文を取り直さないので、毎朝の失敗を続けない。リンク先から
+  取り直せる記事は、今すぐの依頼 = 下の `intel dig-now` で掘れる。GH#197・GH#446)。外すのは
+  朝バッチが失敗の通知を送れた後(release_material_request。GH#337)
 - 同じ台帳を使う実行(朝バッチの dig 段と `intel dig`)は 1 つずつ。候補の選定から公開・送信までを
   ロックで囲み、後から来た方は待たずに何もしない(朝バッチを止めない。GH#196)
 - 上限に達していないのに ①〜③ のどれからも選べず、カードも届かない朝は、段の終わりに理由を
@@ -948,9 +949,9 @@ def _digest_delivered(conn: sqlite3.Connection, day: str) -> bool:
 def item_has_material(conn: sqlite3.Connection, config: Config, item_id: int) -> bool:
     """その item の今の documents の本文が、調査段の材料に足りるか(GH#197)。
 
-    本文は保存の期間(既定で RSS 30 日・X 7 日)を過ぎると purge で消え、取り直す経路は無い
-    (抽出の対象は新着 = status 'new' の item だけ)。調べ直しを受け付けて翌朝の実行を約束する
-    前に確かめる。
+    本文は保存の期間(既定で RSS 30 日・X 7 日)を過ぎると purge で消え、調べ直しの受け付けでも
+    翌朝の深掘りでも取り直さない(抽出の対象は新着 = status 'new' の item だけ)。調べ直しを
+    受け付けて翌朝の実行を約束する前に確かめる。
     """
     row = conn.execute(
         "SELECT extracted_text FROM documents WHERE item_id = ?", (item_id,)
@@ -1049,8 +1050,8 @@ def release_material_request(
     次の朝にもう一度知らせる。送った後・外す前に止まると 1 回多く知らせうる(知らせ漏れは作らない)。
 
     requested_at を外すだけで、status(queued)・観点・source・受付の順序の印
-    (backlog_op_question_id。本人の未消化一覧への操作ではない)は変えない。本文を取り直す
-    経路は無いので、指定のまま残すと毎朝同じ失敗を知らせ続ける。材料不足の自動選出と同じく
+    (backlog_op_question_id。本人の未消化一覧への操作ではない)は変えない。朝の深掘りは本文を
+    取り直さないので、指定のまま残すと毎朝同じ失敗を知らせ続ける。材料不足の自動選出と同じく
     静かに残り、本人が指定し直せばまた 1 回知らせる。選定の後に poller が更新していたら
     (再指定・パス)、本人の操作を優先して変えない(done 化と同じ compare-and-set)。
     DB の失敗は item 単位に閉じ(WARNING を残して False)、他の件の解除を止めない。
