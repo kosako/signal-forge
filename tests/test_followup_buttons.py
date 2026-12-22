@@ -417,18 +417,35 @@ def test_press_after_turned_off_is_refused(conn, config, code, dig, answer) -> N
 # --- 📖 詳しく ---
 
 
-def test_detail_button_replies_with_the_digest_text(conn, config) -> None:
+class ExpiredApi(FakeApi):
+    """answer がどれも期限切れになる Telegram。"""
+
+    def answer_callback_query(self, callback_query_id, *, text=None):
+        raise DeliveryError("query is too old")
+
+
+def failed_updates(conn) -> int:
+    return conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0]
+
+
+@pytest.mark.parametrize("position", [1, 10])
+@pytest.mark.parametrize("summary", ["要約テキスト。", "長い要約。" * 300])
+def test_detail_button_replies_with_the_digest_text(conn, config, position, summary) -> None:
+    # 長い要約は番号も含めた長さで切るので、番号の桁が違っても朝と同じ所で切れることを見る
+    others = [add_item(conn, f"https://o.example/{n}") for n in range(position - 1)]
     item = add_marked_item(conn)
+    conn.execute("UPDATE analyses SET summary = ? WHERE item_id = ?", (summary, item))
     digest = FakeApi()
-    deliver_digest(conn, config, digest, add_digest(conn, [item]), logger, sleep=lambda _: None)
-    card = next(text for _, text in digest.sent if "🎯" in text)
-    assert card.startswith("1. <b>")
+    digest_id = add_digest(conn, [*others, item])
+    deliver_digest(conn, config, digest, digest_id, logger, sleep=lambda _: None)
+    card = next(text for _, text in digest.sent if text.startswith(f"{position}. <b>"))
+    assert ("…" in card) == (len(summary) > 1000)
 
     api, now_worker, translate_worker = poll(conn, config, press(item, "m"))
 
-    assert api.sent == [(CHAT_ID, card.removeprefix("1. "))]
+    assert api.sent == [(CHAT_ID, card.removeprefix(f"{position}. "))]
     assert api.replies_to == [MESSAGE_ID]
-    assert "要約テキスト。" in api.sent[0][1] and "💡 示唆テキスト。" in api.sent[0][1]
+    assert summary[:7] in api.sent[0][1] and "💡 示唆テキスト。" in api.sent[0][1]
     assert api.answered == [("cb1", "📖 返信で送りました")]
     assert (api.edited, now_worker.kicks, translate_worker.kicks) == ([], 0, 0)
     assert followup_answers(conn) == []
@@ -458,27 +475,39 @@ def test_detail_send_failure_is_answered_and_can_be_pressed_again(conn, config) 
     failing = FakeApi([[press(item, "m")]])
     failing.fail_after = 0
     poll_once(conn, config, failing, logger)
-    assert failing.answered == [("cb1", "⚠️ 送れませんでした。もう一度押してください")]
+    assert failing.answered == [
+        ("cb1", "⚠️ 送信を確認できませんでした。届いていなければ、もう一度押してください")
+    ]
 
-    # 送れなかった callback は記録しない。再配達でも送る
+    # 送れたと分からなかった callback は記録しない。再配達でも送る
     api, _, _ = poll(conn, config, press(item, "m", update_id=2))
 
     assert len(api.sent) == 1
     assert api.answered == [("cb1", "📖 返信で送りました")]
 
 
-def test_detail_answer_failure_after_sending_is_not_a_failed_update(conn, config) -> None:
-    class ExpiredApi(FakeApi):
-        def answer_callback_query(self, callback_query_id, *, text=None):
-            raise DeliveryError("query is too old")
-
+@pytest.mark.parametrize("fail_after", [None, 0])
+def test_detail_answer_failure_is_not_a_failed_update(conn, config, fail_after) -> None:
+    # 送れたとき・送れなかったとき・再配達のどれでも、answer の失敗を処理の失敗にしない
     item = add_marked_item(conn)
-    api = ExpiredApi([[press(item, "m")]])
+    api = ExpiredApi([[press(item, "m"), press(item, "m", update_id=2)]])
+    if fail_after is not None:
+        api.fail_after = fail_after
 
     poll_once(conn, config, api, logger)
 
-    assert len(api.sent) == 1
-    assert conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0] == 0
+    assert len(api.sent) == (1 if fail_after is None else 0)
+    assert failed_updates(conn) == 0
+
+
+def test_detail_redelivery_is_answered_as_sent_without_reading_the_text(conn, config) -> None:
+    item = add_marked_item(conn)
+    poll(conn, config, press(item, "m"))
+    conn.execute("DROP TABLE analyses")
+
+    api, _, _ = poll(conn, config, press(item, "m", update_id=2))
+
+    assert (api.sent, api.answered) == ([], [("cb1", "📖 返信で送ってあります")])
 
 
 @pytest.mark.parametrize(
