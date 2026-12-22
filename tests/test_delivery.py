@@ -1556,3 +1556,13 @@ def test_header_focus_buttons_without_investigate_buttons(conn, tmp_path) -> Non
     }
     row = conn.execute("SELECT news_json, focus_json FROM digest_messages").fetchone()
     assert (row["news_json"], row["focus_json"]) == (None, focus)
+
+
+def test_item_without_analysis_stops_delivery(conn, tmp_path) -> None:
+    present = add_item(conn, "https://a/present")
+    missing = add_item(conn, "https://a/missing")
+    conn.execute("DELETE FROM analyses WHERE item_id = ?", (missing,))
+    digest_id = add_digest(conn, [present, missing])
+
+    with pytest.raises(DeliveryError, match=rf"items/analyses に無い: \[{missing}\]"):
+        deliver_digest(conn, make_config(tmp_path), ApiRecorder().api(), digest_id, logger)

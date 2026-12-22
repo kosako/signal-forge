@@ -647,7 +647,16 @@ def _load_bookmark_rows(conn: sqlite3.Connection, digest: sqlite3.Row) -> list[s
     return [by_id[i] for i in ids if i in by_id]
 
 
-def _item_text(position: int, row: sqlite3.Row) -> str:
+def item_card_text(conn: sqlite3.Connection, item_id: int) -> str | None:
+    """digest の記事のメッセージと同じ本文(頭の番号は付けない)。分析が無ければ None。
+
+    追い掛けの 📖 詳しくが送る(GH#720)。保存済みの分析から作り、LLM は呼ばない。
+    """
+    row = _items_by_id(conn, [item_id]).get(item_id)
+    return _item_text(None, row) if row is not None else None
+
+
+def _item_text(position: int | None, row: sqlite3.Row) -> str:
     # 見出しは日本語タイトル優先(analyze-v002)。NULL / 空は原文に fallback
     raw_title = row["title_ja"] or row["title"] or "(タイトルなし)"
     title = escape_and_truncate(raw_title.strip(), TITLE_MAX_CHARS)
@@ -663,7 +672,8 @@ def _item_text(position: int, row: sqlite3.Row) -> str:
     if mark:
         source_line += f" ・{mark}"
 
-    fixed_lines = [f"{position}. <b>{title}</b>", source_line]
+    number = "" if position is None else f"{position}. "
+    fixed_lines = [f"{number}<b>{title}</b>", source_line]
     # 本文を読めず見出しだけで作った分析は、本文に基づく要約と見分けられるよう印を出す(GH#240)。
     # 切り詰め対象外の行として予算に含める。degraded は分析が無いので出さない
     if row["extraction_failed"] and not row["degraded"]:
@@ -1016,8 +1026,17 @@ def _is_button_url(url: str | None) -> bool:
 
 
 def _load_items(conn: sqlite3.Connection, item_ids: list[int]) -> list[sqlite3.Row]:
+    by_id = _items_by_id(conn, item_ids)
+    missing = [i for i in item_ids if i not in by_id]
+    if missing:
+        raise DeliveryError(f"digest の item が items/analyses に無い: {missing}")
+    return [by_id[i] for i in item_ids]  # 配信順を維持
+
+
+def _items_by_id(conn: sqlite3.Connection, item_ids: list[int]) -> dict[int, sqlite3.Row]:
+    """記事のメッセージの本文に使う列(item id → 行)。分析の無い item は入らない。"""
     if not item_ids:
-        return []
+        return {}
     placeholders = ",".join("?" * len(item_ids))
     rows = conn.execute(
         f"""
@@ -1036,11 +1055,7 @@ def _load_items(conn: sqlite3.Connection, item_ids: list[int]) -> list[sqlite3.R
         """,
         item_ids,
     ).fetchall()
-    by_id = {row["item_id"]: row for row in rows}
-    missing = [i for i in item_ids if i not in by_id]
-    if missing:
-        raise DeliveryError(f"digest の item が items/analyses に無い: {missing}")
-    return [by_id[i] for i in item_ids]  # 配信順を維持
+    return {row["item_id"]: row for row in rows}
 
 
 def _load_ledger(conn: sqlite3.Connection, digest_id: int) -> tuple[set[int], bool]:

@@ -100,7 +100,7 @@ app/
                   #   poller_dig_cards.py(深掘りカード)、poller_backlog.py(未消化一覧・今すぐ)、
                   #   poller_focus.py(出来事の調査・重点)、poller_weekly.py(週の問い・関心の案)、
                   #   poller_messages.py(リプライ・URL 投入)、poller_translation.py(記事の和訳)、
-                  #   poller_followup.py(追い掛けの今すぐ・和訳)、
+                  #   poller_followup.py(追い掛けの今すぐ・和訳・詳しく)、
                   #   surveys.py(夜アンケート・watchdog・失敗通知)、state.py(telegram_state KV)、
                   #   answer_worker.py(poller から intel answer・dig-now・translate を起動する。GH#126)
   dig.py          # 深掘りキュー(夜の入口。GH#104。poller から import — 軽量に保つ)
