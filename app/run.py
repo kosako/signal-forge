@@ -22,9 +22,11 @@ run_pipeline に、CLI の表示は cli.py に残す。
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
+import sys
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -36,6 +38,7 @@ from app.backup import backup_daily, record_backup_ok
 from app.collect import collect_all
 from app.config import AnthropicApiConfig, Config
 from app.connectors.base import Connector
+from app.db import MigrationRefusedError
 from app.delivery.poller import poller_liveness
 from app.delivery.telegram import create_api, deliver_digest, is_telegram_configured
 from app.digest.builder import DigestHeldError, generate_digest
@@ -977,6 +980,31 @@ def notify_poller_liveness(
             f"受信デーモンの知らせを作る・記録する処理に失敗: {type(e).__name__}",
             extra={"run_id": run_id, "stage": "run"},
         )
+
+
+def notify_startup_failure(config: Config, env: dict[str, str], error: Exception) -> None:
+    """朝バッチが起動の段階で落ちたことを、Telegram の持ち主に 1 通で知らせる(GH#751)。
+
+    起動の段階は、DB への接続・migration の適用・ログの準備。どれも使えない前提で、設定と .env だけ
+    から送る。DB に送った印を残せないので、同じ日に動かし直して落ちれば、また送る。
+    例外の文には手元の path が入りうるので、型の名前だけを載せる。文は、呼び出し側が投げ直した
+    例外の traceback で launchd のログに残る。
+    """
+    if isinstance(error, MigrationRefusedError):
+        return
+    if not is_telegram_configured(config, env) or config.telegram.owner_chat_id is None:
+        return
+    notice = (
+        f"⚠️ 朝バッチ失敗(段: 起動 / 例外: {type(error).__name__})。"
+        "収集・配信・バックアップのどれも始めていません。原因の調べ方と復旧: runbook §22"
+    )
+    try:
+        create_api(env).send_message(config.telegram.owner_chat_id, notice)
+    except Exception as e:
+        # 空き容量が無い朝は、標準エラー出力(launchd のログ)にも書けない。何が起きても、
+        # 呼び出し側が投げ直す元の例外を隠さない
+        with contextlib.suppress(Exception):
+            print(f"起動の失敗を知らせられない: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 def _send_owner_notice(

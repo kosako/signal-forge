@@ -18,6 +18,7 @@
 - §16: 配信が日をまたいで届かなかったとき(日付を指定して送り直す)
 - §17: 分析の確かめ(Codex の記事の分析を Claude API が確かめて直す。既定は off)
 - §19: 処理できなかった操作の通知を受けたとき
+- §22: 朝バッチが起動で落ちたと知らされたとき
 
 ## 前提
 
@@ -206,7 +207,7 @@ FDA を付与する:
   値をその path に替える。
 
   ```sh
-  db=~/.local/share/intel/intel.db && [ -f "$db" ] && sqlite3 -init /dev/null "file:$db?mode=rw" "SELECT value FROM telegram_state WHERE key = 'backup_last_ok_at';"
+  db=~/.local/share/intel/intel.db && [ -f "$db" ] && sqlite3 -init /dev/null "$db" "SELECT value FROM telegram_state WHERE key = 'backup_last_ok_at';"
   ```
 
 **バックアップが止まったと知らされたとき**(GH#751):
@@ -1066,3 +1067,80 @@ uv run intel translate                       # 残っている依頼と、送り
 - あとの 2 つは、今すぐの深掘り(⚡)が本文を取り直した後なら、もう一度頼める。
 - 送信に失敗した和訳は台帳に残り、次の `intel translate` が、送り終えた通の続きから送る。受信デーモンが
   すぐに最大 1 回、その後は 10 分おきに起動し直すので、ふだんは待てばよい。
+
+## 22. 朝バッチが起動で落ちたと知らされたとき(GH#751)
+
+「朝バッチ失敗(段: 起動 / 例外: …)」は、`intel run` が DB への接続、migration の適用、ログの準備のどれかで
+落ちたことを示す。収集・配信・バックアップのどれも始めていない。
+受信デーモン(poller)も同じ DB を使う。DB か migration が原因なら、poller も次に起動し直したときに落ち続け、
+ボタンや URL の受信と watchdog が止まる。
+
+1. 例外の文と場所(traceback)を見る。`morning.log` には残らない。launchd の起動なら `morning-launchd.log` に、
+   手で動かしたときは端末に出る。その起動でログが切り替わったときは、`morning-launchd.log.1` に続く。
+
+   ```sh
+   tail -n 60 ~/.local/state/intel/logs/morning-launchd.log
+   tail -n 60 ~/.local/state/intel/logs/morning-launchd.log.1
+   uv run intel doctor
+   df -h ~/.local/share/intel ~/.local/state/intel/logs
+   ```
+
+2. 例外の型で分ける。
+   - `DatabaseError`(`file is not a database`・`database disk image is malformed`): 下の
+     「DB が壊れていると出たとき」で、本体が壊れているかを先に確かめる。
+   - `MigrationError`: §7 の「migration が途中で失敗したとき」か「台帳がコードより先に進んだとき」に従う。
+   - `OperationalError`: 文で分ける。`database is locked` は、ほかのプロセスが DB を長く使っている。
+     `disk I/O error`・`database or disk is full`・`unable to open database file` は、空き容量と、
+     DB の置き場の権限を直す。
+   - `FileExistsError`・`NotADirectoryError`: traceback が指す DB かログの置き場に、directory ではなく
+     ファイルがある。`ls -ld` で種類を、`head` で中身を見てから、別の名前に移す。
+   - `PermissionError` などのほかの `OSError`: traceback が指す場所の権限と空き容量を直す。
+3. 直したら `uv run intel run` で再走する。また起動で落ちれば、もう 1 通届く。
+4. poller が止まっていたら、§20 の手順で起動し直す。
+
+**DB が壊れていると出たとき**
+
+migration を適用する前に取るコピー(`intel.db.bak`・`intel.db.bak.retry`)だけが壊れていても、同じ例外になる。
+本体が正常なのに古いバックアップへ戻すと、その後のデータを失い、コピーは壊れたままなので、また同じ所で落ちる。
+先に本体を確かめる。`[storage].db_path` を設定していれば、1 行目の値をその path に替える。
+
+```sh
+db=~/.local/share/intel/intel.db
+[ -f "$db" ] && sqlite3 -init /dev/null "$db" 'PRAGMA integrity_check;'
+```
+
+- `ok` だけが出た: 本体は正常。下の「コピーだけが壊れているとき」へ進む。
+- `ok` 以外の行か、`file is not a database`・`database disk image is malformed` の error が出た: 本体が
+  壊れている。§7 の復旧手順で、バックアップから戻す。
+- 何も出ない、または `unable to open database file` などのほかの error が出た: 壊れているかは分からない。
+  `db` の場所と権限を直して、もう一度確かめる。
+
+`-readonly` は使わない。poller が止まっていると、正常な DB も開けないことがある。`file:` で始まる URI の形にも
+しない。path に `#` などがあると、別のファイルを検査して `ok` と出ることがある。
+
+**コピーだけが壊れているとき**
+
+同じシェルで、残っているコピーを 1 つずつ確かめる。
+
+```sh
+for f in "$db.bak" "$db.bak.retry"; do [ -f "$f" ] && echo "== $f" && sqlite3 -init /dev/null "$f" 'PRAGMA integrity_check;'; done
+```
+
+`ok` 以外の行か、上の 2 つの error が出たコピーだけを別の名前に移す。`ok` のコピーと、ほかの error が出た
+コピーは移さない。`.bak` は、migration を元へ戻すときに使う。`.bak.retry` が壊れていたときは、1 行目の値だけを
+`"$db.bak.retry"` に替える。
+
+```sh
+bad="$db.bak"
+mv "$bad" "$bad.broken" && uv run intel doctor --cost && uv run intel doctor
+```
+
+doctor の #3 が PASS になったら、移したコピーを同じシェルで消す。本文が残っていることがあり、日次バックアップ後の
+掃除の対象にもならないため。
+
+```sh
+rm "$bad.broken"
+```
+
+`config.toml` か `.env` を読めない朝と、依存関係が壊れて `intel` が始まらない朝は、この知らせを送れない。
+動いている poller が、watchdog の「未生成」で知らせる。

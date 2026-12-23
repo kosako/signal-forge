@@ -40,6 +40,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 - **朝バッチ `intel run`**: 上の段を順に実行して終わる。段の順序の正本は [設計 00 §2](docs/design/00-architecture.md)。
   - x_signals は `[x_signals].daily_read_cap > 0`、focus は `[focus].enabled`、dig は `[dig].daily_cap > 0`、weekly は `[weekly].enabled` のときだけ動く(weekly が仮説を作るのは日曜だけ)。deliver は Telegram が完全に未設定(`owner_chat_id` も bot token も無い)なら WARN を出して飛ばす。片方だけの設定は設定ミスとして deliver 段が失敗する。
   - 段の失敗はその段で止め、後の段は続ける。失敗した段があれば(Telegram が完全に未設定でなければ)Telegram に知らせ、exit 1 で終わる。
+  - 段に入る前の起動(DB への接続・migration の適用・ログの準備)で落ちたときも、例外の型の名前を Telegram に知らせて終わる([runbook §22](ops/runbook.md#22-朝バッチが起動で落ちたと知らされたときgh751))。
   - 朝の実行後、poller が 60 分以上受信できていなければ、最後の受信成功時刻(JST)を Telegram に知らせる。更新の後に poller を入れ直し忘れたときも知らせる。同じ日は 1 通だけ。doctor #8 でも確認できる。[復旧手順](ops/runbook.md#20-受信デーモンの停止を知らされたときgh528)。
   - export を deliver より前に置くので、Telegram が失敗しても Obsidian への蓄積は済む。
   - 冪等なので再実行してよい。配信済みのダイジェストは送り直さない(`--force` を付けたときを除く)。
@@ -204,6 +205,7 @@ doctor の各項目は [設計 05 §2](docs/design/05-ops-runtime.md)。
 | §12 | ソースの見直し(週 1 回の健康診断を受けて止める・URL を直す) |
 | §13 | 深掘りノートのレビュー(別系統の AI が見る。既定は off) |
 | §14 | Codex が失敗したときの予備(Claude API でやり直す。既定は off) |
+| §22 | 朝バッチが起動で落ちたと知らされたとき |
 
 **コードを更新したとき**
 
