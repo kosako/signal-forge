@@ -25,6 +25,7 @@ from app.dig import (
 )
 from app.dig_answer import (
     enqueue_request,
+    failed_request_notice,
     questions_on,
     start_discussion,
 )
@@ -40,6 +41,13 @@ from app.jst import JST
 _DIG_REQUESTS = {
     "s": ("summary", "📝 要約を作っています(数分かかることがあります)"),
     "m": ("more", "📖 詳しい説明を作っています(数分かかることがあります)"),
+}
+# 受け付け済みのボタンを押し直したときの知らせ。依頼が失敗したまま(failed_request_notice)なら、
+# 作れなかったことと、失敗の知らせへのリプライでのやり直し(GH#236)を伝える(GH#730)
+_DIG_REQUEST_REPEATED = {
+    None: "受け付け済みです(返事は届いているか作成中)",
+    "sent": "⚠️ 作れませんでした。届いた知らせにリプライすると作り直します",
+    "unsent": "⚠️ 作れませんでした。これから届く知らせにリプライすると作り直します",
 }
 
 
@@ -60,7 +68,8 @@ def _record_dig_request(
     (GH#403)が、既に送ったカードの要約のボタンは今までどおり受け付ける。
 
     押されたメッセージが、そのカードとして送ったメッセージであることを確かめる(callback_data
-    だけを信じない)。同じカードの同じボタンは 1 回だけ受け付ける(再配達・二重押し)。
+    だけを信じない)。同じカードの同じボタンは 1 回だけ受け付ける(再配達・二重押し)。作れなかった
+    依頼を押し直しても積み直さず、やり直し方を答える(GH#730)。
     """
     request, accepted_text = _DIG_REQUESTS[code]
     card = _pressed_dig_card(conn, config, callback, dig_result_id)
@@ -89,6 +98,7 @@ def _record_dig_request(
                 )
                 return
             accepted = requested is None and enqueue_request(conn, dig_result_id, request)
+            failed_notice = failed_request_notice(conn, dig_result_id, request)
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -100,7 +110,7 @@ def _record_dig_request(
         return
     if not accepted:
         logger.info("受け付け済みの深掘りのボタン(再配達・二重押し)", extra=log_extra)
-        api.answer_callback_query(callback_id, text="受け付け済みです(返事は届いているか作成中)")
+        api.answer_callback_query(callback_id, text=_DIG_REQUEST_REPEATED[failed_notice])
         return
     logger.info("深掘りのボタンを受け付けた", extra=log_extra)
     api.answer_callback_query(callback_id, text=accepted_text)

@@ -1,6 +1,7 @@
 """深掘りカードへの質問への返事(GH#126 / ADR 0005 / 設計 06 §6)。"""
 
 import contextlib
+import json
 import logging
 import os
 import re
@@ -16,6 +17,7 @@ from app import dig_answer
 from app.analysis.llm import CodexCliEngine, LLMError, parse_structured
 from app.config import Config, DigConfig, ObsidianConfig, TelegramConfig
 from app.db import apply_migrations, connect
+from app.delivery.telegram import ANSWER_TEXT_MAX_CHARS, format_answer_text
 from app.dig import apply_instructions, dismiss_from_queue, parse_dig_reply
 from app.dig_answer import (
     FAILED_TURN_TEXT,
@@ -35,6 +37,7 @@ from app.dig_answer import (
 from app.dig_take import record_takes
 from app.prompting import WRITING_GUIDE_VERSION, load_writing_guide
 from app.vault_guard import VaultGuard
+from tests.test_delivery import ApiRecorder
 
 logger = logging.getLogger("test-dig-answer")
 
@@ -321,6 +324,85 @@ def test_send_failure_keeps_answer_and_stops_sending_for_the_run(conn, config) -
     assert answer_pending(conn, config, engine.factory, sender, logger) == 2
     assert len(engine.prompts) == 2
     assert sender.sent == [(71, "返事1"), (72, "返事2")]
+
+
+# --- 見える文字の無い返事(GH#730) ---
+
+
+class RawAnswers(Engine):
+    """返事の呼び出しに、LLM が返した answer の文を順に渡す(検証は本物のエンジンと同じ関数)。"""
+
+    def __init__(self, *answers: str):
+        super().__init__()
+        self._answers = iter(answers)
+
+    def complete_structured(self, prompt, schema, timeout_s=120):
+        if schema is not DigAnswer:
+            return super().complete_structured(prompt, schema, timeout_s)
+        self.prompts.append(prompt)
+        return parse_structured(json.dumps({"answer": next(self._answers)}), schema)
+
+
+def telegram_reply(recorder: ApiRecorder) -> Callable[[int, str], int]:
+    """`intel answer` と同じ送り方(recorder は、空の本文を Telegram と同じく 400 で断る)。"""
+    api = recorder.api()
+    return lambda reply_to, text: api.send_message(
+        10, format_answer_text(text, ANSWER_TEXT_MAX_CHARS), reply_to_message_id=reply_to
+    )
+
+
+ZERO_WIDTH_SPACE = chr(0x200B)
+BLANK_ANSWERS = [
+    pytest.param(" \n\t\r\n ", id="spaces_and_newlines"),
+    pytest.param(chr(0x3000) + "\n" + chr(0xA0), id="full_width_and_no_break_space"),
+    pytest.param(ZERO_WIDTH_SPACE + chr(0x2060) + chr(0xFEFF), id="zero_width"),
+    pytest.param(f"\n{ZERO_WIDTH_SPACE} {chr(0x200D)}\n", id="zero_width_between_spaces"),
+]
+
+
+@pytest.mark.parametrize("blank", BLANK_ANSWERS)
+def test_blank_answer_is_told_as_failure_and_later_answers_are_sent(conn, config, blank) -> None:
+    # LLM が呼び直しでも空白だけを返したら、作れなかったと知らせる。後ろの返事の送信は止まらない
+    dig_id = add_dig(conn, config)
+    enqueue_request(conn, dig_id, "more")
+    ask(conn, dig_id, "二つ目", 72)
+    engine, recorder = RawAnswers(blank, blank, "二つ目の返事"), ApiRecorder()
+
+    sent = answer_pending(conn, config, engine.factory, telegram_reply(recorder), logger)
+
+    assert sent == 2
+    assert recorder.texts() == [FAILURE_TEXT, "二つ目の返事"]
+    assert [(r["status"], r["answer"]) for r in rows(conn)] == [
+        ("failed", None),
+        ("answered", "二つ目の返事"),
+    ]
+    assert all(r["answer_message_id"] is not None for r in rows(conn))
+    assert not dig_answer.has_unsent(conn)
+
+
+@pytest.mark.parametrize("blank", BLANK_ANSWERS)
+def test_blank_answer_is_asked_again(conn, config, blank) -> None:
+    dig_id = add_dig(conn, config)
+    ask(conn, dig_id, "質問", 71)
+    engine, recorder = RawAnswers(blank, "呼び直しの返事"), ApiRecorder()
+
+    answer_pending(conn, config, engine.factory, telegram_reply(recorder), logger)
+
+    assert len(engine.prompts) == 2
+    assert recorder.texts() == ["呼び直しの返事"]
+
+
+def test_answer_with_visible_text_is_kept_as_is_and_schema_is_unchanged() -> None:
+    # 前後の空白も、文の中の見えない文字も削らない
+    for text in ("\n 返事\n", f"返{ZERO_WIDTH_SPACE}事", "👍", "。"):
+        assert DigAnswer(answer=text).answer == text
+    # 検証は LLM に渡す schema に出さない(構造化出力が受けない keyword を足さない)
+    assert DigAnswer.model_json_schema()["properties"]["answer"] == {
+        "title": "Answer",
+        "type": "string",
+        "minLength": 1,
+        "maxLength": dig_answer.ANSWER_MAX_CHARS,
+    }
 
 
 def test_missing_notes_are_noted_and_still_answered(conn, config) -> None:

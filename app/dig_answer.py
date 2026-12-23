@@ -32,7 +32,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.analysis.llm import LLMEngine, complete_with_retry
 from app.analysis.profile import load_interest_profile
@@ -141,6 +141,16 @@ class DigAnswer(BaseModel):
     """
 
     answer: str = Field(min_length=1, max_length=ANSWER_MAX_CHARS)
+
+    @field_validator("answer")
+    @classmethod
+    def _has_visible_text(cls, value: str) -> str:
+        # 空白・改行・ゼロ幅などの見えない文字だけの返事は、検証の失敗として LLM の呼び直しへ回す。
+        # Telegram が空の本文として断ると、送信がその行で止まり、後ろの返事も届かない(GH#730)。
+        # 見える文字があれば、前後の空白も含めて値を変えない
+        if not any(char.isprintable() and not char.isspace() for char in value):
+            raise ValueError("見える文字が 1 字も無い")
+        return value
 
 
 class DigIntent(BaseModel):
@@ -260,6 +270,35 @@ def enqueue_request(conn: sqlite3.Connection, dig_result_id: int, request: str) 
         (dig_result_id, REQUESTS[request], request),
     )
     return cursor.rowcount == 1
+
+
+def failed_request_notice(
+    conn: sqlite3.Connection, dig_result_id: int, request: str
+) -> Literal["sent", "unsent"] | None:
+    """ボタンからの依頼が失敗したままなら、失敗の知らせを送ったか(GH#730)。
+
+    知らせへのリプライでのやり直し(やり直しの失敗の知らせへのリプライも含む)のどれかが作成中か
+    作れていれば None。やり直しもすべて失敗していれば、届いているどの知らせへのリプライでも
+    また作り直せるので、失敗したままとして返す。依頼が失敗していない・無いときも None。
+    """
+    row = conn.execute(
+        """
+        WITH RECURSIVE tries(id, status, answer_message_id) AS (
+          SELECT id, status, answer_message_id FROM dig_questions
+          WHERE dig_result_id = ? AND request = ?
+          UNION ALL
+          SELECT q.id, q.status, q.answer_message_id
+          FROM dig_questions q JOIN tries t ON q.retry_of = t.id
+        )
+        SELECT min(status = 'failed') AS all_failed,
+               max(answer_message_id IS NOT NULL) AS notified
+        FROM tries
+        """,
+        (dig_result_id, request),
+    ).fetchone()
+    if not row["all_failed"]:
+        return None
+    return "sent" if row["notified"] else "unsent"
 
 
 def question_received(conn: sqlite3.Connection, question_message_id: int) -> bool:
