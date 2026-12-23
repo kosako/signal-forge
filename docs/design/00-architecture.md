@@ -103,6 +103,7 @@ app/
                   #   poller_messages.py(リプライ・URL 投入)、poller_translation.py(記事の和訳)、
                   #   poller_followup.py(追い掛けの今すぐ・和訳・詳しく)、
                   #   surveys.py(夜アンケート・watchdog・失敗通知)、state.py(telegram_state KV)、
+                  #   poller_version.py(動いている poller のコードの版の記録と照合。GH#749)、
                   #   answer_worker.py(poller から intel answer・dig-now・translate を起動する。GH#126)
   dig.py          # 深掘りキュー(夜の入口。GH#104。poller から import — 軽量に保つ)
   deepdive.py     # 朝の調査段(GH#105。選定・生成・記帳と再開の順序。設計 06 §4〜5)

@@ -979,6 +979,7 @@ rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
 受信が止まると、ボタン、URL、夜の一覧、watchdog も止まる。
 受信が動いていても、定時の処理が想定外の例外で失敗すると、その名前と最後に失敗した日時が載る。
 定時の処理は、内蔵タイマー(GH#731)と、返事・今すぐの深掘り・和訳を作る子の見回り(GH#743)を指す。
+コードを更新した後に poller を入れ直していないと、「起動したときのコードのまま」と、その起動の日時が載る(GH#749)。
 
 `poller-launchd.log` は 10 MiB を超えると `intel poll` の起動時に `.1` へ切り替わる。
 1 世代だけ残る。朝バッチの `morning-launchd.log` も同じ上限で `intel run` が切り替える。
@@ -996,6 +997,9 @@ rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
 4. getUpdates が成功した後に `intel doctor` を再実行し、#8 が PASS になることを確かめる。
    定時の処理の失敗による WARN は、最後の失敗から 24 時間で消える。直した後に同じ処理が失敗していないことは、
    WARN に出る日時が進まないことで分かる。
+
+「起動したときのコードのまま」だけが載っているときは、1 と 2 は要らない。`uv sync` で依存関係をそろえてから、3 と 4 を行う。
+`app/`・`migrations/`・`uv.lock` を手で書き換えたときも載る。
 
 ```sh
 launchctl print "gui/$(id -u)/com.intel.poller"

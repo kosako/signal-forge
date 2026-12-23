@@ -966,6 +966,54 @@ def test_run_poller_retries_transient_heartbeat_write_without_stopping_receive(
     assert "受信成功時刻を記録できない" in caplog.text
 
 
+def test_run_poller_replaces_previous_version_even_if_first_write_is_locked(
+    conn, tmp_path, monkeypatch, caplog
+) -> None:
+    # GH#749: 前の poller の記録が残ると、入れ直した後も「古いコードのまま」と知らせ続ける。
+    # 記録を待つ間も受信は止めず、記録できたら書き直さない
+    from app.delivery import poller, poller_version
+    from app.delivery.state import get_state
+
+    at = datetime(2026, 12, 23, 5, 52, tzinfo=UTC)
+    previous = poller_version.PollerStart(at, tmp_path, "前の版")
+    poller_version.record_start(conn, previous, logger)
+    api = FakeApi()
+    real_get_updates = api.get_updates
+    codes: list[str] = []  # 受信のたびに見えた版
+
+    def get_updates(offset):
+        codes.append(json.loads(get_state(conn, poller_version.POLLER_START_KEY))["code"])
+        return real_get_updates(offset)
+
+    api.get_updates = get_updates
+    real_set_state = poller_version.set_state
+    attempts = 0
+
+    def set_state(conn, key, value):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise sqlite3.OperationalError("database is locked")
+        real_set_state(conn, key, value)
+
+    monkeypatch.setattr(poller_version, "set_state", set_state)
+    monkeypatch.setattr(poller, "_run_timers", lambda *args, **kwargs: True)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        run_poller(
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            should_stop=lambda: len(codes) == 3,
+            answer_worker=FakeWorker(),
+            dig_now_worker=FakeWorker(),
+            start=poller_version.PollerStart(at, tmp_path, "今の版"),
+        )
+    assert codes == ["前の版", "今の版", "今の版"]
+    assert attempts == 2
+    assert "poller の版を記録できない" in caplog.text
+
+
 def test_run_poller_heartbeat_permanent_db_error_still_crashes(conn, tmp_path, monkeypatch) -> None:
     from app.delivery import poller
 

@@ -28,6 +28,7 @@ from app.backup import BACKUP_ARCHIVE_NAME, BackupVerificationError, verify_back
 from app.config import Config, ConfigError, load_config, load_env
 from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations, verify_ledger
 from app.delivery.poller import poller_liveness
+from app.delivery.poller_version import outdated_since
 from app.delivery.surveys import format_timer_failures, timer_failures
 from app.production import LAUNCHD_JOBS, migration_refusal
 from app.purge import RAW_PAYLOAD_EXPIRED, X_SIGNAL_EXCERPT_EXPIRED
@@ -725,26 +726,23 @@ def _check_launchd(
             "WARN",
             "2ジョブともロード済み。最後の受信成功: 確認不可(DB 接続不可)。runbook §20",
         )
+    # 重なったときに互いを隠さないよう、当たるものをすべて並べる
     stale, last_ok = poller_liveness(conn, now)
-    if stale:
-        return CheckResult(
-            8,
-            "launchd",
-            "WARN",
-            f"2ジョブともロード済み。受信停止の疑い。最後の受信成功: {last_ok}。runbook §20",
-        )
+    problems = ["受信停止の疑い"] if stale else []
+    outdated = outdated_since(conn)
+    if outdated is not None:
+        problems.append(f"poller が {outdated} に起動したときのコードのまま(入れ直しが要る)")
     failed = {
         name: at for name, at in timer_failures(conn).items() if now - at <= TIMER_FAILURE_WARN_FOR
     }
     if failed:
-        return CheckResult(
-            8,
-            "launchd",
-            "WARN",
-            f"2ジョブともロード済み。最後の受信成功: {last_ok}。24 時間以内に想定外の例外で"
-            f"失敗した定時の処理: {format_timer_failures(failed)}。runbook §20",
+        problems.append(
+            f"24 時間以内に想定外の例外で失敗した定時の処理: {format_timer_failures(failed)}"
         )
-    return CheckResult(8, "launchd", "PASS", f"2ジョブともロード済み。最後の受信成功: {last_ok}")
+    detail = f"2ジョブともロード済み。最後の受信成功: {last_ok}"
+    if problems:
+        return CheckResult(8, "launchd", "WARN", "。".join([detail, *problems, "runbook §20"]))
+    return CheckResult(8, "launchd", "PASS", detail)
 
 
 def _launchctl_loaded(job: str) -> bool:

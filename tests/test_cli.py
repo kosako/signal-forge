@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -155,7 +158,7 @@ def test_poll_runs_only_while_holding_poller_lock(tmp_path, monkeypatch) -> None
     monkeypatch.setattr(telegram, "create_api", lambda _env: object())
     calls = []
 
-    def fake_run_poller(*_args) -> None:
+    def fake_run_poller(*_args, **_kwargs) -> None:
         calls.append(True)
         with (tmp_path / "poller.lock").open("r") as other, pytest.raises(BlockingIOError):
             fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -177,6 +180,49 @@ def test_poll_runs_only_while_holding_poller_lock(tmp_path, monkeypatch) -> None
     assert started.exit_code == 0, started.output
     assert calls == [True]
     assert lock_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_poll_passes_the_version_it_started_with(tmp_path, monkeypatch) -> None:
+    # GH#749: 起動した版を受信のループに渡す(ループが記録し、doctor と朝の知らせが読む)
+    from app import logs
+    from app.delivery import poller, poller_version, telegram
+
+    _answer_config(tmp_path, telegram=False)
+    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(telegram, "create_api", lambda _env: object())
+    passed = []
+    monkeypatch.setattr(poller, "run_poller", lambda *_args, start: passed.append(start))
+
+    result = runner.invoke(app, ["poll", "--config-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert passed[0].code == poller_version.code_fingerprint(poller_version.REPO_DIR)
+    assert passed[0].code is not None
+
+
+def test_poll_takes_its_version_before_loading_the_code(tmp_path) -> None:
+    # GH#749: 読み込みの途中で pull されても、新しい版で動いていると記録しない
+    script = """
+import sys
+from app.delivery import poller_version
+
+def current_start():
+    print("poller を読み込み済み:", "app.delivery.poller" in sys.modules)
+    sys.exit(0)
+
+poller_version.current_start = current_start
+from app.cli import app
+app(["poll", "--config-dir", sys.argv[1]])
+"""
+    env = {**os.environ, "HOME": str(tmp_path)}
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.stdout == "poller を読み込み済み: False\n", result.stderr
 
 
 def test_dig_exits_quietly_while_another_digs(tmp_path, monkeypatch) -> None:

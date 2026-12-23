@@ -727,6 +727,10 @@ def poll(
     import fcntl
     import os
 
+    from app.delivery.poller_version import current_start
+
+    start = current_start()  # ほかの import より先(理由は current_start)
+
     from app.config import load_config, load_env
     from app.db import apply_migrations, connect
     from app.delivery.poller import run_poller
@@ -750,7 +754,7 @@ def poll(
         try:
             apply_migrations(conn, config.db_path)
             logger = setup_logging(DEFAULT_LOG_DIR, "poller.log")
-            run_poller(conn, config, create_api(env), logger)
+            run_poller(conn, config, create_api(env), logger, start=start)
         finally:
             conn.close()
 

@@ -1,6 +1,7 @@
 import calendar
 import io
 import json
+import logging
 import os
 import plistlib
 import re
@@ -16,6 +17,7 @@ import pytest
 from app.connectors.base import FatalError, RetryableError
 from app.connectors.x import XApiSession, XCredentials
 from app.db import MigrationError, apply_migrations, connect
+from app.delivery.poller_version import REPO_DIR, PollerStart, code_fingerprint, record_start
 from app.delivery.state import set_state
 from app.delivery.surveys import STATE_TIMER_FAILURES, set_timer_failures
 from app.doctor import (
@@ -994,6 +996,46 @@ def test_launchd_warns_for_recent_timer_failure(config_dir, tmp_path, hours, exp
     assert result.status == expected
     assert ("watchdog (10-19 09:00)。runbook §20" in result.detail) == (expected == "WARN")
     assert "最後の受信成功: 2026-10-20 09:00:00 JST" in result.detail
+
+
+def _record_poller_start(conn: sqlite3.Connection, repo_dir: Path, code: str | None) -> None:
+    start = PollerStart(datetime(2026, 12, 23, 5, 52, tzinfo=UTC), repo_dir, code)
+    record_start(conn, start, logging.getLogger("test.doctor"))
+
+
+def test_launchd_warns_until_updated_poller_is_restarted(config_dir, tmp_path) -> None:
+    # GH#749: 更新の後に入れ直し忘れた poller を、受信が動いていても知らせる
+    def check(repo_dir: Path, code: str | None) -> CheckResult:
+        conn = connect(tmp_path / "intel.db")
+        _record_poller_start(conn, repo_dir, code)
+        conn.close()
+        return by_number(doctor(config_dir, tmp_path), 8)
+
+    outdated = check(REPO_DIR, "更新前")
+    assert outdated.status == "WARN"
+    assert "poller が 12-23 14:52 に起動したときのコードのまま(入れ直しが要る)" in outdated.detail
+    assert outdated.detail.endswith("runbook §20")
+    assert check(tmp_path, "別の checkout の版").status == "PASS"
+    assert check(REPO_DIR, code_fingerprint(REPO_DIR)).status == "PASS"  # 入れ直した後
+
+
+def test_launchd_shows_all_poller_problems_together(config_dir, tmp_path) -> None:
+    # GH#749: 受信の停止・古いコード・定時の処理の失敗が重なっても、互いを隠さない
+    now = datetime(2026, 12, 23, 9, 0, tzinfo=UTC)
+    conn = connect(tmp_path / "intel.db")
+    set_state(conn, "poller_last_ok_at", (now - timedelta(hours=2)).isoformat())
+    set_timer_failures(conn, {"watchdog": now - timedelta(hours=1)})
+    _record_poller_start(conn, REPO_DIR, "更新前")
+    conn.close()
+
+    result = by_number(doctor(config_dir, tmp_path, now_fn=lambda: now), 8)
+
+    assert result.status == "WARN"
+    assert result.detail == (
+        "2ジョブともロード済み。最後の受信成功: 2026-12-23 16:00:00 JST。受信停止の疑い。"
+        "poller が 12-23 14:52 に起動したときのコードのまま(入れ直しが要る)。"
+        "24 時間以内に想定外の例外で失敗した定時の処理: watchdog (12-23 17:00)。runbook §20"
+    )
 
 
 def test_launchd_reads_timer_failure_without_timezone(config_dir, tmp_path) -> None:
