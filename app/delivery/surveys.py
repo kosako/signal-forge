@@ -74,7 +74,8 @@ STATE_FAILED_UPDATE_NOTIFIED = "failed_update_notified_date"
 STATE_SOURCE_REPORT_SENT = "source_report_sent_date"
 STATE_READ_CONFIRM_SENT = "read_confirm_sent_date"
 STATE_WEEKLY_SENT = "weekly_sent_date"
-# 想定外の例外で失敗した内蔵タイマー(GH#731)。{タイマーの名前: 最後に失敗した時刻(UTC)} の JSON
+# 想定外の例外で失敗した内蔵タイマー(GH#731)と子の見回り(GH#743)。{名前: 最後に失敗した時刻(UTC)}
+# の JSON
 STATE_TIMER_FAILURES = "timer_failures"
 STATE_TIMER_FAILURES_NOTIFIED = "timer_failures_notified"  # 朝に知らせ終えた分(同じ形)
 
@@ -449,7 +450,7 @@ def _failure_to_raise(failures: Sequence[Exception]) -> Exception:
 def timer_failures(
     conn: sqlite3.Connection, key: str = STATE_TIMER_FAILURES
 ) -> dict[str, datetime]:
-    """想定外の例外で失敗したことのある内蔵タイマーの名前と、最後に失敗した時刻(GH#731)。
+    """想定外の例外で失敗したことのある定時の処理の名前と、最後に失敗した時刻(GH#731・#743)。
 
     読めない値は、記録が無いものとして扱う(受信停止の知らせと doctor を道連れにしない。次の失敗の
     記録で書き直される)。
@@ -468,7 +469,7 @@ def timer_failures(
 def set_timer_failures(
     conn: sqlite3.Connection, failures: Mapping[str, datetime], key: str = STATE_TIMER_FAILURES
 ) -> None:
-    recorded = {name: at.isoformat() for name, at in failures.items()}
+    recorded = {name: at.astimezone(UTC).isoformat() for name, at in failures.items()}
     set_state(conn, key, json.dumps(recorded, ensure_ascii=False))
 
 
@@ -491,9 +492,7 @@ def _record_timer_failures(
     受信を止めないための経路なので、残せなくても投げない(失敗そのものは ERROR に残っている)。
     """
     unexpected = {
-        name: failure.at.astimezone(UTC)
-        for name, failure in failures.items()
-        if _is_unexpected(failure.error)
+        name: failure.at for name, failure in failures.items() if _is_unexpected(failure.error)
     }
     if not unexpected:
         return
@@ -501,7 +500,7 @@ def _record_timer_failures(
         set_timer_failures(conn, timer_failures(conn) | unexpected)
     except Exception as e:
         logger.error(
-            "失敗した内蔵タイマーを記録できない: %s", type(e).__name__, extra={"stage": "poll"}
+            "失敗した定時の処理を記録できない: %s", type(e).__name__, extra={"stage": "poll"}
         )
 
 
@@ -518,7 +517,7 @@ def _isolate_timer(
     except Exception as error:
         # 例外の本文には Telegram の応答や送信内容が含まれ得る。
         logger.error(
-            "内蔵タイマー %s 失敗: %s (%s)",
+            "定時の処理 %s 失敗: %s (%s)",
             name,
             type(error).__name__,
             _raised_at(error),
@@ -541,6 +540,29 @@ def _isolate_timer(
             # BEGIN の後で失敗したまま続けると、後ろのタイマーと受信の書き込みが確定されず、
             # 書き込みのロックも残る(GH#731)。戻せなければ投げて、恒久的な DB エラーとして落とす
             conn.execute("ROLLBACK")
+
+
+def run_isolated(
+    conn: sqlite3.Connection,
+    name: str,
+    action: Callable[[], None],
+    logger: logging.Logger,
+    current_time: Callable[[], datetime],
+) -> bool:
+    """受信の周期で動かす処理 1 つを実行し、成功したかを返す(GH#743)。
+
+    想定外の例外は受け止め、内蔵タイマーと同じ記録に残す(翌朝に知らせる)。DB のロック競合と
+    恒久的な DB エラーは投げる(待つか、プロセスを落とすかは run_poller が決める)。
+    """
+    failures: dict[str, _TimerFailure] = {}
+    with _isolate_timer(conn, name, failures, logger, current_time):
+        action()
+    if not failures:
+        return True
+    if not _is_unexpected(failures[name].error):
+        raise failures[name].error
+    _record_timer_failures(conn, failures, logger)
+    return False
 
 
 def run_due_timers(

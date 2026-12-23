@@ -113,6 +113,7 @@ from app.delivery.surveys import (
     SentBacklogMessage,
     SentReadConfirm,
     run_due_timers,
+    run_isolated,
 )
 from app.delivery.telegram import (
     LONG_POLL_S,
@@ -198,6 +199,8 @@ def run_poller(
     transient_failures: dict[int, int] = {}
     # 内蔵タイマーが最後に失敗した時刻(clock の値。成功したら None。GH#224)
     timer_failed_at: float | None = None
+    # 子の見回りの名前と、想定外の例外で最後に失敗した時刻(clock の値。GH#743)
+    sweep_failed_at: dict[str, float] = {}
     # 送れたのに台帳へ記録できなかった読んだのまとめ確認(周期をまたいで持つ。GH#399)
     unrecorded_read_confirms: list[SentReadConfirm] = []
     # 送れたのに台帳へ記録できなかった夜の一覧(周期をまたいで持つ。GH#471)
@@ -220,15 +223,23 @@ def run_poller(
             return
         last_ok_written_at = now
 
+    def sweep(worker: AnswerWorker | DigNowWorker | TranslateWorker, name: str) -> None:
+        failed_at = sweep_failed_at.get(name)
+        if failed_at is not None and clock() - failed_at < TIMER_RETRY_S:
+            return
+        if not run_isolated(conn, name, lambda: worker.sweep(conn, logger), logger, now_fn):
+            sweep_failed_at[name] = clock()
+
     while not should_stop():
         try:
             # 質問への返事の取りこぼしを拾う(GH#126)。受信やタイマーが失敗する周期でも
-            # 終わった子の回収と起動し直しを止めないよう、周期の最初に行う
-            answer_worker.sweep(conn, logger)
+            # 終わった子の回収と起動し直しを止めないよう、周期の最初に行う。1 つの想定外の例外で、
+            # ほかの見回り・タイマー・受信を止めない(GH#743)
+            sweep(answer_worker, "質問への返事の見回り")
             # 今すぐの深掘りも同じ(GH#388)。朝バッチの dig 段の間に押された依頼は、段が終わった
             # 後の周期で作る
-            dig_now_worker.sweep(conn, logger)
-            translate_worker.sweep(conn, logger)  # 記事の和訳(GH#719)
+            sweep(dig_now_worker, "今すぐの深掘りの見回り")
+            sweep(translate_worker, "記事の和訳の見回り")  # GH#719
             if timer_failed_at is None or clock() - timer_failed_at >= TIMER_RETRY_S:
                 timer_ok = _run_timers(
                     conn,
@@ -248,7 +259,7 @@ def run_poller(
                     for worker in (answer_worker, dig_now_worker, translate_worker)
                 ):
                     poll_timeout_s = SHORT_POLL_S
-            except sqlite3.Error as e:
+            except Exception as e:
                 # 待ちの判定だけが失敗しても受信を続ける。通常の待ちに戻す。
                 logger.warning(
                     f"子の未処理の確認に失敗: {type(e).__name__}: {e}",

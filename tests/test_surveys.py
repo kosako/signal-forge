@@ -1634,9 +1634,9 @@ def test_run_poller_keeps_receiving_after_unexpected_timer_error(
     assert len(api.offsets) == len(elapsed)  # 受信は毎周期
     assert api.answered == [("cb1", "👍 記録しました")]  # 失敗した周期に届いた操作を処理した
     assert sleeps == []
-    failed = [r.getMessage() for r in caplog.records if r.getMessage().startswith("内蔵タイマー ")]
+    failed = [r.getMessage() for r in caplog.records if r.getMessage().startswith("定時の処理 ")]
     assert len(failed) == len(attempt_cycles)
-    assert all(m.startswith(f"内蔵タイマー {name} 失敗: KeyError ") for m in failed)
+    assert all(m.startswith(f"定時の処理 {name} 失敗: KeyError ") for m in failed)
     assert surveys_module.timer_failures(conn) == {name: SUNDAY}  # 朝の知らせと doctor が読む
 
 
@@ -1689,6 +1689,14 @@ def test_unreadable_timer_failures_are_rewritten_by_the_next_failure(conn, value
     failure = surveys_module._TimerFailure(KeyError("title"), WATCHDOG_DUE)
     surveys_module._record_timer_failures(conn, {"watchdog": failure}, logger)
 
+    assert surveys_module.timer_failures(conn) == {"watchdog": WATCHDOG_DUE}
+
+
+def test_timer_failures_are_saved_in_utc(conn) -> None:
+    # 読み取りは JST で返すので、書き足すときに表記が混ざらないよう UTC にそろえる
+    surveys_module.set_timer_failures(conn, {"watchdog": WATCHDOG_DUE})
+    saved = json.loads(get_state(conn, surveys_module.STATE_TIMER_FAILURES))
+    assert saved["watchdog"].endswith("+00:00")
     assert surveys_module.timer_failures(conn) == {"watchdog": WATCHDOG_DUE}
 
 
@@ -1746,7 +1754,7 @@ def test_timer_failure_that_cannot_be_recorded_does_not_stop_receiving(
         )
 
     assert len(api.offsets) == 1
-    assert "失敗した内蔵タイマーを記録できない: OperationalError" in caplog.text
+    assert "失敗した定時の処理を記録できない: OperationalError" in caplog.text
 
 
 def break_table(db_path: Path, name: str) -> None:
@@ -1936,7 +1944,7 @@ def test_timer_failure_log_has_app_location_without_message(conn, tmp_path, capl
 
     failed = caplog.records[0]
     found = re.fullmatch(
-        r"内蔵タイマー 処理できなかった操作の通知 失敗: ValueError "
+        r"定時の処理 処理できなかった操作の通知 失敗: ValueError "
         r"\(app/delivery/surveys\.py:(\d+)\)",
         failed.getMessage(),
     )

@@ -919,10 +919,10 @@ def notify_poller_liveness(
     *,
     now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> None:
-    """朝バッチの後、poller の受信停止と、想定外の例外で失敗した内蔵タイマーを当日一度だけ知らせる。
+    """朝バッチの後、poller の受信停止と、想定外の例外で失敗した定時の処理を当日一度だけ知らせる。
 
-    失敗したタイマー(GH#731)は、受信が動いていても知らせる。載せるのは、前に知らせた後に失敗した
-    ものだけ。
+    定時の処理は、内蔵タイマー(GH#731)と子の見回り(GH#743)。受信が動いていても知らせる。載せるのは、
+    前に知らせた後に失敗したものだけ。
     """
     from app.delivery.state import get_state, set_state
     from app.delivery.surveys import (
