@@ -29,6 +29,10 @@ class MigrationError(Exception):
     """マイグレーションファイルの構成不正・適用失敗・適用してはいけない checkout からの起動。"""
 
 
+class MigrationRefusedError(MigrationError):
+    """適用してはいけない checkout からの起動を止めた(GH#745)。本番の異常ではない。"""
+
+
 def _restrict_mode(path: Path, mode: int) -> None:
     # 権限変更の失敗だけで DB の利用を止めない。
     with contextlib.suppress(OSError):
@@ -178,7 +182,7 @@ def _apply_pending(
     refusal = migration_refusal(repo_dir, db_path)
     if refusal is not None:
         names = "、".join(m.filename for m in pending)
-        raise MigrationError(f"未適用の {names} を適用しない: {refusal}")
+        raise MigrationRefusedError(f"未適用の {names} を適用しない: {refusal}")
 
     # 台帳は、適用してよいと分かってから作る(止めた起動で DB に痕跡を残さない。GH#745)
     conn.execute(

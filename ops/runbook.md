@@ -18,6 +18,7 @@
 - §16: 配信が日をまたいで届かなかったとき(日付を指定して送り直す)
 - §17: 分析の確かめ(Codex の記事の分析を Claude API が確かめて直す。既定は off)
 - §19: 処理できなかった操作の通知を受けたとき
+- §22: 朝バッチが起動で落ちたと知らされたとき
 
 ## 前提
 
@@ -1066,3 +1067,33 @@ uv run intel translate                       # 残っている依頼と、送り
 - あとの 2 つは、今すぐの深掘り(⚡)が本文を取り直した後なら、もう一度頼める。
 - 送信に失敗した和訳は台帳に残り、次の `intel translate` が、送り終えた通の続きから送る。受信デーモンが
   すぐに最大 1 回、その後は 10 分おきに起動し直すので、ふだんは待てばよい。
+
+## 22. 朝バッチが起動で落ちたと知らされたとき(GH#751)
+
+「朝バッチ失敗(段: 起動 / 例外: …)」は、`intel run` が DB への接続、migration の適用、ログの準備のどれかで
+落ちたことを示す。収集・配信・バックアップのどれも始めていない。
+受信デーモン(poller)も同じ DB を使う。DB か migration が原因なら、poller も次に起動し直したときに落ち続け、
+ボタンや URL の受信と watchdog が止まる。
+
+1. 例外の文と場所を見る。`morning.log` には残らない。
+
+   ```sh
+   tail -n 60 ~/.local/state/intel/logs/morning-launchd.log
+   uv run intel doctor
+   df -h ~/.local/share/intel ~/.local/state/intel/logs
+   ```
+
+2. 例外の型で分ける。DB か migration が原因なら、doctor の #3 が FAIL になり、同じ文が出る。
+   - `DatabaseError`(`file is not a database`・`database disk image is malformed`): DB が壊れている。
+     §7 の復旧手順で、バックアップから戻す。
+   - `MigrationError`: §7 の「migration が途中で失敗したとき」か「台帳がコードより先に進んだとき」に従う。
+   - `OperationalError`: 文で分ける。`database is locked` は、ほかのプロセスが DB を長く使っている。
+     `disk I/O error`・`database or disk is full`・`unable to open database file` は、空き容量と、
+     DB の置き場の権限を直す。
+   - `PermissionError`・`FileExistsError` などの `OSError` の仲間: traceback が指す DB かログの置き場の、
+     権限と空き容量を直す。
+3. 直したら `uv run intel run` で再走する。また起動で落ちれば、もう 1 通届く。
+4. poller が止まっていたら、§20 の手順で起動し直す。
+
+`config.toml` か `.env` を読めない朝と、依存関係が壊れて `intel` が始まらない朝は、この知らせを送れない。
+動いている poller が、watchdog の「未生成」で知らせる。

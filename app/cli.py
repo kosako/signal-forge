@@ -786,6 +786,7 @@ def run(
         notify_analysis_review,
         notify_llm_fallback,
         notify_poller_liveness,
+        notify_startup_failure,
         run_pipeline,
     )
 
@@ -793,9 +794,14 @@ def run(
 
     config = load_config(config_dir)
     env = load_env(config_dir)
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)
-    logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
+    try:
+        conn = connect(config.db_path)
+        apply_migrations(conn, config.db_path)
+        logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
+    except Exception as e:
+        # 段の失敗の通知は全部の段の後に DB を使って送るので、ここで落ちた朝には届かない(GH#751)
+        notify_startup_failure(config, env, e)
+        raise
     http = HttpClient()
     run_id = str(ULID())  # ログ・digests・analyses を貫通(設計 05 §3)
     failures = run_pipeline(
