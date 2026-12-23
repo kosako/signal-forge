@@ -454,10 +454,14 @@ def timer_failures(
     読めない値は、記録が無いものとして扱う(受信停止の知らせと doctor を道連れにしない。次の失敗の
     記録で書き直される)。
     """
+    recorded = get_state(conn, key) or "{}"
     try:
-        recorded = json.loads(get_state(conn, key) or "{}")
-        return {name: datetime.fromisoformat(at).astimezone(UTC) for name, at in recorded.items()}
-    except (ValueError, TypeError, AttributeError):
+        # 表示に使う JST までここで変換し、変換できない日時も読めない値に含める
+        return {
+            name: datetime.fromisoformat(at).astimezone(JST)
+            for name, at in json.loads(recorded).items()
+        }
+    except Exception:
         return {}
 
 

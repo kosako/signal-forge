@@ -1669,6 +1669,28 @@ def test_only_unexpected_timer_failure_is_recorded(
     assert surveys_module.timer_failures(conn) == earlier | failed_now
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "{",
+        "[1]",
+        '{"watchdog": 1}',
+        '{"watchdog": "昨日"}',
+        '{"watchdog": "0001-01-01T00:00:00+09:00"}',
+        '{"watchdog": "9999-12-31T23:59:59+00:00"}',
+    ],
+)
+def test_unreadable_timer_failures_are_rewritten_by_the_next_failure(conn, value) -> None:
+    # GH#731: 読めない記録は無いものとして扱い、次の失敗の記録で書き直す
+    set_state(conn, surveys_module.STATE_TIMER_FAILURES, value)
+    assert surveys_module.timer_failures(conn) == {}
+
+    failure = surveys_module._TimerFailure(KeyError("title"), WATCHDOG_DUE)
+    surveys_module._record_timer_failures(conn, {"watchdog": failure}, logger)
+
+    assert surveys_module.timer_failures(conn) == {"watchdog": WATCHDOG_DUE}
+
+
 def test_timer_failure_is_recorded_at_the_time_it_failed(conn, tmp_path, monkeypatch) -> None:
     # GH#731: 前のタイマーが長引いても、周期の始まりでなく、それぞれが失敗した時刻を残す
     clock = {"now": WATCHDOG_DUE}
