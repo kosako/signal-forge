@@ -1669,6 +1669,33 @@ def test_only_unexpected_timer_failure_is_recorded(
     assert surveys_module.timer_failures(conn) == earlier | failed_now
 
 
+def test_timer_failure_is_recorded_at_the_time_it_failed(conn, tmp_path, monkeypatch) -> None:
+    # GH#731: 前のタイマーが長引いても、周期の始まりでなく、それぞれが失敗した時刻を残す
+    clock = {"now": WATCHDOG_DUE}
+
+    def broken(*args):
+        clock["now"] += timedelta(minutes=3)
+        raise KeyError("title")
+
+    monkeypatch.setattr(surveys_module, "_watchdog_problems", broken)
+    monkeypatch.setattr(surveys_module, "_notify_failed_updates", broken)
+
+    with pytest.raises(KeyError):
+        run_due_timers(
+            conn,
+            make_config(tmp_path),
+            FakeApi(),
+            logger,
+            WATCHDOG_DUE,
+            now_fn=lambda: clock["now"],
+        )
+
+    assert surveys_module.timer_failures(conn) == {
+        "watchdog": WATCHDOG_DUE + timedelta(minutes=3),
+        "処理できなかった操作の通知": WATCHDOG_DUE + timedelta(minutes=6),
+    }
+
+
 def test_timer_failure_that_cannot_be_recorded_does_not_stop_receiving(
     conn, tmp_path, monkeypatch, caplog
 ) -> None:

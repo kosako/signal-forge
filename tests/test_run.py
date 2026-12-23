@@ -1456,6 +1456,70 @@ def test_unexpected_timer_failure_is_told_once_next_morning(conn, tmp_path, monk
     assert "処理できなかった操作の通知 (10-22 01:00)" in sent[1]
 
 
+def test_told_timer_failure_is_not_repeated_when_date_cannot_be_saved(
+    conn, tmp_path, monkeypatch
+) -> None:
+    # GH#731: 送った後に日付を残せなくても、知らせた失敗は残っていて、翌朝に同じ内容を送らない
+    from app import run as run_module
+    from app.config import TelegramConfig
+    from app.delivery import state
+    from app.delivery.surveys import set_timer_failures
+
+    now = datetime(2026, 10, 20, 6, 40, tzinfo=JST)
+    sent: list[str] = []
+
+    class Api:
+        def send_message(self, chat_id, text):
+            sent.append(text)
+
+    def locked(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(run_module, "create_api", lambda env: Api())
+    config = replace(
+        make_config(tmp_path), telegram=TelegramConfig(owner_user_id=1, owner_chat_id=10)
+    )
+    state.set_state(conn, "poller_last_ok_at", (now + timedelta(days=1)).isoformat())
+    set_timer_failures(conn, {"watchdog": now})
+
+    def morning(at: datetime) -> None:
+        run_module.notify_poller_liveness(
+            conn, config, {"TELEGRAM_BOT_TOKEN": "t"}, "01RUN", logger, now_fn=lambda: at
+        )
+
+    with monkeypatch.context() as m:
+        m.setattr(state, "set_state", locked)
+        morning(now)
+    morning(now + timedelta(days=1))
+
+    assert len(sent) == 1
+
+
+def test_unreadable_timer_failures_do_not_hide_stopped_poller(conn, tmp_path, monkeypatch) -> None:
+    # GH#731: タイマーの失敗の記録が読めなくても、受信停止は知らせる
+    from app import run as run_module
+    from app.config import TelegramConfig
+    from app.delivery.state import set_state
+    from app.delivery.surveys import STATE_TIMER_FAILURES, STATE_TIMER_FAILURES_NOTIFIED
+
+    sent: list[str] = []
+
+    class Api:
+        def send_message(self, chat_id, text):
+            sent.append(text)
+
+    monkeypatch.setattr(run_module, "create_api", lambda env: Api())
+    config = replace(
+        make_config(tmp_path), telegram=TelegramConfig(owner_user_id=1, owner_chat_id=10)
+    )
+    set_state(conn, STATE_TIMER_FAILURES, "[1]")
+    set_state(conn, STATE_TIMER_FAILURES_NOTIFIED, "{")
+
+    run_module.notify_poller_liveness(conn, config, {"TELEGRAM_BOT_TOKEN": "t"}, "01RUN", logger)
+
+    assert len(sent) == 1 and "ボタン、URL、夜の一覧、watchdog" in sent[0]
+
+
 def test_poller_liveness_send_failure_is_logged_and_retryable(
     conn, tmp_path, monkeypatch, caplog
 ) -> None:

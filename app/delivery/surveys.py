@@ -449,9 +449,16 @@ def _failure_to_raise(failures: Sequence[Exception]) -> Exception:
 def timer_failures(
     conn: sqlite3.Connection, key: str = STATE_TIMER_FAILURES
 ) -> dict[str, datetime]:
-    """想定外の例外で失敗したことのある内蔵タイマーの名前と、最後に失敗した時刻(GH#731)。"""
-    recorded = json.loads(get_state(conn, key) or "{}")
-    return {name: datetime.fromisoformat(at) for name, at in recorded.items()}
+    """想定外の例外で失敗したことのある内蔵タイマーの名前と、最後に失敗した時刻(GH#731)。
+
+    読めない値は、記録が無いものとして扱う(受信停止の知らせと doctor を道連れにしない。次の失敗の
+    記録で書き直される)。
+    """
+    try:
+        recorded = json.loads(get_state(conn, key) or "{}")
+        return {name: datetime.fromisoformat(at) for name, at in recorded.items()}
+    except (ValueError, TypeError, AttributeError):
+        return {}
 
 
 def set_timer_failures(
@@ -467,16 +474,27 @@ def format_timer_failures(failures: Mapping[str, datetime]) -> str:
     )
 
 
+class _TimerFailure(NamedTuple):
+    error: Exception
+    at: datetime  # 失敗した時刻。前のタイマーが長引くと、周期の始まりとは分の単位でずれる
+
+
 def _record_timer_failures(
-    conn: sqlite3.Connection, names: Collection[str], now: datetime, logger: logging.Logger
+    conn: sqlite3.Connection, failures: Mapping[str, _TimerFailure], logger: logging.Logger
 ) -> None:
-    """想定外の例外で失敗したタイマーを残す。朝の知らせと doctor #8 が読む(GH#731)。
+    """想定外の例外で失敗したタイマーがあれば残す。朝の知らせと doctor #8 が読む(GH#731)。
 
     受信を止めないための経路なので、残せなくても投げない(失敗そのものは ERROR に残っている)。
     """
+    unexpected = {
+        name: failure.at.astimezone(UTC)
+        for name, failure in failures.items()
+        if _is_unexpected(failure.error)
+    }
+    if not unexpected:
+        return
     try:
-        failed_now = dict.fromkeys(names, now.astimezone(UTC))
-        set_timer_failures(conn, timer_failures(conn) | failed_now)
+        set_timer_failures(conn, timer_failures(conn) | unexpected)
     except Exception as e:
         logger.error(
             "失敗した内蔵タイマーを記録できない: %s", type(e).__name__, extra={"stage": "poll"}
@@ -485,7 +503,11 @@ def _record_timer_failures(
 
 @contextmanager
 def _isolate_timer(
-    conn: sqlite3.Connection, name: str, failures: dict[str, Exception], logger: logging.Logger
+    conn: sqlite3.Connection,
+    name: str,
+    failures: dict[str, _TimerFailure],
+    logger: logging.Logger,
+    current_time: Callable[[], datetime],
 ) -> Iterator[None]:
     try:
         yield
@@ -498,7 +520,7 @@ def _isolate_timer(
             _raised_at(error),
             extra={"stage": "poll"},
         )
-        failures[name] = error
+        failures[name] = _TimerFailure(error, current_time())
         # 読みかけの SELECT は、例外の traceback が cursor を持つ間、古い snapshot を残す。ほかの
         # プロセスが書くと、この接続の書き込みは locked で失敗し続けるので、ここで手放す(GH#731)。
         # except を抜けてから包んだ例外は __cause__ だけに付くので、両方をたどる
@@ -548,8 +570,8 @@ def run_due_timers(
         unrecorded_read_confirms = []
     if unrecorded_backlog_messages is None:
         unrecorded_backlog_messages = []
-    failures: dict[str, Exception] = {}
-    with _isolate_timer(conn, "夜アンケート", failures, logger):
+    failures: dict[str, _TimerFailure] = {}
+    with _isolate_timer(conn, "夜アンケート", failures, logger, current_time):
         # 前の夜の記録と古い記事の枠の位置を戻してから、次の一覧を作る。
         record_unrecorded_backlog_messages(conn, unrecorded_backlog_messages)
         if (
@@ -558,7 +580,7 @@ def run_due_timers(
         ):
             set_state(conn, STATE_SURVEY_SENT, today)
             send_evening_survey(conn, config, api, logger, now, unrecorded_backlog_messages)
-    with _isolate_timer(conn, "watchdog", failures, logger):
+    with _isolate_timer(conn, "watchdog", failures, logger, current_time):
         if (
             _is_due(now, config.telegram.watchdog_time)
             and get_state(conn, STATE_WATCHDOG_NOTIFIED) != today
@@ -579,12 +601,12 @@ def run_due_timers(
                 set_state(conn, STATE_WATCHDOG_NOTIFIED, today)
                 logger.warning(f"watchdog 通知: {' / '.join(problems)}", extra={"stage": "poll"})
             set_state(conn, STATE_WATCHDOG_CHECKED, today)
-    with _isolate_timer(conn, "処理できなかった操作の通知", failures, logger):
+    with _isolate_timer(conn, "処理できなかった操作の通知", failures, logger, current_time):
         if get_state(conn, STATE_FAILED_UPDATE_NOTIFIED) != today:
             _notify_failed_updates(conn, config, api, now, today)
     # 週 1 回のソースの健康診断(GH#150)。夜アンケートと同じ時刻。日曜を逃したらその週は送らない
     # (夜アンケートと同じく、日付を跨いだ分は送らない)。通知系なので送れた後に state を立てる
-    with _isolate_timer(conn, "ソースの健康診断", failures, logger):
+    with _isolate_timer(conn, "ソースの健康診断", failures, logger, current_time):
         if (
             now.weekday() == source_health.REPORT_WEEKDAY
             and _is_due(now, config.telegram.survey_time)
@@ -600,9 +622,9 @@ def run_due_timers(
     # 週 1 回の読んだのまとめ確認(GH#399)。日曜の夜アンケート(未消化一覧)の後。日曜を逃したら
     # その週は送らない。送れた後に state を立てる(健康診断と同じ。対象が無い週も立てる)。
     # 送れたのに記録できなかった分は、曜日を問わず先に記録する(日付を跨いでも 1 通のボタンを生かす)
-    with _isolate_timer(conn, "まとめ確認の記録", failures, logger):
+    with _isolate_timer(conn, "まとめ確認の記録", failures, logger, current_time):
         record_unrecorded_read_confirms(conn, unrecorded_read_confirms)
-    with _isolate_timer(conn, "読んだのまとめ確認", failures, logger):
+    with _isolate_timer(conn, "読んだのまとめ確認", failures, logger, current_time):
         if (
             now.weekday() == READ_CONFIRM_WEEKDAY
             and _is_due(now, config.telegram.survey_time)
@@ -613,7 +635,7 @@ def run_due_timers(
             set_state(conn, STATE_READ_CONFIRM_SENT, today)
     # 週の仮説の問い(GH#440)。日曜の夜、まとめ確認の後。問いがあって全部送れたときだけ state を
     # 立てる(朝バッチが作れなかった日は、同じ日の再走で作られたら送れるよう、夜のうちは見続ける)
-    with _isolate_timer(conn, "週の仮説の問い", failures, logger):
+    with _isolate_timer(conn, "週の仮説の問い", failures, logger, current_time):
         if (
             config.weekly.enabled
             and now.weekday() == WEEKLY_WEEKDAY
@@ -625,7 +647,7 @@ def run_due_timers(
             set_state(conn, STATE_WEEKLY_SENT, today)
     # 今の重点で X の検索の枠を入れ替える案(GH#433 の 6 本目)。その日の朝のダイジェストを送った後に
     # 1 通。案があるかは毎周期確かめる(台帳の行が送った印。送れなければ次の周期に送り直す)
-    with _isolate_timer(conn, "X の検索枠の案", failures, logger):
+    with _isolate_timer(conn, "X の検索枠の案", failures, logger, current_time):
         if (
             config.focus.enabled
             and config.x.enabled
@@ -633,11 +655,9 @@ def run_due_timers(
             and _digest_sent(conn, today)
         ):
             send_focus_x_proposal(conn, config, api, logger, now)
-    unexpected = [name for name, error in failures.items() if _is_unexpected(error)]
-    if unexpected:
-        _record_timer_failures(conn, unexpected, now, logger)
+    _record_timer_failures(conn, failures, logger)
     if failures:
-        raise _failure_to_raise(list(failures.values()))
+        raise _failure_to_raise([failure.error for failure in failures.values()])
 
 
 def _notify_failed_updates(

@@ -956,8 +956,9 @@ def notify_poller_liveness(
             )
         notice = "\n".join([*problems, "確認と復旧: runbook §20"])
         if _send_owner_notice(config, env, notice, run_id, logger, what="受信デーモンの知らせ"):
-            set_state(conn, POLLER_LIVENESS_NOTIFIED_DATE_KEY, today)
+            # 日付より先に残す。日付だけが残ると、同じ失敗を翌朝にも知らせる
             set_timer_failures(conn, recorded, STATE_TIMER_FAILURES_NOTIFIED)
+            set_state(conn, POLLER_LIVENESS_NOTIFIED_DATE_KEY, today)
     except Exception as e:
         logger.error(
             f"受信デーモンの知らせを作る・記録する処理に失敗: {type(e).__name__}",
