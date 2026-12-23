@@ -358,6 +358,10 @@ BLANK_ANSWERS = [
     pytest.param(ZERO_WIDTH_SPACE + chr(0x2060) + chr(0xFEFF), id="zero_width"),
     pytest.param(f"\n{ZERO_WIDTH_SPACE} {chr(0x200D)}\n", id="zero_width_between_spaces"),
     pytest.param(" \n" + chr(0xFE0F) + chr(0x034F), id="combining_marks_only"),
+    *(
+        pytest.param(f" {chr(code)}\n", id=f"blank_letter_{code:04x}")
+        for code in (0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
+    ),
 ]
 
 
@@ -395,7 +399,14 @@ def test_blank_answer_is_asked_again(conn, config, blank) -> None:
 
 def test_answer_with_visible_text_is_kept_as_is_and_schema_is_unchanged() -> None:
     # 前後の空白も、文の中の見えない文字も削らない
-    for text in ("\n 返事\n", f"返{ZERO_WIDTH_SPACE}事", "👍", chr(0x2764) + chr(0xFE0F), "。"):
+    for text in (
+        "\n 返事\n",
+        f"返{ZERO_WIDTH_SPACE}事",
+        f"{chr(0x3164)}返事",
+        "👍",
+        chr(0x2764) + chr(0xFE0F),
+        "。",
+    ):
         assert DigAnswer(answer=text).answer == text
     # 検証は LLM に渡す schema に出さない(構造化出力が受けない keyword を足さない)
     assert DigAnswer.model_json_schema()["properties"]["answer"] == {

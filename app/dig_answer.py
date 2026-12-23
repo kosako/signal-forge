@@ -126,6 +126,8 @@ _FORMS = {None: "question", "summary": "summary", "more": "more"}
 # 議論の中のリプライ(GH#407)の返事の形。discussion_wrap(まとめか)から
 _DISCUSSION_FORMS = {False: "discussion", True: "wrap"}
 
+# Unicode の分類では文字・記号だが、空白として描かれる字(ハングルの埋め草 4 字と点字の空白)
+_BLANK_LETTERS = "\u115f\u1160\u2800\u3164\uffa0"
 _NOW_UTC = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 # 受付の順序の印(GH#336。migration 025)。質問を受け付けた時点で記帳済みの signals.id の最大。
 # take の記録が、受付の後の追い掛けの回答を古い take で上書きしないための照合に使う
@@ -150,7 +152,7 @@ class DigAnswer(BaseModel):
         # Telegram が空の本文として断ると、送信がその行で止まり、後ろの返事も届かない(GH#730)。
         # 見える文字があれば、前後の空白も含めて値を変えない。異体字セレクタなどの結合文字(M)は、
         # 前の文字が無ければ見えないので数えない(C = 制御・書式、Z = 空白)
-        if all(unicodedata.category(char)[0] in "CMZ" for char in value):
+        if all(unicodedata.category(c)[0] in "CMZ" or c in _BLANK_LETTERS for c in value):
             raise ValueError("見える文字が 1 字も無い")
         return value
 
