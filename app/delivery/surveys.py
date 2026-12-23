@@ -21,13 +21,16 @@ import json
 import logging
 import re
 import sqlite3
+import traceback
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 from typing import NamedTuple
 
 from app import source_health
 from app.config import Config
+from app.db import is_permanent_db_error, is_transient_db_error
 from app.delivery.state import get_state, set_state
 from app.delivery.telegram import (
     TITLE_MAX_CHARS,
@@ -398,16 +401,66 @@ def backlog_keyboard(
     return {"inline_keyboard": keyboard}
 
 
+_APP_DIR = Path(__file__).parents[1]
+
+
+def _raised_at(error: Exception) -> str:
+    """例外が発生した場所(`app/...:行`。GH#731)。
+
+    標準ライブラリなどの奥で起きたときも直す場所が分かるよう、app/ の中で最後の frame を選ぶ。
+    app/ の frame が無ければ最後の frame の file 名だけを使う(絶対 path を出さない)。
+    """
+    frames = [
+        (Path(frame.f_code.co_filename), line)
+        for frame, line in traceback.walk_tb(error.__traceback__)
+    ]
+    for path, line in reversed(frames):
+        if path.is_relative_to(_APP_DIR):
+            return f"{path.relative_to(_APP_DIR.parent)}:{line}"
+    path, line = frames[-1]
+    return f"{path.name}:{line}"
+
+
+def _failure_to_raise(failures: Sequence[Exception]) -> Exception:
+    """重なった失敗のうち投げる 1 つ。恒久的な DB エラーがあればそれを、無ければ最初の失敗を選ぶ。
+
+    恒久的な DB エラーだけがプロセスを落とすので、先に起きた送信の失敗などに隠さない(GH#731)。
+    """
+    return next((e for e in failures if is_permanent_db_error(e)), failures[0])
+
+
 @contextmanager
-def _isolate_timer(name: str, failures: list[Exception], logger: logging.Logger) -> Iterator[None]:
+def _isolate_timer(
+    conn: sqlite3.Connection, name: str, failures: list[Exception], logger: logging.Logger
+) -> Iterator[None]:
     try:
         yield
     except Exception as error:
         # 例外の本文には Telegram の応答や送信内容が含まれ得る。
         logger.error(
-            "内蔵タイマー %s 失敗: %s", name, type(error).__name__, extra={"stage": "poll"}
+            "内蔵タイマー %s 失敗: %s (%s)",
+            name,
+            type(error).__name__,
+            _raised_at(error),
+            extra={"stage": "poll"},
         )
         failures.append(error)
+        # 読みかけの SELECT は、例外の traceback が cursor を持つ間、古い snapshot を残す。ほかの
+        # プロセスが書くと、この接続の書き込みは locked で失敗し続けるので、ここで手放す(GH#731)。
+        # except を抜けてから包んだ例外は __cause__ だけに付くので、両方をたどる
+        chain: list[BaseException | None] = [error]
+        seen: set[int] = set()
+        while chain:
+            linked = chain.pop()
+            if linked is None or id(linked) in seen:
+                continue
+            seen.add(id(linked))
+            traceback.clear_frames(linked.__traceback__)
+            chain += [linked.__cause__, linked.__context__]
+        if conn.in_transaction:
+            # BEGIN の後で失敗したまま続けると、後ろのタイマーと受信の書き込みが確定されず、
+            # 書き込みのロックも残る(GH#731)。戻せなければ投げて、恒久的な DB エラーとして落とす
+            conn.execute("ROLLBACK")
 
 
 def run_due_timers(
@@ -425,6 +478,8 @@ def run_due_timers(
     確認)を実行する。
     poll ループから毎周期呼ぶ(失敗した後は受信と別に間を空けて試し直す。poller の
     TIMER_RETRY_S。GH#224)。
+    1 つが失敗しても後続を試し、最後に失敗を 1 つ投げる。恒久的な DB エラーがあればそれを、
+    無ければ最初の失敗を投げる(GH#731)。
 
     now は JST aware。ポーラー停止中に時刻を跨いだ場合は次の起動周期で送る(遅延送信)。
     日付を跨いだ分は送らない(昨日の夜アンケートを今日送っても回答が汚れるだけ)。
@@ -440,7 +495,7 @@ def run_due_timers(
     if unrecorded_backlog_messages is None:
         unrecorded_backlog_messages = []
     failures: list[Exception] = []
-    with _isolate_timer("夜アンケート", failures, logger):
+    with _isolate_timer(conn, "夜アンケート", failures, logger):
         # 前の夜の記録と古い記事の枠の位置を戻してから、次の一覧を作る。
         record_unrecorded_backlog_messages(conn, unrecorded_backlog_messages)
         if (
@@ -449,7 +504,7 @@ def run_due_timers(
         ):
             set_state(conn, STATE_SURVEY_SENT, today)
             send_evening_survey(conn, config, api, logger, now, unrecorded_backlog_messages)
-    with _isolate_timer("watchdog", failures, logger):
+    with _isolate_timer(conn, "watchdog", failures, logger):
         if (
             _is_due(now, config.telegram.watchdog_time)
             and get_state(conn, STATE_WATCHDOG_NOTIFIED) != today
@@ -470,12 +525,12 @@ def run_due_timers(
                 set_state(conn, STATE_WATCHDOG_NOTIFIED, today)
                 logger.warning(f"watchdog 通知: {' / '.join(problems)}", extra={"stage": "poll"})
             set_state(conn, STATE_WATCHDOG_CHECKED, today)
-    with _isolate_timer("処理できなかった操作の通知", failures, logger):
+    with _isolate_timer(conn, "処理できなかった操作の通知", failures, logger):
         if get_state(conn, STATE_FAILED_UPDATE_NOTIFIED) != today:
             _notify_failed_updates(conn, config, api, now, today)
     # 週 1 回のソースの健康診断(GH#150)。夜アンケートと同じ時刻。日曜を逃したらその週は送らない
     # (夜アンケートと同じく、日付を跨いだ分は送らない)。通知系なので送れた後に state を立てる
-    with _isolate_timer("ソースの健康診断", failures, logger):
+    with _isolate_timer(conn, "ソースの健康診断", failures, logger):
         if (
             now.weekday() == source_health.REPORT_WEEKDAY
             and _is_due(now, config.telegram.survey_time)
@@ -491,9 +546,9 @@ def run_due_timers(
     # 週 1 回の読んだのまとめ確認(GH#399)。日曜の夜アンケート(未消化一覧)の後。日曜を逃したら
     # その週は送らない。送れた後に state を立てる(健康診断と同じ。対象が無い週も立てる)。
     # 送れたのに記録できなかった分は、曜日を問わず先に記録する(日付を跨いでも 1 通のボタンを生かす)
-    with _isolate_timer("まとめ確認の記録", failures, logger):
+    with _isolate_timer(conn, "まとめ確認の記録", failures, logger):
         record_unrecorded_read_confirms(conn, unrecorded_read_confirms)
-    with _isolate_timer("読んだのまとめ確認", failures, logger):
+    with _isolate_timer(conn, "読んだのまとめ確認", failures, logger):
         if (
             now.weekday() == READ_CONFIRM_WEEKDAY
             and _is_due(now, config.telegram.survey_time)
@@ -504,7 +559,7 @@ def run_due_timers(
             set_state(conn, STATE_READ_CONFIRM_SENT, today)
     # 週の仮説の問い(GH#440)。日曜の夜、まとめ確認の後。問いがあって全部送れたときだけ state を
     # 立てる(朝バッチが作れなかった日は、同じ日の再走で作られたら送れるよう、夜のうちは見続ける)
-    with _isolate_timer("週の仮説の問い", failures, logger):
+    with _isolate_timer(conn, "週の仮説の問い", failures, logger):
         if (
             config.weekly.enabled
             and now.weekday() == WEEKLY_WEEKDAY
@@ -516,7 +571,7 @@ def run_due_timers(
             set_state(conn, STATE_WEEKLY_SENT, today)
     # 今の重点で X の検索の枠を入れ替える案(GH#433 の 6 本目)。その日の朝のダイジェストを送った後に
     # 1 通。案があるかは毎周期確かめる(台帳の行が送った印。送れなければ次の周期に送り直す)
-    with _isolate_timer("X の検索枠の案", failures, logger):
+    with _isolate_timer(conn, "X の検索枠の案", failures, logger):
         if (
             config.focus.enabled
             and config.x.enabled
@@ -525,7 +580,7 @@ def run_due_timers(
         ):
             send_focus_x_proposal(conn, config, api, logger, now)
     if failures:
-        raise failures[0]
+        raise _failure_to_raise(failures)
 
 
 def _notify_failed_updates(
@@ -629,7 +684,7 @@ def send_evening_survey(
     backlog = pending_dig_items(conn)
     # 明朝の予定(GH#349)。夜の時点のキューを朝の選定と同じ規則で並べる(読むだけ)
     plan = next_morning_plan(conn, config, (now + timedelta(days=1)).strftime("%Y-%m-%d"))
-    backlog_failure: Exception | None = None
+    failures: list[Exception] = []
     # 0件で予定も無い日は送らない(GH#88・GH#349)。長ければ行の単位で複数通に分ける(GH#349)。
     # 行のボタン(明朝の予定の skip = GH#349、今すぐ = GH#388)は、その行を載せた 1 通に付ける
     today = now.strftime("%Y-%m-%d")
@@ -641,56 +696,59 @@ def send_evening_survey(
             # 一覧の失敗で追い掛けを止めない。送れた分は台帳に残っている。失敗は追い掛けの
             # 後に投げ直し、内蔵タイマーの失敗として残す(夜アンケートは送信前に記録済みなので
             # 一覧は送り直さない。モジュールの docstring)
-            backlog_failure = e
+            failures.append(e)
             break
         unrecorded.append(SentBacklogMessage(message_id, today, old_item_ids))
-    if backlog_failure is None and old_cursor is not None:
+    if not failures and old_cursor is not None:
         # 古い記事の枠を送れたら、次の夜は続きから出す(送れなかった夜は同じ分をもう一度)
         unrecorded[-1] = unrecorded[-1]._replace(old_cursor=old_cursor)
         try:
             set_state(conn, STATE_BACKLOG_OLD_CURSOR, old_cursor)
         except sqlite3.Error as e:
-            backlog_failure = e
+            failures.append(e)
     try:
         record_unrecorded_backlog_messages(conn, unrecorded)
-    except sqlite3.Error as e:
-        if backlog_failure is None:
-            backlog_failure = e
-    followups = _followup_targets(conn, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
-    followup_ids = [row["item_id"] for row in followups]
-    keyboards_failure: sqlite3.Error | None = None
+    except Exception as e:
+        failures.append(e)
     try:
-        keyboards = _followup_keyboards(conn, config, followup_ids, today)
-    except sqlite3.Error as e:
-        # ⚡ と 🇯🇵 を付けるか決められなくても、追い掛けはその 2 つ無しで送る(夜の送信は送る前に
-        # 記録済みなので、止めるとその日は 1 通も届かない)。失敗は送った後に投げ直す
-        logger.error(
-            f"追い掛けの今すぐと和訳のボタンを決められない(付けずに送る): {type(e).__name__}: {e}",
-            extra={"stage": "poll"},
-        )
-        keyboards_failure = e
-        keyboards = {i: followup_keyboard(i, with_detail=True) for i in followup_ids}
-    for row in followups:
-        api.send_message(
-            chat_id,
-            f"🔖 深掘りした?\n{_linked_title(row, TITLE_MAX_CHARS)}",
-            reply_markup=keyboards[row["item_id"]],
-        )
-    logger.info(
-        "夜アンケート送信",
-        extra={
-            "stage": "poll",
-            "extra": {
-                "followups": len(followups),
-                "dig_backlog": len(backlog),
-                "dig_plan": len(plan),
+        followups = _followup_targets(conn, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
+        followup_ids = [row["item_id"] for row in followups]
+        try:
+            keyboards = _followup_keyboards(conn, config, followup_ids, today)
+        except sqlite3.Error as e:
+            # ⚡ と 🇯🇵 を付けるか決められなくても、追い掛けはその 2 つ無しで送る(夜の送信は送る前に
+            # 記録済みなので、止めるとその日は 1 通も届かない)。失敗は送った後に投げ直す。例外の
+            # 本文は、読めなかった列の値(記事の本文)を含みうるので残さない
+            logger.error(
+                "追い掛けの今すぐと和訳のボタンを決められない(付けずに送る): %s (%s)",
+                type(e).__name__,
+                _raised_at(e),
+                extra={"stage": "poll"},
+            )
+            failures.append(e)
+            keyboards = {i: followup_keyboard(i, with_detail=True) for i in followup_ids}
+        for row in followups:
+            api.send_message(
+                chat_id,
+                f"🔖 深掘りした?\n{_linked_title(row, TITLE_MAX_CHARS)}",
+                reply_markup=keyboards[row["item_id"]],
+            )
+    except Exception as e:
+        failures.append(e)
+    else:
+        logger.info(
+            "夜アンケート送信",
+            extra={
+                "stage": "poll",
+                "extra": {
+                    "followups": len(followups),
+                    "dig_backlog": len(backlog),
+                    "dig_plan": len(plan),
+                },
             },
-        },
-    )
-    if backlog_failure is not None:
-        raise backlog_failure
-    if keyboards_failure is not None:
-        raise keyboards_failure
+        )
+    if failures:
+        raise _failure_to_raise(failures)
 
 
 class SentBacklogMessage(NamedTuple):
@@ -705,22 +763,31 @@ class SentBacklogMessage(NamedTuple):
 def record_unrecorded_backlog_messages(
     conn: sqlite3.Connection, unrecorded: list[SentBacklogMessage]
 ) -> None:
-    """送れた一覧の台帳と古い記事の枠の続きだけを再試行する。"""
+    """送れた一覧の台帳と古い記事の枠の続きだけを再試行する。
+
+    制約違反などの想定外の例外で記録できない一覧は手放す(その 1 通のボタンは受け付けない)。待っても
+    記録できず、残すと後の夜の一覧まで送れなくなる(GH#731)。
+    """
     while unrecorded:
         sent = unrecorded[0]
-        # 過去の一覧も受け付ける。REPLACE は同じ message_id の再試行で重ねない。
-        conn.execute(
-            "INSERT OR REPLACE INTO dig_backlog_messages (message_id, sent_date, old_item_ids) "
-            "VALUES (?, ?, ?)",
-            (
-                sent.message_id,
-                sent.sent_date,
-                json.dumps(list(sent.old_item_ids)) if sent.old_item_ids else None,
-            ),
-        )
-        conn.commit()
-        if sent.old_cursor is not None:
-            set_state(conn, STATE_BACKLOG_OLD_CURSOR, sent.old_cursor)
+        try:
+            # 過去の一覧も受け付ける。REPLACE は同じ message_id の再試行で重ねない。
+            conn.execute(
+                "INSERT OR REPLACE INTO dig_backlog_messages "
+                "(message_id, sent_date, old_item_ids) VALUES (?, ?, ?)",
+                (
+                    sent.message_id,
+                    sent.sent_date,
+                    json.dumps(list(sent.old_item_ids)) if sent.old_item_ids else None,
+                ),
+            )
+            conn.commit()
+            if sent.old_cursor is not None:
+                set_state(conn, STATE_BACKLOG_OLD_CURSOR, sent.old_cursor)
+        except Exception as e:
+            if not is_transient_db_error(e) and not is_permanent_db_error(e):
+                unrecorded.pop(0)
+            raise
         unrecorded.pop(0)
 
 
@@ -891,19 +958,25 @@ def record_unrecorded_read_confirms(
     """送れたのに台帳へ記録していないまとめ確認を記録する(GH#399)。記録できた分は unrecorded から
     除く。
 
-    DB の失敗は投げる(内蔵タイマーの失敗として、次の周期に試し直す)。poller が止まると
-    unrecorded は失われ、その 1 通のボタンは受け付けなくなる(稀。無配信より二重送信の方針の
-    範囲で、次の起動がその日の分を送り直す)。
+    DB の失敗は投げる(内蔵タイマーの失敗として、次の周期に試し直す)。記録できない 1 通があっても、
+    後の週の分は記録する(GH#731)。poller が止まると unrecorded は失われ、その 1 通のボタンは
+    受け付けなくなる(稀。無配信より二重送信の方針の範囲で、次の起動がその日の分を送り直す)。
     """
-    while unrecorded:
-        sent = unrecorded[0]
-        conn.execute(
-            "INSERT OR REPLACE INTO read_confirm_messages (message_id, sent_date, item_ids) "
-            "VALUES (?, ?, ?)",
-            (sent.message_id, sent.sent_date, json.dumps(sent.item_ids)),
-        )
-        conn.commit()
-        unrecorded.pop(0)
+    failures: list[Exception] = []
+    for sent in list(unrecorded):
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO read_confirm_messages (message_id, sent_date, item_ids) "
+                "VALUES (?, ?, ?)",
+                (sent.message_id, sent.sent_date, json.dumps(sent.item_ids)),
+            )
+            conn.commit()
+        except Exception as e:
+            failures.append(e)
+        else:
+            unrecorded.remove(sent)
+    if failures:
+        raise _failure_to_raise(failures)
 
 
 def _linked_title(row: Mapping, budget: int) -> str:

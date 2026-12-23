@@ -9,7 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from app.db import MIGRATIONS_DIR, MigrationError, apply_migrations, connect, discover_migrations
+from app.db import (
+    MIGRATIONS_DIR,
+    MigrationError,
+    apply_migrations,
+    connect,
+    discover_migrations,
+    is_permanent_db_error,
+)
 
 _HANG_GUARD_SECONDS = 30  # 並行のテストが止まったときだけ効く上限(正否の判定には使わない)
 
@@ -29,6 +36,70 @@ def test_connect_sets_pragmas(tmp_path: Path) -> None:
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
     assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
+
+
+def _raised(sql: str, connection: sqlite3.Connection, params: tuple = ()) -> Exception:
+    with pytest.raises(sqlite3.Error) as caught:
+        connection.execute(sql, params).fetchall()
+    return caught.value
+
+
+def test_permanent_db_error_is_missing_schema_or_corruption(conn, tmp_path: Path) -> None:
+    # GH#731: IntegrityError なども DatabaseError の子クラスなので、実際の失敗で範囲を固定する
+    assert is_permanent_db_error(_raised("SELECT * FROM missing", conn))
+    assert is_permanent_db_error(_raised("SELECT blocked FROM sources", conn))  # locked を含む名前
+    duplicate = _raised("INSERT INTO sources (id, type, name) VALUES (1, 'rss', 'x')", conn)
+    assert isinstance(duplicate, sqlite3.IntegrityError)
+    assert not is_permanent_db_error(duplicate)
+    misuse = _raised("SELECT ?", conn)
+    assert isinstance(misuse, sqlite3.ProgrammingError)
+    assert not is_permanent_db_error(misuse)
+    assert not is_permanent_db_error(KeyError("title"))
+
+    conn.execute("PRAGMA busy_timeout=0")
+    other = connect(tmp_path / "intel.db")
+    other.execute("BEGIN IMMEDIATE")
+    locked = _raised("DELETE FROM sources", conn)
+    other.close()
+    assert "locked" in str(locked) and not is_permanent_db_error(locked)
+    # errorcode の付かない例外は、SQLite の決まった文だけをロック競合とみなす
+    assert not is_permanent_db_error(sqlite3.OperationalError("database is locked"))
+    assert is_permanent_db_error(sqlite3.OperationalError("no such column: blocked"))
+
+
+@pytest.mark.parametrize(
+    ("offset", "code"),
+    [(0, sqlite3.SQLITE_NOTADB), (100, sqlite3.SQLITE_CORRUPT)],
+    ids=["not-a-db", "malformed"],
+)
+def test_permanent_db_error_includes_broken_file(conn, tmp_path: Path, offset, code) -> None:
+    conn.close()
+    broken = tmp_path / "broken.db"
+    data = bytearray((tmp_path / "intel.db").read_bytes())
+    data[offset : offset + 100] = b"\xff" * 100  # 先頭は DB の印、100 byte 目からは schema の表
+    broken.write_bytes(data)
+    connection = sqlite3.connect(broken)
+    error = _raised("SELECT * FROM sources", connection)
+    connection.close()
+    assert type(error) is sqlite3.DatabaseError and error.sqlite_errorcode == code
+    assert is_permanent_db_error(error)
+
+
+def test_permanent_db_error_includes_index_corruption() -> None:
+    # GH#731: 索引と行の食い違いは、file の形が正しくても拡張コード(SQLITE_CORRUPT_INDEX)で届く
+    connection = sqlite3.connect(":memory:", autocommit=True)
+    connection.executescript(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, a); INSERT INTO t (a) VALUES (1);"
+        "CREATE INDEX ix ON t (a); CREATE TABLE empty (a); CREATE INDEX ix_empty ON empty (a);"
+        "PRAGMA writable_schema = ON;"
+        "UPDATE sqlite_schema SET rootpage ="
+        " (SELECT rootpage FROM sqlite_schema WHERE name = 'ix_empty') WHERE name = 'ix';"
+        "PRAGMA writable_schema = RESET;"
+    )
+    error = _raised("DELETE FROM t WHERE id = 1", connection)
+    connection.close()
+    assert error.sqlite_errorcode == sqlite3.SQLITE_CORRUPT_INDEX
+    assert is_permanent_db_error(error)
 
 
 def test_connect_creates_private_db_and_sidecars(tmp_path: Path) -> None:

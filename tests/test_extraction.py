@@ -452,6 +452,7 @@ def test_excerpt_page_redirected_to_never_fetched_host(conn, tmp_path, target) -
     assert len(calls) == 1
     doc = conn.execute("SELECT * FROM documents").fetchone()
     assert (doc["extraction_status"], doc["extracted_text"]) == ("partial", excerpt)
+    assert doc["extraction_error"].startswith("FatalError: 取りに行かない URL")
     assert not body_unread(doc["extraction_status"], doc["extraction_error"])
 
 

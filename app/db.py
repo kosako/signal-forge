@@ -67,6 +67,35 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def is_transient_db_error(e: BaseException) -> bool:
+    """DB のロック競合(busy_timeout 超過の "database is locked" など)か。待てば解ける。
+
+    それ以外(no such table 等のスキーマ破損・制約違反)は待っても直らない。errorcode の下位 8 bit
+    (拡張コードの基本のコード)で見分ける。本文の部分一致で見ると、`no such column: blocked` も
+    当たる(GH#731)。errorcode が付かない例外だけは、SQLite の決まった文で見る。
+    """
+    if not isinstance(e, sqlite3.OperationalError):
+        return False
+    code = getattr(e, "sqlite_errorcode", None)
+    if code is None:
+        return str(e).startswith(("database is locked", "database table is locked"))
+    return code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def is_permanent_db_error(e: BaseException) -> bool:
+    """DB そのものの恒久的なエラーか(GH#731)。受信デーモンは、これだけはプロセスを落とす。
+
+    ロック競合以外の OperationalError(no such table・disk I/O error など)と、DB の破損が当たる。
+    破損は DatabaseError そのもので届くが、制約違反(IntegrityError)や引数の誤り
+    (ProgrammingError)もその子クラスなので、型でなく errorcode で見分ける(拡張コードの下位 8 bit
+    が基本のコード)。
+    """
+    if isinstance(e, sqlite3.OperationalError):
+        return not is_transient_db_error(e)
+    code = getattr(e, "sqlite_errorcode", 0) & 0xFF
+    return code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
 @dataclass(frozen=True)
 class Migration:
     version: int

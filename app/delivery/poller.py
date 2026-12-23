@@ -34,6 +34,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from app.config import Config
+from app.db import is_permanent_db_error, is_transient_db_error
 from app.delivery.answer_worker import AnswerWorker, DigNowWorker, TranslateWorker
 from app.delivery.poller_backlog import (
     _BACKLOG_DISMISS_CODES,
@@ -213,7 +214,7 @@ def run_poller(
         try:
             set_state(conn, POLLER_LAST_OK_KEY, now.isoformat().replace("+00:00", "Z"))
         except sqlite3.OperationalError as e:
-            if not _is_transient_db_error(e):
+            if not is_transient_db_error(e):
                 raise
             logger.warning(f"受信成功時刻を記録できない: {e}", extra={"stage": "poll"})
             return
@@ -277,7 +278,7 @@ def run_poller(
             # (KeepAlive が再起動し、doctor #3 で検知できる)。受信の内容を保存できなかった
             # update は、poll_once が offset を進めずにここへ投げ直す(待った後に、再配達で
             # 再処理する。GH#181)
-            if not _is_transient_db_error(e):
+            if not is_transient_db_error(e):
                 raise
             logger.error(f"DB ロック競合(30s 後に再開): {e}", extra={"stage": "poll"})
             sleep(RECONNECT_BACKOFF_S)
@@ -296,10 +297,11 @@ def _run_timers(
 ) -> bool:
     """内蔵タイマーを実行し、成功したかを返す(GH#224)。
 
-    送信の失敗と DB のロック競合はここで受け止め、同じ周期の受信(getUpdates)を止めない
-    (通知先 chat の誤りなどで送信だけが失敗し続けても、ボタン操作や URL 投入を受け取る)。
+    送信の失敗・DB のロック競合・想定外の例外はここで受け止め、同じ周期の受信(getUpdates)を
+    止めない(通知先 chat の誤りなどで送信だけが失敗し続けても、通知 1 通の不具合があっても、
+    ボタン操作や URL 投入を受け取る。GH#731)。
     通知系は送れてから state を立てるので、呼び出し側が TIMER_RETRY_S 後に試し直す。
-    恒久的な DB エラーは握らず投げる(run_poller が落とす)。
+    恒久的な DB エラー(is_permanent_db_error)だけは握らず投げる(run_poller が落とす)。
     """
     try:
         run_due_timers(
@@ -317,13 +319,16 @@ def _run_timers(
             f"内蔵タイマーの送信失敗({TIMER_RETRY_S}s 後に再試行)", extra={"stage": "poll"}
         )
         return False
-    except sqlite3.OperationalError as e:
-        if not _is_transient_db_error(e):
+    except Exception as e:
+        if is_permanent_db_error(e):
             raise
-        logger.error(
-            f"内蔵タイマーの DB ロック競合({TIMER_RETRY_S}s 後に再試行)",
-            extra={"stage": "poll"},
+        # 型と発生した場所は、失敗したタイマーごとに run_due_timers が残している
+        what = (
+            "内蔵タイマーの DB ロック競合"
+            if is_transient_db_error(e)
+            else "内蔵タイマーの想定外の例外"
         )
+        logger.error(f"{what}({TIMER_RETRY_S}s 後に再試行)", extra={"stage": "poll"})
         return False
     return True
 
@@ -380,7 +385,7 @@ def poll_once(
                 translate_worker=translate_worker,
             )
         except Exception as e:
-            if not _is_transient_db_error(e):
+            if not is_transient_db_error(e):
                 logger.error(
                     f"update 処理失敗: update_id={update_id} {type(e).__name__}: {e}",
                     extra={"stage": "poll"},
@@ -440,17 +445,6 @@ def _record_failed_update(
             type(record_error).__name__,
             extra={"stage": "poll"},
         )
-
-
-def _is_transient_db_error(e: BaseException) -> bool:
-    """DB のロック競合(busy_timeout 超過の "database is locked/busy")か。待てば解ける。
-
-    それ以外(no such table 等のスキーマ破損・制約違反)は待っても直らない。
-    """
-    if not isinstance(e, sqlite3.OperationalError):
-        return False
-    message = str(e)
-    return "locked" in message or "busy" in message
 
 
 def handle_update(
