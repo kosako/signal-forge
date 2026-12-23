@@ -135,14 +135,14 @@ def run_doctor(
         if config is not None:
             try:
                 if not config.db_path.is_file():
-                    detail = (
-                        f"DB がファイルではない: {config.db_path}。設定を確認してください"
-                        if config.db_path.exists()
-                        else (
-                            f"DB が無い: {config.db_path}。"
-                            "intel doctor --cost または intel run で作成してください"
+                    if config.db_path.exists():
+                        detail = f"DB がファイルではない: {config.db_path}。設定を確認してください"
+                    else:
+                        advice = (
+                            migration_refusal(MIGRATIONS_DIR.parent, config.db_path)
+                            or "intel doctor --cost または intel run で作成してください"
                         )
-                    )
+                        detail = f"DB が無い: {config.db_path}。{advice}"
                     results.append(CheckResult(3, "SQLite/migrations", "FAIL", detail))
                 else:
                     conn = connect(config.db_path)

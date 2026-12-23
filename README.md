@@ -217,18 +217,25 @@ pgrep -fl 'app\.cli|(^|[ /])intel( |$)'
 
 `launchctl print` が `Could not find service` で終わり(ジョブが外れている)、`pgrep` が何も出さなくなってから次へ進む。それまでは、bootout をやり直すか、残っているプロセスが終わるのを待つ。
 
+更新前のコードを `before` に控える。これは最初の 1 回だけ行う。やり直すときに控え直すと、戻る先が分からなくなる。
+
 ```sh
-before="$(git rev-parse HEAD)" \
-  && git pull --ff-only \
-  && git diff --stat "$before" HEAD -- ops/launchd/ migrations/ \
+before="$(git rev-parse HEAD)" && echo "${before}"
+```
+
+```sh
+git pull --ff-only \
+  && git diff --stat "${before}" HEAD -- ops/launchd/ migrations/ \
   && uv sync
 ```
 
-途中で失敗したら、poller を起動せずに原因を直してやり直す。更新をやめるときは、次で前のコードと依存関係に戻し、成功してから poller を起動する。poller や手動の `intel` を新しいコードで一度でも動かした後は、migration が当たっていることがあるので、この方法で戻さない。
+途中で失敗したら、poller を起動せずに原因を直し、この block だけをやり直す。更新をやめるときは、次で前のコードと依存関係に戻す。
 
 ```sh
-git reset --keep "$before" && uv sync
+git reset --keep "${before}" && uv sync && uv run intel doctor
 ```
+
+doctor の #3 が PASS なら、poller を起動する。「台帳の不整合」なら、更新の途中で朝バッチなどが新しいコードで動き、migration を適用している。poller を起動せず、[runbook §7 の手順](ops/runbook.md#台帳がコードより先に進んだとき)で DB を戻す。
 
 更新が終わったら、`git diff` の出力で分かれる。
 
@@ -261,22 +268,24 @@ uv run ruff format .   # 整形をそろえる(CI は --check でずれを見つ
 
 **migration を本番の DB のコピーで試す**
 
-開発用の checkout で実行する。`[storage].db_path` を設定した場合は、`src` をそのパスに置き換える。最初の block はコピーを作って migration を適用し、当月コストを表示する。
+開発用の checkout で実行する。`[storage].db_path` を設定した場合は、`src` をそのパスに置き換える。相対パスなら、本番の checkout を起点にした絶対パスに直す。
 
 ```sh
-src="${HOME}/.local/share/intel/intel.db"
-ls "${src}" && work="$(mktemp -d)" && mkdir "${work}/conf" \
-  && sqlite3 "${src}" ".backup '${work}/intel.db'" \
-  && printf '[storage]\ndb_path = "%s"\nbackup_dir = "%s"\n' "${work}/intel.db" "${work}/backups" > "${work}/conf/config.toml" \
-  && uv run intel doctor --cost --config-dir "${work}/conf"
+(
+  set -e
+  src="${HOME}/.local/share/intel/intel.db"
+  ls "${src}"
+  work="$(mktemp -d)"
+  trap 'rm -rf "${work}"' EXIT
+  mkdir "${work}/conf"
+  sqlite3 "${src}" ".backup '${work}/intel.db'"
+  printf '[storage]\ndb_path = "%s"\nbackup_dir = "%s"\n' "${work}/intel.db" "${work}/backups" > "${work}/conf/config.toml"
+  uv run intel doctor --cost --config-dir "${work}/conf"
+  uv run intel doctor --config-dir "${work}/conf"
+)
 ```
 
-次の doctor で #3 が PASS になることを確かめる。Telegram や vault は設定が無いので FAIL のままでよい。コピーには本番のデータが入っているので、試し終えたら消す。
-
-```sh
-uv run intel doctor --config-dir "${work}/conf"
-rm -rf "${work}"
-```
+コピーに migration を適用して当月コストを表示した後、doctor の結果を出す。#3 が PASS になることを確かめる。Telegram や vault は設定が無いので FAIL のままでよい。コピーには本番のデータが入っているので、終わるときに自動で消す。
 
 repo 固有の決まり:
 

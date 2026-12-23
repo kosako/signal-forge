@@ -83,5 +83,5 @@ def _same_file(a: Path, b: Path) -> bool:
     # symlink や大文字小文字の違いがあっても同じものと分かるように、path の文字列では比べない
     try:
         return os.path.samefile(a, b)
-    except OSError:
-        return False
+    except OSError:  # どちらかがまだ無い(DB を作る前の doctor)
+        return os.path.realpath(a) == os.path.realpath(b)

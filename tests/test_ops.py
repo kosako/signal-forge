@@ -174,7 +174,7 @@ def test_readme_update_stops_poller_before_pull() -> None:
     readme = README.read_text(encoding="utf-8")
     section = readme.split("**コードを更新したとき**", 1)[1].split("\n## ", 1)[0]
     commands = "".join(code_blocks(section))
-    order = ["launchctl bootout", "pgrep", "git pull", "uv sync", "launchctl bootstrap", "doctor"]
+    order = ["bootout", "pgrep", "git rev-parse", "git pull", "uv sync", "git reset", "bootstrap"]
     positions = [commands.index(command) for command in order]
     assert positions == sorted(positions)
     assert "#" not in commands  # 対話の zsh は、行の途中の # をコメントとして扱わない
@@ -186,25 +186,46 @@ def write_tool(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-@pytest.mark.parametrize("pull_ok", [True, False])
-def test_readme_update_does_not_go_on_after_failed_pull(tmp_path: Path, pull_ok: bool) -> None:
+def test_readme_update_stops_on_failure_and_can_go_back(tmp_path: Path) -> None:
+    # pull か sync が失敗したら先へ進まず、やり直しても、更新の前のコードへ戻せる
     section = README.read_text(encoding="utf-8").split("**コードを更新したとき**", 1)[1]
-    update = next(block for block in code_blocks(section) if "git pull" in block)
-    log = tmp_path / "log"
-    failure = "" if pull_ok else '[ "$1" = pull ] && exit 1\n'
-    write_tool(tmp_path / "bin" / "git", f'echo "git $1" >> "{log}"\n{failure}exit 0')
-    write_tool(tmp_path / "bin" / "uv", f'echo "uv $1" >> "{log}"')
-    result = subprocess.run(
-        ["sh"],
-        input=update,
-        text=True,
-        capture_output=True,
-        env={"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"},
-        check=False,
-    )
-    assert (result.returncode == 0) is pull_ok
-    assert ("uv sync" in log.read_text(encoding="utf-8")) is pull_ok
+    blocks = code_blocks(section)
+    remember = next(block for block in blocks if "git rev-parse" in block)
+    update = next(block for block in blocks if "git pull" in block)
+    undo = next(block for block in blocks if "git reset" in block)
     assert "git pull --ff-only" in update  # 失敗したときに、作業ツリーを途中の状態にしない
+    head, log, fail = tmp_path / "head", tmp_path / "log", tmp_path / "fail"
+    head.write_text("old\n", encoding="utf-8")
+    write_tool(
+        tmp_path / "bin" / "git",
+        f"""echo "git $*" >> "{log}"
+[ "$1" = "$(cat "{fail}")" ] && exit 1
+case "$1" in
+  rev-parse) cat "{head}" ;;
+  pull) echo new > "{head}" ;;
+  reset) echo "$3" > "{head}" ;;
+esac""",
+    )
+    write_tool(tmp_path / "bin" / "uv", f'echo "uv $*" >> "{log}"\n[ "$1" != "$(cat "{fail}")" ]')
+
+    def run(failing: str, script: str) -> str:
+        """failing の段だけが失敗する。どの段を呼んだかの記録を返す。"""
+        fail.write_text(failing, encoding="utf-8")
+        log.write_text("", encoding="utf-8")
+        script = f'fail() {{ printf %s "$1" > "{fail}"; }}\n' + script
+        env = {"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"}
+        subprocess.run(["sh"], input=script, text=True, capture_output=True, env=env, check=False)
+        return log.read_text(encoding="utf-8")
+
+    assert "uv" not in run("pull", remember + update)
+    assert head.read_text(encoding="utf-8") == "old\n"
+    calls = run("sync", remember + update + "fail none\n" + update)
+    assert calls.count("git diff --stat old HEAD") == 2  # やり直しても、同じ所から比べる
+    assert calls.rstrip().endswith("uv sync")
+    head.write_text("old\n", encoding="utf-8")
+    calls = run("sync", remember + update + update + "fail none\n" + undo)
+    assert head.read_text(encoding="utf-8") == "old\n"
+    assert calls.rstrip().endswith("uv run intel doctor")  # 台帳が先に進んでいないかを見る
 
 
 def make_db(path: Path, migrations: list[Path], migrations_dir: Path) -> None:
@@ -230,30 +251,45 @@ def test_readme_tries_migration_on_copy_of_production_db(tmp_path: Path) -> None
     if shutil.which("sqlite3") is None:
         pytest.skip("sqlite3 CLI が必要")
     readme = README.read_text(encoding="utf-8")
-    section = readme.split("**migration を本番の DB のコピーで試す**", 1)[1]
-    script = code_blocks(section)[0].replace("uv run intel", f"'{sys.executable}' -m app.cli")
+    script = code_blocks(readme.split("**migration を本番の DB のコピーで試す**", 1)[1])[0]
 
     # 本番の DB は最後の 1 本が未適用
     all_migrations = sorted(MIGRATIONS_DIR.glob("*.sql"))
-    home = tmp_path / "home"
+    home, seen, mine = (tmp_path / name for name in ("home", "seen", "mine"))
     production_db = home / ".local" / "share" / "intel" / "intel.db"
-    (tmp_path / "tmp").mkdir()
+    for directory in (production_db.parent, seen, mine):
+        directory.mkdir(parents=True)
+    # --cost は本物を動かす。フラグなしの doctor は codex を呼ぶので、代わりに、できたコピーを控える
+    write_tool(
+        tmp_path / "bin" / "uv",
+        f"""shift 2
+case "$*" in
+  *--cost*) exec "{sys.executable}" -m app.cli "$@" ;;
+  *) cp "$(dirname "$3")"/intel.db* "{seen}"; dirname "$3" > "{seen}/work" ;;
+esac""",
+    )
 
     def run() -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["sh"],
-            input=script + '\nrc=$?; printf "%s\n" "${work}" > "${HOME}/work"; exit "${rc}"\n',
+            input=script,
             text=True,
             capture_output=True,
-            env={**os.environ, "HOME": str(home), "TMPDIR": str(tmp_path / "tmp")},
+            env={
+                **os.environ,
+                "HOME": str(home),
+                "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+                "work": str(mine),  # 同じ名前の変数を、前から使っているシェル
+            },
             cwd=README.parent,
             check=False,
         )
 
-    # コピー元を間違えたら、空の DB を作って成功したように見せない
-    production_db.parent.mkdir(parents=True)
+    # コピー元を間違えたら、空の DB を作って成功したように見せない。関係の無い directory も消さない
     assert run().returncode != 0
     assert not production_db.exists()
+    assert not list(seen.iterdir())
+    assert mine.is_dir()
 
     make_db(production_db, all_migrations[:-1], tmp_path / "prod" / "migrations")
     conn = connect(production_db)
@@ -261,13 +297,16 @@ def test_readme_tries_migration_on_copy_of_production_db(tmp_path: Path) -> None
     conn.close()
     result = run()
     assert result.returncode == 0, result.stderr
-    work = Path((home / "work").read_text(encoding="utf-8").strip())
-    assert ledger(work / "intel.db") == len(all_migrations)
+    assert ledger(seen / "intel.db") == len(all_migrations)
     assert ledger(production_db) == len(all_migrations) - 1
-    conn = connect(work / "intel.db")
+    conn = connect(seen / "intel.db")
     row = conn.execute("SELECT value FROM telegram_state WHERE key = 'from'").fetchone()
     conn.close()
     assert row["value"] == "production"
+    # 本番のデータが入ったコピーを残さない(macOS の mktemp は TMPDIR を見ないので、場所を受け取る)
+    work = Path((seen / "work").read_text(encoding="utf-8").strip())
+    assert work.is_absolute() and not work.exists()
+    assert mine.is_dir()
 
 
 def test_runbook_undoes_migration_that_only_added_table(tmp_path: Path) -> None:
@@ -280,6 +319,10 @@ def test_runbook_undoes_migration_that_only_added_table(tmp_path: Path) -> None:
     copy = next(block for block in blocks if "UNDO_READY=1" in block)
     drop = next(block for block in blocks if "DROP TABLE" in block)
     check_bak = next(block for block in blocks if ".bak?" in block)
+
+    # 個人の .sqliterc(.headers on など)で、照合の出力に余分な行が混ざらないようにする
+    for block in (find, check_bak):
+        assert block.count("sqlite3 ") == block.count("sqlite3 -init /dev/null -noheader -list ")
 
     all_migrations = sorted(MIGRATIONS_DIR.glob("*.sql"))
     last = len(all_migrations)

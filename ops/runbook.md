@@ -389,10 +389,10 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
 
 1. 上の復旧手順 0・2・3 に従い、DB に書くプロセスを止め、`DB_PATH` を決め、DB を開いているプロセスが
    無いことを確かめる。
-2. 今のコードに無い migration を出す。
+2. 今のコードに無い migration を出す。`-init` などは、個人の `.sqliterc` で出力の形が変わらないようにするため。
 
    ```sh
-   sqlite3 "${DB_PATH}" 'SELECT filename FROM schema_migrations ORDER BY version;' | while read -r f; do
+   sqlite3 -init /dev/null -noheader -list "${DB_PATH}" 'SELECT filename FROM schema_migrations ORDER BY version;' | while read -r f; do
      [ -f "migrations/${f}" ] || echo "今のコードに無い: ${f}"
    done
    ```
@@ -425,8 +425,8 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
      出たら使わない。
 
      ```sh
-     sqlite3 "file:${DB_PATH}.bak?mode=ro&immutable=1" 'PRAGMA integrity_check;'
-     sqlite3 "file:${DB_PATH}.bak?mode=ro&immutable=1" 'SELECT filename FROM schema_migrations ORDER BY version;' | while read -r f; do
+     sqlite3 -init /dev/null -noheader -list "file:${DB_PATH}.bak?mode=ro&immutable=1" 'PRAGMA integrity_check;'
+     sqlite3 -init /dev/null -noheader -list "file:${DB_PATH}.bak?mode=ro&immutable=1" 'SELECT filename FROM schema_migrations ORDER BY version;' | while read -r f; do
        [ -f "migrations/${f}" ] || echo "今のコードに無い: ${f}"
      done
      ```
