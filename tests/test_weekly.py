@@ -30,6 +30,7 @@ from app.delivery.telegram import DeliveryError
 from app.focus import dismiss_topic, restore_topic
 from app.jst import JST
 from app.models import FocusEntry
+from app.purge import purge_expired
 from app.weekly import (
     PATROL_FALLBACK,
     PROMPT_VERSION,
@@ -115,10 +116,13 @@ def note(conn, item_id: int, text: str, moment: datetime) -> None:
     )
 
 
-def x_signal(conn, kind: str, tweet: str, text: str | None, moment: datetime) -> None:
+def x_signal(
+    conn, kind: str, tweet: str, text: str | None, moment: datetime, *, item_id: int | None = None
+) -> None:
     conn.execute(
-        "INSERT INTO x_signals (kind, tweet_id, text_excerpt, observed_at) VALUES (?, ?, ?, ?)",
-        (kind, tweet, text, at(moment)),
+        "INSERT INTO x_signals (kind, tweet_id, text_excerpt, observed_at, item_id) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (kind, tweet, text, at(moment), item_id),
     )
 
 
@@ -184,7 +188,8 @@ def test_collect_signals_takes_this_weeks_actions_newest_first(conn) -> None:
     assert materials[0].text == "見出し 1(ソース: feed-a / 課題直結)"
     assert materials[2].text == "記事: 見出し 4 / 感想: これは試したい"
     assert materials[2].title == "見出し 4"
-    assert materials[1].title == "投稿の本文"  # X の投稿は本文の抜粋を例に使う
+    assert materials[1].text == "投稿の本文"
+    assert materials[1].title is None  # 見出しの無い X の投稿は、本文を見出しの代わりにしない
     assert all("先週" not in m.text for m in materials)  # 先週の行動は材料にしない
 
 
@@ -301,7 +306,7 @@ def test_collect_stats_lists_focus_topics_when_enabled(conn, tmp_path) -> None:
 MATERIALS = [
     Material(key="s1", kind="tg_dig", text="見出し 1", title="見出し 1"),
     Material(key="s2", kind="note", text="感想", title="見出し 1"),
-    Material(key="s3", kind="x_like", text="投稿", title="投稿"),
+    Material(key="s3", kind="x_like", text="投稿"),
     Material(key="k1", kind="stat", text="集計"),
 ]
 
@@ -328,7 +333,7 @@ def test_select_questions_keeps_grounded_hypotheses_only() -> None:
         {"kind": "tg_dig", "title": "見出し 1"},
         {"kind": "note", "title": "見出し 1"},
     ]
-    assert questions[1].evidence == [{"kind": "x_like", "title": "投稿"}, {"kind": "stat"}]
+    assert questions[1].evidence == [{"kind": "x_like", "title": None}, {"kind": "stat"}]
     assert dropped == 4
 
 
@@ -492,6 +497,76 @@ def test_run_weekly_saves_questions_once_on_sunday(conn, tmp_path) -> None:
     assert json.loads(rows[0]["evidence_json"]) == [{"kind": "note", "title": "見出し 4"}]
     assert rows[0]["message_id"] is None
     assert [q.question for q in questions] == [r["question"] for r in rows]
+
+
+def test_x_post_text_does_not_outlive_its_ttl_in_the_questions(conn, tmp_path) -> None:
+    # GH#732: 根拠の写しに X の投稿の本文を残さない。本文は 7 日で消す決まり(設計 01 §6)で、
+    # weekly_questions は purge の対象でない
+    day = timedelta(days=1)
+    posts = {
+        name: f"{name} の投稿の本文。" + "あ" * 200
+        for name in ("like", "rt", "saved", "bare", "blank", "spaces")
+    }
+    x_signal(conn, "like", "t1", posts["like"], SUNDAY_MORNING - day)
+    x_signal(conn, "self_rt", "t2", posts["rt"], SUNDAY_MORNING - 2 * day)
+    saved = add_item(conn, 1, title="保存した記事の見出し")
+    x_signal(conn, "bookmark", "t3", posts["saved"], SUNDAY_MORNING - 3 * day, item_id=saved)
+    # 記事にしたが、まだ分析していないブックマーク(X から作った記事は題を持たない)
+    bare = add_item(conn, 2)
+    conn.execute("DELETE FROM analyses WHERE item_id = ?", (bare,))
+    conn.execute("UPDATE items SET title = NULL WHERE id = ?", (bare,))
+    x_signal(conn, "bookmark", "t4", posts["bare"], SUNDAY_MORNING - 4 * day, item_id=bare)
+    x_signal(conn, "bookmark", "t5", "記事の無い投稿の本文", SUNDAY_MORNING - 5 * day)
+    # 分析の見出しが空文字・空白だけのブックマークも、見出しが無いものとして扱う
+    for number, (name, title) in enumerate((("blank", ""), ("spaces", " \u3000\n")), start=3):
+        item = add_item(conn, number)
+        conn.execute("UPDATE analyses SET title_ja = ? WHERE item_id = ?", (title, item))
+        x_signal(
+            conn, "bookmark", f"t{number + 3}", posts[name], SUNDAY_MORNING - 6 * day, item_id=item
+        )
+    engine = FakeEngine(
+        [
+            WeeklyDraft(
+                hypotheses=[
+                    hypothesis(
+                        "interest_shift", "関心が移った?", "s1", "s2", "s4", "s5", "s6", "s7"
+                    ),
+                    hypothesis("patrol", "保存して読んでいる?", "s1", "s3"),
+                ]
+            )
+        ]
+    )
+
+    run_weekly(conn, weekly_config(tmp_path), engine, logger, now=SUNDAY_MORNING)
+
+    # LLM に渡す材料は、今までどおり投稿の本文
+    assert all(f"{name} の投稿の本文。" in engine.prompts[0] for name in posts)
+    evidence = [
+        json.loads(row["evidence_json"])
+        for row in conn.execute("SELECT evidence_json FROM weekly_questions ORDER BY position")
+    ]
+    assert evidence == [
+        [
+            {"kind": "x_like", "title": None},
+            {"kind": "x_self_rt", "title": None},
+            {"kind": "x_bookmark", "title": None},
+            {"kind": "x_bookmark", "title": None},
+            {"kind": "x_bookmark", "title": None},
+            {"kind": "x_bookmark", "title": None},
+        ],
+        [
+            {"kind": "x_like", "title": None},
+            {"kind": "x_bookmark", "title": "保存した記事の見出し"},
+        ],
+    ]
+
+    # 期限を過ぎて purge した後は、投稿の本文が問いのどの列にも残っていない
+    counts = purge_expired(conn, weekly_config(tmp_path), logger)
+    assert counts["x_signal_excerpts_nullified"] == 7
+    kept = [
+        str(value) for row in conn.execute("SELECT * FROM weekly_questions") for value in tuple(row)
+    ]
+    assert not any("投稿の本文" in value for value in kept)
 
 
 @pytest.mark.parametrize(
@@ -684,6 +759,27 @@ def test_sunday_night_sends_each_question_with_buttons(conn, tmp_path) -> None:
     assert [r["message_id"] for r in rows] == [901, 902]
     assert all(r["sent_at"] for r in rows)
     assert get_state(conn, STATE_WEEKLY_SENT) == WEEK
+
+
+def test_sunday_night_sends_only_counts_for_untitled_x_posts(conn, tmp_path) -> None:
+    # GH#732: 見出しの無い X の投稿だけが根拠の問いには、例を付けない
+    only_weekly_due(conn)
+    saved_week(
+        conn,
+        ("habit", "X をよく見ている?"),
+        evidence=[
+            {"kind": "x_like", "title": None},
+            {"kind": "x_like", "title": None},
+            {"kind": "x_self_rt", "title": None},
+        ],
+    )
+    api = FakeApi()
+
+    run_due_timers(conn, weekly_config(tmp_path), api, logger, SUNDAY_NIGHT)
+
+    assert [text for _, text in api.sent] == [
+        f"{WEEKLY_INTRO}\n\n🔎 今週の仮説 1/1\nX をよく見ている?\n根拠: ❤️ 2・🔁 1"
+    ]
 
 
 def test_sunday_night_sends_weekly_after_backlog_failure(conn, tmp_path, caplog) -> None:

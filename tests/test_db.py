@@ -1,4 +1,5 @@
 import fcntl
+import json
 import os
 import shutil
 import sqlite3
@@ -149,6 +150,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (56, "056_processed_callbacks.sql"),
         (57, "057_dig_results_translation.sql"),
         (58, "058_item_translations.sql"),
+        (59, "059_weekly_evidence_x_titles.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -177,6 +179,7 @@ def test_processed_callbacks_migration_preserves_existing_rows(tmp_path: Path) -
         "056_processed_callbacks.sql",
         "057_dig_results_translation.sql",
         "058_item_translations.sql",
+        "059_weekly_evidence_x_titles.sql",
     ]
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
     assert conn.execute("PRAGMA table_list('processed_callbacks')").fetchone()["strict"] == 1
@@ -209,6 +212,7 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
         "056_processed_callbacks.sql",
         "057_dig_results_translation.sql",
         "058_item_translations.sql",
+        "059_weekly_evidence_x_titles.sql",
     ]
     rows = conn.execute("SELECT kind, value, signal_date, callback_id FROM signals").fetchall()
     assert [tuple(row) for row in rows] == [("survey_patrol", "yes", "2026-11-20", None)]
@@ -251,6 +255,7 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
         "056_processed_callbacks.sql",
         "057_dig_results_translation.sql",
         "058_item_translations.sql",
+        "059_weekly_evidence_x_titles.sql",
     ]
     assert [
         tuple(row)
@@ -300,6 +305,7 @@ def test_investigation_generation_migration_preserves_children(tmp_path: Path) -
         "056_processed_callbacks.sql",
         "057_dig_results_translation.sql",
         "058_item_translations.sql",
+        "059_weekly_evidence_x_titles.sql",
     ]
     rows = conn.execute(
         "SELECT id, generation_key, event_index, request_callback_id "
@@ -1160,3 +1166,124 @@ def test_digests_trend_json_migration_keeps_rows_and_checks_json(tmp_path: Path)
     conn.execute("UPDATE digests SET trend_json = '{\"events\": []}'")
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE digests SET trend_json = 'not json'")
+
+
+def test_weekly_evidence_migration_clears_x_titles_only(tmp_path: Path) -> None:
+    # GH#732(migration 059): x_ で始まる種類の title だけを null にする。読めない行があっても
+    # エラーにしない(止まると、朝バッチと受信デーモンが起動できない)
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in MIGRATIONS_DIR.glob("*.sql"):
+        if int(path.name[:3]) <= 58:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path, before)
+
+    def dumps(evidence: object) -> str:  # save_questions と同じ書き方
+        return json.dumps(evidence, ensure_ascii=False)
+
+    post = "投稿の本文; \"引用\" 'と'\n改行 🧵"
+    cleared = [  # (前, 後)
+        (
+            [
+                {"kind": "note", "title": post},  # ほかの種類は、本文に見える題でも変えない
+                {"kind": "x_like", "title": post},
+                {"kind": "stat"},
+                {"kind": "x_self_rt", "title": post},
+                {"kind": "tg_dig", "title": None},
+                {"kind": "x_bookmark", "title": "見出し"},
+            ],
+            [
+                {"kind": "note", "title": post},
+                {"kind": "x_like", "title": None},
+                {"kind": "stat"},
+                {"kind": "x_self_rt", "title": None},
+                {"kind": "tg_dig", "title": None},
+                {"kind": "x_bookmark", "title": None},
+            ],
+        ),
+        # リポストだけ・ブックマークだけが X の根拠の行も直す
+        (
+            [{"kind": "x_self_rt", "title": post}, {"kind": "stat"}],
+            [{"kind": "x_self_rt", "title": None}, {"kind": "stat"}],
+        ),
+        ([{"kind": "x_bookmark", "title": post}], [{"kind": "x_bookmark", "title": None}]),
+        (  # 10 件を超えても順番は変わらない
+            [{"kind": "x_like", "title": post}]
+            + [{"kind": "note", "title": f"見出し {n}"} for n in range(12)],
+            [{"kind": "x_like", "title": None}]
+            + [{"kind": "note", "title": f"見出し {n}"} for n in range(12)],
+        ),
+        (  # object でない要素・ほかの key・入れ子の title が混ざっても、x_ の title だけを変える
+            [
+                "x_like",
+                1,
+                2.5,
+                None,
+                True,
+                False,
+                ["x_like"],
+                {"kind": "x_like"},
+                {"title": "種類の無い要素"},
+                {"at": 1, "title": post, "kind": "x_like", "more": {"title": "中"}},
+            ],
+            [
+                "x_like",
+                1,
+                2.5,
+                None,
+                True,
+                False,
+                ["x_like"],
+                {"kind": "x_like"},
+                {"title": "種類の無い要素"},
+                {"at": 1, "title": None, "kind": "x_like", "more": {"title": "中"}},
+            ],
+        ),
+    ]
+    unchanged = [
+        "",
+        "壊れた",
+        '[{"kind": "x_like", "title": "途中',
+        '[{"kind": "x_like", "title": NaN}]',
+        "null",
+        "3",
+        '"x_like"',
+        '{"kind": "x_like", "title": "配列でない"}',
+        '{"s1": {"kind": "x_like", "title": "配列でない"}}',
+        "[]",
+        dumps([{"kind": "stat"}]),
+        dumps([{"kind": "x_like"}]),  # title の key を足さない
+        dumps([{"kind": "x_like", "title": None}]),
+        dumps(["x_like", 1, None, True, ["x_like"], {"title": "種類の無い要素"}]),
+        # x_ で始まらない種類(_ を 1 文字の任意の字として比べない)
+        dumps([{"kind": "xylophone", "title": "見出し"}, {"kind": 1, "title": "見出し"}]),
+        dumps([{"kind": "tg_useful", "title": "見出し"}, {"kind": "note", "title": post}]),
+    ]
+    texts = [dumps(evidence) for evidence, _ in cleared] + unchanged
+    conn.executemany(
+        "INSERT INTO weekly_questions (week_date, position, kind, question, evidence_json, "
+        "prompt_version, profile_line) VALUES ('2026-10-25', ?, 'habit', '問い?', ?, "
+        "'weekly-v003', '足す 1 行')",
+        list(enumerate(texts, start=1)),
+    )
+    other_columns = (
+        "SELECT id, week_date, position, kind, question, run_id, prompt_version, created_at, "
+        "message_id, sent_at, focus_topic_id, profile_line FROM weekly_questions ORDER BY id"
+    )
+    others = [tuple(row) for row in conn.execute(other_columns)]
+
+    assert apply_migrations(conn, db_path) == ["059_weekly_evidence_x_titles.sql"]
+
+    after = [
+        row["evidence_json"]
+        for row in conn.execute("SELECT evidence_json FROM weekly_questions ORDER BY id")
+    ]
+    # 書き直した行は SQLite が区切りの空白を詰めるので、同じ書き方に直して比べる(key の順も見る)
+    assert [dumps(json.loads(text)) for text in after[: len(cleared)]] == [
+        dumps(expected) for _, expected in cleared
+    ]
+    assert after[len(cleared) :] == unchanged  # ほかの行は 1 文字も変えない
+    assert [tuple(row) for row in conn.execute(other_columns)] == others
+    conn.close()
