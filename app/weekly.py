@@ -267,8 +267,10 @@ def collect_signals(conn: sqlite3.Connection, now: datetime) -> list[Material]:
         (start, end),
     ):
         text = row["text_excerpt"] or row["title"]
+        # 空白だけの見出しも、送る文では例に出ない(evidence_line)ので、無いものとして扱う
+        title = row["title"] if _one_line(row["title"] or "") else None
         if text:
-            found.append((f"x_{row['kind']}", row["observed_at"], text, row["title"] or None))
+            found.append((f"x_{row['kind']}", row["observed_at"], text, title))
     for row in conn.execute(
         f"""
         SELECT f.created_at, {_LATEST_TITLE.format(item="f.item_id")} AS title

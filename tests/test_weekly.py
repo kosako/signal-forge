@@ -505,7 +505,7 @@ def test_x_post_text_does_not_outlive_its_ttl_in_the_questions(conn, tmp_path) -
     day = timedelta(days=1)
     posts = {
         name: f"{name} の投稿の本文。" + "あ" * 200
-        for name in ("like", "rt", "saved", "bare", "blank")
+        for name in ("like", "rt", "saved", "bare", "blank", "spaces")
     }
     x_signal(conn, "like", "t1", posts["like"], SUNDAY_MORNING - day)
     x_signal(conn, "self_rt", "t2", posts["rt"], SUNDAY_MORNING - 2 * day)
@@ -517,15 +517,20 @@ def test_x_post_text_does_not_outlive_its_ttl_in_the_questions(conn, tmp_path) -
     conn.execute("UPDATE items SET title = NULL WHERE id = ?", (bare,))
     x_signal(conn, "bookmark", "t4", posts["bare"], SUNDAY_MORNING - 4 * day, item_id=bare)
     x_signal(conn, "bookmark", "t5", "記事の無い投稿の本文", SUNDAY_MORNING - 5 * day)
-    # 分析の見出しが空文字のブックマークも、見出しが無いものとして扱う
-    blank = add_item(conn, 3)
-    conn.execute("UPDATE analyses SET title_ja = '' WHERE item_id = ?", (blank,))
-    x_signal(conn, "bookmark", "t6", posts["blank"], SUNDAY_MORNING - 6 * day, item_id=blank)
+    # 分析の見出しが空文字・空白だけのブックマークも、見出しが無いものとして扱う
+    for number, (name, title) in enumerate((("blank", ""), ("spaces", " \u3000\n")), start=3):
+        item = add_item(conn, number)
+        conn.execute("UPDATE analyses SET title_ja = ? WHERE item_id = ?", (title, item))
+        x_signal(
+            conn, "bookmark", f"t{number + 3}", posts[name], SUNDAY_MORNING - 6 * day, item_id=item
+        )
     engine = FakeEngine(
         [
             WeeklyDraft(
                 hypotheses=[
-                    hypothesis("interest_shift", "関心が移った?", "s1", "s2", "s4", "s5", "s6"),
+                    hypothesis(
+                        "interest_shift", "関心が移った?", "s1", "s2", "s4", "s5", "s6", "s7"
+                    ),
                     hypothesis("patrol", "保存して読んでいる?", "s1", "s3"),
                 ]
             )
@@ -547,6 +552,7 @@ def test_x_post_text_does_not_outlive_its_ttl_in_the_questions(conn, tmp_path) -
             {"kind": "x_bookmark", "title": None},
             {"kind": "x_bookmark", "title": None},
             {"kind": "x_bookmark", "title": None},
+            {"kind": "x_bookmark", "title": None},
         ],
         [
             {"kind": "x_like", "title": None},
@@ -556,7 +562,7 @@ def test_x_post_text_does_not_outlive_its_ttl_in_the_questions(conn, tmp_path) -
 
     # 期限を過ぎて purge した後は、投稿の本文が問いのどの列にも残っていない
     counts = purge_expired(conn, weekly_config(tmp_path), logger)
-    assert counts["x_signal_excerpts_nullified"] == 6
+    assert counts["x_signal_excerpts_nullified"] == 7
     kept = [
         str(value) for row in conn.execute("SELECT * FROM weekly_questions") for value in tuple(row)
     ]
