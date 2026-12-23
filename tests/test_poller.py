@@ -3844,6 +3844,20 @@ def test_investigate_button_resends_a_made_but_unsent_card(conn, tmp_path) -> No
     assert worker.kicks == 1  # 送れていないカードを送り直す
 
 
+def test_investigate_button_starts_dig_now_even_if_answer_expired(conn, tmp_path) -> None:
+    # 答えが期限切れで失敗しても、子の起動は試みる(次の見回りまで最大 10 分待たせない。GH#730)
+    class ExpiredApi(FakeApi):
+        def answer_callback_query(self, callback_query_id, *, text=None):
+            raise DeliveryError("query is too old")
+
+    worker = FakeWorker()
+    api = ExpiredApi([[investigate_press(add_header_with_buttons(conn), 1)]])
+
+    poll_once(conn, make_config(tmp_path), api, logger, dig_now_worker=worker)
+
+    assert worker.kicks == 1
+
+
 @pytest.mark.parametrize("data", ["e:1:²", "e:1:12", "e:x:1", "e:1:1:1"])
 def test_malformed_investigate_callback_is_discarded(conn, tmp_path, data) -> None:
     digest_id = add_header_with_buttons(conn)
