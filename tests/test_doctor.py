@@ -16,7 +16,7 @@ from app.connectors.base import FatalError, RetryableError
 from app.connectors.x import XApiSession, XCredentials
 from app.db import MigrationError, apply_migrations, connect
 from app.delivery.state import set_state
-from app.delivery.surveys import set_timer_failures
+from app.delivery.surveys import STATE_TIMER_FAILURES, set_timer_failures
 from app.doctor import (
     CanaryProbe,
     CheckResult,
@@ -967,7 +967,8 @@ def test_launchd_reads_timer_failure_without_timezone(config_dir, tmp_path) -> N
     # GH#731: タイムゾーンの無い日時が残っていても、doctor を止めない
     conn = connect(tmp_path / "intel.db")
     set_state(conn, "poller_last_ok_at", datetime.now(UTC).isoformat())
-    set_timer_failures(conn, {"watchdog": datetime.now()})
+    saved = json.dumps({"watchdog": datetime.now().isoformat()})
+    set_state(conn, STATE_TIMER_FAILURES, saved)
     conn.close()
 
     result = by_number(doctor(config_dir, tmp_path), 8)
