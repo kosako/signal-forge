@@ -102,9 +102,9 @@ def _record_investigation(
         api.answer_callback_query(callback_id, text="⚠️ 受け付けに失敗、もう一度押してください")
         return
     logger.info(f"調査のボタン: {outcome}", extra=log_extra)
-    api.answer_callback_query(callback_id, text=_INVESTIGATE_ANSWERS[outcome].format(n=number))
     if outcome in _INVESTIGATE_KICK and dig_now_worker is not None:
-        dig_now_worker.kick(logger)
+        dig_now_worker.kick(logger)  # 答えが期限切れで失敗しても起動する(GH#730)
+    api.answer_callback_query(callback_id, text=_INVESTIGATE_ANSWERS[outcome].format(n=number))
     # 今の重点のボタン(GH#433)を消さないよう、盤面は両方のボタンで作り直す
     keyboard = header_keyboard(
         digest_id, entries, focus_entries, marked=marked, dismissed=dismissed

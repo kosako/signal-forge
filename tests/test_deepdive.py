@@ -883,6 +883,43 @@ def finish_blocked_write(blocker: SimpleNamespace) -> list[threading.Thread]:
     return [thread for thread in threads if thread.is_alive()]
 
 
+def dig_now_with_broken_vault(conn, config, factory, api, monkeypatch, broken: str) -> None:
+    """ノートを保存できない vault で `intel dig-now` を 1 回動かす。抜けると vault は直っている。
+
+    broken は unwritable(書き込めない)か stalled(応答しない)。応答しない vault で止まった
+    スレッドは、ノートを書き終えないまま実行とともに消える(次の実行は別のプロセス)。
+    """
+    exited = threading.Event()
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("vault に書けない")
+
+    def stall(*_args: object, **_kwargs: object) -> None:
+        exited.wait(30)
+        raise OSError("応答しないまま実行が終わった")
+
+    if broken == "unwritable":
+        write, guard, error = refuse, VaultGuard(), "ノート公開 PermissionError"
+    else:
+        write, guard, error = stall, VaultGuard(timeout_s=0.05), "ノート公開 VaultStalled"
+    with monkeypatch.context() as m:
+        m.setattr(dig_publish, "atomic_write", write)
+        try:
+            with pytest.raises(DigError, match=error):
+                run_dig_now(conn, config, factory, api, logger, vault=guard)
+        finally:
+            assert finish_blocked_write(SimpleNamespace(release=exited)) == []
+
+
+class CardRefusingApi(FakeApi):
+    """カードの送信だけが失敗する(⚠️ の知らせは送れる)。"""
+
+    def send_message(self, chat_id: int, text: str, *, reply_markup=None) -> int:
+        if not text.startswith("⚠️"):
+            raise RuntimeError("送信失敗")
+        return super().send_message(chat_id, text, reply_markup=reply_markup)
+
+
 def test_publish_stall_keeps_body_in_ledger_and_moves_on(conn, config, monkeypatch) -> None:
     # vault が応答しない(macOS の確認待ちなど)ときは上限の時間で見切り、本文を台帳に残した
     # まま先へ進む。公開済みの件のカードは送り、段は失敗として知らせる(GH#234)
@@ -3259,6 +3296,10 @@ def test_unpublished_ledger_note_is_neutralized_on_publish(conn, config) -> None
 # --- 今すぐの深掘り(GH#388。設計 06 §3) ---
 
 NOW_FAILED = "⚠️ {id} の今すぐの深掘りを作れませんでした。明朝の深掘りに回します"
+NOW_UNSAVED = (
+    "⚠️ {id} の深掘りは作り終えましたが、ノートを保存できていません。"
+    "保存できればカードが自動で届きます"
+)
 
 
 _now_callbacks = iter(range(1, 10_000))
@@ -3890,6 +3931,100 @@ def test_dig_now_resends_unsent_card_without_requests(conn, config) -> None:
 
     assert engines == {} and len(api.sent) == 1
     assert conn.execute("SELECT message_id FROM dig_results").fetchone()[0] == 901
+
+
+@pytest.mark.parametrize("broken", ["unwritable", "stalled"])
+def test_dig_now_tells_once_that_the_note_is_not_saved(conn, config, monkeypatch, broken) -> None:
+    # 作り終えてノートを保存できないと、カードが届かない。待てばよいと分かるように 1 回だけ知らせ、
+    # poller が起動し直しても増やさない。保存できたら、作り直さずにカードを送る(GH#730)
+    item = add_item(conn, "https://ja.example/記事", language="ja")
+    enqueue(conn, item)
+    request_now(conn, config, item)
+    api = FakeApi()
+    dig_now_with_broken_vault(conn, config, make_factory({}), api, monkeypatch, broken)
+    assert api.sent == [(10, NOW_UNSAVED.format(id=item))]
+
+    engines: dict[str, ScriptedEngine] = {}
+    for _ in range(3):
+        dig_now_with_broken_vault(conn, config, make_factory(engines), api, monkeypatch, broken)
+    assert len(api.sent) == 1
+
+    assert run_dig_now(conn, config, make_factory(engines), api, logger) is True
+    assert engines == {}
+    assert len(api.sent) == 2 and f"#{item}" in api.sent[1][1]
+    assert len(list(deepdive_dir(config).glob("*-深掘り.md"))) == 1
+
+
+def test_dig_now_tells_only_about_the_note_made_in_that_run(conn, config, monkeypatch) -> None:
+    # 前の実行の残りも同じ公開でまた失敗するが、知らせるのは新しく作った件だけ(GH#730)
+    items = [add_item(conn, f"https://ja.example/{i}", language="ja") for i in (1, 2)]
+    # 前に掘って送り終えた行があり、台帳の行の id は item の id とずれている
+    conn.execute(
+        "INSERT INTO dig_results"
+        " (item_id, note_name, card_text, dig_date, published_at, message_id)"
+        " VALUES (?, 'n-深掘り', 'カード', '2026-07-01', '2026-07-01T00:00:00Z', 700)",
+        (items[0],),
+    )
+    api = FakeApi()
+    for item in items:
+        enqueue(conn, item)
+        request_now(conn, config, item)
+        dig_now_with_broken_vault(conn, config, make_factory({}), api, monkeypatch, "unwritable")
+
+    assert [text for _, text in api.sent] == [NOW_UNSAVED.format(id=item) for item in items]
+
+
+def test_dig_now_does_not_tell_about_a_leftover_note(conn, config, tmp_path) -> None:
+    # この実行で作った件は保存でき、前の残りだけがまた失敗した。カードだけが届く(GH#730)
+    leftover = add_item(conn, "https://ja.example/leftover", language="ja")
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text, note_markdown)"
+        " VALUES (?, 'n-深掘り', 'カード', '解説本文')",
+        (leftover,),
+    )
+    deepdive_dir(config).mkdir(parents=True)
+    (deepdive_dir(config) / "n-深掘り.md").symlink_to(tmp_path / "outside.md")
+    item = add_item(conn, "https://ja.example/記事", language="ja")
+    enqueue(conn, item)
+    request_now(conn, config, item)
+    api = FakeApi()
+
+    with pytest.raises(DigError, match=f"item {leftover}: ノート公開 VaultPathError"):
+        run_dig_now(conn, config, make_factory({}), api, logger)
+
+    [(_, card)] = api.sent
+    assert f"#{item}" in card
+
+
+def test_dig_now_does_not_tell_unsaved_when_only_the_card_failed(conn, config) -> None:
+    # ノートは保存できた。送信先が落ちているときの失敗なので、保存できていないとは知らせない
+    item = add_item(conn, "https://ja.example/記事", language="ja")
+    enqueue(conn, item)
+    request_now(conn, config, item)
+    api = CardRefusingApi()
+
+    with pytest.raises(DigError, match="カード送信"):
+        run_dig_now(conn, config, make_factory({}), api, logger)
+
+    assert api.sent == []
+
+
+def test_dig_now_failure_notice_is_tried_only_once(conn, config) -> None:
+    # 作れなかったことの知らせを送れなくても、次の実行は知らせ直さない。依頼は閉じているので、
+    # 押し直せば受け付け直す(設計 06 §3)
+    item = add_item(conn, "https://ja.example/記事", language="ja")
+    enqueue(conn, item)
+    request_now(conn, config, item)
+    with pytest.raises(DigError):
+        run_dig_now(
+            conn, config, make_factory({}, fail_for={"DigDraft"}), FakeApi(fail=True), logger
+        )
+    api = FakeApi()
+
+    assert run_dig_now(conn, config, make_factory({}), api, logger) is True
+
+    assert api.sent == []
+    request_now(conn, config, item)  # 受け付ける
 
 
 def test_dig_now_clears_started_mark_of_passed_interrupted_row(conn, config) -> None:

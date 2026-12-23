@@ -3130,6 +3130,12 @@ def digest_now_press(
     return update
 
 
+NOW_UNSENT = (
+    "⚡ {id} は作り終えています。ノートの保存かカードの送信がまだ済んでいません。"
+    "済みしだいカードが届きます"
+)
+
+
 def test_digest_now_button_accepts_request(conn, tmp_path) -> None:
     [item] = add_digest_item_messages(conn)
     worker = FakeWorker()
@@ -3220,6 +3226,24 @@ def test_digest_now_button_refused_when_dig_is_off(conn, tmp_path) -> None:
 
     assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
     assert api.answered == [("cb1", "深掘りをしない設定です")]
+
+
+def test_digest_now_button_on_unsent_dig_starts_dig_now(conn, tmp_path) -> None:
+    [item] = add_digest_item_messages(conn)
+    conn.execute(
+        "INSERT INTO dig_queue (item_id, status, source) VALUES (?, 'done', 'request')", (item,)
+    )
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text) VALUES (?, 'n', 'カード')", (item,)
+    )
+    worker = FakeWorker()
+    api = FakeApi([[digest_now_press(item)]])
+
+    poll_once(conn, make_config(tmp_path), api, logger, dig_now_worker=worker)
+
+    assert api.answered == [("cb1", NOW_UNSENT.format(id=item))]
+    assert worker.kicks == 1
+    assert api.edited == [(CHAT_ID, 55, reaction_keyboard(item, with_now=True, now_marked=True))]
 
 
 def test_digest_now_button_without_body_answers_and_writes_nothing(conn, tmp_path) -> None:
@@ -3823,6 +3847,20 @@ def test_investigate_button_resends_a_made_but_unsent_card(conn, tmp_path) -> No
     poll_once(conn, config, api, logger, dig_now_worker=worker)
     assert api.answered == [("cb2", "🔎 1 件目は調べ終えています。カードを送り直します")]
     assert worker.kicks == 1  # 送れていないカードを送り直す
+
+
+def test_investigate_button_starts_dig_now_even_if_answer_expired(conn, tmp_path) -> None:
+    # 答えが期限切れで失敗しても、子の起動は試みる(次の見回りまで最大 10 分待たせない。GH#730)
+    class ExpiredApi(FakeApi):
+        def answer_callback_query(self, callback_query_id, *, text=None):
+            raise DeliveryError("query is too old")
+
+    worker = FakeWorker()
+    api = ExpiredApi([[investigate_press(add_header_with_buttons(conn), 1)]])
+
+    poll_once(conn, make_config(tmp_path), api, logger, dig_now_worker=worker)
+
+    assert worker.kicks == 1
 
 
 @pytest.mark.parametrize("data", ["e:1:²", "e:1:12", "e:x:1", "e:1:1:1"])

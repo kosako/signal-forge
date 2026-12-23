@@ -128,6 +128,7 @@ from app.export.obsidian import FORBIDDEN_IN_SLUG, render_frontmatter
 from app.http import HttpClient
 from app.investigate import FAILED_NOTICE as _INVESTIGATE_FAILED
 from app.investigate import NO_MATERIAL_NOTICE as _INVESTIGATE_NO_MATERIAL
+from app.investigate import UNSAVED_NOTICE as _INVESTIGATE_UNSAVED
 from app.investigate import (
     NoMaterialError,
     XRead,
@@ -497,6 +498,7 @@ def run_dig_now(
       取りこぼしで、カードは朝の分が届いている)。本文が消えていたら閉じて知らせる
     - 1 件ごとに公開と送信まで進め、次の依頼で前のカードを待たせない。中断した分(未公開の
       ノート・未送信のカード。朝の分を含む)は、朝の調査段と同じく台帳から再開する
+    - 作り終えてノートを保存できなければ、その件を 1 回だけ知らせる(GH#730。_publish_and_send)
     """
     with _db_side_lock(conn, _DIG_NOW_LOCK_SUFFIX) as acquired:
         if not acquired:
@@ -567,6 +569,20 @@ _NOW_NO_BODY = "⚠️ {item_id} は本文が無いため、今すぐの深掘�
 _NOW_REFETCH_FAILED = (
     "⚠️ {item_id} は本文をリンク先から取り直せなかったため、今すぐの深掘りを作れませんでした"
 )
+# 作り終えたが、ノートを保存できなかったときの知らせ(GH#730)
+_NOW_UNSAVED = (
+    "⚠️ {item_id} の深掘りは作り終えましたが、ノートを保存できていません。"
+    "保存できればカードが自動で届きます"
+)
+
+
+@dataclass(frozen=True)
+class _Made:
+    """この実行で作って台帳に記帳した 1 件(ノートを保存できなかったら知らせる相手。GH#730)。"""
+
+    table: Literal["dig_results", "news_investigations"]
+    id: int
+    unsaved_notice: str
 
 
 def _run_dig_now_locked(
@@ -675,7 +691,7 @@ def _run_dig_now_locked(
             _notify_now(config, api, logger, run_id, _NOW_NO_BODY.format(item_id=candidate.item_id))
             continue
         try:
-            _dig_one(
+            result_id = _dig_one(
                 conn,
                 config,
                 engine_factory,
@@ -701,7 +717,8 @@ def _run_dig_now_locked(
             if isinstance(e, _ReviewLedgerError):
                 review_ledger_failed = True
             continue
-        failures.extend(_publish_and_send(conn, config, api, logger, run_id, vault))
+        made = _Made("dig_results", result_id, _NOW_UNSAVED.format(item_id=candidate.item_id))
+        failures.extend(_publish_and_send(conn, config, api, logger, run_id, vault, made=made))
 
     if review_ledger_failed:
         logger.warning(
@@ -814,7 +831,12 @@ def _run_investigations(
             continue
         record_generated(conn, request.id, generated)
         logger.info(f"出来事の調査を作った(材料 {len(materials)} 件)", extra=log_extra)
-        failures.extend(_publish_and_send(conn, config, api, logger, run_id, vault))
+        made = _Made(
+            "news_investigations",
+            request.id,
+            _INVESTIGATE_UNSAVED.format(date=request.digest_date, index=request.event_index),
+        )
+        failures.extend(_publish_and_send(conn, config, api, logger, run_id, vault, made=made))
     return failures
 
 
@@ -825,12 +847,19 @@ def _publish_and_send(
     logger: logging.Logger,
     run_id: str | None,
     vault: VaultGuard,
+    *,
+    made: _Made | None = None,
 ) -> list[str]:
     """台帳の未公開のノートを公開し、未送信のカードを送る(dig.lock の中で。GH#388)。
 
     dig.lock が取れなければ何もしない。持っている実行(朝バッチの dig 段・`intel dig`)が、
     段の終わりに同じ台帳から公開・送信する。間に合わなかった分は、poller が送れていない
     カード(作った経路を問わない)を見て `intel dig-now` を起動し直す。
+
+    made = この実行で作ったばかりの件。公開を試みても未公開のままなら、保存できていないことを
+    知らせる(GH#730)。生成は 1 件につき 1 回なので、知らせも 1 件につき 1 回になる。渡さない
+    呼び出し(前の実行の残りの再開)と、一緒に失敗した残りの件では知らせない。知らせると、保存
+    できない間、poller が 10 分おきに起動し直すたびに届くため。
     """
     with _dig_lock(conn, "dig-now") as acquired:
         if not acquired:
@@ -842,7 +871,19 @@ def _publish_and_send(
         failures = _publish_pending_notes(conn, config, logger, run_id, vault)
         if api is not None:
             failures.extend(_send_pending_cards(conn, config, api, logger, run_id))
-        return failures
+    if made is not None and _unpublished(conn, made):
+        _notify_now(config, api, logger, run_id, made.unsaved_notice)
+    return failures
+
+
+def _unpublished(conn: sqlite3.Connection, made: _Made) -> bool:
+    """その件のノートが未公開のままか(カードの送信だけの失敗は含まない)。"""
+    return (
+        conn.execute(
+            f"SELECT 1 FROM {made.table} WHERE id = ? AND published_at IS NULL", (made.id,)
+        ).fetchone()
+        is not None
+    )
 
 
 def _notify_now(
@@ -852,7 +893,10 @@ def _notify_now(
     run_id: str | None,
     text: str,
 ) -> None:
-    """今すぐの依頼を作れなかったことを知らせる(GH#388)。知らせの失敗はログだけ残す。"""
+    """今すぐの依頼を作れなかった(GH#388)か、ノートを保存できなかった(GH#730)ことを知らせる。
+
+    1 回だけ試み、失敗はログだけ残す(次の実行は知らせ直さない。設計 06 §3)。
+    """
     if api is None:
         return
     try:
@@ -1104,8 +1148,10 @@ def _dig_one(
     day: str,
     logger: logging.Logger,
     run_id: str | None,
-) -> None:
+) -> int:
     """1 item の深掘り: LLM 生成 → 生成物を台帳へ write-ahead(短トランザクション)。
+
+    戻り値は記帳した台帳の行(dig_results)の id。
 
     ファイル公開・カード送信はここでは行わない(_publish_pending_notes /
     _send_pending_cards が台帳から実行する)。生成と公開・送信を分けるのは、
@@ -1163,7 +1209,7 @@ def _dig_one(
     # 接続は autocommit のため、台帳とキューの原子性は明示トランザクションで作る
     conn.execute("BEGIN IMMEDIATE")
     try:
-        conn.execute(
+        result_id = conn.execute(
             """
             INSERT INTO dig_results
               (item_id, run_id, note_name, source_note_name, angle, card_text,
@@ -1187,7 +1233,7 @@ def _dig_one(
                 int(candidate.on_demand),
                 day,
             ),
-        )
+        ).lastrowid
         if candidate.from_digest:
             done = _record_digest_pick(conn, candidate.item_id)
         else:
@@ -1230,6 +1276,7 @@ def _dig_one(
         f"deepdive 生成 item={candidate.item_id} note={note_name}",
         extra={"run_id": run_id, "stage": "dig", "item_id": candidate.item_id},
     )
+    return result_id
 
 
 def _record_digest_pick(conn: sqlite3.Connection, item_id: int) -> int:

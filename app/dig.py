@@ -515,6 +515,7 @@ NowRequestOutcome = Literal[
     "pending",  # 受け付け済み(二重押し)
     "running",  # 作っている途中
     "done",  # 掘り終えている(掘り直さない。調べ直しはカードへのリプライ。GH#137)
+    "unsent",  # 掘り終えたが、カードを送れていない(掘り直さず、公開・送信を進める。GH#730)
     "dug_today",  # 今日もう掘った(同じ日に 2 回は掘らない。_DUG_ON_DAY)
     "no_body",  # 本文が無く、リンク先から取り直せもしない(has_material・refetchable)
     "no_item",  # item が無い(偽造か壊れた data)
@@ -574,7 +575,8 @@ def request_dig_now(
     - queued: 依頼の印だけを付け、updated_at・観点・requested_at は変えない。朝の生成中にその
       item を掘っていても、done 化の compare-and-set を外さない(朝のカードで依頼が満たされ、
       done 化が依頼の印も閉じる)
-    - done: 掘り直さない(書かない)
+    - done: 掘り直さない(書かない)。送れていないカードがあれば unsent と答え、呼び出し側が
+      `intel dig-now` を起動して公開・送信を進める(GH#730)
     requested_at は付けない。作れなかったときに `intel dig-now` が付けて、明朝の深掘りの
     ①(リプライ指定)へ回す(close_now_request)。
     from_backlog = 未消化一覧のボタンか。そうなら、状態を変える操作(足す・passed から戻す)に
@@ -596,7 +598,7 @@ def request_dig_now(
     if queue is not None and queue["now_callback_id"] == callback_id:
         return "duplicate"
     if status == "done":
-        return "done"
+        return "unsent" if has_unsent_cards(conn, item_id) else "done"
     if queue is not None and (
         queue["now_started_at"] is not None or queue["now_requested_at"] is not None
     ):
@@ -675,15 +677,19 @@ def now_requests_ahead(conn: sqlite3.Connection, item_id: int) -> int:
     ).fetchone()[0]
 
 
-def has_unsent_cards(conn: sqlite3.Connection) -> bool:
-    """台帳に未送信のカード(未公開のノートを含む中断分)があるか。
+def has_unsent_cards(conn: sqlite3.Connection, item_id: int | None = None) -> bool:
+    """台帳に未送信のカード(未公開のノートを含む中断分)があるか。item_id を渡せばその item だけ。
 
     朝の調査段と今すぐの深掘りが再開を決めるのに使い、poller は `intel dig-now` を起動して送り
     直す合図にする(GH#388)。今すぐの依頼を朝の段が引き受けて作った分(on_demand = 0)も、
     送れなかったら朝を待たずに送り直すため、作った経路を問わない。
     """
     return (
-        conn.execute("SELECT 1 FROM dig_results WHERE message_id IS NULL LIMIT 1").fetchone()
+        conn.execute(
+            "SELECT 1 FROM dig_results WHERE message_id IS NULL "
+            "AND item_id = coalesce(?, item_id) LIMIT 1",
+            (item_id,),
+        ).fetchone()
         is not None
     )
 
