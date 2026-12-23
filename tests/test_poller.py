@@ -1775,10 +1775,153 @@ def test_run_poller_shortens_wait_only_for_running_worker_with_pending_work(
     assert api.timeouts == [expected]
 
 
-def test_run_poller_uses_normal_wait_when_pending_check_fails(conn, tmp_path) -> None:
+SWEEP_NAMES = {
+    "answer": "質問への返事の見回り",
+    "dig-now": "今すぐの深掘りの見回り",
+    "translate": "記事の和訳の見回り",
+}
+
+
+class BrokenWorker(FakeWorker):
+    def __init__(self, error: Exception):
+        super().__init__()
+        self.error = error
+
+    def sweep(self, conn, logger) -> None:
+        super().sweep(conn, logger)
+        raise self.error
+
+
+@pytest.mark.parametrize("broken", list(SWEEP_NAMES))
+def test_run_poller_survives_unexpected_sweep_failure(
+    conn, tmp_path, monkeypatch, caplog, broken
+) -> None:
+    # GH#743: 子の見回り 1 つの想定外の例外で、ほかの見回り・内蔵タイマー・受信を止めない
+    from app.delivery import poller
+    from app.delivery.surveys import timer_failures
+
+    now = datetime(2026, 12, 23, 10, 0, tzinfo=JST)
+    timers: list[datetime] = []
+    monkeypatch.setattr(poller, "run_due_timers", lambda *args, **kwargs: timers.append(args[4]))
+    workers = {name: FakeWorker() for name in SWEEP_NAMES}
+    workers[broken] = BrokenWorker(KeyError("SECRET-BODY"))
+    api = FakeApi([[make_message_update("https://example.com/a")]])
+    clocks = [0.0, 1.0, poller.TIMER_RETRY_S - 1.0]  # 3 周とも、試し直すまでの間隔の中
+    elapsed = {"now": 0.0}
+
+    def should_stop() -> bool:
+        if not clocks:
+            return True
+        elapsed["now"] = clocks.pop(0)
+        return False
+
+    with caplog.at_level(logging.ERROR, logger=logger.name):
+        run_poller(
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            sleep=lambda s: pytest.fail("待たずに受信を続ける"),
+            should_stop=should_stop,
+            now_fn=lambda: now,
+            clock=lambda: elapsed["now"],
+            answer_worker=workers["answer"],
+            dig_now_worker=workers["dig-now"],
+            translate_worker=workers["translate"],
+        )
+
+    assert {name: worker.sweeps for name, worker in workers.items()} == {
+        name: 1 if name == broken else 3 for name in SWEEP_NAMES
+    }
+    assert len(timers) == len(api.offsets) == 3
+    assert len(manual_items(conn)) == 1
+    assert timer_failures(conn) == {SWEEP_NAMES[broken]: now}  # 翌朝の知らせと doctor #8 が読む
+    errors = [record.getMessage() for record in caplog.records]
+    assert len(errors) == 1
+    assert SWEEP_NAMES[broken] in errors[0] and "KeyError (app/delivery/" in errors[0]
+    assert "SECRET-BODY" not in caplog.text
+
+
+def test_run_poller_retries_failed_sweep_after_interval(conn, tmp_path) -> None:
+    from app.delivery.poller import TIMER_RETRY_S
+
+    class OnceBrokenWorker(FakeWorker):
+        def sweep(self, conn, logger) -> None:
+            super().sweep(conn, logger)
+            if self.sweeps == 1:
+                raise KeyError("title")
+
+    worker = OnceBrokenWorker()
+    clocks = [0.0, TIMER_RETRY_S, TIMER_RETRY_S + 1.0]
+    elapsed = {"now": 0.0}
+    sweeps = []
+
+    def should_stop() -> bool:
+        sweeps.append(worker.sweeps)
+        if not clocks:
+            return True
+        elapsed["now"] = clocks.pop(0)
+        return False
+
+    run_poller(
+        conn,
+        make_config(tmp_path),
+        FakeApi(),
+        logger,
+        should_stop=should_stop,
+        clock=lambda: elapsed["now"],
+        answer_worker=worker,
+        dig_now_worker=FakeWorker(),
+        translate_worker=FakeWorker(),
+    )
+    assert sweeps == [0, 1, 2, 3]  # 間隔が過ぎたら試し直し、成功した後は毎周期に戻る
+
+
+@pytest.mark.parametrize("broken", list(SWEEP_NAMES))
+def test_run_poller_sweep_db_error_boundary(conn, tmp_path, broken) -> None:
+    # GH#743: ロック競合は今までどおり 30 秒待って次の周期で見回り、恒久的な DB エラーは落とす
+    from app.delivery.surveys import timer_failures
+
+    def run(error: Exception, api: FakeApi, sleeps: list[float]) -> FakeWorker:
+        workers = {name: FakeWorker() for name in SWEEP_NAMES}
+        workers[broken] = BrokenWorker(error)
+        cycles = {"n": 0}
+
+        def should_stop() -> bool:
+            cycles["n"] += 1
+            return cycles["n"] > 2
+
+        run_poller(
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            sleep=sleeps.append,
+            should_stop=should_stop,
+            clock=lambda: 0.0,
+            answer_worker=workers["answer"],
+            dig_now_worker=workers["dig-now"],
+            translate_worker=workers["translate"],
+        )
+        return workers[broken]
+
+    api, sleeps = FakeApi(), []
+    worker = run(sqlite3.OperationalError("database is locked"), api, sleeps)
+    assert worker.sweeps == 2 and sleeps == [RECONNECT_BACKOFF_S] * 2
+    assert api.offsets == []
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        run(sqlite3.OperationalError("no such table: dig_queue"), api, sleeps)
+    assert api.offsets == []
+    assert timer_failures(conn) == {}
+
+
+@pytest.mark.parametrize(
+    "error", [sqlite3.OperationalError("database is locked"), KeyError("title")]
+)
+def test_run_poller_uses_normal_wait_when_pending_check_fails(conn, tmp_path, error) -> None:
     class FailingWorker(FakeWorker):
         def has_pending_while_running(self, conn):
-            raise sqlite3.OperationalError("database is locked")
+            raise error
 
     worker = FailingWorker()
     api = FakeApi()
