@@ -1058,8 +1058,12 @@ def test_watchdog_skips_zero_yield_x_when_x_disabled(conn, tmp_path) -> None:
     assert api.sent == []
 
 
-def add_backup_record(conn, value: str) -> None:
-    set_state(conn, "backup_last_ok_at", value)
+def add_backup_record(conn, value: str | bytes) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO telegram_state (key, value) "
+        "VALUES ('backup_last_ok_at', CAST(? AS TEXT))",
+        (value,),
+    )
 
 
 def test_watchdog_tells_stale_backup_once_a_day_until_it_recovers(conn, tmp_path) -> None:
@@ -1096,9 +1100,9 @@ def test_watchdog_silent_while_backup_is_recent_or_unrecorded(conn, tmp_path, ho
     assert api.sent == []
 
 
-@pytest.mark.parametrize("value", ["壊れた値", "", "2026-10-01T00:00:00"])
+@pytest.mark.parametrize("value", ["壊れた値", "", "2026-10-01T00:00:00", b"\xff"])
 def test_watchdog_tells_missing_digest_even_if_backup_record_is_broken(
-    conn, tmp_path, value: str
+    conn, tmp_path, value: str | bytes
 ) -> None:
     # 記録の値で例外になると、watchdog ごと失敗して「未生成」も届かなくなる
     add_backup_record(conn, value)

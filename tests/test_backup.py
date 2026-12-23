@@ -26,7 +26,7 @@ from app.backup import (
 from app.config import AnalysisConfig, Config, StorageConfig, load_config
 from app.connectors.x_oauth2 import XOAuth2Token, load_token, save_token
 from app.db import apply_migrations, connect
-from app.delivery.state import get_state, set_state
+from app.delivery.state import get_state
 
 logger = logging.getLogger("test-backup")
 EXCLUDED_LOG = "バックアップ置き場をアーカイブから除外"
@@ -864,11 +864,15 @@ def test_recorded_backup_turns_stale_after_48_hours(conn) -> None:
         "2026-10-01T00:00:00",  # タイムゾーンが無い
         "0001-01-01T00:00:00+14:00",  # JST に直せない
         "2099-01-01T00:00:00Z",  # 時計が戻った
+        b"\xff",  # 文字として読めない
     ],
 )
-def test_missing_or_broken_record_is_not_stale(conn, value: str | None) -> None:
+def test_missing_or_broken_record_is_not_stale(conn, value: str | bytes | None) -> None:
     if value is not None:
-        set_state(conn, STATE_LAST_OK_AT, value)
+        conn.execute(
+            "INSERT INTO telegram_state (key, value) VALUES (?, CAST(? AS TEXT))",
+            (STATE_LAST_OK_AT, value),
+        )
     assert stale_backup_since(conn, LAST_OK + timedelta(days=30)) is None
 
 

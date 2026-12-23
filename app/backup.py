@@ -31,7 +31,7 @@ from pathlib import Path
 
 from app.config import Config
 from app.db import migration_lock
-from app.delivery.state import get_state, set_state
+from app.delivery.state import set_state
 from app.jst import JST, today_jst
 
 GENERATIONS = 14
@@ -187,10 +187,16 @@ def stale_backup_since(conn: sqlite3.Connection, now: datetime) -> str | None:
     """最後の成功が STALE_AFTER_HOURS より古ければ、その日時(JST)。そうでなければ None。
 
     記録が無い・読めないときも None(配備の直後。壊れた値は、次に成功したときに置き換わる)。
+    DB そのもののエラーは、watchdog のほかの読み取りと同じく呼び出し側に投げる。
     """
-    value = get_state(conn, STATE_LAST_OK_AT)
+    # 文字として読めない値は、TEXT のまま取り出すと DB の恒久的なエラーになり、poller が落ちる
+    row = conn.execute(
+        "SELECT CAST(value AS BLOB) FROM telegram_state WHERE key = ?", (STATE_LAST_OK_AT,)
+    ).fetchone()
+    if row is None:
+        return None
     try:
-        last_ok = datetime.fromisoformat(value or "")
+        last_ok = datetime.fromisoformat(row[0].decode())
         if now - last_ok <= timedelta(hours=STALE_AFTER_HOURS):
             return None
         return last_ok.astimezone(JST).strftime("%Y-%m-%d %H:%M")

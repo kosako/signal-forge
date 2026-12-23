@@ -200,6 +200,14 @@ FDA を付与する:
 - `~/Backups/` が iCloud 等のクラウド同期対象外であることを確認する
   (secrets 入り tar.gz を同期経路に流さない。設計 05 §5)。
 - 手動で `uv run intel run` を1回流し、`intel doctor` #10 が PASS になること。PASS には最新世代の gzip・tar を読めること、`intel.db` があり、整合性の検査に通ることも含む。
+- 次の朝の実行が終わったら次を動かし、今朝の時刻が出ること。UTC なので、日付は前日になる。何も出なければ、
+  記録ができていない。watchdog は、記録ができてからバックアップの停止を知らせる(GH#751)。doctor #10 は
+  世代のファイルだけを見るので、記録が無くても PASS になる。
+
+  ```sh
+  db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
+  sqlite3 -init /dev/null "file:$db?mode=rw" "SELECT value FROM telegram_state WHERE key = 'backup_last_ok_at';"
+  ```
 
 **バックアップが止まったと知らされたとき**(GH#751):
 
