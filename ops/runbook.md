@@ -207,7 +207,7 @@ FDA を付与する:
   値をその path に替える。
 
   ```sh
-  db=~/.local/share/intel/intel.db && [ -f "$db" ] && sqlite3 -init /dev/null "file:$db?mode=rw" "SELECT value FROM telegram_state WHERE key = 'backup_last_ok_at';"
+  db=~/.local/share/intel/intel.db && [ -f "$db" ] && sqlite3 -init /dev/null "$db" "SELECT value FROM telegram_state WHERE key = 'backup_last_ok_at';"
   ```
 
 **バックアップが止まったと知らされたとき**(GH#751):
@@ -1106,7 +1106,7 @@ migration を適用する前に取るコピー(`intel.db.bak`・`intel.db.bak.re
 
 ```sh
 db=~/.local/share/intel/intel.db
-[ -f "$db" ] && sqlite3 -init /dev/null "file:$db?mode=rw" 'PRAGMA integrity_check;'
+[ -f "$db" ] && sqlite3 -init /dev/null "$db" 'PRAGMA integrity_check;'
 ```
 
 - `ok` だけが出た: 本体は正常。下の「コピーだけが壊れているとき」へ進む。
@@ -1115,14 +1115,15 @@ db=~/.local/share/intel/intel.db
 - 何も出ない、または `unable to open database file` などのほかの error が出た: 壊れているかは分からない。
   `db` の場所と権限を直して、もう一度確かめる。
 
-`-readonly` は使わない。poller が止まっていると、正常な DB も開けないことがある。
+`-readonly` は使わない。poller が止まっていると、正常な DB も開けないことがある。`file:` で始まる URI の形にも
+しない。path に `#` などがあると、別のファイルを検査して `ok` と出ることがある。
 
 **コピーだけが壊れているとき**
 
 同じシェルで、残っているコピーを 1 つずつ確かめる。
 
 ```sh
-for f in "$db.bak" "$db.bak.retry"; do [ -f "$f" ] && echo "== $f" && sqlite3 -init /dev/null "file:$f?mode=ro&immutable=1" 'PRAGMA integrity_check;'; done
+for f in "$db.bak" "$db.bak.retry"; do [ -f "$f" ] && echo "== $f" && sqlite3 -init /dev/null "$f" 'PRAGMA integrity_check;'; done
 ```
 
 `ok` 以外の行か、上の 2 つの error が出たコピーだけを別の名前に移す。`ok` のコピーと、ほかの error が出た
