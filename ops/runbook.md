@@ -1102,28 +1102,43 @@ uv run intel translate                       # 残っている依頼と、送り
 
 migration を適用する前に取るコピー(`intel.db.bak`・`intel.db.bak.retry`)だけが壊れていても、同じ例外になる。
 本体が正常なのに古いバックアップへ戻すと、その後のデータを失い、コピーは壊れたままなので、また同じ所で落ちる。
+先に本体を確かめる。`[storage].db_path` を設定していれば、1 行目の値をその path に替える。
 
 ```sh
-db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
-sqlite3 -init /dev/null "file:$db?mode=rw" 'PRAGMA integrity_check;'
+db=~/.local/share/intel/intel.db
+[ -f "$db" ] && sqlite3 -init /dev/null "file:$db?mode=rw" 'PRAGMA integrity_check;'
 ```
 
-- `ok` だけが出た: 本体は正常。traceback に `_backup_to` があれば、原因はコピーにある。壊れたコピーだけを
-  別の名前に移し、migration を適用し直す。
-
-  ```sh
-  for f in "$db.bak" "$db.bak.retry"; do
-    if [ -f "$f" ] && [ "$(sqlite3 -init /dev/null "file:$f?mode=ro&immutable=1" 'PRAGMA integrity_check;' 2>/dev/null)" != ok ]; then
-      mv "$f" "$f.broken" && echo "移した: $f"
-    fi
-  done
-  uv run intel doctor --cost
-  ```
-
-- `ok` 以外の行か、上の 2 つの文の error が出た: 本体が壊れている。§7 の復旧手順で、バックアップから戻す。
-- `unable to open database file` が出た: 壊れているのではなく、`db` の場所か権限が違う。
+- `ok` だけが出た: 本体は正常。下の「コピーだけが壊れているとき」へ進む。
+- `ok` 以外の行か、`file is not a database`・`database disk image is malformed` の error が出た: 本体が
+  壊れている。§7 の復旧手順で、バックアップから戻す。
+- 何も出ない、または `unable to open database file` などのほかの error が出た: 壊れているかは分からない。
+  `db` の場所と権限を直して、もう一度確かめる。
 
 `-readonly` は使わない。poller が止まっていると、正常な DB も開けないことがある。
+
+**コピーだけが壊れているとき**
+
+同じシェルで、残っているコピーを 1 つずつ確かめる。
+
+```sh
+for f in "$db.bak" "$db.bak.retry"; do [ -f "$f" ] && echo "== $f" && sqlite3 -init /dev/null "file:$f?mode=ro&immutable=1" 'PRAGMA integrity_check;'; done
+```
+
+`ok` 以外の行か、上の 2 つの error が出たコピーだけを別の名前に移す。`ok` のコピーと、ほかの error が出た
+コピーは移さない。`.bak` は、migration を元へ戻すときに使う。次は `.bak` が壊れていたときの例で、
+`.bak.retry` なら 2 か所をそう替える。
+
+```sh
+mv "$db.bak" "$db.bak.broken" && uv run intel doctor --cost && uv run intel doctor
+```
+
+doctor の #3 が PASS になったら、移したコピーを消す。本文が残っていることがあり、日次バックアップの後の
+掃除の対象にもならないため。
+
+```sh
+rm "$db.bak.broken"
+```
 
 `config.toml` か `.env` を読めない朝と、依存関係が壊れて `intel` が始まらない朝は、この知らせを送れない。
 動いている poller が、watchdog の「未生成」で知らせる。
