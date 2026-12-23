@@ -2440,6 +2440,32 @@ def test_permanent_db_error_is_raised_over_other_failures_of_the_evening(
     assert "記事の本文" not in caplog.text
 
 
+def test_permanent_db_error_of_old_cursor_is_raised_over_record_failure(
+    conn, tmp_path, monkeypatch
+) -> None:
+    # GH#731: 古い記事の枠の続きを保存するときの恒久的な DB エラーを、台帳への記録で起きた
+    # sqlite3 以外の例外(INTEGER に入らない id の OverflowError)に隠さない。追い掛けは送る
+    class HugeIdApi(FakeApi):
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            super().send_message(chat_id, text, reply_markup=reply_markup)
+            return 2**63
+
+    def broken(conn_, key, value):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    now = datetime(2026, 11, 30, 21, 30, tzinfo=JST)
+    old_backlog(conn, 45)
+    item = add_item(conn, "https://a/followup", title="追い掛けの記事")
+    add_dig_reaction(conn, item, "2026-11-29")
+    monkeypatch.setattr(surveys_module, "set_state", broken)
+    api = HugeIdApi()
+
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        surveys_module.send_evening_survey(conn, config_with_cap(tmp_path, 2), api, logger, now)
+
+    assert ["深掘りした?" in text for _, text in api.sent] == [False, True]
+
+
 def test_dig_backlog_plans_item_dug_today_and_requested_again(conn, tmp_path) -> None:
     # 夜の予定は翌朝の暦日で選ぶ。今日掘って指定し直した item は、今日の日付で選ぶと同日の
     # 実行済みとして外れるが、翌朝には掘るので予定に出す(GH#349)

@@ -708,7 +708,7 @@ def send_evening_survey(
             failures.append(e)
     try:
         record_unrecorded_backlog_messages(conn, unrecorded)
-    except sqlite3.Error as e:
+    except Exception as e:
         failures.append(e)
     try:
         followups = _followup_targets(conn, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
