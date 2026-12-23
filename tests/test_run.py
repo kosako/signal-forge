@@ -1490,7 +1490,7 @@ def test_outdated_poller_is_told_once_every_morning_until_restart(
         at = datetime(2026, 10, 19, 21, 0, tzinfo=JST)
         fingerprint = poller_version.code_fingerprint(checkout)
         start = poller_version.PollerStart(at, checkout, fingerprint)
-        with (tmp_path / "poller.lock").open("w") as lock:
+        with (tmp_path / "poller.lock").open("a+") as lock:
             poller_version.record_start(lock, tmp_path / "intel.db", start)
 
     def morning(day: int, *, receiving: bool = True) -> None:

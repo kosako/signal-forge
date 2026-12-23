@@ -86,8 +86,11 @@ def record_start(lock: TextIO, db_path: Path, start: PollerStart) -> None:
     DB に置かないのは、ロック競合で書けない間、前の poller の記録が残るため。その間は、
     入れ直した後も「古いコードのまま」と知らせてしまう。
     """
+    # 設定や symlink の誤りで、DB・WAL・バックアップなどを指していても消さない
+    if os.pread(lock.fileno(), 1, 0) not in (b"", b"{"):
+        raise OSError(f"{lock.name} に版の記録でない中身がある")
     if db_path.exists() and os.path.samestat(os.fstat(lock.fileno()), db_path.stat()):
-        raise OSError(f"{lock.name} が DB と同じファイル")  # 設定や symlink の誤り。DB を消さない
+        raise OSError(f"{lock.name} が DB と同じファイル")
     lock.seek(0)
     lock.truncate()
     json.dump(
@@ -110,7 +113,8 @@ def outdated_since(db_path: Path) -> str | None:
     from app.jst import JST
 
     try:
-        value = json.loads(poller_lock_path(db_path).read_text(encoding="utf-8"))
+        with poller_lock_path(db_path).open("rb") as lock:
+            value = json.loads(lock.read(4096))  # 誤って DB を指していても、全部は読まない
         started_at = datetime.fromisoformat(value["started_at"]).astimezone(JST)
         code = value["code"]
         if not os.path.samefile(value["repo_dir"], REPO_DIR):
@@ -118,6 +122,8 @@ def outdated_since(db_path: Path) -> str | None:
     except Exception:  # 記録の前・書いている途中・壊れた記録・移した後の古い場所
         return None
     current = code_fingerprint(REPO_DIR)
-    if current is None or code == current or not re.fullmatch("[0-9a-f]{64}", str(code)):
+    if not (isinstance(code, str) and re.fullmatch("[0-9a-f]{64}", code)):
+        return None
+    if current is None or code == current:
         return None
     return started_at.strftime("%m-%d %H:%M")

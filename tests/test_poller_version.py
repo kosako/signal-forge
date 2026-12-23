@@ -121,6 +121,7 @@ START = '"started_at": "2026-12-23T05:52:00+00:00"'
         f'{{{START}, "repo_dir": "REPO"}}'.encode(),
         f'{{{START}, "repo_dir": "REPO", "code": []}}'.encode(),
         f'{{{START}, "repo_dir": "REPO", "code": ""}}'.encode(),
+        f'{{{START}, "repo_dir": "REPO", "code": {"1" * 64}}}'.encode(),
         f'{{{START}, "repo_dir": "REPO", "code": "x"'.encode(),  # 書いている途中
     ],
 )
@@ -158,13 +159,24 @@ def test_fingerprint_is_not_made_from_a_part_of_the_code(checkout: Path, name: s
         path.chmod(mode)
 
 
-@pytest.mark.parametrize("linked", [False, True])
-def test_record_never_overwrites_the_database(checkout: Path, tmp_path: Path, linked) -> None:
-    # 設定の db_path が poller.lock を指す、または poller.lock が DB への symlink
-    db_path = tmp_path / ("intel.db" if linked else "poller.lock")
-    db_path.write_bytes(b"SQLite format 3\0")
-    if linked:
-        poller_lock_path(db_path).symlink_to(db_path)
-    with pytest.raises(OSError, match="DB と同じファイル"):
+@pytest.mark.parametrize(
+    "db_name, target, content",
+    [
+        ("poller.lock", None, b"SQLite format 3\0"),  # 設定の db_path が poller.lock
+        ("poller.lock", None, b""),  # 同じ設定の、使い始め
+        ("intel.db", "intel.db", b"SQLite format 3\0"),  # poller.lock が symlink
+        ("intel.db", "intel.db-wal", b"\x37\x7f\x06\x82"),
+        ("intel.db", "intel.db.bak", b"SQLite format 3\0"),
+    ],
+)
+def test_record_never_overwrites_other_files(
+    checkout: Path, tmp_path: Path, db_name, target, content
+) -> None:
+    db_path = tmp_path / db_name
+    db_path.touch()
+    if target is not None:
+        poller_lock_path(db_path).symlink_to(tmp_path / target)
+    (tmp_path / (target or db_name)).write_bytes(content)
+    with pytest.raises(OSError, match="記録でない中身がある|DB と同じファイル"):
         record(db_path, checkout, code_fingerprint(checkout))
-    assert db_path.read_bytes() == b"SQLite format 3\0"
+    assert (tmp_path / (target or db_name)).read_bytes() == content

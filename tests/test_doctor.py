@@ -1002,7 +1002,7 @@ OTHER_CODE = "0" * 64  # 形は正しい、別の版の指紋
 
 def _record_poller_start(tmp_path: Path, repo_dir: Path, code: str | None) -> None:
     start = PollerStart(datetime(2026, 12, 23, 5, 52, tzinfo=UTC), repo_dir, code)
-    with (tmp_path / "poller.lock").open("w") as lock:
+    with (tmp_path / "poller.lock").open("a+") as lock:
         record_start(lock, tmp_path / "intel.db", start)
 
 
@@ -1093,6 +1093,20 @@ def test_launchd_unreadable_last_ok_alone_is_warn(config_dir, tmp_path) -> None:
     result = by_number(doctor(config_dir, tmp_path), 8)
     assert result.status == "WARN"
     assert result.detail.endswith("最後の受信成功: 確認不可(ValueError)。runbook §20")
+
+
+def test_launchd_shows_missing_job_when_db_path_cannot_be_resolved(config_dir, tmp_path) -> None:
+    # GH#749: 版の記録の場所が決まらなくても、#8 を FAIL にせず、未ロードのジョブ名を出す
+    path = config_dir / "config.toml"
+    text = path.read_text(encoding="utf-8")
+    broken = text.replace(f"{tmp_path}/intel.db", "~no-such-user-749/intel.db")
+    assert broken != text
+    path.write_text(broken, encoding="utf-8")
+    result = by_number(doctor(config_dir, tmp_path, launchctl=lambda job: "poller" in job), 8)
+    assert result.status == "WARN"
+    assert result.detail == (
+        "未ロード: com.intel.morning(plan #22)。最後の受信成功: 確認不可(DB 接続不可)。runbook §20"
+    )
 
 
 def test_launchd_reads_timer_failure_without_timezone(config_dir, tmp_path) -> None:

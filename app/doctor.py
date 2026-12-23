@@ -732,7 +732,10 @@ def _check_launchd(
         except Exception as e:  # 表がまだ無い・日時の形が違う
             last_ok = f"確認不可({type(e).__name__})"
     if config is not None and POLLER_JOB not in missing:  # 未ロードなら、止めた poller の記録
-        outdated = outdated_since(config.db_path)
+        try:
+            outdated = outdated_since(config.db_path)
+        except RuntimeError:  # db_path の ~ を解けない(#3 が知らせる)
+            outdated = None
         if outdated is not None:
             problems.append(f"poller が {outdated} に起動したときのコードのまま(入れ直しが要る)")
     if conn is not None:
