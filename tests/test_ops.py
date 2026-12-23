@@ -252,6 +252,7 @@ def test_readme_tries_migration_on_copy_of_production_db(tmp_path: Path) -> None
         pytest.skip("sqlite3 CLI が必要")
     readme = README.read_text(encoding="utf-8")
     script = code_blocks(readme.split("**migration を本番の DB のコピーで試す**", 1)[1])[0]
+    assert script.count("sqlite3 ") == script.count("sqlite3 -init /dev/null ")
 
     # 本番の DB は最後の 1 本が未適用
     all_migrations = sorted(MIGRATIONS_DIR.glob("*.sql"))
@@ -320,7 +321,9 @@ def test_runbook_undoes_migration_that_only_added_table(tmp_path: Path) -> None:
     drop = next(block for block in blocks if "DROP TABLE" in block)
     check_bak = next(block for block in blocks if ".bak?" in block)
 
-    # 個人の .sqliterc(.headers on など)で、照合の出力に余分な行が混ざらないようにする
+    # 個人の .sqliterc で、接続先(.open)や照合の出力(.headers on)が変わらないようにする
+    everything = "".join(blocks)
+    assert everything.count("sqlite3 ") == everything.count("sqlite3 -init /dev/null ")
     for block in (find, check_bak):
         assert block.count("sqlite3 ") == block.count("sqlite3 -init /dev/null -noheader -list ")
 

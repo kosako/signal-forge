@@ -278,7 +278,7 @@ uv run ruff format .   # 整形をそろえる(CI は --check でずれを見つ
   work="$(mktemp -d)"
   trap 'rm -rf "${work}"' EXIT
   mkdir "${work}/conf"
-  sqlite3 "${src}" ".backup '${work}/intel.db'"
+  sqlite3 -init /dev/null "${src}" ".backup '${work}/intel.db'"
   printf '[storage]\ndb_path = "%s"\nbackup_dir = "%s"\n' "${work}/intel.db" "${work}/backups" > "${work}/conf/config.toml"
   uv run intel doctor --cost --config-dir "${work}/conf"
   uv run intel doctor --config-dir "${work}/conf"

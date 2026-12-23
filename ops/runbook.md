@@ -389,7 +389,8 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
 
 1. 上の復旧手順 0・2・3 に従い、DB に書くプロセスを止め、`DB_PATH` を決め、DB を開いているプロセスが
    無いことを確かめる。
-2. 今のコードに無い migration を出す。`-init` などは、個人の `.sqliterc` で出力の形が変わらないようにするため。
+2. 今のコードに無い migration を出す。以降の `-init` などは、個人の `.sqliterc` で接続先や
+   出力の形が変わらないようにするため。
 
    ```sh
    sqlite3 -init /dev/null -noheader -list "${DB_PATH}" 'SELECT filename FROM schema_migrations ORDER BY version;' | while read -r f; do
@@ -406,7 +407,7 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
      UNDO_READY=
      if [ -e "${DB_PATH}.before-undo" ]; then
        echo "中止: 前に取ったコピーがあります"
-     elif sqlite3 "${DB_PATH}" ".backup '${DB_PATH}.before-undo'"; then
+     elif sqlite3 -init /dev/null "${DB_PATH}" ".backup '${DB_PATH}.before-undo'"; then
        UNDO_READY=1
      else
        echo "中止: コピーを取れません"
@@ -417,7 +418,7 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
      繰り返す。列は `ALTER TABLE <表> DROP COLUMN <列>`、索引は `DROP INDEX <索引>` で消す。
 
      ```sh
-     [ "${UNDO_READY}" = 1 ] && sqlite3 -bail "${DB_PATH}" "BEGIN IMMEDIATE; DROP TABLE <足した表>; DELETE FROM schema_migrations WHERE version = <番号>; COMMIT;"
+     [ "${UNDO_READY}" = 1 ] && sqlite3 -init /dev/null -bail "${DB_PATH}" "BEGIN IMMEDIATE; DROP TABLE <足した表>; DELETE FROM schema_migrations WHERE version = <番号>; COMMIT;"
      ```
 
    - 既にあった行や表を書き換えたなら、足したものを消しても元に戻らないので、適用前のコピーの `<DB>.bak` へ
