@@ -2317,6 +2317,120 @@ def test_same_button_twice_is_accepted_once(conn, tmp_path) -> None:
     assert worker.kicks == 1
 
 
+REQUEST_ACCEPTED = "受け付け済みです(返事は届いているか作成中)"
+REQUEST_FAILED = "⚠️ 作れませんでした。届いた知らせにリプライすると作り直します"
+REQUEST_FAILED_UNSENT = "⚠️ 作れませんでした。これから届く知らせにリプライすると作り直します"
+
+
+def close_request(conn, question_id: int, status: str, answer_message_id: int | None) -> None:
+    """`intel answer` が返事(または失敗の知らせ)を作った後の行にする。None = まだ送れていない。"""
+    conn.execute(
+        "UPDATE dig_questions SET status = ?, answer = ?, error = ?, answer_message_id = ? "
+        "WHERE id = ?",
+        (
+            status,
+            "返事" if status == "answered" else None,
+            "LLMError: x" if status == "failed" else None,
+            answer_message_id,
+            question_id,
+        ),
+    )
+    conn.commit()
+
+
+@pytest.mark.parametrize("code", ["s", "m"])
+@pytest.mark.parametrize(
+    ("status", "answer_message_id", "answer"),
+    [
+        ("failed", 950, REQUEST_FAILED),
+        ("failed", None, REQUEST_FAILED_UNSENT),  # 失敗の知らせはまだ届いていない
+        ("answered", 950, REQUEST_ACCEPTED),
+        ("answered", None, REQUEST_ACCEPTED),
+    ],
+)
+def test_pressing_finished_request_again_answers_its_state(
+    conn, tmp_path, code, status, answer_message_id, answer
+) -> None:
+    # GH#730: 作れなかった依頼を押し直したら、作れなかったことと、やり直し方を答える。
+    # 1 日の上限に達していても同じ。新しい依頼は積まず、子も起動しない(GH#141)
+    _item_id, dig_id = add_dig_card(conn)
+    config, worker = answer_config(tmp_path, cap=1), FakeWorker()
+    poll_once(conn, config, FakeApi([[dig_button(dig_id, code)]]), logger, answer_worker=worker)
+    close_request(conn, 1, status, answer_message_id)
+    before = dig_requests(conn)
+    api = FakeApi([[dig_button(dig_id, code, update_id=2)]])
+
+    poll_once(conn, config, api, logger, answer_worker=worker)
+
+    assert api.answered == [("cb2", answer)]
+    assert dig_requests(conn) == before
+    assert worker.kicks == 1  # 初めに押したときだけ
+
+
+def test_pressing_failed_request_follows_its_retries(conn, tmp_path) -> None:
+    # GH#730: 知らせへのリプライでのやり直し(GH#236)があれば、答えはやり直しの状態に合わせる。
+    # やり直しも失敗したら、届いている知らせへのリプライでまた作り直せるので、失敗として答える
+    _item_id, dig_id = add_dig_card(conn)
+    config, updates = answer_config(tmp_path), iter(range(1, 100))
+
+    def poll(update: dict) -> FakeApi:
+        api = FakeApi([[update]])
+        poll_once(conn, config, api, logger, answer_worker=FakeWorker())
+        return api
+
+    def press() -> str:
+        before = dig_requests(conn)
+        ((_callback_id, text),) = poll(dig_button(dig_id, "m", update_id=next(updates))).answered
+        assert dig_requests(conn) == before  # 押し直しでは積まない
+        return text
+
+    def reply_to(notice: int, message_id: int) -> None:
+        poll(card_reply("もう一度", notice, message_id=message_id, update_id=next(updates)))
+
+    poll(dig_button(dig_id, "m", update_id=next(updates)))  # 初めの依頼
+    close_request(conn, 1, "failed", 950)
+    assert press() == REQUEST_FAILED
+    reply_to(950, 81)  # 1 回目のやり直し
+    assert press() == REQUEST_ACCEPTED
+    close_request(conn, 2, "failed", None)
+    assert press() == REQUEST_FAILED  # 初めの知らせは届いている
+    close_request(conn, 2, "failed", 951)
+    assert press() == REQUEST_FAILED
+    reply_to(951, 82)  # やり直しの失敗の知らせへのリプライ
+    assert press() == REQUEST_ACCEPTED
+    close_request(conn, 3, "failed", 952)
+    reply_to(950, 83)  # 初めの知らせへ、もう一度リプライ
+    assert press() == REQUEST_ACCEPTED
+    close_request(conn, 4, "answered", 953)
+    assert press() == REQUEST_ACCEPTED
+    retries = conn.execute("SELECT retry_of FROM dig_questions ORDER BY id").fetchall()
+    assert [row["retry_of"] for row in retries] == [None, 1, 2, 1]
+
+
+def test_failed_request_is_judged_per_card_and_button(conn, tmp_path) -> None:
+    # 同じカードの別のボタンや、失敗した質問・別のカードの失敗とは取り違えない
+    _item_id, dig_id = add_dig_card(conn)
+    _other_item, other_id = add_dig_card(conn, message_id=701)
+    config = answer_config(tmp_path)
+    first = [dig_button(dig_id, "s"), dig_button(dig_id, "m", update_id=2)]
+    first.append(dig_button(other_id, "m", card_message_id=701, update_id=3))
+    first.append(card_reply("質問", 700, message_id=81, update_id=4))
+    poll_once(conn, config, FakeApi([first]), logger, answer_worker=FakeWorker())
+    for question_id in (1, 3, 4):  # 📖 詳しく(2 行目)以外を失敗にする
+        close_request(conn, question_id, "failed", 950 + question_id)
+    again = [dig_button(dig_id, "m", update_id=5), dig_button(dig_id, "s", update_id=6)]
+    again.append(dig_button(other_id, "m", card_message_id=701, update_id=7))
+    api = FakeApi([again])
+
+    poll_once(conn, config, api, logger, answer_worker=FakeWorker())
+
+    assert api.answered == [
+        ("cb5", REQUEST_ACCEPTED),
+        ("cb6", REQUEST_FAILED),
+        ("cb7", REQUEST_FAILED),  # 初めのカードの 📖 が作成中でも、このカードの失敗を答える
+    ]
+
+
 def test_card_button_over_daily_cap_or_disabled_is_not_queued(conn, tmp_path) -> None:
     _item_id, dig_id = add_dig_card(conn)
     conn.execute(
