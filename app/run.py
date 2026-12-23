@@ -919,11 +919,13 @@ def notify_poller_liveness(
     *,
     now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> None:
-    """朝バッチの後、poller の受信停止と、想定外の例外で失敗した定時の処理を当日一度だけ知らせる。
+    """朝バッチの後、poller の受信停止・古い版・定時の処理の失敗を当日一度だけ知らせる。
 
+    古い版は、更新の後に入れ直し忘れた poller(GH#749)。入れ直すまで毎朝知らせる。
     定時の処理は、内蔵タイマー(GH#731)と子の見回り(GH#743)。受信が動いていても知らせる。載せるのは、
-    前に知らせた後に失敗したものだけ。
+    前に知らせた後に、想定外の例外で失敗したものだけ。
     """
+    from app.delivery.poller_version import outdated_since
     from app.delivery.state import get_state, set_state
     from app.delivery.surveys import (
         STATE_TIMER_FAILURES_NOTIFIED,
@@ -938,7 +940,8 @@ def notify_poller_liveness(
         recorded = timer_failures(conn)
         notified = timer_failures(conn, STATE_TIMER_FAILURES_NOTIFIED)
         failed = {name: at for name, at in recorded.items() if notified.get(name) != at}
-        if not stale and not failed:
+        outdated = outdated_since(config.db_path)
+        if not stale and not failed and outdated is None:
             return
         today = now.astimezone(JST).date().isoformat()
         if get_state(conn, POLLER_LIVENESS_NOTIFIED_DATE_KEY) == today:
@@ -948,6 +951,11 @@ def notify_poller_liveness(
             problems.append(
                 f"受信デーモン (poller) が {last_ok} から受信できていません。"
                 "ボタン、URL、夜の一覧、watchdog が止まっています。"
+            )
+        if outdated is not None:
+            problems.append(
+                f"受信デーモン (poller) が、{outdated} に起動したときのコードのままです。"
+                "入れ直すまで、更新した内容がボタンや通知に反映されません。"
             )
         if failed:
             problems.append(

@@ -40,7 +40,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 - **朝バッチ `intel run`**: 上の段を順に実行して終わる。段の順序の正本は [設計 00 §2](docs/design/00-architecture.md)。
   - x_signals は `[x_signals].daily_read_cap > 0`、focus は `[focus].enabled`、dig は `[dig].daily_cap > 0`、weekly は `[weekly].enabled` のときだけ動く(weekly が仮説を作るのは日曜だけ)。deliver は Telegram が完全に未設定(`owner_chat_id` も bot token も無い)なら WARN を出して飛ばす。片方だけの設定は設定ミスとして deliver 段が失敗する。
   - 段の失敗はその段で止め、後の段は続ける。失敗した段があれば(Telegram が完全に未設定でなければ)Telegram に知らせ、exit 1 で終わる。
-  - 朝の実行後、poller が 60 分以上受信できていなければ、最後の受信成功時刻(JST)を Telegram に知らせる。同じ日は 1 通だけ。doctor #8 でも確認できる。[復旧手順](ops/runbook.md#20-受信デーモンの停止を知らされたときgh528)。
+  - 朝の実行後、poller が 60 分以上受信できていなければ、最後の受信成功時刻(JST)を Telegram に知らせる。更新の後に poller を入れ直し忘れたときも知らせる。同じ日は 1 通だけ。doctor #8 でも確認できる。[復旧手順](ops/runbook.md#20-受信デーモンの停止を知らされたときgh528)。
   - export を deliver より前に置くので、Telegram が失敗しても Obsidian への蓄積は済む。
   - 冪等なので再実行してよい。配信済みのダイジェストは送り直さない(`--force` を付けたときを除く)。
   - analyze 段が失敗して載せる記事が無い日は、空のダイジェストを作らず送らない。失敗の知らせにそう出るので、直してから同じ日のうちに再実行すれば届く。
@@ -250,6 +250,7 @@ uv run intel doctor
 - `migrations/` に差分があれば、未適用の migration は poller の起動時(または次の朝バッチ)に当たり、最初の適用前に DB の `.bak`(DB と同じディレクトリの `intel.db.bak`)が自動で取られる。doctor の #3 が PASS であることを確かめる。途中で失敗したときは [runbook §7 の手順](ops/runbook.md#migration-が途中で失敗したとき)を参照する。
 - doctor の #6 が `LLMUnavailableError` で FAIL したら、codex を更新する。新しいコードが無効化する codex の機能名を増やすことがあり、古い codex はその起動引数を受け付けない(原因の見分け方は「はじめかた」の手順 7)。
 - 朝バッチは次の起動で新しいコードを使う。
+- poller の起動を忘れていると、doctor の #8 が WARN になり、翌朝に Telegram でも知らせる([runbook §20](ops/runbook.md#20-受信デーモンの停止を知らされたときgh528))。
 
 ## 開発
 

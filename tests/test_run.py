@@ -99,7 +99,9 @@ def make_config(tmp_path: Path) -> Config:
         config_dir=tmp_path,
         obsidian=ObsidianConfig(vault_path=str(tmp_path / "vault")),
         analysis=AnalysisConfig(profile_path=str(profile)),
-        storage=StorageConfig(backup_dir=str(tmp_path / "backups")),
+        storage=StorageConfig(
+            db_path=str(tmp_path / "intel.db"), backup_dir=str(tmp_path / "backups")
+        ),
     )
 
 
@@ -1454,6 +1456,72 @@ def test_unexpected_timer_failure_is_told_once_next_morning(conn, tmp_path, monk
     assert len(sent) == 2
     assert "ボタン、URL、夜の一覧、watchdog" in sent[1]
     assert "処理できなかった操作の通知 (10-22 01:00)" in sent[1]
+
+
+def test_outdated_poller_is_told_once_every_morning_until_restart(
+    conn, tmp_path, monkeypatch
+) -> None:
+    # GH#749: 更新の後に入れ直し忘れた poller を、受信が動いていても 1 日 1 通だけ知らせる
+    from app import run as run_module
+    from app.config import TelegramConfig
+    from app.delivery import poller_version
+    from app.delivery.state import set_state
+    from app.delivery.surveys import set_timer_failures
+
+    checkout = tmp_path / "repo"
+    (checkout / "app").mkdir(parents=True)
+    (checkout / "migrations").mkdir()
+    (checkout / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    code = checkout / "app" / "a.py"
+    code.write_text("A = 1\n", encoding="utf-8")
+    monkeypatch.setattr(poller_version, "REPO_DIR", checkout)
+    sent: list[str] = []
+
+    class Api:
+        def send_message(self, chat_id, text):
+            sent.append(text)
+
+    monkeypatch.setattr(run_module, "create_api", lambda env: Api())
+    config = replace(
+        make_config(tmp_path), telegram=TelegramConfig(owner_user_id=1, owner_chat_id=10)
+    )
+
+    def start_poller() -> None:
+        at = datetime(2026, 10, 19, 21, 0, tzinfo=JST)
+        fingerprint = poller_version.code_fingerprint(checkout)
+        start = poller_version.PollerStart(at, checkout, fingerprint)
+        with (tmp_path / "poller.lock").open("a+") as lock:
+            poller_version.record_start(lock, tmp_path / "intel.db", start)
+
+    def morning(day: int, *, receiving: bool = True) -> None:
+        now = datetime(2026, 10, day, 6, 40, tzinfo=JST)
+        last_ok = now - (timedelta(minutes=1) if receiving else timedelta(hours=2))
+        set_state(conn, "poller_last_ok_at", last_ok.isoformat())
+        run_module.notify_poller_liveness(
+            conn, config, {"TELEGRAM_BOT_TOKEN": "t"}, "01RUN", logger, now_fn=lambda: now
+        )
+
+    start_poller()
+    morning(20)
+    assert sent == []
+
+    code.write_text("A = 2\n", encoding="utf-8")  # 更新したが、入れ直していない
+    morning(21)
+    morning(21)  # 同じ日の再走
+    assert sent == [
+        "受信デーモン (poller) が、10-19 21:00 に起動したときのコードのままです。"
+        "入れ直すまで、更新した内容がボタンや通知に反映されません。\n確認と復旧: runbook §20"
+    ]
+    set_timer_failures(conn, {"watchdog": datetime(2026, 10, 22, 1, 0, tzinfo=JST)})
+    morning(22, receiving=False)  # ほかの問題と重なれば、同じ 1 通に並べる
+    assert len(sent) == 2
+    assert "受信できていません" in sent[1]
+    assert "10-19 21:00 に起動したときのコードのまま" in sent[1]
+    assert "watchdog (10-22 01:00)" in sent[1]
+
+    start_poller()
+    morning(23)
+    assert len(sent) == 2
 
 
 def test_told_timer_failure_is_not_repeated_when_date_cannot_be_saved(

@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -177,6 +180,79 @@ def test_poll_runs_only_while_holding_poller_lock(tmp_path, monkeypatch) -> None
     assert started.exit_code == 0, started.output
     assert calls == [True]
     assert lock_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_poll_records_its_version_as_soon_as_it_holds_the_lock(tmp_path, monkeypatch) -> None:
+    # GH#749: DB に触る前に、前の poller の記録を置き換える。lock を取れなければ書かない
+    import fcntl
+
+    from app import db, logs
+    from app.delivery import poller_version
+
+    _answer_config(tmp_path, telegram=False)
+    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
+    lock_path = tmp_path / "poller.lock"
+    previous = json.dumps({"code": "前の版" * 200})  # 今の記録より長い
+    lock_path.write_text(previous, encoding="utf-8")
+    with lock_path.open("r+") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert runner.invoke(app, ["poll", "--config-dir", str(tmp_path)]).exit_code == 1
+    assert lock_path.read_text(encoding="utf-8") == previous
+
+    seen = []
+
+    def connect(*_args) -> None:  # lock を持ったまま、DB を開くところ
+        seen.append(json.loads(lock_path.read_text(encoding="utf-8")))
+        raise RuntimeError("ここで止める")
+
+    monkeypatch.setattr(db, "connect", connect)
+    runner.invoke(app, ["poll", "--config-dir", str(tmp_path)])
+
+    code = poller_version.code_fingerprint(poller_version.REPO_DIR)
+    assert code is not None and seen[0]["code"] == code
+    assert seen[0]["repo_dir"] == str(poller_version.REPO_DIR)
+
+
+def test_poll_keeps_receiving_when_its_version_cannot_be_recorded(tmp_path, monkeypatch) -> None:
+    from app import logs
+    from app.delivery import poller, poller_version, telegram
+
+    _answer_config(tmp_path, telegram=False)
+    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(telegram, "create_api", lambda _env: object())
+
+    def full(*_args) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(poller_version, "record_start", full)
+    calls = []
+    monkeypatch.setattr(poller, "run_poller", lambda *_args: calls.append(True))
+    result = runner.invoke(app, ["poll", "--config-dir", str(tmp_path)])
+    assert result.exit_code == 0 and calls == [True]
+    assert "poller の版を記録できない: No space left" in result.stderr
+
+
+def test_version_is_taken_before_any_other_app_module_is_loaded(tmp_path) -> None:
+    # GH#749: 読み込みの途中で pull されても、新しい版で動いていると記録しない
+    script = """
+import sys
+from app.delivery import poller_version
+
+def current_start():
+    print(sorted(m for m in sys.modules if m.split(".")[0] in ("app", "typer")))
+
+poller_version.current_start = current_start
+import app.cli
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "HOME": str(tmp_path)},
+        check=False,
+    )
+    loaded = "['app', 'app.cli', 'app.delivery', 'app.delivery.poller_version']\n"
+    assert result.stdout == loaded, result.stderr
 
 
 def test_dig_exits_quietly_while_another_digs(tmp_path, monkeypatch) -> None:
