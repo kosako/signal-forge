@@ -440,6 +440,47 @@ def test_stage_failure_is_isolated_and_reported(conn, tmp_path, ttl_documents) -
     assert_purged_then_backed_up(conn, tmp_path, ttl_documents)
 
 
+def run_backup_stage(conn, tmp_path) -> list[str]:
+    return run_pipeline(
+        conn,
+        make_config(tmp_path),
+        {},
+        {"rss": StaticConnector()},
+        make_http(),
+        lambda: ScriptedEngine(conn),
+        logger,
+        "01RUNID",
+    )
+
+
+def test_backup_stage_records_time_only_when_it_succeeds(conn, tmp_path, monkeypatch) -> None:
+    # watchdog は、この時刻でバックアップの停止を知らせる(GH#751)
+    from app import run
+    from app.backup import STATE_LAST_OK_AT
+    from app.delivery.state import get_state
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise OSError("空き容量が無い")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run, "backup_daily", broken)
+        assert run_backup_stage(conn, tmp_path) == ["backup"]
+    assert get_state(conn, STATE_LAST_OK_AT) is None
+
+    before = datetime.now(UTC)
+    assert run_backup_stage(conn, tmp_path) == []
+    assert before <= datetime.fromisoformat(get_state(conn, STATE_LAST_OK_AT)) <= datetime.now(UTC)
+
+
+def test_backup_stage_succeeds_when_time_cannot_be_recorded(conn, tmp_path) -> None:
+    conn.execute(
+        "CREATE TRIGGER no_record BEFORE INSERT ON telegram_state "
+        "WHEN NEW.key = 'backup_last_ok_at' BEGIN SELECT RAISE(ABORT, 'x'); END"
+    )
+    assert run_backup_stage(conn, tmp_path) == []
+    assert list((tmp_path / "backups").glob("intel-*.tar.gz"))
+
+
 def test_analyze_unavailable_fails_stage_without_degraded(conn, tmp_path, ttl_documents) -> None:
     # 環境障害(codex 不在 = #72)は silent full-degradation でなく analyze 段の失敗になる
     # (failures 非空は CLI の非0終了・失敗通知の入口 = app/run.py docstring。GH#74)。

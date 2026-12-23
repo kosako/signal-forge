@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING
 
 from app.analysis.fallback import run_fallback_notice
 from app.analysis.llm import AnthropicApiEngine, LLMEngine, OptionalLLMBudget
-from app.backup import backup_daily
+from app.backup import backup_daily, record_backup_ok
 from app.collect import collect_all
 from app.config import AnthropicApiConfig, Config
 from app.connectors.base import Connector
@@ -277,7 +277,12 @@ def run_pipeline(
     if config.weekly.enabled:  # 週の仮説の問い(GH#440)。作るのは日曜だけ(段の中で決める)
         stage("weekly", lambda: weekly_stage(conn, config, logger, run_id=run_id, primary=primary))
     stage("purge", lambda: purge_expired(conn, config, logger, run_id=run_id))
-    stage("backup", lambda: backup_daily(conn, config, logger, run_id=run_id))
+
+    def backup() -> None:
+        backup_daily(conn, config, logger, run_id=run_id)
+        record_backup_ok(conn, logger, run_id=run_id)
+
+    stage("backup", backup)
 
     logger.info(
         "run 完了",

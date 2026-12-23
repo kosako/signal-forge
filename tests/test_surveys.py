@@ -1058,6 +1058,67 @@ def test_watchdog_skips_zero_yield_x_when_x_disabled(conn, tmp_path) -> None:
     assert api.sent == []
 
 
+def add_backup_record(conn, value: str) -> None:
+    set_state(conn, "backup_last_ok_at", value)
+
+
+def test_watchdog_tells_stale_backup_once_a_day_until_it_recovers(conn, tmp_path) -> None:
+    # 配信の後で朝バッチが止まると、ダイジェストは届くのにバックアップが増えない(GH#751)
+    config = make_config(tmp_path)
+    api = FakeApi()
+    now = WATCHDOG_DUE
+    for days in range(3):
+        add_sent_watchdog_digest(conn, now + timedelta(days=days))
+    ok_at = (now - timedelta(hours=49)).astimezone(UTC)
+    add_backup_record(conn, ok_at.isoformat())
+
+    run_due_timers(conn, config, api, logger, now)
+    run_due_timers(conn, config, api, logger, now)
+    ((_, text),) = api.sent
+    assert text.startswith("⚠️ watchdog: バックアップが止まっています。")
+    assert "最後に成功したのは 2026-10-18 06:15 です" in text and "runbook §7" in text
+    assert text.count("\n") == 0
+
+    run_due_timers(conn, config, api, logger, now + timedelta(days=1))  # 直るまで毎朝
+    assert len(api.sent) == 2
+    add_backup_record(conn, (now + timedelta(days=1, hours=23)).astimezone(UTC).isoformat())
+    run_due_timers(conn, config, api, logger, now + timedelta(days=2))
+    assert len(api.sent) == 2
+
+
+@pytest.mark.parametrize("hours", [24, 48, None], ids=["1 回抜けた", "48 時間", "記録なし"])
+def test_watchdog_silent_while_backup_is_recent_or_unrecorded(conn, tmp_path, hours) -> None:
+    add_sent_watchdog_digest(conn, WATCHDOG_DUE)
+    if hours is not None:
+        add_backup_record(conn, (WATCHDOG_DUE - timedelta(hours=hours)).isoformat())
+    api = FakeApi()
+    run_due_timers(conn, make_config(tmp_path), api, logger, WATCHDOG_DUE)
+    assert api.sent == []
+
+
+@pytest.mark.parametrize("value", ["壊れた値", "", "2026-10-01T00:00:00"])
+def test_watchdog_tells_missing_digest_even_if_backup_record_is_broken(
+    conn, tmp_path, value: str
+) -> None:
+    # 記録の値で例外になると、watchdog ごと失敗して「未生成」も届かなくなる
+    add_backup_record(conn, value)
+    api = FakeApi()
+    run_due_timers(conn, make_config(tmp_path), api, logger, WATCHDOG_DUE)
+    ((_, text),) = api.sent
+    assert "未生成" in text and "バックアップ" not in text
+
+
+def test_watchdog_keeps_backup_line_when_source_lines_are_cut(conn, tmp_path) -> None:
+    add_backup_record(conn, (WATCHDOG_DUE - timedelta(days=3)).isoformat())
+    for i in range(40):
+        add_source(conn, "x", f"x:{i}-" + "n" * 100, 3, error="e" * 300)
+    api = FakeApi()
+    run_due_timers(conn, x_config(tmp_path), api, logger, WATCHDOG_DUE)
+    text = api.sent[0][1]
+    assert text.endswith("…")
+    assert "未生成" in text and "バックアップが止まっています" in text
+
+
 def test_watchdog_escapes_and_truncates_source_error(conn, tmp_path) -> None:
     silence_watchdog(conn)
     add_source(conn, "x", "x:<home>", 3, error="E: <b>" + "x" * 500)

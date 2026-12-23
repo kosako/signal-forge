@@ -26,13 +26,18 @@ import tempfile
 import time
 import zlib
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from app.config import Config
 from app.db import migration_lock
-from app.jst import today_jst
+from app.delivery.state import get_state, set_state
+from app.jst import JST, today_jst
 
 GENERATIONS = 14
+# 最後のバックアップがこれより古ければ、doctor #10 と watchdog(GH#751)が知らせる
+STALE_AFTER_HOURS = 48
+STATE_LAST_OK_AT = "backup_last_ok_at"  # telegram_state のキー。値は UTC の ISO 8601
 # 日次の世代名 intel-YYYYMMDD.tar.gz(backup_daily が作る名前)。世代の削除と doctor #10 が
 # 同じ判定を使い、置き場に手で置いた別名の intel-*.tar.gz を世代に数えず、消さない(GH#253・GH#339)
 BACKUP_ARCHIVE_NAME = re.compile(r"intel-\d{8}\.tar\.gz")
@@ -154,6 +159,43 @@ def backup_daily(
         },
     )
     return archive_path
+
+
+def record_backup_ok(
+    conn: sqlite3.Connection,
+    logger: logging.Logger,
+    *,
+    run_id: str | None = None,
+    now: datetime | None = None,
+) -> None:
+    """backup 段が成功した時刻を、watchdog のために残す(GH#751)。
+
+    poller に置き場の file を読ませないよう、DB に残す。残せなくてもバックアップはできているので、
+    段の失敗にはしない。続けて残せなければ、watchdog が古い時刻のまま知らせる。
+    """
+    moment = (now or datetime.now(UTC)).astimezone(UTC)
+    try:
+        set_state(conn, STATE_LAST_OK_AT, moment.isoformat().replace("+00:00", "Z"))
+    except sqlite3.Error as e:
+        logger.warning(
+            f"バックアップが成功した時刻を残せない: {type(e).__name__}",
+            extra={"run_id": run_id, "stage": "backup"},
+        )
+
+
+def stale_backup_since(conn: sqlite3.Connection, now: datetime) -> str | None:
+    """最後の成功が STALE_AFTER_HOURS より古ければ、その日時(JST)。そうでなければ None。
+
+    記録が無い・読めないときも None(配備の直後。壊れた値は、次に成功したときに置き換わる)。
+    """
+    value = get_state(conn, STATE_LAST_OK_AT)
+    try:
+        last_ok = datetime.fromisoformat(value or "")
+        if now - last_ok <= timedelta(hours=STALE_AFTER_HOURS):
+            return None
+        return last_ok.astimezone(JST).strftime("%Y-%m-%d %H:%M")
+    except (ValueError, TypeError, OverflowError):  # TypeError はタイムゾーンの無い値との比較
+        return None
 
 
 @contextlib.contextmanager

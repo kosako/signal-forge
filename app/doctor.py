@@ -24,7 +24,12 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from app.analysis.profile import ProfileError, load_interest_profile
-from app.backup import BACKUP_ARCHIVE_NAME, BackupVerificationError, verify_backup_archive
+from app.backup import (
+    BACKUP_ARCHIVE_NAME,
+    STALE_AFTER_HOURS,
+    BackupVerificationError,
+    verify_backup_archive,
+)
 from app.config import Config, ConfigError, load_config, load_env
 from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations, verify_ledger
 from app.delivery.poller import poller_liveness
@@ -35,7 +40,6 @@ from app.purge import RAW_PAYLOAD_EXPIRED, X_SIGNAL_EXCERPT_EXPIRED
 from app.vault_dir import VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VaultGuard, VaultStalled
 
-BACKUP_STALE_HOURS = 48
 # purge は朝に 1 日 1 回なので、次の実行までの 24 時間と実行時刻のずれに 6 時間を見込む。
 TTL_LEFTOVER_GRACE_HOURS = 30
 # 内蔵タイマーの想定外の失敗(GH#731)を WARN にする長さ。毎日の処理が次に動くまで
@@ -908,8 +912,8 @@ def _check_backup(config: Config | None) -> CheckResult:
     newest = max(archives, key=lambda p: p.stat().st_mtime)
     age_hours = (datetime.now(UTC).timestamp() - newest.stat().st_mtime) / 3600
     problems = []
-    if age_hours > BACKUP_STALE_HOURS:
-        problems.append(f"最新世代が {age_hours:.0f}h 前({BACKUP_STALE_HOURS}h 超)")
+    if age_hours > STALE_AFTER_HOURS:
+        problems.append(f"最新世代が {age_hours:.0f}h 前({STALE_AFTER_HOURS}h 超)")
     mode = newest.stat().st_mode & 0o777
     if mode & 0o077:
         problems.append(f"パーミッション {mode:o}(600 であること)")
