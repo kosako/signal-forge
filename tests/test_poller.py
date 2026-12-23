@@ -1267,12 +1267,17 @@ def test_run_poller_fails_fast_on_permanent_db_error(conn, tmp_path) -> None:
 
 @pytest.mark.parametrize(
     ("error", "receives"),
-    [("database is locked", True), ("no such table: telegram_state", False)],
-    ids=["transient", "permanent"],
+    [
+        (sqlite3.OperationalError("database is locked"), True),
+        (sqlite3.OperationalError("no such table: telegram_state"), False),
+        (sqlite3.IntegrityError("UNIQUE constraint failed: digests.digest_date"), True),
+        (KeyError("title"), True),
+    ],
+    ids=["transient", "permanent", "constraint", "unexpected"],
 )
 def test_run_poller_timer_db_error_boundary(conn, tmp_path, monkeypatch, error, receives) -> None:
-    # GH#224: 内蔵タイマーのロック競合は受信を止めず、間隔を空けて試し直す。恒久エラーは
-    # 今どおり握らずに落とす(受信へ進まない)
+    # GH#224・GH#731: 内蔵タイマーのロック競合・制約違反・想定外の例外は受信を止めず、間隔を空けて
+    # 試し直す。恒久的な DB エラーは握らずに落とす(受信へ進まない)
     from app.delivery import poller
 
     timer_calls: list[datetime] = []
@@ -1289,7 +1294,7 @@ def test_run_poller_timer_db_error_boundary(conn, tmp_path, monkeypatch, error, 
         now_fn=None,
     ):
         timer_calls.append(now)
-        raise sqlite3.OperationalError(error)
+        raise error
 
     monkeypatch.setattr(poller, "run_due_timers", run_due_timers)
     api = FakeApi([[make_message_update("https://example.com/a")]])

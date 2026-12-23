@@ -909,6 +909,8 @@ rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
 
 1. `launchctl print` で poller の状態と最後の終了コードを見る。ジョブのロードだけでは受信の成功は分からない。
 2. `poller-launchd.log` と `poller.log` を見て、起動直後のクラッシュ、Telegram への接続失敗、DB エラーを調べる。
+   内蔵タイマー(夜の一覧・watchdog など)の失敗では、恒久的な DB エラーを除いて受信は止まらない(GH#731)。
+   失敗したタイマーの名前・例外の型・発生した file と行は、`poller.log` の「内蔵タイマー … 失敗」の ERROR で分かる。
 3. 原因を直し、`launchctl kickstart -k` で poller を起動し直す。朝バッチのジョブは触らない。
 4. getUpdates が成功した後に `intel doctor` を再実行し、#8 が PASS になることを確かめる。
 

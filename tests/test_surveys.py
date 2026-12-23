@@ -1,4 +1,6 @@
+import gc
 import hashlib
+import inspect
 import json
 import logging
 import re
@@ -9,11 +11,19 @@ from pathlib import Path
 
 import pytest
 
-from app.config import Config, DigConfig, TelegramConfig, WeeklyConfig, XConfig
+from app.config import (
+    Config,
+    DigConfig,
+    FocusConfig,
+    TelegramConfig,
+    WeeklyConfig,
+    XConfig,
+    XSearchConfig,
+)
 from app.db import apply_migrations, connect
 from app.delivery import poller_backlog
 from app.delivery import surveys as surveys_module
-from app.delivery.poller import TIMER_RETRY_S, poll_once, run_poller
+from app.delivery.poller import TIMER_RETRY_S, _run_timers, poll_once, run_poller
 from app.delivery.state import get_state, set_state
 from app.delivery.surveys import (
     DIG_BACKLOG_BUTTON_ROWS,
@@ -1556,6 +1566,279 @@ def test_run_poller_retries_failed_notification_at_own_interval(conn, tmp_path) 
     assert sleeps == []
     assert len(api.sent) == 1 and "⚠️ watchdog" in api.sent[0][1]
     assert get_state(conn, STATE_WATCHDOG_NOTIFIED) == "2026-10-20"
+
+
+# 内蔵タイマーの名前・そこから呼ぶ関数(surveys の中の名前)・下の 3 周期のうち、その関数が
+# 呼ばれる周期。夜の一覧は送る前に送信済みを記録するので、試し直しでは送信に進まない
+TIMER_ENTRIES = [
+    ("夜アンケート", "send_evening_survey", [0]),
+    ("watchdog", "_watchdog_problems", [0, 2]),
+    ("処理できなかった操作の通知", "_notify_failed_updates", [0, 2]),
+    ("ソースの健康診断", "source_health.source_health_report", [0, 2]),
+    ("まとめ確認の記録", "record_unrecorded_read_confirms", [0, 2]),
+    ("読んだのまとめ確認", "send_read_confirm", [0, 2]),
+    ("週の仮説の問い", "send_weekly_questions", [0, 2]),
+    ("X の検索枠の案", "send_focus_x_proposal", [0, 2]),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "function", "attempt_cycles"), TIMER_ENTRIES, ids=[t[1] for t in TIMER_ENTRIES]
+)
+def test_run_poller_keeps_receiving_after_unexpected_timer_error(
+    conn, tmp_path, monkeypatch, caplog, name, function, attempt_cycles
+) -> None:
+    # GH#731: 8 種類のタイマーがどれも動く時刻(日曜の夜)に、1 つが KeyError を出し続ける。同じ
+    # 周期の受信は止めず、失敗したタイマーは TIMER_RETRY_S 経ってから試し直す
+    monkeypatch.setattr("app.source_health.REPORT_WEEKDAY", SUNDAY.weekday())
+    item_id = add_item(conn, "https://a/1")
+    add_undelivered_digest(conn, [item_id], SUNDAY)
+    conn.execute("UPDATE digests SET delivery_status = 'sent'")
+    config = replace(
+        make_config(tmp_path),
+        weekly=WeeklyConfig(enabled=True),
+        x=XConfig(enabled=True),
+        x_search=XSearchConfig(slots=("agent",)),
+        focus=FocusConfig(enabled=True),
+    )
+    elapsed = [0, TIMER_RETRY_S - 1, TIMER_RETRY_S]  # 周期ごとの clock
+    cycle = {"i": -1}
+    attempts: list[int] = []
+
+    def should_stop() -> bool:
+        cycle["i"] += 1
+        return cycle["i"] >= len(elapsed)
+
+    def broken(*args, **kwargs):
+        attempts.append(cycle["i"])
+        raise KeyError("title")
+
+    monkeypatch.setattr(f"app.delivery.surveys.{function}", broken)
+    api = FakeApi([[make_callback_update(item_id, "up")]])
+    sleeps: list[float] = []
+    with caplog.at_level(logging.ERROR, logger=logger.name):
+        run_poller(
+            conn,
+            config,
+            api,
+            logger,
+            sleep=sleeps.append,
+            should_stop=should_stop,
+            answer_worker=FakeWorker(),
+            now_fn=lambda: SUNDAY,
+            clock=lambda: elapsed[cycle["i"]],
+        )
+
+    assert attempts == attempt_cycles  # そのタイマーが動いて失敗し、間隔を空けて試し直した
+    assert len(api.offsets) == len(elapsed)  # 受信は毎周期
+    assert api.answered == [("cb1", "👍 記録しました")]  # 失敗した周期に届いた操作を処理した
+    assert sleeps == []
+    failed = [r.getMessage() for r in caplog.records if r.getMessage().startswith("内蔵タイマー ")]
+    assert len(failed) == len(attempt_cycles)
+    assert all(m.startswith(f"内蔵タイマー {name} 失敗: KeyError ") for m in failed)
+
+
+def break_table(db_path: Path, name: str) -> None:
+    """表の先頭のページを壊す(DB の破損の再現)。接続を閉じてから呼ぶ。"""
+    raw = sqlite3.connect(db_path)
+    (root,) = raw.execute("SELECT rootpage FROM sqlite_master WHERE name = ?", (name,)).fetchone()
+    (page_size,) = raw.execute("PRAGMA page_size").fetchone()
+    raw.close()
+    with db_path.open("r+b") as f:
+        f.seek((root - 1) * page_size)
+        f.write(b"\xff" * page_size)
+
+
+@pytest.mark.parametrize(
+    ("corrupt", "error", "message"),
+    [
+        (False, sqlite3.OperationalError, "no such table"),
+        (True, sqlite3.DatabaseError, "malformed"),
+    ],
+    ids=["missing-table", "corrupt-file"],
+)
+def test_run_poller_stops_on_permanent_db_error_after_other_failure(
+    conn, tmp_path, corrupt, error, message
+) -> None:
+    # GH#731: watchdog の送信の失敗が先にあっても、後ろのタイマーの恒久的な DB エラーは隠れずに
+    # プロセスを落とす(受信へ進まない)
+    add_undelivered_digest(conn, [], WATCHDOG_DUE)
+    if corrupt:
+        conn.close()
+        break_table(tmp_path / "intel.db", "ix_failed_updates_pending")
+        break_table(tmp_path / "intel.db", "failed_updates")
+        conn = connect(tmp_path / "intel.db")
+    else:
+        conn.execute("DROP TABLE failed_updates")
+    api = SendFailingApi(cycle=lambda: 0)
+    stops = iter([False, True])
+
+    with pytest.raises(error, match=message):
+        run_poller(
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            should_stop=lambda: next(stops),
+            answer_worker=FakeWorker(),
+            now_fn=lambda: WATCHDOG_DUE,
+        )
+
+    assert api.attempt_cycles == [0]  # 送信の失敗が先に起きた
+    assert api.offsets == []
+    conn.close()
+
+
+def test_run_poller_does_not_swallow_interrupt_in_timer(conn, tmp_path, monkeypatch) -> None:
+    # GH#731: 受け止めるのは Exception だけ。Ctrl-C などでは、後ろのタイマーも試さずに止まる
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    later: list[tuple] = []
+    monkeypatch.setattr(surveys_module, "_notify_failed_updates", interrupted)
+    monkeypatch.setattr(
+        surveys_module, "record_unrecorded_read_confirms", lambda *args: later.append(args)
+    )
+    api = FakeApi()
+    stops = iter([False, True])
+    with pytest.raises(KeyboardInterrupt):
+        run_poller(
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            should_stop=lambda: next(stops),
+            answer_worker=FakeWorker(),
+            now_fn=lambda: WATCHDOG_DUE,
+        )
+    assert later == []
+    assert api.offsets == []
+
+
+def test_run_poller_rolls_back_transaction_left_by_failed_timer(
+    conn, tmp_path, monkeypatch
+) -> None:
+    # GH#731: BEGIN の後で失敗したタイマーがトランザクションを残しても、後ろのタイマーと受信の
+    # 書き込みは確定され、ほかのプロセス(朝バッチ)を書き込みのロックで止めない
+    def broken(conn_, *args):
+        conn_.execute("BEGIN IMMEDIATE")
+        set_state(conn_, "half_written", "1")
+        raise KeyError("title")
+
+    item_id = add_item(conn, "https://a/1")
+    add_digest(conn, [item_id])
+    later: list[bool] = []
+    monkeypatch.setattr(surveys_module, "_notify_failed_updates", broken)
+    monkeypatch.setattr(
+        surveys_module,
+        "record_unrecorded_read_confirms",
+        lambda conn_, unrecorded: later.append(conn_.in_transaction),
+    )
+    api = FakeApi([[make_callback_update(item_id, "up")]])
+    stops = iter([False, True])
+    run_poller(
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
+        should_stop=lambda: next(stops),
+        answer_worker=FakeWorker(),
+        now_fn=lambda: WATCHDOG_DUE,
+    )
+
+    assert later == [False]
+    other = sqlite3.connect(tmp_path / "intel.db", timeout=0, autocommit=True)
+    try:
+        other.row_factory = sqlite3.Row
+        assert saved_offset(other) == "2"
+        assert other.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
+        assert get_state(other, "half_written") is None
+        set_state(other, "from_other_process", "1")  # ロックが残っていれば locked で落ちる
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["raised", "wrapped"])
+def test_run_poller_saves_updates_after_timer_failed_while_reading(
+    conn, tmp_path, monkeypatch, wrapped
+) -> None:
+    # GH#731: 行を読んでいる途中で失敗したタイマーの SELECT が開いたまま残ると、ほかのプロセスが
+    # 書いた後、この接続の書き込みは locked で失敗し続ける。同じ周期に届いたボタンも保存できること
+    def reading(conn_) -> None:
+        rows = conn_.execute("SELECT id FROM timer_rows")
+        for _ in rows:
+            raise KeyError("title")
+
+    def broken(conn_, *args) -> None:
+        try:
+            reading(conn_)
+        except KeyError as e:
+            if wrapped:
+                raise ValueError("title") from e
+            raise
+
+    conn.execute("CREATE TABLE timer_rows (id INTEGER PRIMARY KEY)")
+    conn.execute("INSERT INTO timer_rows VALUES (1), (2)")
+    item_id = add_item(conn, "https://a/1")
+    add_digest(conn, [item_id])
+    monkeypatch.setattr(surveys_module, "_notify_failed_updates", broken)
+    other = connect(tmp_path / "intel.db")
+
+    class OtherWritesApi(FakeApi):
+        def get_updates(self, offset):
+            set_state(other, "from_other_process", "1")
+            return super().get_updates(offset)
+
+    api = OtherWritesApi([[make_callback_update(item_id, "up")]])
+    stops = iter([False, True])
+    sleeps: list[float] = []
+    gc.disable()  # 循環参照の回収がいつ走るかに、結果を任せない
+    try:
+        run_poller(
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            sleep=sleeps.append,
+            should_stop=lambda: next(stops),
+            answer_worker=FakeWorker(),
+            now_fn=lambda: WATCHDOG_DUE,
+        )
+        assert api.answered == [("cb1", "👍 記録しました")]
+        assert saved_offset(other) == "2"
+        assert sleeps == []
+    finally:
+        gc.enable()
+        other.close()
+
+
+def test_timer_failure_log_has_app_location_without_message(conn, tmp_path, caplog) -> None:
+    # GH#731: 失敗の ERROR には、型と、app/ の中で最後に通った file と行だけを残す。壊れた時刻の
+    # 例外は標準ライブラリ(_strptime)の奥で起き、本文に元の値を含む
+    _add_failed_update(conn, 1, "message", "秘密の値")
+    now = datetime(2026, 10, 20, 6, 0, tzinfo=JST)
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        assert not _run_timers(conn, make_config(tmp_path), FakeApi(), logger, now)
+
+    failed = caplog.records[0]
+    found = re.fullmatch(
+        r"内蔵タイマー 処理できなかった操作の通知 失敗: ValueError "
+        r"\(app/delivery/surveys\.py:(\d+)\)",
+        failed.getMessage(),
+    )
+    assert failed.levelno == logging.ERROR and found
+    lines, start = inspect.getsourcelines(surveys_module._notify_failed_updates)
+    assert "strptime" in lines[int(found[1]) - start]
+    assert all(r.exc_info is None for r in caplog.records)
+    assert "秘密の値" not in caplog.text
+
+
+def test_timer_failure_location_outside_app_is_file_name_only() -> None:
+    # app/ の frame が無くても、絶対 path は出さない
+    try:
+        raise KeyError("title")
+    except KeyError as e:
+        assert re.fullmatch(r"test_surveys\.py:\d+", surveys_module._raised_at(e))
 
 
 def test_dig_backlog_includes_x_bookmarks(conn, tmp_path) -> None:
@@ -3405,6 +3688,63 @@ def test_run_poller_carries_unrecorded_backlog_into_next_cycle(conn, tmp_path) -
     poll_once(conn, config, press, logger)
     assert press.answered == [("cb1", f"👎 {item} を不要にしました(夜の一覧から外れます)")]
     assert conn.execute("SELECT item_id FROM dig_dismissals").fetchone()[0] == item
+
+
+def reject_insert(conn, table: str, day: str) -> None:
+    """その日の行の追加だけを制約違反にする(待っても記録できない 1 通の再現)。"""
+    conn.execute(
+        f"CREATE TRIGGER reject_insert BEFORE INSERT ON {table} WHEN NEW.sent_date = '{day}' "
+        "BEGIN SELECT RAISE(ABORT, 'rejected'); END"
+    )
+
+
+def test_run_poller_sends_next_backlog_after_unrecordable_one(conn, tmp_path) -> None:
+    # GH#731: 想定外の例外でもプロセスが落ちないので、記録できない一覧をメモリに持ち続けると、
+    # 翌晩からの一覧が送れなくなる。その 1 通だけを手放し、翌晩の一覧は送って記録する
+    nights = [datetime(2026, 11, day, 21, 30, tzinfo=JST) for day in (24, 24, 25)]
+    old_backlog(conn, 1)
+    reject_insert(conn, "dig_backlog_messages", "2026-11-24")
+    api = FakeApi()
+    cycle = {"i": -1}
+
+    def should_stop() -> bool:
+        cycle["i"] += 1
+        return cycle["i"] >= len(nights)
+
+    run_poller(
+        conn,
+        make_config(tmp_path),
+        api,
+        logger,
+        should_stop=should_stop,
+        answer_worker=FakeWorker(),
+        now_fn=lambda: nights[cycle["i"]],
+        clock=lambda: cycle["i"] * TIMER_RETRY_S,
+    )
+
+    assert sum("まだ読んでいない記事" in text for _, text in api.sent) == 2
+    rows = conn.execute("SELECT sent_date FROM dig_backlog_messages").fetchall()
+    assert [row["sent_date"] for row in rows] == ["2026-11-25"]
+
+
+def test_read_confirm_recorded_after_unrecordable_week(conn, tmp_path) -> None:
+    # GH#731: 前の週の 1 通を記録できないままでも、次の週の 1 通は記録してボタンを受け付ける。
+    # 記録できない 1 通は送り直さない
+    item = add_bookmarked(conn, "https://c/1", "2026-10-24T00:00:00Z")
+    add_note(conn, item)
+    reject_insert(conn, "read_confirm_messages", "2026-10-25")
+    config = make_config(tmp_path)
+    api = FakeApi()
+    unrecorded: list = []
+    for now in (SUNDAY, SUNDAY + timedelta(minutes=5), SUNDAY + timedelta(days=7)):
+        only_read_confirm_due(conn, now)
+        with pytest.raises(sqlite3.IntegrityError):
+            run_due_timers(conn, config, api, logger, now, unrecorded_read_confirms=unrecorded)
+
+    assert len(api.sent) == 2
+    rows = conn.execute("SELECT message_id, sent_date FROM read_confirm_messages").fetchall()
+    assert [tuple(row) for row in rows] == [(902, "2026-11-01")]
+    assert [sent.sent_date for sent in unrecorded] == ["2026-10-25"]
 
 
 def test_read_confirm_not_resent_when_only_state_failed(conn, tmp_path, monkeypatch) -> None:
