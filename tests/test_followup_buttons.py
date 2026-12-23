@@ -317,6 +317,20 @@ def test_now_button_on_unsent_dig_starts_dig_now(conn, config) -> None:
     assert api.edited == [(CHAT_ID, MESSAGE_ID, board)]
 
 
+def test_now_button_starts_dig_now_even_if_answer_expired(conn, config) -> None:
+    # 答えが期限切れで失敗しても、子の起動は試みる(次の見回りまで最大 10 分待たせない。GH#730)
+    item = add_marked_item(conn, queue="done")
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text) VALUES (?, 'note', 'カード')",
+        (item,),
+    )
+    now_worker = FakeWorker()
+
+    poll_once(conn, config, ExpiredApi([[press(item, "w")]]), logger, dig_now_worker=now_worker)
+
+    assert now_worker.kicks == 1
+
+
 def test_translation_button_requests_reply_to_the_followup(conn, config) -> None:
     item = add_marked_item(conn)
 

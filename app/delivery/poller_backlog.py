@@ -732,9 +732,9 @@ def _accept_dig_now(
         logger.warning("item の無い今すぐのボタンを破棄", extra=log_extra)
     else:
         logger.info(f"今すぐのボタン: {outcome}", extra=log_extra)
-    api.answer_callback_query(callback_id, text=_now_answer(outcome, item_id, ahead))
     if outcome in _NOW_KICK and dig_now_worker is not None:
-        dig_now_worker.kick(logger)
+        dig_now_worker.kick(logger)  # 答えが期限切れで失敗しても起動する(GH#730)
+    api.answer_callback_query(callback_id, text=_now_answer(outcome, item_id, ahead))
     return True
 
 

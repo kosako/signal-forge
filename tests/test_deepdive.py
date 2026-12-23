@@ -889,25 +889,25 @@ def dig_now_with_broken_vault(conn, config, factory, api, monkeypatch, broken: s
     broken は unwritable(書き込めない)か stalled(応答しない)。応答しない vault で止まった
     スレッドは、ノートを書き終えないまま実行とともに消える(次の実行は別のプロセス)。
     """
-    vault = Path(config.obsidian.vault_path)
     exited = threading.Event()
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("vault に書けない")
 
     def stall(*_args: object, **_kwargs: object) -> None:
         exited.wait(30)
         raise OSError("応答しないまま実行が終わった")
 
+    if broken == "unwritable":
+        write, guard, error = refuse, VaultGuard(), "ノート公開 PermissionError"
+    else:
+        write, guard, error = stall, VaultGuard(timeout_s=0.05), "ノート公開 VaultStalled"
     with monkeypatch.context() as m:
-        if broken == "unwritable":
-            vault.chmod(0o500)
-            guard, error = VaultGuard(), "ノート公開 PermissionError"
-        else:
-            m.setattr(dig_publish, "atomic_write", stall)
-            guard, error = VaultGuard(timeout_s=0.05), "ノート公開 VaultStalled"
+        m.setattr(dig_publish, "atomic_write", write)
         try:
             with pytest.raises(DigError, match=error):
                 run_dig_now(conn, config, factory, api, logger, vault=guard)
         finally:
-            vault.chmod(0o700)
             assert finish_blocked_write(SimpleNamespace(release=exited)) == []
 
 
