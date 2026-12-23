@@ -14,7 +14,19 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_CONFIG_DIR = Path.home() / ".config" / "intel"
+
+def default_config_dir() -> Path:
+    return Path.home() / ".config" / "intel"
+
+
+def resolve_db_path(value: str | None) -> Path:
+    """[storage].db_path の値が指す DB。未設定なら既定の場所(設計 01 §1)。"""
+    if value is not None:
+        return Path(value).expanduser()
+    return Path.home() / ".local" / "share" / "intel" / "intel.db"
+
+
+DEFAULT_CONFIG_DIR = default_config_dir()
 
 _LLM_ENGINES = ("codex-cli", "claude-cli", "anthropic-api")
 
@@ -398,9 +410,7 @@ class Config:
 
     @property
     def db_path(self) -> Path:
-        if self.storage.db_path is not None:
-            return Path(self.storage.db_path).expanduser()
-        return Path.home() / ".local" / "share" / "intel" / "intel.db"
+        return resolve_db_path(self.storage.db_path)
 
     @property
     def backup_dir(self) -> Path:

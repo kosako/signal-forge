@@ -2,6 +2,7 @@ import calendar
 import io
 import json
 import os
+import plistlib
 import re
 import sqlite3
 import tarfile
@@ -415,6 +416,38 @@ def test_pending_migration_fails(config_dir, tmp_path) -> None:
     result = by_number(doctor(config_dir, tmp_path), 3)
     assert result.status == "FAIL"
     assert "未適用" in result.detail
+    assert "intel run で適用" in result.detail
+
+
+@pytest.mark.parametrize("db_exists", [True, False])
+def test_pending_migration_in_other_checkout_does_not_advise_to_apply(
+    config_dir, tmp_path, monkeypatch, db_exists
+) -> None:
+    # 開発用の checkout で「intel run で適用」と案内すると、本番の DB に未 merge の migration を
+    # 適用しようとする(GH#745)。本番の DB = 既定の設定が指す DB、本番の checkout = plist の場所
+    home = tmp_path / "home"
+    (home / ".config" / "intel").mkdir(parents=True)
+    (home / ".config" / "intel" / "config.toml").write_text(
+        f'[storage]\ndb_path = "{tmp_path / "intel.db"}"\n', encoding="utf-8"
+    )
+    (home / "Library" / "LaunchAgents").mkdir(parents=True)
+    (home / "Library" / "LaunchAgents" / "com.intel.morning.plist").write_bytes(
+        plistlib.dumps({"WorkingDirectory": str(tmp_path)})
+    )
+    monkeypatch.setenv("HOME", str(home))
+    if db_exists:
+        conn = sqlite3.connect(tmp_path / "intel.db")
+        conn.execute("DELETE FROM schema_migrations")
+        conn.commit()
+        conn.close()
+    else:
+        (tmp_path / "intel.db").unlink()
+    result = by_number(doctor(config_dir, tmp_path), 3)
+    assert result.status == "FAIL"
+    assert ("未適用" if db_exists else "DB が無い") in result.detail
+    assert "intel run" not in result.detail
+    assert f"checkout({tmp_path})" in result.detail and "DB のコピー" in result.detail
+    assert (tmp_path / "intel.db").exists() is db_exists  # 検査だけの doctor は DB を作らない
 
 
 @pytest.mark.parametrize(

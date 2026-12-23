@@ -4,14 +4,17 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from app.doctor import LAUNCHD_JOBS
+from app.db import MIGRATIONS_DIR, apply_migrations, connect
+from app.production import LAUNCHD_JOBS
 
 OPS_DIR = Path(__file__).resolve().parent.parent / "ops" / "launchd"
 RUNBOOK = Path(__file__).resolve().parent.parent / "ops" / "runbook.md"
+README = Path(__file__).resolve().parent.parent / "README.md"
 
 PLACEHOLDERS = {
     "__UV_BIN__": "/opt/homebrew/bin/uv",
@@ -159,3 +162,230 @@ def test_restore_code_block_has_no_inline_comments() -> None:
     runbook = RUNBOOK.read_text(encoding="utf-8")
     restore_steps = runbook.split("**復旧手順**", 1)[1].split("```sh", 1)[1].split("```", 1)[0]
     assert not re.search(r"(?m)^(?![ \t]*#)[^\n]*[ \t]+#", restore_steps)
+
+
+def code_blocks(text: str) -> list[str]:
+    blocks = re.findall(r"(?ms)^( *)```sh\n(.*?)^\1```", text)
+    return [re.sub(rf"(?m)^{indent}", "", body) for indent, body in blocks]
+
+
+def test_readme_update_stops_poller_before_pull() -> None:
+    # 止めずに pull すると、新しいコードの子が適用した表を、古いコードの poller が使う(GH#745)
+    readme = README.read_text(encoding="utf-8")
+    section = readme.split("**コードを更新したとき**", 1)[1].split("\n## ", 1)[0]
+    commands = "".join(code_blocks(section))
+    order = ["bootout", "pgrep", "git rev-parse", "git pull", "uv sync", "git reset", "bootstrap"]
+    positions = [commands.index(command) for command in order]
+    assert positions == sorted(positions)
+    assert "#" not in commands  # 対話の zsh は、行の途中の # をコメントとして扱わない
+
+
+def write_tool(path: Path, body: str) -> None:
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+def test_readme_update_stops_on_failure_and_can_go_back(tmp_path: Path) -> None:
+    # pull か sync が失敗したら先へ進まず、やり直しても、更新の前のコードへ戻せる
+    section = README.read_text(encoding="utf-8").split("**コードを更新したとき**", 1)[1]
+    blocks = code_blocks(section)
+    remember = next(block for block in blocks if "git rev-parse" in block)
+    update = next(block for block in blocks if "git pull" in block)
+    undo = next(block for block in blocks if "git reset" in block)
+    assert "git pull --ff-only" in update  # 失敗したときに、作業ツリーを途中の状態にしない
+    head, log, fail = tmp_path / "head", tmp_path / "log", tmp_path / "fail"
+    head.write_text("old\n", encoding="utf-8")
+    write_tool(
+        tmp_path / "bin" / "git",
+        f"""echo "git $*" >> "{log}"
+[ "$1" = "$(cat "{fail}")" ] && exit 1
+case "$1" in
+  rev-parse) cat "{head}" ;;
+  pull) echo new > "{head}" ;;
+  reset) echo "$3" > "{head}" ;;
+esac""",
+    )
+    write_tool(tmp_path / "bin" / "uv", f'echo "uv $*" >> "{log}"\n[ "$1" != "$(cat "{fail}")" ]')
+
+    def run(failing: str, script: str) -> str:
+        """failing の段だけが失敗する。どの段を呼んだかの記録を返す。"""
+        fail.write_text(failing, encoding="utf-8")
+        log.write_text("", encoding="utf-8")
+        script = f'fail() {{ printf %s "$1" > "{fail}"; }}\n' + script
+        env = {"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"}
+        subprocess.run(["sh"], input=script, text=True, capture_output=True, env=env, check=False)
+        return log.read_text(encoding="utf-8")
+
+    assert "uv" not in run("pull", remember + update)
+    assert head.read_text(encoding="utf-8") == "old\n"
+    calls = run("sync", remember + update + "fail none\n" + update)
+    assert calls.count("git diff --stat old HEAD") == 2  # やり直しても、同じ所から比べる
+    assert calls.rstrip().endswith("uv sync")
+    head.write_text("old\n", encoding="utf-8")
+    calls = run("sync", remember + update + update + "fail none\n" + undo)
+    assert head.read_text(encoding="utf-8") == "old\n"
+    assert calls.rstrip().endswith("uv run intel doctor")  # 台帳が先に進んでいないかを見る
+
+
+def make_db(path: Path, migrations: list[Path], migrations_dir: Path) -> None:
+    migrations_dir.mkdir(parents=True)
+    for migration in migrations:
+        shutil.copy(migration, migrations_dir)
+    conn = connect(path)
+    try:
+        apply_migrations(conn, path, migrations_dir)
+    finally:
+        conn.close()
+
+
+def ledger(path: Path) -> int:
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_readme_tries_migration_on_copy_of_production_db(tmp_path: Path) -> None:
+    if shutil.which("sqlite3") is None:
+        pytest.skip("sqlite3 CLI が必要")
+    readme = README.read_text(encoding="utf-8")
+    script = code_blocks(readme.split("**migration を本番の DB のコピーで試す**", 1)[1])[0]
+    assert script.count("sqlite3 ") == script.count("sqlite3 -init /dev/null ")
+
+    # 本番の DB は最後の 1 本が未適用
+    all_migrations = sorted(MIGRATIONS_DIR.glob("*.sql"))
+    home, seen, mine = (tmp_path / name for name in ("home", "seen", "mine"))
+    production_db = home / ".local" / "share" / "intel" / "intel.db"
+    for directory in (production_db.parent, seen, mine):
+        directory.mkdir(parents=True)
+    # --cost は本物を動かす。フラグなしの doctor は codex を呼ぶので、代わりに、できたコピーを控える
+    write_tool(
+        tmp_path / "bin" / "uv",
+        f"""shift 2
+case "$*" in
+  *--cost*) exec "{sys.executable}" -m app.cli "$@" ;;
+  *) cp "$(dirname "$3")"/intel.db* "{seen}"; dirname "$3" > "{seen}/work" ;;
+esac""",
+    )
+
+    def run() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["sh"],
+            input=script,
+            text=True,
+            capture_output=True,
+            env={
+                **os.environ,
+                "HOME": str(home),
+                "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+                "work": str(mine),  # 同じ名前の変数を、前から使っているシェル
+            },
+            cwd=README.parent,
+            check=False,
+        )
+
+    # コピー元を間違えたら、空の DB を作って成功したように見せない。関係の無い directory も消さない
+    assert run().returncode != 0
+    assert not production_db.exists()
+    assert not list(seen.iterdir())
+    assert mine.is_dir()
+
+    make_db(production_db, all_migrations[:-1], tmp_path / "prod" / "migrations")
+    conn = connect(production_db)
+    conn.execute("INSERT INTO telegram_state (key, value) VALUES ('from', 'production')")
+    conn.close()
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert ledger(seen / "intel.db") == len(all_migrations)
+    assert ledger(production_db) == len(all_migrations) - 1
+    conn = connect(seen / "intel.db")
+    row = conn.execute("SELECT value FROM telegram_state WHERE key = 'from'").fetchone()
+    conn.close()
+    assert row["value"] == "production"
+    # 本番のデータが入ったコピーを残さない(macOS の mktemp は TMPDIR を見ないので、場所を受け取る)
+    work = Path((seen / "work").read_text(encoding="utf-8").strip())
+    assert work.is_absolute() and not work.exists()
+    assert mine.is_dir()
+
+
+def test_runbook_undoes_migration_that_only_added_table(tmp_path: Path) -> None:
+    if shutil.which("sqlite3") is None:
+        pytest.skip("sqlite3 CLI が必要")
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    section = runbook.split("### 台帳がコードより先に進んだとき", 1)[1].split("\n## ", 1)[0]
+    blocks = code_blocks(section)
+    find = next(block for block in blocks if "今のコードに無い" in block and ".bak" not in block)
+    copy = next(block for block in blocks if "UNDO_READY=1" in block)
+    drop = next(block for block in blocks if "DROP TABLE" in block)
+    check_bak = next(block for block in blocks if ".bak?" in block)
+
+    # 個人の .sqliterc で、接続先(.open)や照合の出力(.headers on)が変わらないようにする
+    everything = "".join(blocks)
+    assert everything.count("sqlite3 ") == everything.count("sqlite3 -init /dev/null ")
+    for block in (find, check_bak):
+        assert block.count("sqlite3 ") == block.count("sqlite3 -init /dev/null -noheader -list ")
+
+    all_migrations = sorted(MIGRATIONS_DIR.glob("*.sql"))
+    last = len(all_migrations)
+    extras = [tmp_path / f"{last + 1:03d}_one.sql", tmp_path / f"{last + 2:03d}_two.sql"]
+    for extra in extras:
+        table = extra.stem.split("_")[1]
+        extra.write_text(f"CREATE TABLE {table} (id INTEGER) STRICT;", encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    backup = Path(f"{db_path}.before-undo")
+    make_db(db_path, all_migrations, tmp_path / "code" / "migrations")
+    make_db(db_path, [*all_migrations, *extras], tmp_path / "ahead" / "migrations")
+    conn = connect(db_path)
+    conn.execute("INSERT INTO telegram_state (key, value) VALUES ('after', 'kept')")
+    conn.close()
+
+    def run(script: str, **env: str) -> str:
+        return subprocess.run(
+            ["sh"],
+            input=script,
+            text=True,
+            capture_output=True,
+            env={**os.environ, "DB_PATH": str(db_path), **env},
+            cwd=MIGRATIONS_DIR.parent,
+            check=False,
+        ).stdout
+
+    def drop_table(table: str, version: int) -> str:
+        return drop.replace("<足した表>", table).replace("<番号>", str(version))
+
+    assert run(find).split() == [
+        word for extra in extras for word in ("今のコードに無い:", extra.name)
+    ]
+    assert run(check_bak).split() == ["ok"]  # .bak は適用前なので、今のコードと合う
+
+    # コピーを取れないとき、前のコピーがあるとき、書き換え忘れたまま貼ったときは、何も消さない
+    write_tool(
+        tmp_path / "bin" / "sqlite3",
+        f'case "$*" in *.backup*) exit 1 ;; esac\nexec "{shutil.which("sqlite3")}" "$@"',
+    )
+    path = f"{tmp_path / 'bin'}:{os.environ['PATH']}"
+    assert "コピーを取れません" in run(copy + drop_table("two", last + 2), PATH=path)
+    assert ledger(db_path) == last + 2
+    run(copy + drop)
+    assert ledger(db_path) == last + 2
+    assert ledger(backup) == last + 2
+    assert "前に取ったコピー" in run(copy + drop_table("two", last + 2))
+    assert ledger(db_path) == last + 2
+    backup.unlink()
+
+    # 2 本を、番号の大きい方から消す。コピーは最初の 1 回だけ
+    run(copy + drop_table("two", last + 2) + drop_table("one", last + 1))
+    assert ledger(db_path) == last
+    assert ledger(backup) == last + 2
+    assert run(find) == ""
+    conn = connect(db_path)
+    try:
+        assert apply_migrations(conn, db_path) == []  # 今のコードで起動できる
+        row = conn.execute("SELECT value FROM telegram_state WHERE key = 'after'").fetchone()
+        assert row["value"] == "kept"  # 適用した後に書いたデータは残る
+        tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master")}
+        assert not tables & {"one", "two"}
+    finally:
+        conn.close()

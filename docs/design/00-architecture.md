@@ -64,6 +64,7 @@ app/
   doctor.py       # intel doctor の検査(設計 05 §2)
   config.py       # config.toml + .env の読込・検証(Pydantic Settings 相当の薄い自前)
   db.py           # sqlite3 接続・migrations/ 適用ランナー・薄いリポジトリ層
+  production.py   # 本番の checkout と本番の DB の見分け(db.py と doctor が使う。設計 01 §10・GH#745)
   models.py       # sources/items/analyses の行 dataclass と共通の型・処理
   http.py         # 共通 HTTP(SSRF ガード・接続先のピン留め。設計 05 §8)
   normalize.py    # canonical_url の正規化(u1)と content_hash(h1)。設計 01 §4〜5
@@ -129,7 +130,7 @@ tests/
 
 依存方向の規則(理由: 差し替え点を外周に置き、正本ロジックを守る):
 
-- `cli.py`(と朝バッチの `run.py`)→ 各処理モジュール → 共通の層 の一方向。`cli.py` と `run.py` はどちらも合成の層で、単独の CLI の analyze / digest / dig は段の組み立てと実行を `run.py` から呼ぶ(朝バッチとずれないため。GH#206)。共通の層は `db.py`/`models.py`/`config.py` と、どの段からも使う小さな部品(`jst.py`・`language.py`・`deliver_lock.py`・`prompting.py`・`vault_guard.py`・`normalize.py`・`http.py`・`logs.py`)。処理モジュール同士は直接 import しない(データの受け渡しは DB 経由。RSS 等の `raw_content` も `items.raw_payload`(設計 01 §6 の JSON 形)経由で extraction に渡す)。複数の段が使う定数や処理は、特定の段の module に置かず共通の層に置く(GH#113)。
+- `cli.py`(と朝バッチの `run.py`)→ 各処理モジュール → 共通の層 の一方向。`cli.py` と `run.py` はどちらも合成の層で、単独の CLI の analyze / digest / dig は段の組み立てと実行を `run.py` から呼ぶ(朝バッチとずれないため。GH#206)。共通の層は `db.py`/`models.py`/`config.py` と、どの段からも使う小さな部品(`jst.py`・`language.py`・`deliver_lock.py`・`prompting.py`・`vault_guard.py`・`normalize.py`・`http.py`・`logs.py`・`production.py`)。処理モジュール同士は直接 import しない(データの受け渡しは DB 経由。RSS 等の `raw_content` も `items.raw_payload`(設計 01 §6 の JSON 形)経由で extraction に渡す)。複数の段が使う定数や処理は、特定の段の module に置かず共通の層に置く(GH#113)。
 - 例外として許している依存(段をまたぐ呼び出しそのものが目的のもの。増やすときはここに書く):
   - 差し替え点の抽象: `connectors/base.py`(コネクタの型とエラー。`http.py`・extraction も使う)と `analysis/llm.py`(LLMEngine。§5)は、どの段からも使う。`analysis/fallback.py`(予備への切り替え。§5)は LLMEngine を作る側(cli・run)が使う
   - 受信デーモン(`delivery/poller.py`)は、受け取った操作を各段の入口に渡す(`dig.py`・`dig_answer.py`・出来事の調査の依頼の台帳 `investigate_ledger.py`・記事の和訳の依頼の台帳 `item_translation_ledger.py`。返事の起動は `delivery/answer_worker.py` が `dig_answer.py`・`dig_take.py` の未処理を、今すぐの深掘りの起動は `dig.py`・`investigate_ledger.py` の未処理を、記事の和訳の起動は `item_translation_ledger.py` の未処理を見て行う)。`investigate_ledger.py` は DB と `models.py` だけに依存する。`investigate.py` は `delivery/telegram.py` など調査の生成・表示に使う部品を読む。一方、`delivery/__init__.py` は docstring だけで、`delivery/telegram.py` も poller を読まないため、この依存だけでは循環しない。poller と起動係が調査の生成・表示側の依存を読み込まずに依頼を受け付けられるよう、台帳の関数を軽い module に分けている(GH#415)

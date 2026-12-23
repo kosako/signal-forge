@@ -29,6 +29,7 @@ from app.config import Config, ConfigError, load_config, load_env
 from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations, verify_ledger
 from app.delivery.poller import poller_liveness
 from app.delivery.surveys import format_timer_failures, timer_failures
+from app.production import LAUNCHD_JOBS, migration_refusal
 from app.purge import RAW_PAYLOAD_EXPIRED, X_SIGNAL_EXCERPT_EXPIRED
 from app.vault_dir import VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VaultGuard, VaultStalled
@@ -38,7 +39,6 @@ BACKUP_STALE_HOURS = 48
 TTL_LEFTOVER_GRACE_HOURS = 30
 # 内蔵タイマーの想定外の失敗(GH#731)を WARN にする長さ。毎日の処理が次に動くまで
 TIMER_FAILURE_WARN_FOR = timedelta(hours=24)
-LAUNCHD_JOBS = ("com.intel.morning", "com.intel.poller")  # 設計 05 §1
 
 # X コネクタ(plan #15)が要求する .env キー(scripts/day0_x_probe.py と同一)
 X_ENV_KEYS = ("X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET")
@@ -135,14 +135,14 @@ def run_doctor(
         if config is not None:
             try:
                 if not config.db_path.is_file():
-                    detail = (
-                        f"DB がファイルではない: {config.db_path}。設定を確認してください"
-                        if config.db_path.exists()
-                        else (
-                            f"DB が無い: {config.db_path}。"
-                            "intel doctor --cost または intel run で作成してください"
+                    if config.db_path.exists():
+                        detail = f"DB がファイルではない: {config.db_path}。設定を確認してください"
+                    else:
+                        advice = (
+                            migration_refusal(MIGRATIONS_DIR.parent, config.db_path)
+                            or "intel doctor --cost または intel run で作成してください"
                         )
-                    )
+                        detail = f"DB が無い: {config.db_path}。{advice}"
                     results.append(CheckResult(3, "SQLite/migrations", "FAIL", detail))
                 else:
                     conn = connect(config.db_path)
@@ -150,7 +150,7 @@ def run_doctor(
                 results.append(CheckResult(3, "SQLite/migrations", "FAIL", f"接続失敗: {e}"))
         # 検査内の例外はその項目の FAIL に局所化する(1つの例外で全体を落とさない)
         checks: list[tuple[int, str, Callable[[], CheckResult]]] = [
-            (3, "SQLite/migrations", lambda: _check_migrations(conn)),
+            (3, "SQLite/migrations", lambda: _check_migrations(conn, config)),
             (4, "Telegram", lambda: _check_telegram(config, env, api_factory)),
             (5, "X API", lambda: _check_x(config, env, conn, x_oauth1_probe)),
             (
@@ -223,8 +223,8 @@ def has_failure(results: list[CheckResult]) -> bool:
 _CONFIG_UNAVAILABLE = "config 無効のため検査不可(#1 を先に解消)"
 
 
-def _check_migrations(conn: sqlite3.Connection | None) -> CheckResult:
-    if conn is None:
+def _check_migrations(conn: sqlite3.Connection | None, config: Config | None) -> CheckResult:
+    if conn is None or config is None:
         return CheckResult(3, "SQLite/migrations", "FAIL", _CONFIG_UNAVAILABLE)
     applied: dict[int, str] = {}
     if _table_exists(conn, "schema_migrations"):
@@ -242,7 +242,10 @@ def _check_migrations(conn: sqlite3.Connection | None) -> CheckResult:
         )
     pending = [m.version for m in migrations if m.version not in applied]
     if pending:
-        return CheckResult(3, "SQLite/migrations", "FAIL", f"未適用: {pending}(intel run で適用)")
+        # 適用してはいけない checkout で「適用する」と案内しない(起動時と同じ判定。GH#745)
+        refusal = migration_refusal(MIGRATIONS_DIR.parent, config.db_path)
+        advice = refusal or "intel run で適用"
+        return CheckResult(3, "SQLite/migrations", "FAIL", f"未適用: {pending}({advice})")
     return CheckResult(3, "SQLite/migrations", "PASS", f"適用済み {len(applied)} 件")
 
 

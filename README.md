@@ -207,23 +207,47 @@ doctor の各項目は [設計 05 §2](docs/design/05-ops-runtime.md)。
 
 **コードを更新したとき**
 
-```sh
-before="$(git rev-parse HEAD)"
-git pull
-git diff --stat "$before" HEAD -- ops/launchd/ migrations/   # 雛形と migration の変更を確かめる
-uv sync
-```
-
-- `ops/launchd/` に差分があれば、plist の雛形が変わっている。runbook §2 で 2 つのジョブを bootout し、§1 で plist を作り直してから、§2 で 2 つとも bootstrap し直す。コピーして配置しているので、雛形の変更は自動では反映されない。そのあと `uv run intel doctor` で確かめる。
-- `ops/launchd/` に差分が無ければ、poller だけを入れ直す。
+朝バッチ(06:30 から終わるまで)の間は行わない。動いている途中でコードが入れ替わるため。poller は先に止める。止めずに pull すると、新しいコードで起動した子プロセスが migration を適用し、古いコードのままの poller が新しい表を使う時間ができる。
 
 ```sh
 launchctl bootout "gui/$(id -u)/com.intel.poller"
+launchctl print "gui/$(id -u)/com.intel.poller" | head -1
+pgrep -fl 'app\.cli|(^|[ /])intel( |$)'
+```
+
+`launchctl print` が `Could not find service` で終わり(ジョブが外れている)、`pgrep` が何も出さなくなってから次へ進む。それまでは、bootout をやり直すか、残っているプロセスが終わるのを待つ。
+
+更新前のコードを `before` に控える。これは最初の 1 回だけ行う。やり直すときに控え直すと、戻る先が分からなくなる。
+
+```sh
+before="$(git rev-parse HEAD)" && echo "${before}"
+```
+
+```sh
+git pull --ff-only \
+  && git diff --stat "${before}" HEAD -- ops/launchd/ migrations/ \
+  && uv sync
+```
+
+途中で失敗したら、poller を起動せずに原因を直し、この block だけをやり直す。更新をやめるときは、次で前のコードと依存関係に戻す。
+
+```sh
+git reset --keep "${before}" && uv sync && uv run intel doctor
+```
+
+doctor の #3 が PASS なら、poller を起動する。「台帳の不整合」なら、更新の途中で朝バッチなどが新しいコードで動き、migration を適用している。poller を起動せず、[runbook §7 の手順](ops/runbook.md#台帳がコードより先に進んだとき)で DB を戻す。
+
+更新が終わったら、`git diff` の出力で分かれる。
+
+- `ops/launchd/` に差分があれば、plist の雛形が変わっている。runbook §2 で morning も bootout し、§1 で plist を作り直してから、§2 で 2 つとも bootstrap する。コピーして配置しているので、雛形の変更は自動では反映されない。そのあと `uv run intel doctor` で確かめる。
+- `ops/launchd/` に差分が無ければ、poller を起動する。
+
+```sh
 launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.intel.poller.plist"
 uv run intel doctor
 ```
 
-- `migrations/` に差分があれば、未適用の migration は入れ直した poller の起動時(または次の朝バッチ)に当たり、最初の適用前に DB の `.bak`(DB と同じディレクトリの `intel.db.bak`)が自動で取られる。doctor の #3 が PASS であることを確かめる。途中で失敗したときは [runbook §7 の手順](ops/runbook.md#migration-が途中で失敗したとき)を参照する。
+- `migrations/` に差分があれば、未適用の migration は poller の起動時(または次の朝バッチ)に当たり、最初の適用前に DB の `.bak`(DB と同じディレクトリの `intel.db.bak`)が自動で取られる。doctor の #3 が PASS であることを確かめる。途中で失敗したときは [runbook §7 の手順](ops/runbook.md#migration-が途中で失敗したとき)を参照する。
 - doctor の #6 が `LLMUnavailableError` で FAIL したら、codex を更新する。新しいコードが無効化する codex の機能名を増やすことがあり、古い codex はその起動引数を受け付けない(原因の見分け方は「はじめかた」の手順 7)。
 - 朝バッチは次の起動で新しいコードを使う。
 
@@ -239,7 +263,29 @@ uv run ruff format .   # 整形をそろえる(CI は --check でずれを見つ
 - CI は GitHub Actions で、PR と main への push ごとに pytest と ruff(lint と整形の検査)を走らせる(secret は使わない)。job の `test` は merge に必須の check。手元でも PR ごとに同じ検査を走らせる。型の検査(mypy)は見送っていて、理由と見直す時期は `.github/engineering-catalog.yaml` にある。
 - CI の手順と ruff の共通の規則は [engineering-catalog](https://github.com/kosako/engineering-catalog) の組み合わせ `python-uv` から取り込む(`.copier-answers.yml` に取り込んだ版がある)。部品 `python-uv-ci` の pin は Dependabot が上げ、template で置いた file(`ci.yml`・`dependabot.yml`・`ruff-base.toml`)は `copier update` で上げる。lint のこの repo の事情は、`pyproject.toml` に `extend-` で始まる設定で足す。整形の対象から外す file は、`[tool.ruff.format]` の `exclude` に書く(今は Markdown だけ)。
 - 整形の commit は `.git-blame-ignore-revs` に書く(整形のほかの変更も入った commit は、その中身も comment に書く)。GitHub の blame の画面は自動で飛ばす。手元の `git blame` でも飛ばすときは、一度だけ `git config blame.ignoreRevsFile .git-blame-ignore-revs` を実行する。
-- 流れは GitHub Issue → 小さな PR → 相互レビュー → merge。コードを書いた AI とは別の AI がレビューし、must がゼロになったら merge する。migration を含む PR は「バックアップ → 適用 → doctor」をレビュー項目に入れる([設計 05 §9](docs/design/05-ops-runtime.md))。
+- 流れは GitHub Issue → 小さな PR → 相互レビュー → merge。コードを書いた AI とは別の AI がレビューし、must がゼロになったら merge する。migration を含む PR は「本番の DB のコピーに適用 → doctor の #3 が PASS」をレビュー項目に入れる([設計 05 §9](docs/design/05-ops-runtime.md))。
+- 開発用の worktree や clone から、既定の設定のまま `intel` を動かさない。本番の DB を開き、本番の Telegram に送る。本番の DB には本番の checkout からだけ migration を適用するので、未適用の migration があるときは `MigrationError` で止まる。launchd の plist が無い machine では、本番の場所が分からないので、止まるのは linked worktree だけになる([設計 01 §10](docs/design/01-data-model.md))。
+
+**migration を本番の DB のコピーで試す**
+
+開発用の checkout で実行する。`[storage].db_path` を設定した場合は、`src` をそのパスに置き換える。相対パスなら、本番の checkout を起点にした絶対パスに直す。
+
+```sh
+(
+  set -e
+  src="${HOME}/.local/share/intel/intel.db"
+  ls "${src}"
+  work="$(mktemp -d)"
+  trap 'rm -rf "${work}"' EXIT
+  mkdir "${work}/conf"
+  sqlite3 -init /dev/null "${src}" ".backup '${work}/intel.db'"
+  printf '[storage]\ndb_path = "%s"\nbackup_dir = "%s"\n' "${work}/intel.db" "${work}/backups" > "${work}/conf/config.toml"
+  uv run intel doctor --cost --config-dir "${work}/conf"
+  uv run intel doctor --config-dir "${work}/conf"
+)
+```
+
+コピーに migration を適用して当月コストを表示した後、doctor の結果を出す。#3 が PASS になることを確かめる。Telegram や vault は設定が無いので FAIL のままでよい。コピーには本番のデータが入っているので、終わるときに自動で消す。
 
 repo 固有の決まり:
 
@@ -252,7 +298,7 @@ repo 固有の決まり:
 
 | パス | 役割 |
 |---|---|
-| `app/` | 本体。朝バッチの段の実体(`collect.py`・`purge.py`・`backup.py`)と直列実行(`run.py`)、検査(`doctor.py`)、ソースの健康(`source_health.py`)、CLI(`cli.py`)、設定(`config.py`)、DB と migration のランナー(`db.py`)、共通部品(`http.py`・`jst.py`・`logs.py`・`models.py`・`normalize.py`・`prompting.py`・`vault_guard.py`)、X シグナルのインサイト(`insights.py`) |
+| `app/` | 本体。朝バッチの段の実体(`collect.py`・`purge.py`・`backup.py`)と直列実行(`run.py`)、検査(`doctor.py`)、ソースの健康(`source_health.py`)、CLI(`cli.py`)、設定(`config.py`)、DB と migration のランナー(`db.py`)、共通部品(`http.py`・`jst.py`・`logs.py`・`models.py`・`normalize.py`・`production.py`・`prompting.py`・`vault_guard.py`)、X シグナルのインサイト(`insights.py`) |
 | `app/connectors/` | ソースのコネクタ。RSS と X(ホーム TL・検索・OAuth 2.0・興味シグナル)。出来事の調査の検索(GDELT・Google ニュースの見出し・X の反応) |
 | `app/extraction/` | 記事の本文抽出 |
 | `app/analysis/` | LLM の抽象層、事前選別(Stage 1)、本分析(Stage 2)、トレンドまとめ、関心プロファイルの読み込み |

@@ -18,13 +18,15 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.production import migration_refusal
+
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 
 _MIGRATION_NAME = re.compile(r"^(\d{3})_[a-z0-9_]+\.sql$")
 
 
 class MigrationError(Exception):
-    """マイグレーションファイルの構成不正・適用失敗。"""
+    """マイグレーションファイルの構成不正・適用失敗・適用してはいけない checkout からの起動。"""
 
 
 def _restrict_mode(path: Path, mode: int) -> None:
@@ -143,6 +145,7 @@ def apply_migrations(
     - 1 ファイル = 1 トランザクション(BEGIN IMMEDIATE)
     - 未適用があるとき、群の最初の適用前を `<name>.bak` に保持する
     - 台帳の読み取りから退避・適用・完了印までを DB ごとのロックで直列化する(GH#200)
+    - 本番の DB には、本番の checkout(migrations_dir の親)からだけ適用する(GH#745)
     """
     # 構成検証を台帳作成より先に行う(不正構成の検出だけで DB に痕跡を残さない)
     migrations = discover_migrations(migrations_dir)
@@ -150,12 +153,34 @@ def apply_migrations(
     # 適用済みの migration を流し直して起動に失敗する。後から来た方は先の適用が終わるまで待ち、
     # 台帳を読み直す(適用済みなら退避・適用しない。.bak は先の方の適用前の 1 回だけになる)
     with migration_lock(db_path):
-        return _apply_pending(conn, db_path, migrations)
+        return _apply_pending(conn, db_path, migrations, migrations_dir.parent)
 
 
 def _apply_pending(
-    conn: sqlite3.Connection, db_path: Path, migrations: list[Migration]
+    conn: sqlite3.Connection, db_path: Path, migrations: list[Migration], repo_dir: Path
 ) -> list[str]:
+    applied: dict[int, str] = {}
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+    ).fetchone():
+        applied = {
+            row["version"]: row["filename"]
+            for row in conn.execute("SELECT version, filename FROM schema_migrations")
+        }
+    verify_ledger(applied, migrations)
+
+    pending = [m for m in migrations if m.version not in applied]
+    marker = db_path.with_name(db_path.name + ".migrate.incomplete")
+    if not pending:
+        marker.unlink(missing_ok=True)
+        return []
+
+    refusal = migration_refusal(repo_dir, db_path)
+    if refusal is not None:
+        names = "、".join(m.filename for m in pending)
+        raise MigrationError(f"未適用の {names} を適用しない: {refusal}")
+
+    # 台帳は、適用してよいと分かってから作る(止めた起動で DB に痕跡を残さない。GH#745)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -165,18 +190,6 @@ def _apply_pending(
         ) STRICT
         """
     )
-    applied = {
-        row["version"]: row["filename"]
-        for row in conn.execute("SELECT version, filename FROM schema_migrations")
-    }
-    verify_ledger(applied, migrations)
-
-    pending = [m for m in migrations if m.version not in applied]
-    marker = db_path.with_name(db_path.name + ".migrate.incomplete")
-    if not pending:
-        marker.unlink(missing_ok=True)
-        return []
-
     if marker.exists():
         _backup_retry(conn, db_path)
     else:
