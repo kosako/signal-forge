@@ -28,6 +28,7 @@ import json
 import logging
 import secrets
 import sqlite3
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -147,8 +148,9 @@ class DigAnswer(BaseModel):
     def _has_visible_text(cls, value: str) -> str:
         # 空白・改行・ゼロ幅などの見えない文字だけの返事は、検証の失敗として LLM の呼び直しへ回す。
         # Telegram が空の本文として断ると、送信がその行で止まり、後ろの返事も届かない(GH#730)。
-        # 見える文字があれば、前後の空白も含めて値を変えない
-        if not any(char.isprintable() and not char.isspace() for char in value):
+        # 見える文字があれば、前後の空白も含めて値を変えない。異体字セレクタなどの結合文字(M)は、
+        # 前の文字が無ければ見えないので数えない(C = 制御・書式、Z = 空白)
+        if all(unicodedata.category(char)[0] in "CMZ" for char in value):
             raise ValueError("見える文字が 1 字も無い")
         return value
 
