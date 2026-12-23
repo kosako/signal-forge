@@ -61,7 +61,8 @@ fi
 case "${UV_BIN}${CODEX_BIN}${NODE_BIN}$(pwd)${HOME}" in
   (*[\|\&\<\>]*) echo "パスに | & < > を含む環境は本手順のsed置換が壊れるため非対応"; exit 1;;
 esac
-mkdir -p "${HOME}/.local/state/intel/logs"   # launchd は exec 前に stdout/stderr を開く
+# launchd は exec 前に stdout/stderr を開くので、ログの置き場を先に作る
+mkdir -p "${HOME}/.local/state/intel/logs"
 # コピー先。新しい Mac・新しいユーザーでは、ほかのアプリが作るまで無い(GH#220)
 mkdir -p "${HOME}/Library/LaunchAgents" || exit 1
 TMP_DIR="$(mktemp -d)"
@@ -116,10 +117,10 @@ rm -rf "${TMP_DIR}"
    CODEX_TRY="$(mktemp -d)"
    npm install -g --prefix "${CODEX_TRY}" @openai/codex@<新しい版> || exit 1
    "${CODEX_TRY}/bin/codex" --version
-   PATH="${CODEX_TRY}/bin:${PATH}" uv run intel doctor   # #6 が PASS になること
+   PATH="${CODEX_TRY}/bin:${PATH}" uv run intel doctor
    rm -rf "${CODEX_TRY}"
    ```
-   #6 が FAIL なら更新しない(launchd のジョブは今の版のまま動き続ける)。
+   #6 が PASS になることを見る。FAIL なら更新しない(launchd のジョブは今の版のまま動き続ける)。
 2. PASS したら、いつもの場所に入れる(`npm install -g @openai/codex@<新しい版>`)。launchd のジョブは
    PATH の上の `codex` をそのまま使うので、入れた時点から新しい版で動く。朝バッチ(06:30 から終わるまで)の
    間は避ける。
@@ -133,9 +134,11 @@ rm -rf "${TMP_DIR}"
 ```sh
 launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.intel.morning.plist"
 launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.intel.poller.plist"
-launchctl print "gui/$(id -u)/com.intel.morning" | head -5   # state を確認
+launchctl print "gui/$(id -u)/com.intel.morning" | head -5
 launchctl print "gui/$(id -u)/com.intel.poller" | head -5
 ```
+
+`launchctl print` の 2 行は、`state` の確認に使う。
 
 アンロード(停止・設定変更時):
 
@@ -150,8 +153,10 @@ launchctl bootout "gui/$(id -u)/com.intel.poller"
 
 ```sh
 sudo pmset repeat wakeorpoweron MTWRFSU 06:25:00
-pmset -g sched   # 予約の確認
+pmset -g sched
 ```
+
+2 行目の出力で、予約できたことを確かめる。
 
 ## 4. Full Disk Access(FDA)の付与
 
@@ -557,10 +562,10 @@ poller が起動する `intel answer` は codex を使う。poller.plist の PAT
    launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.intel.poller.plist"
    launchctl bootout "gui/$(id -u)/com.intel.morning"
    launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.intel.morning.plist"
-   # PATH に codex の dir(npm 版で node が別の dir なら node の dir も)
    launchctl print "gui/$(id -u)/com.intel.poller" | grep -A3 "environment"
    launchctl print "gui/$(id -u)/com.intel.morning" | grep -A3 "environment"
    ```
+   最後の 2 行の PATH に、codex の dir(npm 版で node が別の dir なら node の dir も)があることを見る。
 3. 確認: 深掘りカードにリプライし、「📝 記録しました。返事を作っています」の後に返事が届くこと。
    ログは `~/.local/state/intel/logs/answer.log`(子の起動失敗・異常終了は `poller.log`)。
 
@@ -643,8 +648,10 @@ poller が起動する `intel answer` は codex を使う。poller.plist の PAT
 毎週日曜の夜(夜アンケートの時刻)に poller が「🩺 ソースの健康診断」を送る。止める・URL を直すかは
 人が決める(自動では変えない)。ソースの定義の正本は DB の `sources`(設計 01 §3)。
 
+`[storage].db_path` を設定していれば、`db=` の値をその path に替える。
+
 ```sh
-db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
+db=~/.local/share/intel/intel.db
 sqlite3 -readonly -header -column "$db" \
   "SELECT id, type, name, enabled, consecutive_failures, moved_url, config FROM sources ORDER BY id;"
 ```
@@ -728,8 +735,10 @@ Codex が戻れば次の朝から元どおりレビューする。
 
 **結果を見る**(1〜2 週間回して、続けるかを決める材料):
 
+`[storage].db_path` を設定していれば、`db=` の値をその path に替える。
+
 ```sh
-db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
+db=~/.local/share/intel/intel.db
 sqlite3 -readonly -header -column "$db" <<'SQL'
 SELECT date(created_at, '+9 hours') AS day, item_id, review_status,
        json_array_length(review_findings) AS findings, round(review_cost_usd, 3) AS usd
@@ -790,8 +799,10 @@ config を読むので、poller の入れ直しは要らない。
 
 予備の呼び出しの記録:
 
+`[storage].db_path` を設定していれば、`db=` の値をその path に替える。
+
 ```sh
-db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
+db=~/.local/share/intel/intel.db
 sqlite3 -readonly -header -column "$db" <<'SQL'
 SELECT created_at, run_id, stage, primary_error, ok, input_tokens, round(cost_usd, 3) AS usd
 FROM llm_fallback_calls ORDER BY id DESC LIMIT 20;
@@ -825,8 +836,9 @@ digest の配信で、Telegram には送れたのに台帳(`digest_messages`)に
    ```
 2. `error` の原因(`database or disk is full` ならディスクの空きなど)を直す。
 3. 台帳に入れる(値は 1 の出力。記事の行は今までどおり):
+   `[storage].db_path` を設定していれば、`db=` の値をその path に替える。
    ```sh
-   db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
+   db=~/.local/share/intel/intel.db
    sqlite3 "$db" "INSERT INTO digest_messages (digest_id, item_id, message_id) VALUES (<digest_id>, <item_id>, <message_id>);"
    ```
    ヘッダ(`item_id` が `NULL`)は、送った後に `intel digest --force` で作り直していないと
@@ -863,8 +875,9 @@ poller が止まって watchdog が動かなかった日も同じ扱いになる
 
 1. 送れていない digest の日付を確かめる。朝バッチ失敗通知(配信の段が失敗した日)と watchdog の「未配信」の通知に
    `intel deliver --date <日付>` として出る。通知が届かなかったときは DB で引く:
+   `[storage].db_path` を設定していれば、`db=` の値をその path に替える。
    ```sh
-   db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
+   db=~/.local/share/intel/intel.db
    sqlite3 -readonly "$db" "SELECT digest_date, delivery_status FROM digests WHERE delivery_status <> 'sent' ORDER BY digest_date;"
    ```
    watchdog の「作られていません」は digest の行が無いので、この SQL の結果には出ない。
@@ -923,14 +936,20 @@ digest に載った数や、配信できたかは表さない。配信の成否�
 
 **結果を見る**:
 
+日ごとの確かめた数と直した数を出す。続く 2 つも同じシェルで動かす。
+`[storage].db_path` を設定していれば、`db=` の値をその path に替える。
+
 ```sh
-db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
-# 日ごとの確かめた数と直した数
+db=~/.local/share/intel/intel.db
 sqlite3 -readonly -header -column "$db" <<'SQL'
 SELECT date(created_at, '+9 hours') AS day, count(*) AS reviewed, sum(verdict = 'fixed') AS fixed
 FROM analysis_reviews GROUP BY day ORDER BY day DESC LIMIT 14;
 SQL
-# 直した中身(変わった項目・理由・点の前後)
+```
+
+直した中身(変わった項目・理由・点の前後):
+
+```sh
 sqlite3 -readonly -header -column "$db" <<'SQL'
 SELECT r.item_id, r.changed_fields, r.note,
        a.relevance_score AS before, f.relevance_score AS after
@@ -939,7 +958,11 @@ JOIN analyses AS a ON a.id = r.analysis_id
 JOIN analyses AS f ON f.id = r.fixed_analysis_id
 WHERE r.verdict = 'fixed' ORDER BY r.id DESC LIMIT 20;
 SQL
-# 呼び出しごとの記録(失敗の種類と費用)
+```
+
+呼び出しごとの記録(失敗の種類と費用):
+
+```sh
 sqlite3 -readonly -header -column "$db" <<'SQL'
 SELECT created_at, run_id, ok, error_kind, item_count, round(cost_usd, 3) AS usd
 FROM analysis_review_calls ORDER BY id DESC LIMIT 20;
@@ -963,8 +986,10 @@ SQL
 範囲を広げても、正しい除外語に当たる記事は次の分析で再び `blocklist` になる。
 終了時刻は含まない。まず読み取りだけで対象の件数を確かめる。
 
+`[storage].db_path` を設定していれば、`db=` の値をその path に替える。
+
 ```sh
-db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
+db=~/.local/share/intel/intel.db
 sqlite3 -readonly "$db" <<'SQL'
 SELECT count(*) FROM items
 WHERE status = 'skipped' AND skip_reason = 'blocklist'
@@ -997,8 +1022,10 @@ SQL
 どちらの行も `update_id=<ID>` で検索できる。
 記録には本文や URL が無いので、必要なら自分が行った操作と時刻を照合する。
 
+`[storage].db_path` を設定していれば、`db=` の値をその path に替える。
+
 ```sh
-db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
+db=~/.local/share/intel/intel.db
 sqlite3 -readonly "$db" 'SELECT update_id, update_kind, error_class, failure_path, failed_at FROM failed_updates ORDER BY failed_at DESC LIMIT 20;'
 rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
 ```
@@ -1048,9 +1075,16 @@ uv run intel doctor
 (🔖 深掘りした?)の「🇯🇵 和訳」のボタンで頼み、押したメッセージへの返信で届く。手で実行したときは、
 その記事を最後に送ったダイジェストのメッセージへの返信になる。ボタンの無いメッセージの記事と、うまく動かないときは、手で実行する。
 
+依頼して、その場で訳して送る:
+
 ```sh
-uv run intel translate --item <記事の番号>   # 依頼して、その場で訳して送る
-uv run intel translate                       # 残っている依頼と、送り終えていない和訳を進める
+uv run intel translate --item <記事の番号>
+```
+
+残っている依頼と、送り終えていない和訳を進める:
+
+```sh
+uv run intel translate
 ```
 
 - 記事の番号は `items.id`。ダイジェストで送った記事だけを受け付ける(返信先のメッセージが要るため)。
