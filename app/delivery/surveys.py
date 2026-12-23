@@ -456,7 +456,7 @@ def timer_failures(
     """
     try:
         recorded = json.loads(get_state(conn, key) or "{}")
-        return {name: datetime.fromisoformat(at) for name, at in recorded.items()}
+        return {name: datetime.fromisoformat(at).astimezone(UTC) for name, at in recorded.items()}
     except (ValueError, TypeError, AttributeError):
         return {}
 

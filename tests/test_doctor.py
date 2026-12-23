@@ -963,6 +963,18 @@ def test_launchd_warns_for_recent_timer_failure(config_dir, tmp_path, hours, exp
     assert "最後の受信成功: 2026-10-20 09:00:00 JST" in result.detail
 
 
+def test_launchd_reads_timer_failure_without_timezone(config_dir, tmp_path) -> None:
+    # GH#731: タイムゾーンの無い日時が残っていても、doctor を止めない
+    conn = connect(tmp_path / "intel.db")
+    set_state(conn, "poller_last_ok_at", datetime.now(UTC).isoformat())
+    set_timer_failures(conn, {"watchdog": datetime.now()})
+    conn.close()
+
+    result = by_number(doctor(config_dir, tmp_path), 8)
+
+    assert result.status == "WARN" and "watchdog" in result.detail
+
+
 def test_cost_over_pace_is_warn(config_dir, tmp_path) -> None:
     conn = connect(tmp_path / "intel.db")
     conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'feed')")
