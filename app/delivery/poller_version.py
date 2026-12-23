@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +31,18 @@ class PollerStart:
 
 def poller_lock_path(db_path: Path) -> Path:
     return db_path.with_name("poller.lock")
+
+
+def _holds_record(db_path: Path) -> bool:
+    """poller.lock が、版の記録を読み書きしてよいファイルか。
+
+    symlink・ハードリンク・通常でないファイル・DB そのものなら、設定などの誤りなので、消さず、
+    読みもしない。
+    """
+    info = poller_lock_path(db_path).lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return False
+    return not (db_path.exists() and os.path.samestat(info, db_path.stat()))
 
 
 def _files(folder: Path, suffix: str) -> list[Path]:
@@ -86,11 +99,8 @@ def record_start(lock: TextIO, db_path: Path, start: PollerStart) -> None:
     DB に置かないのは、ロック競合で書けない間、前の poller の記録が残るため。その間は、
     入れ直した後も「古いコードのまま」と知らせてしまう。
     """
-    # 設定や symlink の誤りで、DB・WAL・バックアップなどを指していても消さない
-    if os.pread(lock.fileno(), 1, 0) not in (b"", b"{"):
-        raise OSError(f"{lock.name} に版の記録でない中身がある")
-    if db_path.exists() and os.path.samestat(os.fstat(lock.fileno()), db_path.stat()):
-        raise OSError(f"{lock.name} が DB と同じファイル")
+    if not _holds_record(db_path):
+        raise OSError(f"{poller_lock_path(db_path)} が、DB かほかのファイルを指している")
     lock.seek(0)
     lock.truncate()
     json.dump(
@@ -113,8 +123,9 @@ def outdated_since(db_path: Path) -> str | None:
     from app.jst import JST
 
     try:
-        with poller_lock_path(db_path).open("rb") as lock:
-            value = json.loads(lock.read(4096))  # 誤って DB を指していても、全部は読まない
+        if not _holds_record(db_path):
+            return None
+        value = json.loads(poller_lock_path(db_path).read_text(encoding="utf-8"))
         started_at = datetime.fromisoformat(value["started_at"]).astimezone(JST)
         code = value["code"]
         if not os.path.samefile(value["repo_dir"], REPO_DIR):

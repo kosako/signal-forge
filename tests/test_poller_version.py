@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -159,24 +160,52 @@ def test_fingerprint_is_not_made_from_a_part_of_the_code(checkout: Path, name: s
         path.chmod(mode)
 
 
+@pytest.mark.parametrize("make", [os.symlink, os.link])
 @pytest.mark.parametrize(
-    "db_name, target, content",
+    "target, content",
     [
-        ("poller.lock", None, b"SQLite format 3\0"),  # 設定の db_path が poller.lock
-        ("poller.lock", None, b""),  # 同じ設定の、使い始め
-        ("intel.db", "intel.db", b"SQLite format 3\0"),  # poller.lock が symlink
-        ("intel.db", "intel.db-wal", b"\x37\x7f\x06\x82"),
-        ("intel.db", "intel.db.bak", b"SQLite format 3\0"),
+        ("intel.db", b"SQLite format 3\0"),
+        ("intel.db.bak", b"SQLite format 3\0"),
+        ("other.json", b'{"msg": "keep"}'),
     ],
 )
-def test_record_never_overwrites_other_files(
-    checkout: Path, tmp_path: Path, db_name, target, content
+def test_linked_lock_file_is_neither_overwritten_nor_read(
+    checkout: Path, tmp_path: Path, make, target, content
 ) -> None:
-    db_path = tmp_path / db_name
-    db_path.touch()
-    if target is not None:
-        poller_lock_path(db_path).symlink_to(tmp_path / target)
-    (tmp_path / (target or db_name)).write_bytes(content)
-    with pytest.raises(OSError, match="記録でない中身がある|DB と同じファイル"):
-        record(db_path, checkout, code_fingerprint(checkout))
-    assert (tmp_path / (target or db_name)).read_bytes() == content
+    db_path = tmp_path / "intel.db"
+    linked = tmp_path / target
+    linked.write_bytes(content)
+    make(linked, poller_lock_path(db_path))
+    with pytest.raises(OSError, match="DB かほかのファイルを指している"):
+        record(db_path, checkout, OTHER_CODE)
+    assert linked.read_bytes() == content
+
+
+@pytest.mark.parametrize("content", [b"SQLite format 3\0", b""])
+def test_database_named_as_the_lock_file_is_not_overwritten(
+    checkout: Path, tmp_path: Path, content
+) -> None:
+    db_path = tmp_path / "poller.lock"  # 設定の db_path の誤り
+    db_path.write_bytes(content)
+    with pytest.raises(OSError, match="DB かほかのファイルを指している"):
+        record(db_path, checkout, OTHER_CODE)
+    assert db_path.read_bytes() == content
+
+
+def test_record_behind_a_link_is_not_judged(checkout: Path, tmp_path: Path) -> None:
+    db_path = tmp_path / "intel.db"
+    record(db_path, checkout, OTHER_CODE)
+    assert outdated_since(db_path) is not None
+    moved = poller_lock_path(db_path).rename(tmp_path / "moved")
+    poller_lock_path(db_path).symlink_to(moved)
+    assert outdated_since(db_path) is None
+
+
+def test_fifo_does_not_block_the_check(checkout: Path, tmp_path: Path) -> None:
+    db_path = tmp_path / "intel.db"
+    os.mkfifo(poller_lock_path(db_path))
+    results = []
+    thread = threading.Thread(target=lambda: results.append(outdated_since(db_path)), daemon=True)
+    thread.start()
+    thread.join(timeout=5)
+    assert results == [None]
