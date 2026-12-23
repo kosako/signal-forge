@@ -278,7 +278,9 @@ def test_refusal_is_none_for_production_checkout(tmp_path: Path, home: Path) -> 
     assert production.migration_refusal(make_checkout(tmp_path / "dev"), default_db(home))
 
 
-@pytest.mark.parametrize("spelling", ["same", "symlink", "case", "other name", "other place"])
+@pytest.mark.parametrize(
+    "spelling", ["same", "symlink", "link to missing", "case", "other name", "other place"]
+)
 def test_production_db_is_recognized_before_it_exists(
     tmp_path: Path, home: Path, spelling: str
 ) -> None:
@@ -286,11 +288,13 @@ def test_production_db_is_recognized_before_it_exists(
     install_plists(home, str(make_checkout(tmp_path / "prod")))
     dev = make_checkout(tmp_path / "dev")
     (tmp_path / "link").symlink_to(home)
+    (tmp_path / "link.db").symlink_to(default_db(home))
     if spelling == "case" and not (tmp_path / "HOME").exists():
         pytest.skip("大文字小文字を区別するファイルシステム")
     path = {
         "same": default_db(home),
         "symlink": default_db(tmp_path / "link"),
+        "link to missing": tmp_path / "link.db",
         "case": default_db(tmp_path / "HOME"),
         "other name": default_db(home).with_name("copy.db"),
         "other place": tmp_path / "copy" / "intel.db",

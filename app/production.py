@@ -84,7 +84,9 @@ def _same_file(a: Path, b: Path) -> bool:
     try:
         return os.path.samefile(a, b)
     except OSError:
-        # どちらかがまだ無い(DB を作る前の doctor)。名前が同じなら、実在する親まで遡って比べる
+        # どちらかがまだ無い(DB を作る前の doctor)。リンクを解いて名前が同じなら、実在する親まで
+        # 遡って比べる
+        a, b = Path(os.path.realpath(a)), Path(os.path.realpath(b))
         if a.name != b.name or a.parent == a or b.parent == b:
             return False
         return _same_file(a.parent, b.parent)
