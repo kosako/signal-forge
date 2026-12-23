@@ -18,7 +18,14 @@ from app.delivery.surveys import followup_keyboard, pending_dig_items, send_even
 from app.delivery.telegram import DeliveryError, deliver_digest
 from app.jst import JST
 from tests.test_delivery import add_digest, add_item
-from tests.test_poller import CHAT_ID, FakeApi, FakeWorker, make_callback_update, make_config
+from tests.test_poller import (
+    CHAT_ID,
+    NOW_UNSENT,
+    FakeApi,
+    FakeWorker,
+    make_callback_update,
+    make_config,
+)
 
 logger = logging.getLogger("test-followup-buttons")
 
@@ -291,6 +298,23 @@ def test_now_button_requests_dig_without_answering_the_followup(conn, config) ->
     # 読んだことにはしない。まだ読んでいない記事の一覧に残る
     assert followup_answers(conn) == []
     assert [row["item_id"] for row in pending_dig_items(conn)] == [item]
+
+
+def test_now_button_on_unsent_dig_starts_dig_now(conn, config) -> None:
+    item = add_marked_item(conn, queue="done")
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text) VALUES (?, 'note', 'カード')",
+        (item,),
+    )
+
+    api, now_worker, _ = poll(conn, config, press(item, "w"))
+
+    assert api.answered == [("cb1", NOW_UNSENT.format(id=item))]
+    assert now_worker.kicks == 1
+    board = followup_keyboard(
+        item, with_now=True, now_marked=True, with_translation=True, with_detail=True
+    )
+    assert api.edited == [(CHAT_ID, MESSAGE_ID, board)]
 
 
 def test_translation_button_requests_reply_to_the_followup(conn, config) -> None:

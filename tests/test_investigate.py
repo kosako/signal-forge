@@ -53,7 +53,14 @@ from app.investigate_ledger import (
 )
 from app.jst import today_jst
 from app.models import NewsEntry
-from tests.test_deepdive import BODY, FakeApi, add_item, deepdive_dir
+from tests.test_deepdive import (
+    BODY,
+    CardRefusingApi,
+    FakeApi,
+    add_item,
+    deepdive_dir,
+    dig_now_with_broken_vault,
+)
 from tests.test_delivery import TELEGRAM_TEXT_MAX
 
 logger = logging.getLogger("test-investigate")
@@ -698,6 +705,44 @@ def test_unsent_investigation_card_is_sent_by_next_run(conn, config) -> None:
     run_dig_now(conn, config, factory(engine), api, logger)
     assert engine.prompts == []  # 作り直さず、台帳のカードを送る
     assert len(api.sent) == 1 and status_of(conn)["message_id"] == 901
+
+
+@pytest.mark.parametrize("broken", ["unwritable", "stalled"])
+def test_investigation_tells_once_that_the_note_is_not_saved(
+    conn, config, monkeypatch, broken
+) -> None:
+    # 深掘りと同じく、保存できていないことを 1 回だけ知らせ、保存できたらカードを送る(GH#730)。
+    # 2 件目の出来事を頼み、出来事の番号と台帳の行の id をずらす
+    item = add_item(conn, "https://forest.example/m365", title="Microsoft 365 の障害")
+    add_digest(conn, ("別の出来事", "要約。", [item]), ("障害", "メールが使えない。", [item]))
+    request(conn, index=2)
+    api = FakeApi()
+    dig_now_with_broken_vault(conn, config, factory(DraftEngine()), api, monkeypatch, broken)
+    assert api.sent == [
+        (
+            10,
+            f"⚠️ {today_jst()} の今日の IT ニュースの 2 件目の調査は作り終えましたが、"
+            "ノートを保存できていません。保存できればカードが自動で届きます",
+        )
+    ]
+
+    engine = DraftEngine()
+    for _ in range(3):
+        dig_now_with_broken_vault(conn, config, factory(engine), api, monkeypatch, broken)
+    assert len(api.sent) == 1
+
+    assert run_dig_now(conn, config, factory(engine), api, logger) is True
+    assert engine.prompts == []  # 作り直さない
+    assert [text for _, text in api.sent[1:]] == [status_of(conn)["card_text"]]
+
+
+def test_investigation_does_not_tell_unsaved_when_only_the_card_failed(conn, config) -> None:
+    seed_event(conn)
+    request(conn)
+    api = CardRefusingApi()
+    with pytest.raises(DigError, match="investigation 1: カード送信"):
+        run_dig_now(conn, config, factory(DraftEngine()), api, logger)
+    assert api.sent == []
 
 
 # --- 報道の検索(GDELT。GH#415 の 2 本目) ---

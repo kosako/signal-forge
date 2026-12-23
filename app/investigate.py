@@ -56,6 +56,10 @@ FAILED_NOTICE = "⚠️ {date} の今日の IT ニュースの {index} 件目の
 NO_MATERIAL_NOTICE = (
     "⚠️ {date} の今日の IT ニュースの {index} 件目は、本文のある材料が無いため調査できませんでした"
 )
+UNSAVED_NOTICE = (  # 作り終えたが、ノートを保存できなかった(GH#730)
+    "⚠️ {date} の今日の IT ニュースの {index} 件目の調査は作り終えましたが、"
+    "ノートを保存できていません。保存できればカードが自動で届きます"
+)
 
 # X の投稿の host(材料の種別を決める。trend のリンクの並べ方と同じ)
 _POST_HOSTS = frozenset({"x.com", "twitter.com", "mobile.twitter.com"})

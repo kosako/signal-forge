@@ -3125,6 +3125,12 @@ def digest_now_press(
     return update
 
 
+NOW_UNSENT = (
+    "⚡ {id} は作り終えています。ノートの保存かカードの送信がまだ済んでいません。"
+    "済みしだいカードが届きます"
+)
+
+
 def test_digest_now_button_accepts_request(conn, tmp_path) -> None:
     [item] = add_digest_item_messages(conn)
     worker = FakeWorker()
@@ -3215,6 +3221,24 @@ def test_digest_now_button_refused_when_dig_is_off(conn, tmp_path) -> None:
 
     assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
     assert api.answered == [("cb1", "深掘りをしない設定です")]
+
+
+def test_digest_now_button_on_unsent_dig_starts_dig_now(conn, tmp_path) -> None:
+    [item] = add_digest_item_messages(conn)
+    conn.execute(
+        "INSERT INTO dig_queue (item_id, status, source) VALUES (?, 'done', 'request')", (item,)
+    )
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text) VALUES (?, 'n', 'カード')", (item,)
+    )
+    worker = FakeWorker()
+    api = FakeApi([[digest_now_press(item)]])
+
+    poll_once(conn, make_config(tmp_path), api, logger, dig_now_worker=worker)
+
+    assert api.answered == [("cb1", NOW_UNSENT.format(id=item))]
+    assert worker.kicks == 1
+    assert api.edited == [(CHAT_ID, 55, reaction_keyboard(item, with_now=True, now_marked=True))]
 
 
 def test_digest_now_button_without_body_answers_and_writes_nothing(conn, tmp_path) -> None:

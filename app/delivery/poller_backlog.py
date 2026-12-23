@@ -587,17 +587,21 @@ def _record_backlog_old_bulk(
     _refresh_backlog_board(conn, api, callback, logger)
 
 
-# 今すぐのボタンの answer(GH#388。設計 04 §3)。受け付けたときだけ `intel dig-now` を起動する
+# 今すぐのボタンの answer(GH#388。設計 04 §3)
 _NOW_ANSWERS: dict[NowRequestOutcome, str] = {
     "accepted": "⚡ {item_id} を今すぐ掘ります。数分でカードが届きます",
     "duplicate": "⚡ {item_id} は受け付け済みです",
     "pending": "⚡ {item_id} は受け付け済みです(数分でカードが届きます)",
     "running": "⚡ {item_id} は作成中です",
     "done": "✅ {item_id} はもう掘り終えています",
+    # ノートを保存できていないときと、保存できてカードの送信だけが済んでいないときの両方がある
+    "unsent": "⚡ {item_id} は作り終えています。ノートの保存かカードの送信がまだ済んでいません。"
+    "済みしだいカードが届きます",
     "dug_today": "🗓 {item_id} は今日もう掘りました(掘り直しは明日以降)",
     "no_body": "⚠️ {item_id} は本文が無いため掘れません",
     "no_item": "⚠️ この番号の記事が見つかりません",
 }
+_NOW_KICK = frozenset({"accepted", "unsent"})  # dig-now を起動する答え
 # 前に待っている依頼があるときの answer(GH#396)。今すぐの深掘りは 1 件ずつ順に作るので、後ろの
 # 依頼は前の件の分だけ待つ。前の件が無いときは _NOW_ANSWERS のまま
 _NOW_QUEUED_ANSWERS: dict[NowRequestOutcome, str] = {
@@ -695,8 +699,9 @@ def _accept_dig_now(
 ) -> bool:
     """今すぐの依頼を受け付けて答える(GH#388)。盤面を差し替えてよければ True。
 
-    状態の確認と反映は 1 つのトランザクションで行い(app.dig.request_dig_now)、受け付けたとき
-    だけ `intel dig-now` を起動する。二重押し・再配達は受け付け済みとして答え、2 回は作らない
+    状態の確認と反映は 1 つのトランザクションで行い(app.dig.request_dig_now)、受け付けたときと、
+    作り終えてカードを送れていないとき(GH#730)だけ `intel dig-now` を起動する。二重押し・
+    再配達は受け付け済みとして答え、2 回は作らない
     (再配達は callback の id で見分け、依頼を閉じた後に届いても受け付け直さない)。深掘りの段が
     止まっている設定(`[dig].daily_cap = 0`)では受け付けない(ボタンも付かないので、前の
     メッセージのボタン)。DB に書けなかったときは警告で答え、押し直してもらう。
@@ -728,7 +733,7 @@ def _accept_dig_now(
     else:
         logger.info(f"今すぐのボタン: {outcome}", extra=log_extra)
     api.answer_callback_query(callback_id, text=_now_answer(outcome, item_id, ahead))
-    if outcome == "accepted" and dig_now_worker is not None:
+    if outcome in _NOW_KICK and dig_now_worker is not None:
         dig_now_worker.kick(logger)
     return True
 

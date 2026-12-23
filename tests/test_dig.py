@@ -562,6 +562,31 @@ def test_dig_now_marked_and_unsent_cards(conn, config) -> None:
     assert has_unsent_cards(conn)
 
 
+@pytest.mark.parametrize("published_at", [None, "2026-07-22T00:00:00Z"])
+def test_now_request_for_a_done_item_tells_unsent_until_its_card_is_sent(
+    conn, config, published_at
+) -> None:
+    # ノートを保存できていない行と、カードの送信だけが済んでいない行のどちらも unsent(GH#730)
+    item = add_item_with_body(conn, "https://a/1")
+    other = add_item_with_body(conn, "https://a/2")
+    for queued in (item, other):
+        enqueue_bookmark(conn, queued)
+    conn.execute("UPDATE dig_queue SET status = 'done'")
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text, published_at) "
+        "VALUES (?, 'n', 'カード', ?)",
+        (item, published_at),
+    )
+    before = tuple(queue_row(conn, item))
+
+    assert press_now(conn, config, item) == "unsent"
+    assert press_now(conn, config, other) == "done"  # ほかの記事の未送信は関わらない
+    assert tuple(queue_row(conn, item)) == before
+
+    conn.execute("UPDATE dig_results SET message_id = 700")
+    assert press_now(conn, config, item) == "done"
+
+
 def test_redelivered_running_press_after_first_request_failed(conn, config) -> None:
     # A を作っている間に押した B(作成中と答えた)の再配達が、A が作れずに閉じた後に届いても、
     # 新しい依頼にしない(1 回押して 1 回だけ作る)

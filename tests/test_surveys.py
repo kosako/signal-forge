@@ -46,6 +46,7 @@ from app.jst import JST, today_jst
 from tests.test_delivery import add_digest, add_item
 from tests.test_poller import (
     CHAT_ID,
+    NOW_UNSENT,
     OWNER_ID,
     FakeApi,
     FakeWorker,
@@ -2848,6 +2849,32 @@ def test_now_button_refusals(conn, tmp_path, setup, answered) -> None:
     assert [tuple(row) for row in conn.execute(f"SELECT {columns} FROM dig_queue")] == before
     assert api.answered == [("cb1", answered.format(id=item))]
     assert worker.kicks == 0
+
+
+def test_now_button_on_unsent_dig_starts_dig_now(conn, tmp_path) -> None:
+    # 作り終えてカードを送れていない記事は、掘り終えたと言い切らず、公開と送信を進める(GH#730)
+    silence_watchdog(conn)
+    item = add_queued_bookmark(conn, "https://a/1", enqueued_at="2026-07-01T00:00:00Z")
+    config = config_with_cap(tmp_path, 2)
+    [(message_id, _, markup)] = sent_backlog(conn, config)
+    conn.execute("UPDATE dig_queue SET status = 'done'")
+    add_card(conn, item, message_id=None)
+    worker = FakeWorker()
+
+    api = FakeApi([[now_press(item, message_id, markup)]])
+    poll_once(conn, config, api, logger, dig_now_worker=worker)
+
+    assert api.answered == [("cb1", NOW_UNSENT.format(id=item))]
+    assert worker.kicks == 1
+    [(_, _, board)] = api.edited
+    assert board == {"inline_keyboard": [plan_buttons(item, now=True)]}  # 掘り終えたときと同じ ✓
+
+    conn.execute("UPDATE dig_results SET message_id = 700")
+    sent = FakeApi([[now_press(item, message_id, markup, update_id=2)]])
+    poll_once(conn, config, sent, logger, dig_now_worker=worker)
+
+    assert sent.answered == [("cb2", f"✅ {item} はもう掘り終えています")]
+    assert worker.kicks == 1
 
 
 @pytest.mark.parametrize(
