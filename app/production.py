@@ -15,7 +15,8 @@ from pathlib import Path
 
 from app.config import default_config_dir, resolve_db_path
 
-LAUNCHD_JOBS = ("com.intel.morning", "com.intel.poller")  # 設計 05 §1
+POLLER_JOB = "com.intel.poller"
+LAUNCHD_JOBS = ("com.intel.morning", POLLER_JOB)  # 設計 05 §1
 
 
 def migration_refusal(repo_dir: Path, db_path: Path) -> str | None:

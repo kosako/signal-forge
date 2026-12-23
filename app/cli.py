@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from app.delivery.poller_version import current_start
 
-import typer
+# この process が読み込むコードの版。poll が記録する。ほかの読み込みより先に計算する(GH#749)
+_START = current_start()
 
-from app.config import DEFAULT_CONFIG_DIR
+from pathlib import Path  # noqa: E402
+
+import typer  # noqa: E402
+
+from app.config import DEFAULT_CONFIG_DIR  # noqa: E402
 
 app = typer.Typer(
     name="intel",
@@ -727,13 +732,10 @@ def poll(
     import fcntl
     import os
 
-    from app.delivery.poller_version import current_start
-
-    start = current_start()  # ほかの import より先(理由は current_start)
-
     from app.config import load_config, load_env
     from app.db import apply_migrations, connect
     from app.delivery.poller import run_poller
+    from app.delivery.poller_version import poller_lock_path, record_start
     from app.delivery.telegram import create_api
     from app.logs import DEFAULT_LOG_DIR, rotate_launchd_log, setup_logging
 
@@ -741,7 +743,7 @@ def poll(
 
     config = load_config(config_dir)
     env = load_env(config_dir)
-    lock_path = config.db_path.with_name("poller.lock")
+    lock_path = poller_lock_path(config.db_path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600), "r+") as lock:
         os.fchmod(lock.fileno(), 0o600)
@@ -750,11 +752,15 @@ def poll(
         except BlockingIOError:
             typer.echo("別の poller が実行中", err=True)
             raise typer.Exit(code=1) from None
+        try:
+            record_start(lock, _START)
+        except OSError as e:  # 版を比べられないだけなので、受信は続ける
+            typer.echo(f"poller の版を記録できない: {e}", err=True)
         conn = connect(config.db_path)
         try:
             apply_migrations(conn, config.db_path)
             logger = setup_logging(DEFAULT_LOG_DIR, "poller.log")
-            run_poller(conn, config, create_api(env), logger, start=start)
+            run_poller(conn, config, create_api(env), logger)
         finally:
             conn.close()
 

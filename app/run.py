@@ -940,7 +940,7 @@ def notify_poller_liveness(
         recorded = timer_failures(conn)
         notified = timer_failures(conn, STATE_TIMER_FAILURES_NOTIFIED)
         failed = {name: at for name, at in recorded.items() if notified.get(name) != at}
-        outdated = outdated_since(conn)
+        outdated = outdated_since(config.db_path)
         if not stale and not failed and outdated is None:
             return
         today = now.astimezone(JST).date().isoformat()

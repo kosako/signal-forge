@@ -103,7 +103,6 @@ from app.delivery.poller_signals import (
     _survey_value,
 )
 from app.delivery.poller_translation import _record_digest_translation
-from app.delivery.poller_version import PollerStart, record_start
 from app.delivery.poller_weekly import (
     _record_profile_proposal,
     _record_weekly_answer,
@@ -174,7 +173,6 @@ def run_poller(
     dig_now_worker: DigNowWorker | None = None,
     translate_worker: TranslateWorker | None = None,
     clock: Callable[[], float] = time.monotonic,
-    start: PollerStart | None = None,
 ) -> None:
     """常駐ループ。失敗は即時再接続、連続失敗は30s間隔(設計 05 §8)。
 
@@ -183,7 +181,7 @@ def run_poller(
     動いている子に未処理の仕事が残る間だけ 5s に短縮し、次の見回りを早める。
     タイマーが失敗しても同じ周期の getUpdates は止めず、タイマーは TIMER_RETRY_S 後に
     試し直す(GH#224)。プロセス生存は launchd KeepAlive の責務。should_stop / now_fn /
-    clock はテスト用の注入点。start はこの process の版で、記録できるまで周期ごとに試す(GH#749)。
+    clock はテスト用の注入点。
     """
     if config.telegram.owner_user_id is None:
         raise DeliveryError("config.toml の [telegram].owner_user_id が未設定(設計 04 §6)")
@@ -208,7 +206,6 @@ def run_poller(
     # 送れたのに台帳へ記録できなかった夜の一覧(周期をまたいで持つ。GH#471)
     unrecorded_backlog_messages: list[SentBacklogMessage] = []
     last_ok_written_at: datetime | None = None
-    unrecorded_start = start
 
     def record_get_updates_success() -> None:
         nonlocal last_ok_written_at
@@ -235,8 +232,6 @@ def run_poller(
 
     while not should_stop():
         try:
-            if unrecorded_start is not None and record_start(conn, unrecorded_start, logger):
-                unrecorded_start = None
             # 質問への返事の取りこぼしを拾う(GH#126)。受信やタイマーが失敗する周期でも
             # 終わった子の回収と起動し直しを止めないよう、周期の最初に行う。1 つの想定外の例外で、
             # ほかの見回り・タイマー・受信を止めない(GH#743)

@@ -30,7 +30,7 @@ from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations,
 from app.delivery.poller import poller_liveness
 from app.delivery.poller_version import outdated_since
 from app.delivery.surveys import format_timer_failures, timer_failures
-from app.production import LAUNCHD_JOBS, migration_refusal
+from app.production import LAUNCHD_JOBS, POLLER_JOB, migration_refusal
 from app.purge import RAW_PAYLOAD_EXPIRED, X_SIGNAL_EXCERPT_EXPIRED
 from app.vault_dir import VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VaultGuard, VaultStalled
@@ -166,7 +166,7 @@ def run_doctor(
                 ),
             ),
             (7, "Obsidian Vault", lambda: _check_vault(config, vault)),
-            (8, "launchd", lambda: _check_launchd(conn, launchctl, now_fn())),
+            (8, "launchd", lambda: _check_launchd(conn, config, launchctl, now_fn())),
             (9, "当月コスト", lambda: _check_cost(conn, config)),
             (10, "バックアップ", lambda: _check_backup(config)),
             (11, "TTL 残存", lambda: _check_ttl_leftovers(conn, config)),
@@ -712,25 +712,27 @@ def _write_and_remove_probe(folder: VaultDir, probe: str) -> None:
 
 
 def _check_launchd(
-    conn: sqlite3.Connection | None, launchctl: Callable[[str], bool] | None, now: datetime
+    conn: sqlite3.Connection | None,
+    config: Config | None,
+    launchctl: Callable[[str], bool] | None,
+    now: datetime,
 ) -> CheckResult:
+    """重なったときに互いを隠さないよう、当たるものをすべて並べる。"""
     if launchctl is None:
         launchctl = _launchctl_loaded
     missing = [job for job in LAUNCHD_JOBS if not launchctl(job)]
-    if missing:
-        return CheckResult(8, "launchd", "WARN", f"未ロード: {', '.join(missing)}(plan #22)")
-    if conn is None:
+    jobs = f"未ロード: {', '.join(missing)}(plan #22)" if missing else "2ジョブともロード済み"
+    if conn is None or config is None:
         return CheckResult(
             8,
             "launchd",
             "WARN",
-            "2ジョブともロード済み。最後の受信成功: 確認不可(DB 接続不可)。runbook §20",
+            f"{jobs}。最後の受信成功: 確認不可(DB 接続不可)。runbook §20",
         )
-    # 重なったときに互いを隠さないよう、当たるものをすべて並べる
     stale, last_ok = poller_liveness(conn, now)
     problems = ["受信停止の疑い"] if stale else []
-    outdated = outdated_since(conn)
-    if outdated is not None:
+    outdated = outdated_since(config.db_path)
+    if outdated is not None and POLLER_JOB not in missing:  # 未ロードなら、止めた poller の記録
         problems.append(f"poller が {outdated} に起動したときのコードのまま(入れ直しが要る)")
     failed = {
         name: at for name, at in timer_failures(conn).items() if now - at <= TIMER_FAILURE_WARN_FOR
@@ -739,8 +741,8 @@ def _check_launchd(
         problems.append(
             f"24 時間以内に想定外の例外で失敗した定時の処理: {format_timer_failures(failed)}"
         )
-    detail = f"2ジョブともロード済み。最後の受信成功: {last_ok}"
-    if problems:
+    detail = f"{jobs}。最後の受信成功: {last_ok}"
+    if missing or problems:
         return CheckResult(8, "launchd", "WARN", "。".join([detail, *problems, "runbook §20"]))
     return CheckResult(8, "launchd", "PASS", detail)
 

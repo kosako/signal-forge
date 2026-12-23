@@ -99,7 +99,9 @@ def make_config(tmp_path: Path) -> Config:
         config_dir=tmp_path,
         obsidian=ObsidianConfig(vault_path=str(tmp_path / "vault")),
         analysis=AnalysisConfig(profile_path=str(profile)),
-        storage=StorageConfig(backup_dir=str(tmp_path / "backups")),
+        storage=StorageConfig(
+            db_path=str(tmp_path / "intel.db"), backup_dir=str(tmp_path / "backups")
+        ),
     )
 
 
@@ -1468,6 +1470,7 @@ def test_outdated_poller_is_told_once_every_morning_until_restart(
 
     checkout = tmp_path / "repo"
     (checkout / "app").mkdir(parents=True)
+    (checkout / "migrations").mkdir()
     (checkout / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     code = checkout / "app" / "a.py"
     code.write_text("A = 1\n", encoding="utf-8")
@@ -1487,7 +1490,8 @@ def test_outdated_poller_is_told_once_every_morning_until_restart(
         at = datetime(2026, 10, 19, 21, 0, tzinfo=JST)
         fingerprint = poller_version.code_fingerprint(checkout)
         start = poller_version.PollerStart(at, checkout, fingerprint)
-        poller_version.record_start(conn, start, logger)
+        with (tmp_path / "poller.lock").open("w") as lock:
+            poller_version.record_start(lock, start)
 
     def morning(day: int, *, receiving: bool = True) -> None:
         now = datetime(2026, 10, day, 6, 40, tzinfo=JST)

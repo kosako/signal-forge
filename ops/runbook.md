@@ -993,12 +993,14 @@ rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
    見回りが DB のロック競合で失敗したときは、内蔵タイマーと違い、その周期の受信を行わずに 30 秒待つ。競合が続く間は受信も止まる。
    `poller.log` には「DB ロック競合(30s 後に再開)」の ERROR が残る。
    失敗した処理の名前・例外の型・発生した file と行は、`poller.log` の「定時の処理 … 失敗」の ERROR で分かる。
-3. 原因を直し、`launchctl kickstart -k` で poller を起動し直す。朝バッチのジョブは触らない。
+3. 原因を直し、`launchctl kickstart -k` で poller を起動し直す。1 が `Could not find service` で終わったとき(ジョブが外れている)は、
+   `kickstart` では起動しないので、§2 の `launchctl bootstrap` を poller だけに行う。朝バッチのジョブは触らない。
 4. getUpdates が成功した後に `intel doctor` を再実行し、#8 が PASS になることを確かめる。
    定時の処理の失敗による WARN は、最後の失敗から 24 時間で消える。直した後に同じ処理が失敗していないことは、
    WARN に出る日時が進まないことで分かる。
 
-「起動したときのコードのまま」だけが載っているときは、1 と 2 は要らない。`uv sync` で依存関係をそろえてから、3 と 4 を行う。
+「起動したときのコードのまま」だけが載っているときは、2 は要らない。`uv sync` で依存関係をそろえてから、1・3・4 を行う。
+更新の途中で poller を止めたままでも、最後の受信から 60 分たつまでは、この知らせだけが届く。
 `app/`・`migrations/`・`uv.lock` を手で書き換えたときも載る。
 
 ```sh
