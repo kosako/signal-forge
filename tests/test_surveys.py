@@ -1758,9 +1758,9 @@ def test_run_poller_rolls_back_transaction_left_by_failed_timer(
         other.close()
 
 
-@pytest.mark.parametrize("wrapped", [False, True], ids=["raised", "wrapped"])
+@pytest.mark.parametrize("how", ["raised", "wrapped", "wrapped-later"])
 def test_run_poller_saves_updates_after_timer_failed_while_reading(
-    conn, tmp_path, monkeypatch, wrapped
+    conn, tmp_path, monkeypatch, how
 ) -> None:
     # GH#731: 行を読んでいる途中で失敗したタイマーの SELECT が開いたまま残ると、ほかのプロセスが
     # 書いた後、この接続の書き込みは locked で失敗し続ける。同じ周期に届いたボタンも保存できること
@@ -1773,9 +1773,12 @@ def test_run_poller_saves_updates_after_timer_failed_while_reading(
         try:
             reading(conn_)
         except KeyError as e:
-            if wrapped:
+            if how == "raised":
+                raise
+            if how == "wrapped":
                 raise ValueError("title") from e
-            raise
+            saved = e
+        raise ValueError("title") from saved  # except を抜けた後は __cause__ だけに付く
 
     conn.execute("CREATE TABLE timer_rows (id INTEGER PRIMARY KEY)")
     conn.execute("INSERT INTO timer_rows VALUES (1), (2)")
@@ -2398,6 +2401,43 @@ def test_dig_backlog_send_failure_does_not_skip_followups(conn, tmp_path) -> Non
 
     assert any("深掘りした?" in t for _, t in api.sent)
     assert conn.execute("SELECT count(*) AS n FROM dig_backlog_messages").fetchone()["n"] == 0
+
+
+@pytest.mark.parametrize("followup", ["sent", "send-fails"])
+def test_permanent_db_error_is_raised_over_other_failures_of_the_evening(
+    conn, tmp_path, monkeypatch, caplog, followup
+) -> None:
+    # GH#731: 一覧の送信の失敗が先にあり、追い掛けの送信も失敗しても、その間に起きた恒久的な DB
+    # エラーを投げる。ログには、読めなかった列の値を含みうる例外の本文を残さない
+    class EveningApi(FakeApi):
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            if "まだ読んでいない記事" in text:
+                raise DeliveryError("HTTP 400")
+            if followup == "send-fails":
+                raise KeyError("title")
+            return super().send_message(chat_id, text, reply_markup=reply_markup)
+
+    def broken(*args):
+        raise sqlite3.OperationalError("Could not decode column with text '記事の本文'")
+
+    now = jst_now("21:30")
+    item = add_item(conn, "https://a/followup", title="追い掛けの記事")
+    add_dig_reaction(conn, item, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
+    monkeypatch.setattr(surveys_module, "_followup_keyboards", broken)
+    api = EveningApi()
+
+    with (
+        caplog.at_level(logging.DEBUG, logger=logger.name),
+        pytest.raises(sqlite3.OperationalError, match="Could not decode"),
+    ):
+        surveys_module.send_evening_survey(conn, config_with_cap(tmp_path, 2), api, logger, now)
+
+    assert len(api.sent) == (1 if followup == "sent" else 0)
+    assert (
+        "ボタンを決められない(付けずに送る): OperationalError (app/delivery/surveys.py:"
+        in caplog.text
+    )
+    assert "記事の本文" not in caplog.text
 
 
 def test_dig_backlog_plans_item_dug_today_and_requested_again(conn, tmp_path) -> None:
@@ -3745,6 +3785,29 @@ def test_read_confirm_recorded_after_unrecordable_week(conn, tmp_path) -> None:
     rows = conn.execute("SELECT message_id, sent_date FROM read_confirm_messages").fetchall()
     assert [tuple(row) for row in rows] == [(902, "2026-11-01")]
     assert [sent.sent_date for sent in unrecorded] == ["2026-10-25"]
+
+
+def test_read_confirm_record_raises_permanent_db_error_over_earlier_failure(conn) -> None:
+    # GH#731: 1 通目の制約違反の陰に、2 通目の恒久的な DB エラーを隠さない。残りの分は記録する
+    reject_insert(conn, "read_confirm_messages", "2026-10-25")
+    sent = [
+        surveys_module.SentReadConfirm(message_id, day, [1])
+        for message_id, day in ((901, "2026-10-25"), (902, "2026-11-01"), (903, "2026-11-08"))
+    ]
+
+    class BrokenOnSecond:
+        def execute(self, sql, params):
+            if params[0] == 902:
+                raise sqlite3.OperationalError("disk I/O error")
+            return conn.execute(sql, params)
+
+        def commit(self):
+            conn.commit()
+
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        surveys_module.record_unrecorded_read_confirms(BrokenOnSecond(), sent)
+
+    assert [s.message_id for s in sent] == [901, 902]
 
 
 def test_read_confirm_not_resent_when_only_state_failed(conn, tmp_path, monkeypatch) -> None:

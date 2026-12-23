@@ -46,6 +46,7 @@ def _raised(sql: str, connection: sqlite3.Connection, params: tuple = ()) -> Exc
 def test_permanent_db_error_is_missing_schema_or_corruption(conn, tmp_path: Path) -> None:
     # GH#731: IntegrityError なども DatabaseError の子クラスなので、実際の失敗で範囲を固定する
     assert is_permanent_db_error(_raised("SELECT * FROM missing", conn))
+    assert is_permanent_db_error(_raised("SELECT blocked FROM sources", conn))  # locked を含む名前
     duplicate = _raised("INSERT INTO sources (id, type, name) VALUES (1, 'rss', 'x')", conn)
     assert isinstance(duplicate, sqlite3.IntegrityError)
     assert not is_permanent_db_error(duplicate)
@@ -60,6 +61,9 @@ def test_permanent_db_error_is_missing_schema_or_corruption(conn, tmp_path: Path
     locked = _raised("DELETE FROM sources", conn)
     other.close()
     assert "locked" in str(locked) and not is_permanent_db_error(locked)
+    # errorcode の付かない例外は、SQLite の決まった文だけをロック競合とみなす
+    assert not is_permanent_db_error(sqlite3.OperationalError("database is locked"))
+    assert is_permanent_db_error(sqlite3.OperationalError("no such column: blocked"))
 
 
 @pytest.mark.parametrize(

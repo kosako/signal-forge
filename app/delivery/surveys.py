@@ -421,6 +421,14 @@ def _raised_at(error: Exception) -> str:
     return f"{path.name}:{line}"
 
 
+def _failure_to_raise(failures: Sequence[Exception]) -> Exception:
+    """重なった失敗のうち投げる 1 つ。恒久的な DB エラーがあればそれを、無ければ最初の失敗を選ぶ。
+
+    恒久的な DB エラーだけがプロセスを落とすので、先に起きた送信の失敗などに隠さない(GH#731)。
+    """
+    return next((e for e in failures if is_permanent_db_error(e)), failures[0])
+
+
 @contextmanager
 def _isolate_timer(
     conn: sqlite3.Connection, name: str, failures: list[Exception], logger: logging.Logger
@@ -438,11 +446,17 @@ def _isolate_timer(
         )
         failures.append(error)
         # 読みかけの SELECT は、例外の traceback が cursor を持つ間、古い snapshot を残す。ほかの
-        # プロセスが書くと、この接続の書き込みは locked で失敗し続けるので、ここで手放す(GH#731)
-        chained: BaseException | None = error
-        while chained is not None:
-            traceback.clear_frames(chained.__traceback__)
-            chained = chained.__context__
+        # プロセスが書くと、この接続の書き込みは locked で失敗し続けるので、ここで手放す(GH#731)。
+        # except を抜けてから包んだ例外は __cause__ だけに付くので、両方をたどる
+        chain: list[BaseException | None] = [error]
+        seen: set[int] = set()
+        while chain:
+            linked = chain.pop()
+            if linked is None or id(linked) in seen:
+                continue
+            seen.add(id(linked))
+            traceback.clear_frames(linked.__traceback__)
+            chain += [linked.__cause__, linked.__context__]
         if conn.in_transaction:
             # BEGIN の後で失敗したまま続けると、後ろのタイマーと受信の書き込みが確定されず、
             # 書き込みのロックも残る(GH#731)。戻せなければ投げて、恒久的な DB エラーとして落とす
@@ -566,8 +580,7 @@ def run_due_timers(
         ):
             send_focus_x_proposal(conn, config, api, logger, now)
     if failures:
-        # 恒久的な DB エラーを、先に起きた送信の失敗などに隠さない(GH#731)
-        raise next((e for e in failures if is_permanent_db_error(e)), failures[0])
+        raise _failure_to_raise(failures)
 
 
 def _notify_failed_updates(
@@ -671,7 +684,7 @@ def send_evening_survey(
     backlog = pending_dig_items(conn)
     # 明朝の予定(GH#349)。夜の時点のキューを朝の選定と同じ規則で並べる(読むだけ)
     plan = next_morning_plan(conn, config, (now + timedelta(days=1)).strftime("%Y-%m-%d"))
-    backlog_failure: Exception | None = None
+    failures: list[Exception] = []
     # 0件で予定も無い日は送らない(GH#88・GH#349)。長ければ行の単位で複数通に分ける(GH#349)。
     # 行のボタン(明朝の予定の skip = GH#349、今すぐ = GH#388)は、その行を載せた 1 通に付ける
     today = now.strftime("%Y-%m-%d")
@@ -683,56 +696,59 @@ def send_evening_survey(
             # 一覧の失敗で追い掛けを止めない。送れた分は台帳に残っている。失敗は追い掛けの
             # 後に投げ直し、内蔵タイマーの失敗として残す(夜アンケートは送信前に記録済みなので
             # 一覧は送り直さない。モジュールの docstring)
-            backlog_failure = e
+            failures.append(e)
             break
         unrecorded.append(SentBacklogMessage(message_id, today, old_item_ids))
-    if backlog_failure is None and old_cursor is not None:
+    if not failures and old_cursor is not None:
         # 古い記事の枠を送れたら、次の夜は続きから出す(送れなかった夜は同じ分をもう一度)
         unrecorded[-1] = unrecorded[-1]._replace(old_cursor=old_cursor)
         try:
             set_state(conn, STATE_BACKLOG_OLD_CURSOR, old_cursor)
         except sqlite3.Error as e:
-            backlog_failure = e
+            failures.append(e)
     try:
         record_unrecorded_backlog_messages(conn, unrecorded)
     except sqlite3.Error as e:
-        if backlog_failure is None:
-            backlog_failure = e
-    followups = _followup_targets(conn, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
-    followup_ids = [row["item_id"] for row in followups]
-    keyboards_failure: sqlite3.Error | None = None
+        failures.append(e)
     try:
-        keyboards = _followup_keyboards(conn, config, followup_ids, today)
-    except sqlite3.Error as e:
-        # ⚡ と 🇯🇵 を付けるか決められなくても、追い掛けはその 2 つ無しで送る(夜の送信は送る前に
-        # 記録済みなので、止めるとその日は 1 通も届かない)。失敗は送った後に投げ直す
-        logger.error(
-            f"追い掛けの今すぐと和訳のボタンを決められない(付けずに送る): {type(e).__name__}: {e}",
-            extra={"stage": "poll"},
-        )
-        keyboards_failure = e
-        keyboards = {i: followup_keyboard(i, with_detail=True) for i in followup_ids}
-    for row in followups:
-        api.send_message(
-            chat_id,
-            f"🔖 深掘りした?\n{_linked_title(row, TITLE_MAX_CHARS)}",
-            reply_markup=keyboards[row["item_id"]],
-        )
-    logger.info(
-        "夜アンケート送信",
-        extra={
-            "stage": "poll",
-            "extra": {
-                "followups": len(followups),
-                "dig_backlog": len(backlog),
-                "dig_plan": len(plan),
+        followups = _followup_targets(conn, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
+        followup_ids = [row["item_id"] for row in followups]
+        try:
+            keyboards = _followup_keyboards(conn, config, followup_ids, today)
+        except sqlite3.Error as e:
+            # ⚡ と 🇯🇵 を付けるか決められなくても、追い掛けはその 2 つ無しで送る(夜の送信は送る前に
+            # 記録済みなので、止めるとその日は 1 通も届かない)。失敗は送った後に投げ直す。例外の
+            # 本文は、読めなかった列の値(記事の本文)を含みうるので残さない
+            logger.error(
+                "追い掛けの今すぐと和訳のボタンを決められない(付けずに送る): %s (%s)",
+                type(e).__name__,
+                _raised_at(e),
+                extra={"stage": "poll"},
+            )
+            failures.append(e)
+            keyboards = {i: followup_keyboard(i, with_detail=True) for i in followup_ids}
+        for row in followups:
+            api.send_message(
+                chat_id,
+                f"🔖 深掘りした?\n{_linked_title(row, TITLE_MAX_CHARS)}",
+                reply_markup=keyboards[row["item_id"]],
+            )
+    except Exception as e:
+        failures.append(e)
+    else:
+        logger.info(
+            "夜アンケート送信",
+            extra={
+                "stage": "poll",
+                "extra": {
+                    "followups": len(followups),
+                    "dig_backlog": len(backlog),
+                    "dig_plan": len(plan),
+                },
             },
-        },
-    )
-    if backlog_failure is not None:
-        raise backlog_failure
-    if keyboards_failure is not None:
-        raise keyboards_failure
+        )
+    if failures:
+        raise _failure_to_raise(failures)
 
 
 class SentBacklogMessage(NamedTuple):
@@ -946,7 +962,7 @@ def record_unrecorded_read_confirms(
     後の週の分は記録する(GH#731)。poller が止まると unrecorded は失われ、その 1 通のボタンは
     受け付けなくなる(稀。無配信より二重送信の方針の範囲で、次の起動がその日の分を送り直す)。
     """
-    failure: Exception | None = None
+    failures: list[Exception] = []
     for sent in list(unrecorded):
         try:
             conn.execute(
@@ -956,11 +972,11 @@ def record_unrecorded_read_confirms(
             )
             conn.commit()
         except Exception as e:
-            failure = failure or e
+            failures.append(e)
         else:
             unrecorded.remove(sent)
-    if failure is not None:
-        raise failure
+    if failures:
+        raise _failure_to_raise(failures)
 
 
 def _linked_title(row: Mapping, budget: int) -> str:
