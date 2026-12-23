@@ -211,20 +211,29 @@ doctor の各項目は [設計 05 §2](docs/design/05-ops-runtime.md)。
 
 ```sh
 launchctl bootout "gui/$(id -u)/com.intel.poller"
+launchctl print "gui/$(id -u)/com.intel.poller" | head -1
 pgrep -fl 'app\.cli|(^|[ /])intel( |$)'
 ```
 
-`pgrep` は、残っている intel のプロセスを出す。出たら終わるのを待ち、何も出なくなったらコードを更新する。`git diff` は、plist の雛形と migration の変更を見るため。
+`launchctl print` が `Could not find service` で終わり(ジョブが外れている)、`pgrep` が何も出さなくなってから次へ進む。それまでは、bootout をやり直すか、残っているプロセスが終わるのを待つ。
 
 ```sh
-before="$(git rev-parse HEAD)"
-git pull
-git diff --stat "$before" HEAD -- ops/launchd/ migrations/
-uv sync
+before="$(git rev-parse HEAD)" \
+  && git pull --ff-only \
+  && git diff --stat "$before" HEAD -- ops/launchd/ migrations/ \
+  && uv sync
 ```
 
+途中で失敗したら、poller を起動せずに原因を直してやり直す。更新をやめるときは、次で前のコードと依存関係に戻し、成功してから poller を起動する。poller や手動の `intel` を新しいコードで一度でも動かした後は、migration が当たっていることがあるので、この方法で戻さない。
+
+```sh
+git reset --keep "$before" && uv sync
+```
+
+更新が終わったら、`git diff` の出力で分かれる。
+
 - `ops/launchd/` に差分があれば、plist の雛形が変わっている。runbook §2 で morning も bootout し、§1 で plist を作り直してから、§2 で 2 つとも bootstrap する。コピーして配置しているので、雛形の変更は自動では反映されない。そのあと `uv run intel doctor` で確かめる。
-- `ops/launchd/` に差分が無ければ、poller を起動する。`git pull` や `uv sync` が失敗して更新をやめるときも、poller は起動し直す。
+- `ops/launchd/` に差分が無ければ、poller を起動する。
 
 ```sh
 launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.intel.poller.plist"
@@ -248,15 +257,16 @@ uv run ruff format .   # 整形をそろえる(CI は --check でずれを見つ
 - CI の手順と ruff の共通の規則は [engineering-catalog](https://github.com/kosako/engineering-catalog) の組み合わせ `python-uv` から取り込む(`.copier-answers.yml` に取り込んだ版がある)。部品 `python-uv-ci` の pin は Dependabot が上げ、template で置いた file(`ci.yml`・`dependabot.yml`・`ruff-base.toml`)は `copier update` で上げる。lint のこの repo の事情は、`pyproject.toml` に `extend-` で始まる設定で足す。整形の対象から外す file は、`[tool.ruff.format]` の `exclude` に書く(今は Markdown だけ)。
 - 整形の commit は `.git-blame-ignore-revs` に書く(整形のほかの変更も入った commit は、その中身も comment に書く)。GitHub の blame の画面は自動で飛ばす。手元の `git blame` でも飛ばすときは、一度だけ `git config blame.ignoreRevsFile .git-blame-ignore-revs` を実行する。
 - 流れは GitHub Issue → 小さな PR → 相互レビュー → merge。コードを書いた AI とは別の AI がレビューし、must がゼロになったら merge する。migration を含む PR は「本番の DB のコピーに適用 → doctor の #3 が PASS」をレビュー項目に入れる([設計 05 §9](docs/design/05-ops-runtime.md))。
-- 開発用の worktree や clone から、既定の設定のまま `intel` を動かさない。本番の DB を開き、本番の Telegram に送る。本番の DB には本番の checkout からだけ migration を適用するので、未適用の migration があるときは `MigrationError` で止まる([設計 01 §10](docs/design/01-data-model.md))。
+- 開発用の worktree や clone から、既定の設定のまま `intel` を動かさない。本番の DB を開き、本番の Telegram に送る。本番の DB には本番の checkout からだけ migration を適用するので、未適用の migration があるときは `MigrationError` で止まる。launchd の plist が無い machine では、本番の場所が分からないので、止まるのは linked worktree だけになる([設計 01 §10](docs/design/01-data-model.md))。
 
 **migration を本番の DB のコピーで試す**
 
-開発用の checkout で実行する。`[storage].db_path` を設定した場合は、コピー元をそのパスに置き換える。最初の block はコピーを作って migration を適用し、当月コストを表示する。
+開発用の checkout で実行する。`[storage].db_path` を設定した場合は、`src` をそのパスに置き換える。最初の block はコピーを作って migration を適用し、当月コストを表示する。
 
 ```sh
-work="$(mktemp -d)" && mkdir "${work}/conf" \
-  && sqlite3 "${HOME}/.local/share/intel/intel.db" ".backup '${work}/intel.db'" \
+src="${HOME}/.local/share/intel/intel.db"
+ls "${src}" && work="$(mktemp -d)" && mkdir "${work}/conf" \
+  && sqlite3 "${src}" ".backup '${work}/intel.db'" \
   && printf '[storage]\ndb_path = "%s"\nbackup_dir = "%s"\n' "${work}/intel.db" "${work}/backups" > "${work}/conf/config.toml" \
   && uv run intel doctor --cost --config-dir "${work}/conf"
 ```

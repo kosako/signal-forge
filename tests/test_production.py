@@ -70,8 +70,11 @@ def migrate(checkout: Path, db_path: Path) -> list[str]:
 def state(db_path: Path) -> tuple[list[int], set[str]]:
     conn = connect(db_path)
     try:
-        versions = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY 1")]
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        versions = []
+        if "schema_migrations" in tables:
+            rows = conn.execute("SELECT version FROM schema_migrations ORDER BY 1")
+            versions = [r[0] for r in rows]
         return versions, tables
     finally:
         conn.close()
@@ -131,12 +134,16 @@ def test_each_job_alone_identifies_production_checkout(tmp_path: Path, home: Pat
 
 
 @pytest.mark.parametrize(
-    "broken", ["not a plist", "missing key", "wrong type", "list", "moved", "unreadable"]
+    "broken",
+    ["not a plist", "missing key", "wrong type", "list", "moved", "unreadable", "relative"],
 )
-def test_unusable_plist_does_not_stop_production(tmp_path: Path, home: Path, broken: str) -> None:
+def test_unusable_plist_does_not_stop_production(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
     # 本番の場所が分からないときに止めると、朝の配信が止まる。通常の checkout は通す
     agents = home / "Library" / "LaunchAgents"
-    install_plists(home, 1 if broken == "wrong type" else str(tmp_path / "moved-away"))
+    working_dirs = {"wrong type": 1, "relative": "."}  # 相対 path は、実行中の場所を指してしまう
+    install_plists(home, working_dirs.get(broken, str(tmp_path / "moved-away")))
     for job in LAUNCHD_JOBS:
         plist = agents / f"{job}.plist"
         if broken == "not a plist":
@@ -150,8 +157,44 @@ def test_unusable_plist_does_not_stop_production(tmp_path: Path, home: Path, bro
             plist.mkdir()
     assert migrate(make_checkout(tmp_path / "prod"), default_db(home)) == ["001_first.sql"]
     dev = make_checkout(tmp_path / "dev", linked=True, extra=True)
+    monkeypatch.chdir(dev)
     with pytest.raises(MigrationError):
         migrate(dev, default_db(home))
+
+
+def test_relative_plist_does_not_hide_the_other_job(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_plists(home, ".", LAUNCHD_JOBS[:1])
+    install_plists(home, str(make_checkout(tmp_path / "prod")), LAUNCHD_JOBS[1:])
+    dev = make_checkout(tmp_path / "dev")
+    monkeypatch.chdir(dev)
+    with pytest.raises(MigrationError):
+        migrate(dev, default_db(home))
+
+
+def test_refused_start_leaves_db_without_ledger(tmp_path: Path, home: Path) -> None:
+    # 台帳がまだ無い DB でも、止めた起動で台帳の表を作らない
+    install_plists(home, str(make_checkout(tmp_path / "prod")))
+    with pytest.raises(MigrationError):
+        migrate(make_checkout(tmp_path / "dev"), default_db(home))
+    assert state(default_db(home)) == ([], set())
+
+
+def test_relative_db_path_starts_from_production_checkout(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # launchd は WorkingDirectory でジョブを動かすので、設定の相対 path は本番の checkout の下を指す
+    prod = make_checkout(tmp_path / "prod")
+    dev = make_checkout(tmp_path / "dev", linked=True, extra=True)
+    install_plists(home, str(prod))
+    write_default_config(home, '[storage]\ndb_path = "data/intel.db"\n')
+    assert migrate(prod, prod / "data" / "intel.db") == ["001_first.sql"]
+    monkeypatch.chdir(dev)
+    with pytest.raises(MigrationError):
+        migrate(dev, prod / "data" / "intel.db")
+    # 開発用の checkout で同じ設定を使うと、その checkout の下の別の DB を開く
+    assert migrate(dev, Path("data/intel.db")) == ["001_first.sql", "002_not_merged.sql"]
 
 
 def test_other_db_is_migrated_from_any_checkout(tmp_path: Path, home: Path) -> None:
@@ -176,7 +219,15 @@ def test_production_db_is_the_one_in_default_config(tmp_path: Path, home: Path) 
 
 
 @pytest.mark.parametrize(
-    "text", ["[storage", "", "storage = 1\n", "[storage]\ndb_path = 1\n", '[unknown]\nkey = "x"\n']
+    "text",
+    [
+        "[storage",
+        "",
+        "storage = 1\n",
+        "[storage]\ndb_path = 1\n",
+        '[storage]\ndb_path = "~no-such-user-745/intel.db"\n',
+        '[unknown]\nkey = "x"\n',
+    ],
 )
 def test_default_db_is_production_when_config_does_not_name_one(
     tmp_path: Path, home: Path, text: str
@@ -211,7 +262,7 @@ def test_cli_from_other_checkout_does_not_touch_production_ledger(
     result = CliRunner().invoke(app, ["doctor", "--cost", "--config-dir", config_dir])
     assert result.exit_code == 1
     assert isinstance(result.exception, MigrationError)
-    assert state(default_db(home))[0] == []
+    assert state(default_db(home)) == ([], set())
 
     install_plists(home, str(MIGRATIONS_DIR.parent))
     result = CliRunner().invoke(app, ["doctor", "--cost", "--config-dir", config_dir])

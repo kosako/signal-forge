@@ -159,19 +159,14 @@ def apply_migrations(
 def _apply_pending(
     conn: sqlite3.Connection, db_path: Path, migrations: list[Migration], repo_dir: Path
 ) -> list[str]:
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-          version    INTEGER PRIMARY KEY,
-          filename   TEXT NOT NULL,
-          applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
-        ) STRICT
-        """
-    )
-    applied = {
-        row["version"]: row["filename"]
-        for row in conn.execute("SELECT version, filename FROM schema_migrations")
-    }
+    applied: dict[int, str] = {}
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+    ).fetchone():
+        applied = {
+            row["version"]: row["filename"]
+            for row in conn.execute("SELECT version, filename FROM schema_migrations")
+        }
     verify_ledger(applied, migrations)
 
     pending = [m for m in migrations if m.version not in applied]
@@ -185,6 +180,16 @@ def _apply_pending(
         names = "、".join(m.filename for m in pending)
         raise MigrationError(f"未適用の {names} を適用しない: {refusal}")
 
+    # 台帳は、適用してよいと分かってから作る(止めた起動で DB に痕跡を残さない。GH#745)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          version    INTEGER PRIMARY KEY,
+          filename   TEXT NOT NULL,
+          applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+        ) STRICT
+        """
+    )
     if marker.exists():
         _backup_retry(conn, db_path)
     else:

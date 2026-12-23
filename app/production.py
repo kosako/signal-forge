@@ -25,9 +25,11 @@ def migration_refusal(repo_dir: Path, db_path: Path) -> str | None:
     ときは本番の場所が分からないので、開発用と分かる linked worktree だけを止める(初回の
     セットアップと復旧は、launchd に登録する前に DB を作る)。
     """
-    if not _same_file(db_path, _production_db_path()):
-        return None
     checkouts = _launchd_checkouts()
+    production_db = _production_db_path()
+    # 設定が相対 path なら、起点は launchd がジョブを動かす場所(絶対 path なら base は効かない)
+    if not any(_same_file(db_path, base / production_db) for base in checkouts or [Path()]):
+        return None
     if any(_same_file(repo_dir, checkout) for checkout in checkouts):
         return None
     if checkouts:
@@ -45,16 +47,17 @@ def migration_refusal(repo_dir: Path, db_path: Path) -> str | None:
 
 
 def _production_db_path() -> Path:
-    """launchd の 2 ジョブが使う DB。どちらも --config-dir を渡さず、既定の設定で動く。
+    """launchd の 2 ジョブが使う DB(設定のまま。相対 path もありうる)。
+
+    どちらのジョブも --config-dir を渡さず、既定の設定で動く。
 
     load_config は使わない。--config-dir で別の設定を渡した起動を、既定の設定の不備で止めないため。
     """
     try:
         text = (default_config_dir() / "config.toml").read_text(encoding="utf-8")
-        value = tomllib.loads(text)["storage"]["db_path"]
-    except (OSError, ValueError, KeyError, TypeError):
-        value = None
-    return resolve_db_path(value if isinstance(value, str) else None)
+        return resolve_db_path(tomllib.loads(text)["storage"]["db_path"])
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):  # RuntimeError は ~user の解決
+        return resolve_db_path(None)
 
 
 def _launchd_checkouts() -> list[Path]:
@@ -66,8 +69,12 @@ def _launchd_checkouts() -> list[Path]:
                 working_dir = plistlib.load(f)["WorkingDirectory"]
         except Exception:  # 壊れ方で例外の型が変わる。ここで落とすと朝の配信が止まる
             continue
-        # 移した後に残った古い場所は、本番の checkout の手がかりにしない
-        if isinstance(working_dir, str) and os.path.isdir(working_dir):
+        # 相対 path(実行中の場所で意味が変わる)と、移した後に残った古い場所は手がかりにしない
+        if (
+            isinstance(working_dir, str)
+            and os.path.isabs(working_dir)
+            and os.path.isdir(working_dir)
+        ):
             checkouts.append(Path(working_dir))
     return checkouts
 

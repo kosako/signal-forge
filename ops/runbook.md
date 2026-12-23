@@ -369,7 +369,7 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
 新しい群を始めるときに、前の群の `.bak.retry` は消える。
 
 - 前へ進める: 未適用で失敗した SQL ファイルを直す。次の起動、または `uv run intel doctor --cost` で残りを適用する。適用済みのファイルは編集しない。成功すると印が消える。
-- 元へ戻す: 上の復旧手順 0 と 3 に従い、DB に書くプロセスを止め、開いているプロセスが無いことを確認する。現在の DB と `-wal`・`-shm` を別の場所に退避する。`<DB>.bak` を DB の path へコピーして置き、印を消す。`.bak` は移動しない。古い WAL・SHM を復元した DB と一緒に使わない。再起動前に DB の整合性を確認する。
+- 元へ戻す: 上の復旧手順 0・2・3 に従い、DB に書くプロセスを止め、`DB_PATH` を決め、開いているプロセスが無いことを確認する。現在の DB と `-wal`・`-shm` を別の場所に退避する。`<DB>.bak` を DB の path へコピーして置き、印を消す。`.bak` は移動しない。古い WAL・SHM を復元した DB と一緒に使わない。再起動前に DB の整合性を確認する。
 
 ### 台帳がコードより先に進んだとき
 
@@ -380,40 +380,63 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
 - 本番の checkout で branch を切り替えて動かした。
 - merge した migration を revert した。
 - GH#745 より古いコードの worktree や clone から動かした。
+- launchd の plist が無い・使えない machine で、独立した clone から動かした。
 
 同じ番号・同じファイル名・同じ中身の migration がすぐ main に入るなら、merge して pull すれば直る。
 台帳が比べるのは番号とファイル名だけなので、適用した後に中身を直したものは、この方法で直さない。
 
-戻すときは、上の復旧手順 0 と 3 に従って、DB に書くプロセスを止め、開いているプロセスが無いことを
-確かめる。次に、今のコードに無い migration を台帳とファイルで見比べる。
+戻すときは、次の順に、本番の checkout の同じシェルで行う。
 
-```sh
-# [storage].db_path 設定時は書き換える
-DB_PATH="${HOME}/.local/share/intel/intel.db"
-sqlite3 "${DB_PATH}" 'SELECT version, filename FROM schema_migrations ORDER BY version DESC LIMIT 5;'
-ls migrations | tail -5
-```
+1. 上の復旧手順 0・2・3 に従い、DB に書くプロセスを止め、`DB_PATH` を決め、DB を開いているプロセスが
+   無いことを確かめる。
+2. 今のコードに無い migration を出す。
 
-- 表・列・索引を足しただけの migration なら、足したものを消し、台帳の行も消す。適用した後に書いたほかの
-  データは残る。2 本以上あるときは、番号の大きい方から 1 本ずつ行う。
+   ```sh
+   sqlite3 "${DB_PATH}" 'SELECT filename FROM schema_migrations ORDER BY version;' | while read -r f; do
+     [ -f "migrations/${f}" ] || echo "今のコードに無い: ${f}"
+   done
+   ```
 
-  ```sh
-  # 先に今の DB のコピーを取る。確かめ終わったら消す
-  sqlite3 "${DB_PATH}" ".backup '${DB_PATH}.before-undo'"
-  # <足した表> と <番号> を書き換える。列は ALTER TABLE <表> DROP COLUMN <列>、索引は DROP INDEX <索引>
-  sqlite3 -bail "${DB_PATH}" "BEGIN IMMEDIATE; DROP TABLE <足した表>; DELETE FROM schema_migrations WHERE version = <番号>; COMMIT;"
-  ```
+3. 出た migration の中身で、戻し方を選ぶ。
 
-- 既にあった行や表を書き換えた migration は、消しても元に戻らない。適用前のコピーの `<DB>.bak` へ戻す。
-  適用した後に書いたデータは失う。`.bak` の台帳が今のコードと合うことを確かめてから、上の
-  「migration が途中で失敗したとき」の「元へ戻す」の手順で置く。次の日次バックアップが成功すると `.bak` は
-  消えるので、無ければ適用前の日付のバックアップから復旧手順で戻す。
+   - 表・列・索引を足しただけなら、足したものと台帳の行を消す。適用した後に書いたほかのデータは残る。
+     先に、今の DB のコピーを 1 回だけ取る。
 
-  ```sh
-  sqlite3 "file:${DB_PATH}.bak?mode=ro&immutable=1" 'PRAGMA integrity_check; SELECT max(version) FROM schema_migrations;'
-  ```
+     ```sh
+     UNDO_READY=
+     if [ -e "${DB_PATH}.before-undo" ]; then
+       echo "中止: 前に取ったコピーがあります"
+     elif sqlite3 "${DB_PATH}" ".backup '${DB_PATH}.before-undo'"; then
+       UNDO_READY=1
+     else
+       echo "中止: コピーを取れません"
+     fi
+     ```
 
-どちらも、`uv run intel doctor` の #3 が PASS になってから、launchd を再 bootstrap する(§2)。
+     次に、`<足した表>` と `<番号>` を書き換えて消す。2 本以上あるときは、番号の大きい方から 1 本ずつ
+     繰り返す。列は `ALTER TABLE <表> DROP COLUMN <列>`、索引は `DROP INDEX <索引>` で消す。
+
+     ```sh
+     [ "${UNDO_READY}" = 1 ] && sqlite3 -bail "${DB_PATH}" "BEGIN IMMEDIATE; DROP TABLE <足した表>; DELETE FROM schema_migrations WHERE version = <番号>; COMMIT;"
+     ```
+
+   - 既にあった行や表を書き換えたなら、足したものを消しても元に戻らないので、適用前のコピーの `<DB>.bak` へ
+     戻す。適用した後に書いたデータは失う。次で `ok` だけが出れば、`.bak` を使える。「今のコードに無い」が
+     出たら使わない。
+
+     ```sh
+     sqlite3 "file:${DB_PATH}.bak?mode=ro&immutable=1" 'PRAGMA integrity_check;'
+     sqlite3 "file:${DB_PATH}.bak?mode=ro&immutable=1" 'SELECT filename FROM schema_migrations ORDER BY version;' | while read -r f; do
+       [ -f "migrations/${f}" ] || echo "今のコードに無い: ${f}"
+     done
+     ```
+
+     使えるなら、上の「migration が途中で失敗したとき」の「元へ戻す」の手順で置く。`.bak` は、適用した後の
+     日次バックアップが成功すると消える。無いときと使えないときは、適用前の日付のバックアップから復旧手順で戻す。
+
+4. `uv run intel doctor --cost` で、戻した DB にまだ入っていない migration を適用する。無ければ何もしない。
+5. `uv run intel doctor` の #3 が PASS になってから、launchd を再 bootstrap する(§2)。`.before-undo` は、
+   動作を確かめ終わったら消す。
 
 ## 8. secrets ローテーション(設計 05 §6)
 

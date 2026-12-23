@@ -180,6 +180,33 @@ def test_readme_update_stops_poller_before_pull() -> None:
     assert "#" not in commands  # 対話の zsh は、行の途中の # をコメントとして扱わない
 
 
+def write_tool(path: Path, body: str) -> None:
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+@pytest.mark.parametrize("pull_ok", [True, False])
+def test_readme_update_does_not_go_on_after_failed_pull(tmp_path: Path, pull_ok: bool) -> None:
+    section = README.read_text(encoding="utf-8").split("**コードを更新したとき**", 1)[1]
+    update = next(block for block in code_blocks(section) if "git pull" in block)
+    log = tmp_path / "log"
+    failure = "" if pull_ok else '[ "$1" = pull ] && exit 1\n'
+    write_tool(tmp_path / "bin" / "git", f'echo "git $1" >> "{log}"\n{failure}exit 0')
+    write_tool(tmp_path / "bin" / "uv", f'echo "uv $1" >> "{log}"')
+    result = subprocess.run(
+        ["sh"],
+        input=update,
+        text=True,
+        capture_output=True,
+        env={"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"},
+        check=False,
+    )
+    assert (result.returncode == 0) is pull_ok
+    assert ("uv sync" in log.read_text(encoding="utf-8")) is pull_ok
+    assert "git pull --ff-only" in update  # 失敗したときに、作業ツリーを途中の状態にしない
+
+
 def make_db(path: Path, migrations: list[Path], migrations_dir: Path) -> None:
     migrations_dir.mkdir(parents=True)
     for migration in migrations:
@@ -210,22 +237,37 @@ def test_readme_tries_migration_on_copy_of_production_db(tmp_path: Path) -> None
     all_migrations = sorted(MIGRATIONS_DIR.glob("*.sql"))
     home = tmp_path / "home"
     production_db = home / ".local" / "share" / "intel" / "intel.db"
-    make_db(production_db, all_migrations[:-1], tmp_path / "prod" / "migrations")
     (tmp_path / "tmp").mkdir()
 
-    result = subprocess.run(
-        ["sh"],
-        input=script + 'printf "%s\n" "${work}" > "${HOME}/work"\n',
-        text=True,
-        capture_output=True,
-        env={**os.environ, "HOME": str(home), "TMPDIR": str(tmp_path / "tmp")},
-        cwd=README.parent,
-        check=False,
-    )
+    def run() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["sh"],
+            input=script + '\nrc=$?; printf "%s\n" "${work}" > "${HOME}/work"; exit "${rc}"\n',
+            text=True,
+            capture_output=True,
+            env={**os.environ, "HOME": str(home), "TMPDIR": str(tmp_path / "tmp")},
+            cwd=README.parent,
+            check=False,
+        )
+
+    # コピー元を間違えたら、空の DB を作って成功したように見せない
+    production_db.parent.mkdir(parents=True)
+    assert run().returncode != 0
+    assert not production_db.exists()
+
+    make_db(production_db, all_migrations[:-1], tmp_path / "prod" / "migrations")
+    conn = connect(production_db)
+    conn.execute("INSERT INTO telegram_state (key, value) VALUES ('from', 'production')")
+    conn.close()
+    result = run()
     assert result.returncode == 0, result.stderr
     work = Path((home / "work").read_text(encoding="utf-8").strip())
     assert ledger(work / "intel.db") == len(all_migrations)
     assert ledger(production_db) == len(all_migrations) - 1
+    conn = connect(work / "intel.db")
+    row = conn.execute("SELECT value FROM telegram_state WHERE key = 'from'").fetchone()
+    conn.close()
+    assert row["value"] == "production"
 
 
 def test_runbook_undoes_migration_that_only_added_table(tmp_path: Path) -> None:
@@ -233,42 +275,71 @@ def test_runbook_undoes_migration_that_only_added_table(tmp_path: Path) -> None:
         pytest.skip("sqlite3 CLI が必要")
     runbook = RUNBOOK.read_text(encoding="utf-8")
     section = runbook.split("### 台帳がコードより先に進んだとき", 1)[1].split("\n## ", 1)[0]
-    undo = next(block for block in code_blocks(section) if "DROP TABLE" in block)
+    blocks = code_blocks(section)
+    find = next(block for block in blocks if "今のコードに無い" in block and ".bak" not in block)
+    copy = next(block for block in blocks if "UNDO_READY=1" in block)
+    drop = next(block for block in blocks if "DROP TABLE" in block)
+    check_bak = next(block for block in blocks if ".bak?" in block)
 
     all_migrations = sorted(MIGRATIONS_DIR.glob("*.sql"))
-    extra = tmp_path / f"{len(all_migrations) + 1:03d}_extra.sql"
-    extra.write_text("CREATE TABLE extra (id INTEGER) STRICT;", encoding="utf-8")
+    last = len(all_migrations)
+    extras = [tmp_path / f"{last + 1:03d}_one.sql", tmp_path / f"{last + 2:03d}_two.sql"]
+    for extra in extras:
+        table = extra.stem.split("_")[1]
+        extra.write_text(f"CREATE TABLE {table} (id INTEGER) STRICT;", encoding="utf-8")
     db_path = tmp_path / "intel.db"
-    make_db(db_path, [*all_migrations, extra], tmp_path / "ahead" / "migrations")
+    backup = Path(f"{db_path}.before-undo")
+    make_db(db_path, all_migrations, tmp_path / "code" / "migrations")
+    make_db(db_path, [*all_migrations, *extras], tmp_path / "ahead" / "migrations")
     conn = connect(db_path)
     conn.execute("INSERT INTO telegram_state (key, value) VALUES ('after', 'kept')")
     conn.close()
 
-    # 書き換え忘れたまま貼っても、DB は変わらない
-    for script, version in (
-        (undo, len(all_migrations) + 1),
-        (
-            undo.replace("<足した表>", "extra").replace("<番号>", str(len(all_migrations) + 1)),
-            len(all_migrations),
-        ),
-    ):
-        subprocess.run(
+    def run(script: str, **env: str) -> str:
+        return subprocess.run(
             ["sh"],
             input=script,
             text=True,
             capture_output=True,
-            env={**os.environ, "DB_PATH": str(db_path)},
+            env={**os.environ, "DB_PATH": str(db_path), **env},
+            cwd=MIGRATIONS_DIR.parent,
             check=False,
-        )
-        assert ledger(db_path) == version
+        ).stdout
 
+    def drop_table(table: str, version: int) -> str:
+        return drop.replace("<足した表>", table).replace("<番号>", str(version))
+
+    assert run(find).split() == [
+        word for extra in extras for word in ("今のコードに無い:", extra.name)
+    ]
+    assert run(check_bak).split() == ["ok"]  # .bak は適用前なので、今のコードと合う
+
+    # コピーを取れないとき、前のコピーがあるとき、書き換え忘れたまま貼ったときは、何も消さない
+    write_tool(
+        tmp_path / "bin" / "sqlite3",
+        f'case "$*" in *.backup*) exit 1 ;; esac\nexec "{shutil.which("sqlite3")}" "$@"',
+    )
+    path = f"{tmp_path / 'bin'}:{os.environ['PATH']}"
+    assert "コピーを取れません" in run(copy + drop_table("two", last + 2), PATH=path)
+    assert ledger(db_path) == last + 2
+    run(copy + drop)
+    assert ledger(db_path) == last + 2
+    assert ledger(backup) == last + 2
+    assert "前に取ったコピー" in run(copy + drop_table("two", last + 2))
+    assert ledger(db_path) == last + 2
+    backup.unlink()
+
+    # 2 本を、番号の大きい方から消す。コピーは最初の 1 回だけ
+    run(copy + drop_table("two", last + 2) + drop_table("one", last + 1))
+    assert ledger(db_path) == last
+    assert ledger(backup) == last + 2
+    assert run(find) == ""
     conn = connect(db_path)
     try:
         assert apply_migrations(conn, db_path) == []  # 今のコードで起動できる
         row = conn.execute("SELECT value FROM telegram_state WHERE key = 'after'").fetchone()
         assert row["value"] == "kept"  # 適用した後に書いたデータは残る
         tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master")}
-        assert "extra" not in tables
+        assert not tables & {"one", "two"}
     finally:
         conn.close()
-    assert ledger(Path(f"{db_path}.before-undo")) == len(all_migrations) + 1
