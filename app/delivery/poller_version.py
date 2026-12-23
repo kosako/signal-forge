@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -79,12 +80,14 @@ def current_start() -> PollerStart:
     return PollerStart(datetime.now(UTC), REPO_DIR, code_fingerprint(REPO_DIR))
 
 
-def record_start(lock: TextIO, start: PollerStart) -> None:
+def record_start(lock: TextIO, db_path: Path, start: PollerStart) -> None:
     """poller.lock に版を残す。lock を取った直後に呼ぶ。
 
     DB に置かないのは、ロック競合で書けない間、前の poller の記録が残るため。その間は、
     入れ直した後も「古いコードのまま」と知らせてしまう。
     """
+    if db_path.exists() and os.path.samestat(os.fstat(lock.fileno()), db_path.stat()):
+        raise OSError(f"{lock.name} が DB と同じファイル")  # 設定や symlink の誤り。DB を消さない
     lock.seek(0)
     lock.truncate()
     json.dump(
@@ -115,6 +118,6 @@ def outdated_since(db_path: Path) -> str | None:
     except Exception:  # 記録の前・書いている途中・壊れた記録・移した後の古い場所
         return None
     current = code_fingerprint(REPO_DIR)
-    if not isinstance(code, str) or current is None or code == current:
+    if current is None or code == current or not re.fullmatch("[0-9a-f]{64}", str(code)):
         return None
     return started_at.strftime("%m-%d %H:%M")

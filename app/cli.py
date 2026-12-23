@@ -753,7 +753,7 @@ def poll(
             typer.echo("別の poller が実行中", err=True)
             raise typer.Exit(code=1) from None
         try:
-            record_start(lock, _START)
+            record_start(lock, config.db_path, _START)
         except OSError as e:  # 版を比べられないだけなので、受信は続ける
             typer.echo(f"poller の版を記録できない: {e}", err=True)
         conn = connect(config.db_path)

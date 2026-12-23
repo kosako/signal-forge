@@ -17,6 +17,7 @@ from app.delivery.poller_version import (
     record_start,
 )
 
+OTHER_CODE = "0" * 64  # 形は正しい、別の版の指紋
 STARTED_AT = datetime(2026, 12, 23, 5, 52, tzinfo=UTC)
 
 
@@ -40,7 +41,7 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def record(db_path: Path, repo_dir: Path, code: str | None) -> None:
     with poller_lock_path(db_path).open("a+", encoding="utf-8") as lock:
-        record_start(lock, PollerStart(STARTED_AT, repo_dir, code))
+        record_start(lock, db_path, PollerStart(STARTED_AT, repo_dir, code))
 
 
 @pytest.mark.parametrize(
@@ -92,14 +93,14 @@ def test_other_checkout_is_not_compared(checkout: Path, tmp_path: Path) -> None:
     db_path = tmp_path / "intel.db"
     other = tmp_path / "other"
     other.mkdir()
-    record(db_path, other, "別の版")
+    record(db_path, other, OTHER_CODE)
     assert outdated_since(db_path) is None
-    record(db_path, tmp_path / "移した後", "別の版")
+    record(db_path, tmp_path / "移した後", OTHER_CODE)
     assert outdated_since(db_path) is None
     # 同じ場所なら、path の書き方が違っても比べる
     link = tmp_path / "link"
     link.symlink_to(checkout)
-    record(db_path, link, "別の版")
+    record(db_path, link, OTHER_CODE)
     assert outdated_since(db_path) is not None
 
 
@@ -119,6 +120,7 @@ START = '"started_at": "2026-12-23T05:52:00+00:00"'
         f'{{{START}, "repo_dir": null, "code": "x"}}'.encode(),
         f'{{{START}, "repo_dir": "REPO"}}'.encode(),
         f'{{{START}, "repo_dir": "REPO", "code": []}}'.encode(),
+        f'{{{START}, "repo_dir": "REPO", "code": ""}}'.encode(),
         f'{{{START}, "repo_dir": "REPO", "code": "x"'.encode(),  # 書いている途中
     ],
 )
@@ -154,3 +156,15 @@ def test_fingerprint_is_not_made_from_a_part_of_the_code(checkout: Path, name: s
         assert code_fingerprint(checkout) is None
     finally:
         path.chmod(mode)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_record_never_overwrites_the_database(checkout: Path, tmp_path: Path, linked) -> None:
+    # 設定の db_path が poller.lock を指す、または poller.lock が DB への symlink
+    db_path = tmp_path / ("intel.db" if linked else "poller.lock")
+    db_path.write_bytes(b"SQLite format 3\0")
+    if linked:
+        poller_lock_path(db_path).symlink_to(db_path)
+    with pytest.raises(OSError, match="DB と同じファイル"):
+        record(db_path, checkout, code_fingerprint(checkout))
+    assert db_path.read_bytes() == b"SQLite format 3\0"

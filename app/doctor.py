@@ -717,32 +717,38 @@ def _check_launchd(
     launchctl: Callable[[str], bool] | None,
     now: datetime,
 ) -> CheckResult:
-    """重なったときに互いを隠さないよう、当たるものをすべて並べる。"""
+    """重なったときに互いを隠さないよう、当たるものと読めないものをすべて並べる。"""
     if launchctl is None:
         launchctl = _launchctl_loaded
     missing = [job for job in LAUNCHD_JOBS if not launchctl(job)]
     jobs = f"未ロード: {', '.join(missing)}(plan #22)" if missing else "2ジョブともロード済み"
-    if conn is None or config is None:
-        return CheckResult(
-            8,
-            "launchd",
-            "WARN",
-            f"{jobs}。最後の受信成功: 確認不可(DB 接続不可)。runbook §20",
-        )
-    stale, last_ok = poller_liveness(conn, now)
-    problems = ["受信停止の疑い"] if stale else []
-    outdated = outdated_since(config.db_path)
-    if outdated is not None and POLLER_JOB not in missing:  # 未ロードなら、止めた poller の記録
-        problems.append(f"poller が {outdated} に起動したときのコードのまま(入れ直しが要る)")
-    failed = {
-        name: at for name, at in timer_failures(conn).items() if now - at <= TIMER_FAILURE_WARN_FOR
-    }
-    if failed:
-        problems.append(
-            f"24 時間以内に想定外の例外で失敗した定時の処理: {format_timer_failures(failed)}"
-        )
+    problems = []
+    last_ok = "確認不可(DB 接続不可)"
+    if conn is not None:
+        try:
+            stale, last_ok = poller_liveness(conn, now)
+            if stale:
+                problems.append("受信停止の疑い")
+        except Exception as e:  # 表がまだ無い・日時の形が違う
+            last_ok = f"確認不可({type(e).__name__})"
+    if config is not None and POLLER_JOB not in missing:  # 未ロードなら、止めた poller の記録
+        outdated = outdated_since(config.db_path)
+        if outdated is not None:
+            problems.append(f"poller が {outdated} に起動したときのコードのまま(入れ直しが要る)")
+    if conn is not None:
+        try:
+            failures = timer_failures(conn)
+        except sqlite3.Error as e:
+            problems.append(f"定時の処理の失敗: 確認不可({type(e).__name__})")
+        else:
+            failed = {k: at for k, at in failures.items() if now - at <= TIMER_FAILURE_WARN_FOR}
+            if failed:
+                problems.append(
+                    "24 時間以内に想定外の例外で失敗した定時の処理: "
+                    f"{format_timer_failures(failed)}"
+                )
     detail = f"{jobs}。最後の受信成功: {last_ok}"
-    if missing or problems:
+    if missing or problems or last_ok.startswith("確認不可"):
         return CheckResult(8, "launchd", "WARN", "。".join([detail, *problems, "runbook §20"]))
     return CheckResult(8, "launchd", "PASS", detail)
 

@@ -997,10 +997,13 @@ def test_launchd_warns_for_recent_timer_failure(config_dir, tmp_path, hours, exp
     assert "最後の受信成功: 2026-10-20 09:00:00 JST" in result.detail
 
 
+OTHER_CODE = "0" * 64  # 形は正しい、別の版の指紋
+
+
 def _record_poller_start(tmp_path: Path, repo_dir: Path, code: str | None) -> None:
     start = PollerStart(datetime(2026, 12, 23, 5, 52, tzinfo=UTC), repo_dir, code)
     with (tmp_path / "poller.lock").open("w") as lock:
-        record_start(lock, start)
+        record_start(lock, tmp_path / "intel.db", start)
 
 
 def test_launchd_warns_until_updated_poller_is_restarted(config_dir, tmp_path) -> None:
@@ -1009,11 +1012,11 @@ def test_launchd_warns_until_updated_poller_is_restarted(config_dir, tmp_path) -
         _record_poller_start(tmp_path, repo_dir, code)
         return by_number(doctor(config_dir, tmp_path), 8)
 
-    outdated = check(REPO_DIR, "更新前")
+    outdated = check(REPO_DIR, OTHER_CODE)
     assert outdated.status == "WARN"
     assert "poller が 12-23 14:52 に起動したときのコードのまま(入れ直しが要る)" in outdated.detail
     assert outdated.detail.endswith("runbook §20")
-    assert check(tmp_path, "別の checkout の版").status == "PASS"
+    assert check(tmp_path, OTHER_CODE).status == "PASS"
     assert check(REPO_DIR, code_fingerprint(REPO_DIR)).status == "PASS"  # 入れ直した後
 
 
@@ -1033,7 +1036,7 @@ def test_launchd_shows_all_problems_together(config_dir, tmp_path, missing, jobs
     set_state(conn, "poller_last_ok_at", (now - timedelta(hours=2)).isoformat())
     set_timer_failures(conn, {"watchdog": now - timedelta(hours=1)})
     conn.close()
-    _record_poller_start(tmp_path, REPO_DIR, "更新前")
+    _record_poller_start(tmp_path, REPO_DIR, OTHER_CODE)
 
     result = by_number(
         doctor(config_dir, tmp_path, now_fn=lambda: now, launchctl=lambda job: job != missing), 8
@@ -1047,6 +1050,49 @@ def test_launchd_shows_all_problems_together(config_dir, tmp_path, missing, jobs
         f"{jobs}。最後の受信成功: 2026-12-23 16:00:00 JST。受信停止の疑い。{outdated}"
         "24 時間以内に想定外の例外で失敗した定時の処理: watchdog (12-23 17:00)。runbook §20"
     )
+
+
+@pytest.mark.parametrize("missing", [None, "com.intel.morning"])
+def test_launchd_shows_the_rest_when_the_state_is_unreadable(config_dir, tmp_path, missing) -> None:
+    # GH#749: 受信の時刻を読めなくても、未ロードのジョブ名・古いコード・定時の処理の失敗は出す
+    now = datetime(2026, 12, 23, 9, 0, tzinfo=UTC)
+    _record_poller_start(tmp_path, REPO_DIR, OTHER_CODE)
+    conn = connect(tmp_path / "intel.db")
+    set_state(conn, "poller_last_ok_at", "2026-12-23T16:00:00")  # タイムゾーンが無い
+    set_timer_failures(conn, {"watchdog": now - timedelta(hours=1)})
+
+    def check() -> CheckResult:
+        return by_number(
+            doctor(config_dir, tmp_path, now_fn=lambda: now, launchctl=lambda job: job != missing),
+            8,
+        )
+
+    jobs = f"未ロード: {missing}(plan #22)" if missing else "2ジョブともロード済み"
+    outdated = "poller が 12-23 14:52 に起動したときのコードのまま(入れ直しが要る)"
+    result = check()
+    assert result.status == "WARN"
+    assert result.detail == (
+        f"{jobs}。最後の受信成功: 確認不可(ValueError)。{outdated}。"
+        "24 時間以内に想定外の例外で失敗した定時の処理: watchdog (12-23 17:00)。runbook §20"
+    )
+
+    conn.execute("DROP TABLE telegram_state")  # 使い始めで、まだ表が無い
+    conn.close()
+    result = check()
+    assert result.status == "WARN"
+    assert result.detail == (
+        f"{jobs}。最後の受信成功: 確認不可(OperationalError)。{outdated}。"
+        "定時の処理の失敗: 確認不可(OperationalError)。runbook §20"
+    )
+
+
+def test_launchd_unreadable_last_ok_alone_is_warn(config_dir, tmp_path) -> None:
+    conn = connect(tmp_path / "intel.db")
+    set_state(conn, "poller_last_ok_at", "2026-12-23T16:00:00")
+    conn.close()
+    result = by_number(doctor(config_dir, tmp_path), 8)
+    assert result.status == "WARN"
+    assert result.detail.endswith("最後の受信成功: 確認不可(ValueError)。runbook §20")
 
 
 def test_launchd_reads_timer_failure_without_timezone(config_dir, tmp_path) -> None:
