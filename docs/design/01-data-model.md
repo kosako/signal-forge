@@ -468,6 +468,10 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 
 - `migrations/NNN_name.sql`(3桁ゼロ埋め連番・欠番禁止)。自前ランナー(`app/db.py`)が `schema_migrations(version INTEGER PRIMARY KEY, filename TEXT, applied_at TEXT)` を台帳に、未適用分を番号順に **1 ファイル = 1 トランザクション**(`BEGIN IMMEDIATE`)で適用する。
 - CLI 起動時(collect/run 等)に自動適用、`intel doctor` は未適用の有無と台帳の不整合(ファイルに無い適用済み番号・filename の不一致。自動適用は起動を拒否する)を表示。理由: 単一ユーザー・単一ホストでは適用忘れによる稼働停止の方が怖い。
+- **本番の DB には、本番の checkout からだけ適用する**(`app/production.py`。GH#745)。DB の既定の場所はどの checkout から動かしても同じなので、開発用の worktree や clone で CLI を 1 回動かすと、未 merge の migration が本番の DB に当たる。本番のコードは台帳に知らない番号があると起動しないので、次の朝バッチから止まる。未適用があるときだけ次の 2 つを調べ、当てはまらなければ退避も適用もせずに `MigrationError` で止める。
+  - 本番の DB = 既定の設定(`~/.config/intel/config.toml`)が指す DB(`[storage].db_path`、未設定なら既定の場所)。launchd の 2 ジョブが使うものと同じ。ほかの DB には、どの checkout からでも適用する。
+  - 本番の checkout = `~/Library/LaunchAgents/` に配置した 2 ジョブの plist の `WorkingDirectory`。どちらかと同じ directory なら適用する。plist が無い・読めない・指す directory が無いときは、本番の場所が分からない。このときは linked worktree(`.git` がファイル)だけを止め、通常の checkout は通す。初回のセットアップと新しい machine での復旧は、launchd に登録する前に DB を作るため。
+  - 残ること: 本番の checkout で branch を切り替えた場合と、この検査より古いコードの checkout は止められない。止めるのは migration だけで、開発用の checkout の CLI が本番の DB と Telegram を使うこと自体は変わらない。
 - 台帳の読み取りから退避・印の管理・適用までを、DB の隣の `<DB>.migrate.lock`(既定 `intel.db.migrate.lock`)の flock で直列化する(GH#200)。朝バッチと `intel answer` などの起動が重なっても、後から来た方は先の適用が終わるまで待ってから台帳を読むので、同じ migration を流し直して起動に失敗しない(適用済みなら退避・適用せず、`.bak` も取り直さない)。SQLite のロックは 1 トランザクションの間しか続かず、ファイルごとの適用をまたげないため専用のファイルを使う。
 - **forward-only(down なし)**。未適用があり、DB の隣に `<DB>.migrate.incomplete`(既定 `intel.db.migrate.incomplete`)が無いときは、backup API で `<DB>.bak`(既定 `intel.db.bak`)へ一貫したスナップショットを取る。その後に印を作って適用を始める。途中で失敗したら印を残し、次の起動では `.bak` を上書きせず、再試行前の DB を `<DB>.bak.retry`(既定 `intel.db.bak.retry`)に取る。新しい群を始めるときは前の群の `.bak.retry` を消すため、`.bak.retry` があるのはその群を再試行したときだけ。群の未適用分が無くなれば印を消す。単純なファイルコピーでは WAL に未反映の分を取りこぼしうるため、退避には backup API を使う。理由: 個人運用ではロールバック SQL の保守より単一ファイルコピー復元が確実。
 - 群が完了した後、最初に成功した日次バックアップで `.bak` と `.bak.retry` を消す。今回の snapshot 開始前に更新されたコピーだけを対象とする。`<DB>.migrate.incomplete` があれば残す。判断と削除は `<DB>.migrate.lock` を持つ間に行い、新しい群のコピーを誤って消さない(GH#598、2026-12-09 の判断)。

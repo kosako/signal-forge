@@ -371,6 +371,50 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
 - 前へ進める: 未適用で失敗した SQL ファイルを直す。次の起動、または `uv run intel doctor --cost` で残りを適用する。適用済みのファイルは編集しない。成功すると印が消える。
 - 元へ戻す: 上の復旧手順 0 と 3 に従い、DB に書くプロセスを止め、開いているプロセスが無いことを確認する。現在の DB と `-wal`・`-shm` を別の場所に退避する。`<DB>.bak` を DB の path へコピーして置き、印を消す。`.bak` は移動しない。古い WAL・SHM を復元した DB と一緒に使わない。再起動前に DB の整合性を確認する。
 
+### 台帳がコードより先に進んだとき
+
+起動が `台帳の <番号> は <ファイル名> だがファイルは None` の `MigrationError` で止まり、doctor の #3 が
+「台帳の不整合」になる。DB に、今のコードに無い migration が適用されている。開発用の checkout からの
+適用は止めている(設計 01 §10)ので、残る原因は次のどれか。
+
+- 本番の checkout で branch を切り替えて動かした。
+- merge した migration を revert した。
+- GH#745 より古いコードの worktree や clone から動かした。
+
+同じ番号・同じファイル名・同じ中身の migration がすぐ main に入るなら、merge して pull すれば直る。
+台帳が比べるのは番号とファイル名だけなので、適用した後に中身を直したものは、この方法で直さない。
+
+戻すときは、上の復旧手順 0 と 3 に従って、DB に書くプロセスを止め、開いているプロセスが無いことを
+確かめる。次に、今のコードに無い migration を台帳とファイルで見比べる。
+
+```sh
+# [storage].db_path 設定時は書き換える
+DB_PATH="${HOME}/.local/share/intel/intel.db"
+sqlite3 "${DB_PATH}" 'SELECT version, filename FROM schema_migrations ORDER BY version DESC LIMIT 5;'
+ls migrations | tail -5
+```
+
+- 表・列・索引を足しただけの migration なら、足したものを消し、台帳の行も消す。適用した後に書いたほかの
+  データは残る。2 本以上あるときは、番号の大きい方から 1 本ずつ行う。
+
+  ```sh
+  # 先に今の DB のコピーを取る。確かめ終わったら消す
+  sqlite3 "${DB_PATH}" ".backup '${DB_PATH}.before-undo'"
+  # <足した表> と <番号> を書き換える。列は ALTER TABLE <表> DROP COLUMN <列>、索引は DROP INDEX <索引>
+  sqlite3 -bail "${DB_PATH}" "BEGIN IMMEDIATE; DROP TABLE <足した表>; DELETE FROM schema_migrations WHERE version = <番号>; COMMIT;"
+  ```
+
+- 既にあった行や表を書き換えた migration は、消しても元に戻らない。適用前のコピーの `<DB>.bak` へ戻す。
+  適用した後に書いたデータは失う。`.bak` の台帳が今のコードと合うことを確かめてから、上の
+  「migration が途中で失敗したとき」の「元へ戻す」の手順で置く。次の日次バックアップが成功すると `.bak` は
+  消えるので、無ければ適用前の日付のバックアップから復旧手順で戻す。
+
+  ```sh
+  sqlite3 "file:${DB_PATH}.bak?mode=ro&immutable=1" 'PRAGMA integrity_check; SELECT max(version) FROM schema_migrations;'
+  ```
+
+どちらも、`uv run intel doctor` の #3 が PASS になってから、launchd を再 bootstrap する(§2)。
+
 ## 8. secrets ローテーション(設計 05 §6)
 
 - X: Developer Portal で再発行 → `.env` 差し替え → `intel doctor`

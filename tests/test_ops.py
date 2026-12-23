@@ -4,14 +4,17 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from app.doctor import LAUNCHD_JOBS
+from app.db import MIGRATIONS_DIR, apply_migrations, connect
+from app.production import LAUNCHD_JOBS
 
 OPS_DIR = Path(__file__).resolve().parent.parent / "ops" / "launchd"
 RUNBOOK = Path(__file__).resolve().parent.parent / "ops" / "runbook.md"
+README = Path(__file__).resolve().parent.parent / "README.md"
 
 PLACEHOLDERS = {
     "__UV_BIN__": "/opt/homebrew/bin/uv",
@@ -159,3 +162,113 @@ def test_restore_code_block_has_no_inline_comments() -> None:
     runbook = RUNBOOK.read_text(encoding="utf-8")
     restore_steps = runbook.split("**復旧手順**", 1)[1].split("```sh", 1)[1].split("```", 1)[0]
     assert not re.search(r"(?m)^(?![ \t]*#)[^\n]*[ \t]+#", restore_steps)
+
+
+def code_blocks(text: str) -> list[str]:
+    blocks = re.findall(r"(?ms)^( *)```sh\n(.*?)^\1```", text)
+    return [re.sub(rf"(?m)^{indent}", "", body) for indent, body in blocks]
+
+
+def test_readme_update_stops_poller_before_pull() -> None:
+    # 止めずに pull すると、新しいコードの子が適用した表を、古いコードの poller が使う(GH#745)
+    readme = README.read_text(encoding="utf-8")
+    section = readme.split("**コードを更新したとき**", 1)[1].split("\n## ", 1)[0]
+    commands = "".join(code_blocks(section))
+    order = ["launchctl bootout", "pgrep", "git pull", "uv sync", "launchctl bootstrap", "doctor"]
+    positions = [commands.index(command) for command in order]
+    assert positions == sorted(positions)
+    assert "#" not in commands  # 対話の zsh は、行の途中の # をコメントとして扱わない
+
+
+def make_db(path: Path, migrations: list[Path], migrations_dir: Path) -> None:
+    migrations_dir.mkdir(parents=True)
+    for migration in migrations:
+        shutil.copy(migration, migrations_dir)
+    conn = connect(path)
+    try:
+        apply_migrations(conn, path, migrations_dir)
+    finally:
+        conn.close()
+
+
+def ledger(path: Path) -> int:
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_readme_tries_migration_on_copy_of_production_db(tmp_path: Path) -> None:
+    if shutil.which("sqlite3") is None:
+        pytest.skip("sqlite3 CLI が必要")
+    readme = README.read_text(encoding="utf-8")
+    section = readme.split("**migration を本番の DB のコピーで試す**", 1)[1]
+    script = code_blocks(section)[0].replace("uv run intel", f"'{sys.executable}' -m app.cli")
+
+    # 本番の DB は最後の 1 本が未適用
+    all_migrations = sorted(MIGRATIONS_DIR.glob("*.sql"))
+    home = tmp_path / "home"
+    production_db = home / ".local" / "share" / "intel" / "intel.db"
+    make_db(production_db, all_migrations[:-1], tmp_path / "prod" / "migrations")
+    (tmp_path / "tmp").mkdir()
+
+    result = subprocess.run(
+        ["sh"],
+        input=script + 'printf "%s\n" "${work}" > "${HOME}/work"\n',
+        text=True,
+        capture_output=True,
+        env={**os.environ, "HOME": str(home), "TMPDIR": str(tmp_path / "tmp")},
+        cwd=README.parent,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    work = Path((home / "work").read_text(encoding="utf-8").strip())
+    assert ledger(work / "intel.db") == len(all_migrations)
+    assert ledger(production_db) == len(all_migrations) - 1
+
+
+def test_runbook_undoes_migration_that_only_added_table(tmp_path: Path) -> None:
+    if shutil.which("sqlite3") is None:
+        pytest.skip("sqlite3 CLI が必要")
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    section = runbook.split("### 台帳がコードより先に進んだとき", 1)[1].split("\n## ", 1)[0]
+    undo = next(block for block in code_blocks(section) if "DROP TABLE" in block)
+
+    all_migrations = sorted(MIGRATIONS_DIR.glob("*.sql"))
+    extra = tmp_path / f"{len(all_migrations) + 1:03d}_extra.sql"
+    extra.write_text("CREATE TABLE extra (id INTEGER) STRICT;", encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    make_db(db_path, [*all_migrations, extra], tmp_path / "ahead" / "migrations")
+    conn = connect(db_path)
+    conn.execute("INSERT INTO telegram_state (key, value) VALUES ('after', 'kept')")
+    conn.close()
+
+    # 書き換え忘れたまま貼っても、DB は変わらない
+    for script, version in (
+        (undo, len(all_migrations) + 1),
+        (
+            undo.replace("<足した表>", "extra").replace("<番号>", str(len(all_migrations) + 1)),
+            len(all_migrations),
+        ),
+    ):
+        subprocess.run(
+            ["sh"],
+            input=script,
+            text=True,
+            capture_output=True,
+            env={**os.environ, "DB_PATH": str(db_path)},
+            check=False,
+        )
+        assert ledger(db_path) == version
+
+    conn = connect(db_path)
+    try:
+        assert apply_migrations(conn, db_path) == []  # 今のコードで起動できる
+        row = conn.execute("SELECT value FROM telegram_state WHERE key = 'after'").fetchone()
+        assert row["value"] == "kept"  # 適用した後に書いたデータは残る
+        tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master")}
+        assert "extra" not in tables
+    finally:
+        conn.close()
+    assert ledger(Path(f"{db_path}.before-undo")) == len(all_migrations) + 1
