@@ -35,20 +35,28 @@ lint を通してから `~/Library/LaunchAgents/` へ**コピー**する(symlink
 無視することがあるため不可。lint 前に設置すると壊れた plist が残るため tmp を経由)。
 コピー先が無ければ作る。途中で失敗したらそこで止まるので、失敗したまま §2 に進まない。
 
+下の手順が行うことは次のとおり。
+
+- 朝バッチの analyze と、poller が起動する `intel answer`(深掘りカードへの質問への返事。GH#126)は、codex を
+  subprocess で起動する。launchd の PATH に codex の dir が無いと、全チャンクが「codex not found」で degraded になる(#72)。
+  そのため、codex の dir を求めて、両方の plist の `__CODEX_DIR__` に入れる。
+- npm 版の codex は先頭行が `#!/usr/bin/env node` の script で、起動に node が要る(配布の形はこの節の末尾)。node が
+  codex と別の dir にあると launchd の PATH では起動できないので、そのときは node の dir も `:` でつないで入れる(GH#221)。
+- sed で置換するため、パスに sed か XML のメタ文字を含む環境は対象外。先に検知して止める。
+- launchd は exec の前に stdout と stderr を開くので、ログの置き場を先に作る。コピー先の `~/Library/LaunchAgents` も
+  作る。新しい Mac や新しいユーザーでは、ほかのアプリが作るまで無い(GH#220)。
+- 生成した PATH だけで codex を起動できることを確かめる(launchd は plist の PATH と HOME で起動する)。node が
+  見つからないなどの失敗を、無人の実行より前に見つける(GH#221)。
+- 生成した PATH で、選んだ codex(と npm 版なら node)に解決されることを確かめる。uv の dir など PATH の前の側に
+  別の版の codex があると、起動できても違う版が動く(GH#347)。
+
 リポジトリの root で:
 
 ```sh
 UV_BIN="$(command -v uv)"
 [ -n "$UV_BIN" ] || { echo "uv が見つからない(PATH を確認)"; exit 1; }
-# 朝バッチの analyze は codex を subprocess 起動する。launchd の PATH に codex(と node)の
-# dir が無いと全チャンク「codex not found」で degraded になる(#72)。setup 時に解決して plist の
-# PATH に焼き込む。poller が起動する `intel answer`(深掘りカードへの質問への返事。GH#126)も
-# codex を使うため、__CODEX_DIR__ は両方の plist で使う。
 CODEX_BIN="$(command -v codex)"
 [ -n "$CODEX_BIN" ] || { echo "codex が見つからない(PATH を確認 / codex login 済みか)"; exit 1; }
-# npm 版の codex は先頭行が `#!/usr/bin/env node` の script で、起動に node が要る(配布の形は
-# この節の末尾)。node が codex と別の dir にあると launchd の PATH では起動できないので、
-# そのときは node の dir も __CODEX_DIR__ に `:` でつないで入れる(GH#221)
 CODEX_PATH_DIRS="$(dirname "${CODEX_BIN}")"
 NODE_BIN=""
 if head -n 1 "${CODEX_BIN}" | grep -q '^#!.*node'; then
@@ -57,13 +65,10 @@ if head -n 1 "${CODEX_BIN}" | grep -q '^#!.*node'; then
   [ "$(dirname "${NODE_BIN}")" = "${CODEX_PATH_DIRS}" ] \
     || CODEX_PATH_DIRS="${CODEX_PATH_DIRS}:$(dirname "${NODE_BIN}")"
 fi
-# sed 置換のため、パスに sed / XML のメタ文字を含む環境は対象外(先に検知して止める)
 case "${UV_BIN}${CODEX_BIN}${NODE_BIN}$(pwd)${HOME}" in
   (*[\|\&\<\>]*) echo "パスに | & < > を含む環境は本手順のsed置換が壊れるため非対応"; exit 1;;
 esac
-# launchd は exec 前に stdout/stderr を開くので、ログの置き場を先に作る
 mkdir -p "${HOME}/.local/state/intel/logs"
-# コピー先。新しい Mac・新しいユーザーでは、ほかのアプリが作るまで無い(GH#220)
 mkdir -p "${HOME}/Library/LaunchAgents" || exit 1
 TMP_DIR="$(mktemp -d)"
 for name in com.intel.morning com.intel.poller; do
@@ -74,13 +79,9 @@ for name in com.intel.morning com.intel.poller; do
       -e "s|__HOME__|${HOME}|g" \
       "ops/launchd/${name}.plist" > "${TMP_DIR}/${name}.plist"
   plutil -lint "${TMP_DIR}/${name}.plist" || exit 1
-  # 生成した PATH だけで codex を起動できること(launchd は plist の PATH と HOME で起動する)。
-  # node が見つからないなどを、無人の実行で失敗する前にここで見つける(GH#221)
   GEN_PATH="$(plutil -extract EnvironmentVariables.PATH raw -o - "${TMP_DIR}/${name}.plist")" || exit 1
   env -i PATH="${GEN_PATH}" HOME="${HOME}" codex --version >/dev/null \
     || { echo "${name}: 生成した PATH で codex を起動できない(codex と node の dir を確認)"; exit 1; }
-  # 生成した PATH で、上で選んだ codex(と npm 版なら node)に解決されること。uv の dir など PATH の
-  # 前の側に別の版の codex があると、起動できても違う版が動く(GH#347)
   [ "$(env -i PATH="${GEN_PATH}" /bin/sh -c 'command -v codex')" = "${CODEX_BIN}" ] \
     || { echo "${name}: 生成した PATH の codex が ${CODEX_BIN} でない(PATH の前の側の別の版を確認)"; exit 1; }
   [ -z "${NODE_BIN}" ] || [ "$(env -i PATH="${GEN_PATH}" /bin/sh -c 'command -v node')" = "${NODE_BIN}" ] \
@@ -239,32 +240,49 @@ watchdog の「バックアップが止まっています」は、最後の成�
 
 **復旧手順**(リハーサルを1回実施すること):
 
-各手順を順に端末へ貼る。手順 0 と 3 の一覧に対象が出たら、消えるまで次へ進まない。
+各手順を順に、同じ端末へ貼る(前の手順の変数を使う)。手順 0 と 3 の一覧に対象が出たら、消えるまで次へ進まない。
+
+#### 手順 0. 書き込みプロセスを止める
+
+復旧中の DB への書き込みを防ぐ。`bootout` の成否だけで止まったと扱わず、下の (a) と (b) で何も出なくなるまで先へ進まない。
 
 ```sh
-# 0. 書き込みプロセスを止める(復旧中の DB 書込を防ぐ)。bootout の成否だけで止まったと扱わず、
-#    下の (a)(b) で何も出なくなるまで先へ進まない
 launchctl bootout "gui/$(id -u)/com.intel.morning" 2>/dev/null || true
 launchctl bootout "gui/$(id -u)/com.intel.poller" 2>/dev/null || true
-#    (a) 2 ジョブが外れたこと。launchctl print が「見つからない」(exit 113)で終わるときだけ外れたと
-#    みなす。出たら(exit 0 = まだロードされている、ほかの exit = 確かめられない)bootout をやり直すか
-#    原因を調べる(poller が残ると KeepAlive で起動し直す)
+```
+
+(a) 2 ジョブが外れたこと。`launchctl print` が「見つからない」(exit 113)で終わるときだけ、外れたとみなす。何か出たら
+(exit 0 はまだロードされている、ほかの exit は確かめられない)、`bootout` をやり直すか原因を調べる。poller が残ると、
+KeepAlive で起動し直す。
+
+```sh
 for job in com.intel.morning com.intel.poller; do
   err="$(launchctl print "gui/$(id -u)/${job}" 2>&1 >/dev/null)"; rc=$?
   [ "${rc}" -eq 113 ] || echo "${job}: 外れたと確かめられない(exit ${rc}) ${err}"
 done
-#    (b) intel のプロセスが残っていないこと。poller が起動した `intel answer`(python -m app.cli answer)は
-#    別セッションで動くので、poller を止めても終わらずに残りうる(設計 05 §1.2)。手で起動した intel
-#    コマンド(`uv run intel …` の uv が環境を整えている間も含む)も bootout では止まらない。一覧が
-#    出たら終わるのを待ち(返事を作っている answer は LLM の待ちで数分以上かかることがある)、もう一度
-#    実行する
+```
+
+(b) intel のプロセスが残っていないこと。poller が起動した `intel answer`(`python -m app.cli answer`)は別セッションで
+動くので、poller を止めても終わらずに残りうる(設計 05 §1.2)。手で起動した intel コマンド(`uv run intel …` の uv が環境を
+整えている間も含む)も、`bootout` では止まらない。一覧が出たら終わるのを待ち、もう一度実行する。返事を作っている
+answer は、LLM の待ちで数分以上かかることがある。
+
+```sh
 pgrep -fl 'app\.cli|(^|[ /])intel( |$)'
+```
 
-# [storage].backup_dir 設定時は書き換える
+#### アーカイブを展開して確かめる
+
+`[storage].backup_dir` を設定していれば、`BACKUP_DIR` の値を書き換える。一覧から、復旧する日付を選ぶ。
+
+```sh
 BACKUP_DIR="${HOME}/Backups/intel"
-# 一覧から復旧する <日付> を選ぶ
 ls "${BACKUP_DIR}"/intel-*.tar.gz
+```
 
+`<日付>` を、選んだ日付に書き換えて展開する。
+
+```sh
 RESTORE_OK=
 RESTORE_PLACED=
 RESTORE_UNPACKED=
@@ -277,8 +295,11 @@ if RESTORE_DIR="$(mktemp -d)"; then
 else
   echo "復旧を停止: 展開先を作れません"
 fi
+```
 
-# 展開した DB を、設定類や既存 DB に触れる前に確かめる
+展開した DB を、設定類や既存の DB に触れる前に確かめる。
+
+```sh
 if [ "${RESTORE_UNPACKED}" = 1 ]; then
   if [ ! -f "${RESTORE_DIR}/intel.db" ]; then
     echo "復旧を停止: 展開先に intel.db がありません"
@@ -294,8 +315,13 @@ if [ "${RESTORE_UNPACKED}" = 1 ]; then
 else
   echo "復旧を停止: 展開できていないため DB を確認しません"
 fi
+```
 
-# 1. 設定類を先に配置(必要な場合のみ。.env は chmod 600 を維持)
+#### 手順 1. 設定類を配置する
+
+必要な場合だけ行う。`.env` は chmod 600 を保つ。
+
+```sh
 if [ "${RESTORE_OK}" = 1 ]; then
   if ! cp -a "${RESTORE_DIR}/config/." "${HOME}/.config/intel/"; then
     echo "復旧を停止: 設定類を配置できません"
@@ -307,22 +333,29 @@ if [ "${RESTORE_OK}" = 1 ]; then
 else
   echo "復旧を停止: 展開した DB の確認が済んでいません"
 fi
+```
 
-# 1b. アーカイブに profile/ があれば(関心プロファイルを設定ディレクトリの外に置いていた場合。
-#     GH#199)、そのファイルを、展開した config.toml の [analysis].profile_path が指す場所
-#     (未設定なら設定ディレクトリの interest-profile.md)へ置く。その場所が symlink なら、
-#     リンクの先へ置くか、リンクをこのファイルで置き換える。置かないと分析・深掘り・返事が
-#     止まる(設計 05 §5)。profile/ が無ければこの手順は飛ばす。profile_path が相対パスなら、
-#     intel を動かすディレクトリ(launchd の WorkingDirectory = repo)からのパスなので、
-#     絶対パスに直して PROFILE_PATH に書く
+#### 手順 1b. 関心プロファイルを配置する
+
+アーカイブに `profile/` があるときだけ行う。関心プロファイルを設定ディレクトリの外に置いていた場合にできる(GH#199)。
+置かないと、分析・深掘り・返事が止まる(設計 05 §5)。先に、中のファイルの名前を見る。
+
+```sh
 if [ "${RESTORE_OK}" = 1 ] && [ -d "${RESTORE_DIR}/profile" ]; then
   if ! ls "${RESTORE_DIR}/profile/"; then
     echo "復旧を停止: profile を確認できません"
     RESTORE_OK=
   fi
 fi
+```
 
-# ls の出力を見て <ファイル名> と、必要なら [analysis].profile_path の配置先を書き換える
+`<ファイル名>` を、上で出た名前に書き換える。置く場所は、展開した `config.toml` の `[analysis].profile_path` が指す場所。
+未設定なら設定ディレクトリの `interest-profile.md` で、設定していれば `PROFILE_PATH` も書き換える。
+
+- 相対パスなら、intel を動かすディレクトリ(launchd の WorkingDirectory = repo)からのパスなので、絶対パスに直して書く。
+- その場所が symlink なら、リンクの先へ置くか、リンクをこのファイルで置き換える。
+
+```sh
 PROFILE_PATH="${HOME}/.config/intel/interest-profile.md"
 if [ "${RESTORE_OK}" = 1 ] && [ -d "${RESTORE_DIR}/profile" ]; then
   if ! mkdir -p "$(dirname -- "${PROFILE_PATH}")"; then
@@ -333,18 +366,31 @@ if [ "${RESTORE_OK}" = 1 ] && [ -d "${RESTORE_DIR}/profile" ]; then
     RESTORE_OK=
   fi
 fi
+```
 
-# 2. 復旧先 DB パスを確認する。config.toml の [storage].db_path を設定していれば
-#    その値、未設定なら既定の ~/.local/share/intel/intel.db
-# [storage].db_path 設定時は書き換える
+#### 手順 2. 復旧先の DB のパスを決める
+
+`config.toml` の `[storage].db_path` を設定していれば、`DB_PATH` をその値に書き換える。未設定なら、既定の値のままでよい。
+
+```sh
 DB_PATH="${HOME}/.local/share/intel/intel.db"
+```
 
-# 3. 補助の確認: DB を開いているプロセスが無いこと(手順 0 の (b) に出ない sqlite3 なども含む)。
-#    一覧が出たら閉じるか終わるのを待ってから、もう一度実行する。何も出なくなってから次へ進む
+#### 手順 3. DB を開いているプロセスが無いことを確かめる
+
+補助の確認。手順 0 の (b) に出ない sqlite3 なども含む。一覧が出たら、閉じるか終わるのを待ってから、もう一度実行する。
+何も出なくなってから次へ進む。
+
+```sh
 [ -f "${DB_PATH}" ] && lsof -- "${DB_PATH}"
+```
 
-# 4. 確かめた DB を配置する。古い WAL/SHM は復元した本体と一緒に使わない。
-#    印も残すと手順 5 で配置した DB の .bak を取れないため、一緒に退避する
+#### 手順 4. 確かめた DB を配置する
+
+古い WAL と SHM は、復元した本体と一緒に使わない。migration の印(`.migrate.incomplete`)も、残すと手順 5 で配置した DB の
+`.bak` を取れないため、一緒に退避する。
+
+```sh
 if [ "${RESTORE_OK}" = 1 ]; then
   if mkdir -p "${DB_PATH%/*}"; then
     for suffix in "" "-wal" "-shm" ".migrate.incomplete"; do
@@ -371,12 +417,15 @@ if [ "${RESTORE_OK}" = 1 ]; then
 else
   echo "復旧を停止: 展開した DB の確認が済んでいません"
 fi
+```
 
-# 5. 今のコードより古いバックアップ(後から足した migration が入っていない)なら、ここで当てる。
-#    検査だけの doctor(フラグなし)は migration を当てず、未適用があると #3 が FAIL になる
-#    (README のセットアップの 5 と同じ)。--cost は migration を当て、当月コストを表示するだけ。
-#    手順 4 で印も退避するので、配置した DB の適用前を隣の .bak に取る(設計 01 §10)。
-#    未適用が無ければ何もしない
+#### 手順 5. 足りない migration を当てる
+
+今のコードより古いバックアップには、後から足した migration が入っていない。検査だけの doctor(フラグなし)は migration を
+当てず、未適用があると #3 が FAIL になる(README のセットアップの 5 と同じ)。`--cost` は migration を当て、当月コストを
+表示するだけで、未適用が無ければ何も当てない。手順 4 で印も退避したので、配置した DB の適用前を隣の `.bak` に取る(設計 01 §10)。
+
+```sh
 if [ "${RESTORE_PLACED}" = 1 ] && [ -f "${DB_PATH}" ]; then
   if ! uv run intel doctor --cost; then
     echo "復旧を停止: doctor --cost が失敗しました"
@@ -385,14 +434,21 @@ if [ "${RESTORE_PLACED}" = 1 ] && [ -f "${DB_PATH}" ]; then
 else
   echo "復旧を停止: DB が配置されていないため doctor --cost を実行しません"
 fi
+```
 
-# 6. 健全性確認(#3 が「適用済み」になること) → 問題なければ launchd を再 bootstrap(§2)
+#### 手順 6. 健全性を確かめる
+
+#3 が「適用済み」になること。
+
+```sh
 if [ "${RESTORE_PLACED}" = 1 ] && [ -f "${DB_PATH}" ]; then
   uv run intel doctor || echo "復旧を停止: doctor が失敗しました"
 else
   echo "復旧を停止: doctor --cost が済んでいません"
 fi
 ```
+
+問題が無ければ、launchd を再 bootstrap する(§2)。
 
 Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成部分は DB から書き出せる(ただし通常の `intel run` の export が書くのは当日分と、まだ反映していない感想のある分だけで、過去分を一括では書き直さない)が、DeepDive ノートと、ノートに足した手書きのメモ・take は vault にしか無いので、vault は別に保全する(設計 05 §5)。
 
