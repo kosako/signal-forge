@@ -902,6 +902,7 @@ rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
 朝の Telegram 通知、または `intel doctor` の #8 が WARN のときに確かめる。
 通知には最後の getUpdates 成功時刻(JST)が載る。配備直後などは「記録なし」となる。
 受信が止まると、ボタン、URL、夜の一覧、watchdog も止まる。
+受信が動いていても、定時の処理(内蔵タイマー)が想定外の例外で失敗すると、その名前と最後に失敗した日時が載る(GH#731)。
 
 `poller-launchd.log` は 10 MiB を超えると `intel poll` の起動時に `.1` へ切り替わる。
 1 世代だけ残る。朝バッチの `morning-launchd.log` も同じ上限で `intel run` が切り替える。
@@ -913,6 +914,8 @@ rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
    失敗したタイマーの名前・例外の型・発生した file と行は、`poller.log` の「内蔵タイマー … 失敗」の ERROR で分かる。
 3. 原因を直し、`launchctl kickstart -k` で poller を起動し直す。朝バッチのジョブは触らない。
 4. getUpdates が成功した後に `intel doctor` を再実行し、#8 が PASS になることを確かめる。
+   定時の処理の失敗による WARN は、最後の失敗から 24 時間で消える。直した後に同じ処理が失敗していないことは、
+   WARN に出る日時が進まないことで分かる。
 
 ```sh
 launchctl print "gui/$(id -u)/com.intel.poller"

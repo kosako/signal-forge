@@ -74,6 +74,9 @@ STATE_FAILED_UPDATE_NOTIFIED = "failed_update_notified_date"
 STATE_SOURCE_REPORT_SENT = "source_report_sent_date"
 STATE_READ_CONFIRM_SENT = "read_confirm_sent_date"
 STATE_WEEKLY_SENT = "weekly_sent_date"
+# 想定外の例外で失敗した内蔵タイマー(GH#731)。{タイマーの名前: 最後に失敗した時刻(UTC)} の JSON
+STATE_TIMER_FAILURES = "timer_failures"
+STATE_TIMER_FAILURES_NOTIFIED = "timer_failures_notified"  # 朝に知らせ終えた分(同じ形)
 
 READ_MIN_CHOICES = ("5", "10", "15", "20", "30")  # 質問2の5択(設計 04 §4)
 
@@ -421,17 +424,68 @@ def _raised_at(error: Exception) -> str:
     return f"{path.name}:{line}"
 
 
-def _failure_to_raise(failures: Sequence[Exception]) -> Exception:
-    """重なった失敗のうち投げる 1 つ。恒久的な DB エラーがあればそれを、無ければ最初の失敗を選ぶ。
+def _is_unexpected(error: Exception) -> bool:
+    """送信の失敗・ロック競合・恒久的な DB エラーのどれでもないか(GH#731)。"""
+    return not (
+        isinstance(error, DeliveryError)
+        or is_transient_db_error(error)
+        or is_permanent_db_error(error)
+    )
 
-    恒久的な DB エラーだけがプロセスを落とすので、先に起きた送信の失敗などに隠さない(GH#731)。
+
+def _failure_to_raise(failures: Sequence[Exception]) -> Exception:
+    """重なった失敗のうち投げる 1 つ。恒久的な DB エラー、想定外の例外、最初の失敗の順に選ぶ。
+
+    恒久的な DB エラーだけがプロセスを落とし、想定外の例外だけを翌朝に知らせるので、先に起きた
+    送信の失敗などに隠さない(GH#731)。
     """
-    return next((e for e in failures if is_permanent_db_error(e)), failures[0])
+    for is_first_choice in (is_permanent_db_error, _is_unexpected):
+        for error in failures:
+            if is_first_choice(error):
+                return error
+    return failures[0]
+
+
+def timer_failures(
+    conn: sqlite3.Connection, key: str = STATE_TIMER_FAILURES
+) -> dict[str, datetime]:
+    """想定外の例外で失敗したことのある内蔵タイマーの名前と、最後に失敗した時刻(GH#731)。"""
+    recorded = json.loads(get_state(conn, key) or "{}")
+    return {name: datetime.fromisoformat(at) for name, at in recorded.items()}
+
+
+def set_timer_failures(
+    conn: sqlite3.Connection, failures: Mapping[str, datetime], key: str = STATE_TIMER_FAILURES
+) -> None:
+    recorded = {name: at.isoformat() for name, at in failures.items()}
+    set_state(conn, key, json.dumps(recorded, ensure_ascii=False))
+
+
+def format_timer_failures(failures: Mapping[str, datetime]) -> str:
+    return "、".join(
+        f"{name} ({at.astimezone(JST).strftime('%m-%d %H:%M')})" for name, at in failures.items()
+    )
+
+
+def _record_timer_failures(
+    conn: sqlite3.Connection, names: Collection[str], now: datetime, logger: logging.Logger
+) -> None:
+    """想定外の例外で失敗したタイマーを残す。朝の知らせと doctor #8 が読む(GH#731)。
+
+    受信を止めないための経路なので、残せなくても投げない(失敗そのものは ERROR に残っている)。
+    """
+    try:
+        failed_now = dict.fromkeys(names, now.astimezone(UTC))
+        set_timer_failures(conn, timer_failures(conn) | failed_now)
+    except Exception as e:
+        logger.error(
+            "失敗した内蔵タイマーを記録できない: %s", type(e).__name__, extra={"stage": "poll"}
+        )
 
 
 @contextmanager
 def _isolate_timer(
-    conn: sqlite3.Connection, name: str, failures: list[Exception], logger: logging.Logger
+    conn: sqlite3.Connection, name: str, failures: dict[str, Exception], logger: logging.Logger
 ) -> Iterator[None]:
     try:
         yield
@@ -444,7 +498,7 @@ def _isolate_timer(
             _raised_at(error),
             extra={"stage": "poll"},
         )
-        failures.append(error)
+        failures[name] = error
         # 読みかけの SELECT は、例外の traceback が cursor を持つ間、古い snapshot を残す。ほかの
         # プロセスが書くと、この接続の書き込みは locked で失敗し続けるので、ここで手放す(GH#731)。
         # except を抜けてから包んだ例外は __cause__ だけに付くので、両方をたどる
@@ -478,8 +532,8 @@ def run_due_timers(
     確認)を実行する。
     poll ループから毎周期呼ぶ(失敗した後は受信と別に間を空けて試し直す。poller の
     TIMER_RETRY_S。GH#224)。
-    1 つが失敗しても後続を試し、最後に失敗を 1 つ投げる。恒久的な DB エラーがあればそれを、
-    無ければ最初の失敗を投げる(GH#731)。
+    1 つが失敗しても後続を試し、最後に失敗を 1 つ投げる(選び方は _failure_to_raise)。想定外の
+    例外で失敗したタイマーは、翌朝に知らせるために記録する(GH#731)。
 
     now は JST aware。ポーラー停止中に時刻を跨いだ場合は次の起動周期で送る(遅延送信)。
     日付を跨いだ分は送らない(昨日の夜アンケートを今日送っても回答が汚れるだけ)。
@@ -494,7 +548,7 @@ def run_due_timers(
         unrecorded_read_confirms = []
     if unrecorded_backlog_messages is None:
         unrecorded_backlog_messages = []
-    failures: list[Exception] = []
+    failures: dict[str, Exception] = {}
     with _isolate_timer(conn, "夜アンケート", failures, logger):
         # 前の夜の記録と古い記事の枠の位置を戻してから、次の一覧を作る。
         record_unrecorded_backlog_messages(conn, unrecorded_backlog_messages)
@@ -579,8 +633,11 @@ def run_due_timers(
             and _digest_sent(conn, today)
         ):
             send_focus_x_proposal(conn, config, api, logger, now)
+    unexpected = [name for name, error in failures.items() if _is_unexpected(error)]
+    if unexpected:
+        _record_timer_failures(conn, unexpected, now, logger)
     if failures:
-        raise _failure_to_raise(failures)
+        raise _failure_to_raise(list(failures.values()))
 
 
 def _notify_failed_updates(

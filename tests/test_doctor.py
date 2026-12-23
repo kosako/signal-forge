@@ -15,6 +15,8 @@ import pytest
 from app.connectors.base import FatalError, RetryableError
 from app.connectors.x import XApiSession, XCredentials
 from app.db import MigrationError, apply_migrations, connect
+from app.delivery.state import set_state
+from app.delivery.surveys import set_timer_failures
 from app.doctor import (
     CanaryProbe,
     CheckResult,
@@ -943,6 +945,22 @@ def test_launchd_checks_poller_liveness(config_dir, tmp_path, age_minutes, expec
     else:
         assert "JST" in result.detail
     assert ("記録なし" in result.detail) == (age_minutes is None)
+
+
+@pytest.mark.parametrize("hours, expected", [(24, "WARN"), (25, "PASS")])
+def test_launchd_warns_for_recent_timer_failure(config_dir, tmp_path, hours, expected) -> None:
+    # GH#731: 受信が動いていても、24 時間以内に想定外の例外で失敗した定時の処理を知らせる
+    now = datetime(2026, 10, 20, 0, 0, tzinfo=UTC)
+    conn = connect(tmp_path / "intel.db")
+    set_state(conn, "poller_last_ok_at", now.isoformat())
+    set_timer_failures(conn, {"watchdog": now - timedelta(hours=hours)})
+    conn.close()
+
+    result = by_number(doctor(config_dir, tmp_path, now_fn=lambda: now), 8)
+
+    assert result.status == expected
+    assert ("watchdog (10-19 09:00)。runbook §20" in result.detail) == (expected == "WARN")
+    assert "最後の受信成功: 2026-10-20 09:00:00 JST" in result.detail
 
 
 def test_cost_over_pace_is_warn(config_dir, tmp_path) -> None:

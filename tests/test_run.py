@@ -18,7 +18,7 @@ from app.config import AnalysisConfig, Config, ObsidianConfig, StorageConfig
 from app.connectors.base import FetchResult, FetchStats, RawItem
 from app.db import apply_migrations, connect
 from app.http import HttpClient
-from app.jst import today_jst
+from app.jst import JST, today_jst
 from app.run import run_pipeline
 
 logger = logging.getLogger("test-run")
@@ -1405,6 +1405,57 @@ def test_poller_liveness_notice_is_daily_and_only_when_stale(
         assert get_state(conn, run_module.POLLER_LIVENESS_NOTIFIED_DATE_KEY) == "2026-10-20"
 
 
+def test_unexpected_timer_failure_is_told_once_next_morning(conn, tmp_path, monkeypatch) -> None:
+    # GH#731: 受信が動いていても、想定外の例外で失敗したタイマーの名前を翌朝に 1 通だけ知らせる
+    from app import run as run_module
+    from app.config import TelegramConfig
+    from app.delivery import surveys
+    from app.delivery.state import set_state
+
+    sent: list[str] = []
+
+    class Api:
+        def send_message(self, chat_id, text):
+            sent.append(text)
+
+    def broken(*args):
+        raise KeyError("title")
+
+    monkeypatch.setattr(run_module, "create_api", lambda env: Api())
+    monkeypatch.setattr(surveys, "_notify_failed_updates", broken)
+    config = replace(
+        make_config(tmp_path), telegram=TelegramConfig(owner_user_id=1, owner_chat_id=10)
+    )
+
+    def fail_timer(now: datetime) -> None:
+        with pytest.raises(KeyError):
+            surveys.run_due_timers(conn, config, Api(), logger, now)
+
+    def morning(day: int, *, receiving: bool = True) -> None:
+        now = datetime(2026, 10, day, 6, 40, tzinfo=JST)
+        last_ok = now - (timedelta(minutes=1) if receiving else timedelta(hours=2))
+        set_state(conn, "poller_last_ok_at", last_ok.isoformat())
+        run_module.notify_poller_liveness(
+            conn, config, {"TELEGRAM_BOT_TOKEN": "t"}, "01RUN", logger, now_fn=lambda: now
+        )
+
+    fail_timer(datetime(2026, 10, 20, 1, 0, tzinfo=JST))
+    fail_timer(datetime(2026, 10, 20, 1, 5, tzinfo=JST))
+    morning(20)
+    morning(20)  # 同じ日の再走
+    morning(21)  # 新しい失敗が無い
+    assert sent == [
+        "受信デーモンの定時の処理が、想定外の例外で失敗しました (最後に失敗した日時): "
+        "処理できなかった操作の通知 (10-20 01:05)\n確認と復旧: runbook §20"
+    ]
+
+    fail_timer(datetime(2026, 10, 22, 1, 0, tzinfo=JST))
+    morning(22, receiving=False)  # 受信も止まっていれば、同じ 1 通に載せる
+    assert len(sent) == 2
+    assert "ボタン、URL、夜の一覧、watchdog" in sent[1]
+    assert "処理できなかった操作の通知 (10-22 01:00)" in sent[1]
+
+
 def test_poller_liveness_send_failure_is_logged_and_retryable(
     conn, tmp_path, monkeypatch, caplog
 ) -> None:
@@ -1430,7 +1481,7 @@ def test_poller_liveness_send_failure_is_logged_and_retryable(
         logger,
         now_fn=lambda: datetime(2026, 10, 20, 0, 0, tzinfo=UTC),
     )
-    assert "受信停止の知らせを送れない" in caplog.text
+    assert "受信デーモンの知らせを送れない" in caplog.text
     assert get_state(conn, run_module.POLLER_LIVENESS_NOTIFIED_DATE_KEY) is None
 
 
