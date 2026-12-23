@@ -200,6 +200,36 @@ FDA を付与する:
 - `~/Backups/` が iCloud 等のクラウド同期対象外であることを確認する
   (secrets 入り tar.gz を同期経路に流さない。設計 05 §5)。
 - 手動で `uv run intel run` を1回流し、`intel doctor` #10 が PASS になること。PASS には最新世代の gzip・tar を読めること、`intel.db` があり、整合性の検査に通ることも含む。
+- 次の朝の実行が終わったら次を動かし、今朝の時刻が出ること。UTC なので、日付は前日になる。何も出なければ、
+  記録ができていない。watchdog は、記録ができてからバックアップの停止を知らせる(GH#751)。doctor #10 は
+  世代のファイルだけを見るので、記録が無くても PASS になる。`[storage].db_path` を設定していれば、`db=` の
+  値をその path に替える。
+
+  ```sh
+  db=~/.local/share/intel/intel.db && [ -f "$db" ] && sqlite3 -init /dev/null "file:$db?mode=rw" "SELECT value FROM telegram_state WHERE key = 'backup_last_ok_at';"
+  ```
+
+**バックアップが止まったと知らされたとき**(GH#751):
+
+watchdog の「バックアップが止まっています」は、最後の成功から 48 時間を超えたことを示す。backup は朝バッチの
+最後の段なので、その前で朝バッチが止まっても出る。ダイジェストが届いていても、深掘りや期限切れの本文の削除が
+抜けていることがある。
+
+1. `ls -l ~/Backups/intel/` と `uv run intel doctor` の #10 で、最新の世代を見る。
+2. 朝バッチがどこで終わったかを見る。`run 完了` の行が無い朝は、その前で process ごと止まっている。最後の行の
+   `stage` が、止まった段の手掛かりになる。強制終了や再起動では、`morning-launchd.log` にも何も残らないことがある。
+
+   ```sh
+   grep -hE '"stage": "backup"|"msg": "run 完了"|"level": "ERROR"' ~/.local/state/intel/logs/morning.log* | sort | tail -n 20
+   tail -n 5 ~/.local/state/intel/logs/morning.log
+   tail -n 40 ~/.local/state/intel/logs/morning-launchd.log
+   ```
+
+3. 原因を直して `uv run intel run` で再走する。同じ日の再走は、届いたダイジェストを送り直さない。
+4. 次の朝の watchdog に、この行が出ないことを見る。
+
+新しい世代ができているのに出るときは、`morning.log` の「バックアップが成功した時刻を残せない」を探す。
+下の手順で古い世代から復旧した直後も、DB に入っている時刻が古いので、次のバックアップが成功するまで出ることがある。
 
 **復旧手順**(リハーサルを1回実施すること):
 

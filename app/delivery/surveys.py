@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from app import source_health
+from app.backup import stale_backup_since
 from app.config import Config
 from app.db import is_permanent_db_error, is_transient_db_error
 from app.delivery.state import get_state, set_state
@@ -612,7 +613,7 @@ def run_due_timers(
             and get_state(conn, STATE_WATCHDOG_NOTIFIED) != today
         ):
             problems = _watchdog_problems(
-                conn, config, today, get_state(conn, STATE_WATCHDOG_CHECKED)
+                conn, config, now, get_state(conn, STATE_WATCHDOG_CHECKED)
             )
             if problems:
                 # 通知系は送信成功後に state を立てる(失敗した日に沈黙しない。夜アンケートの
@@ -1732,9 +1733,10 @@ def on_backlog(conn: sqlite3.Connection, item_id: int) -> bool:
 
 
 def _watchdog_problems(
-    conn: sqlite3.Connection, config: Config, today: str, checked_date: str | None
+    conn: sqlite3.Connection, config: Config, now: datetime, checked_date: str | None
 ) -> list[str]:
-    """watchdog が知らせる問題(平文)。空 = 問題なし。"""
+    """watchdog が知らせる問題(平文)。空 = 問題なし。now は JST aware。"""
+    today = now.strftime("%Y-%m-%d")
     problems = []
     if checked_date is not None:
         today_date = date.fromisoformat(today)
@@ -1766,6 +1768,14 @@ def _watchdog_problems(
         problems.append(
             "今朝のダイジェストが未配信です。`intel run` で再走できます"
             f"(日をまたいだら `intel deliver --date {today}`)"
+        )
+    # バックアップは朝バッチの最後の段。配信の後で止まると、ダイジェストは届くので、ここで
+    # 知らせないと気づけない(GH#751)。ソースの行は多くなりうるので、切り詰めで落ちない前に置く
+    backup_since = stale_backup_since(conn, now)
+    if backup_since is not None:
+        problems.append(
+            f"バックアップが止まっています。最後に成功したのは {backup_since} です。"
+            "調べ方は runbook §7「バックアップが止まったと知らされたとき」"
         )
     # X ソースの連続失敗(設計 02 §2)。collect はソースの失敗を run の失敗にしないので、
     # ここで拾わないと誰も気づかない(GH#124)。X を止めている間は回数が進まないので見ない

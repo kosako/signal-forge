@@ -194,4 +194,4 @@ reaction: null          # フェーズ2で 👍/🔖/✅/👎 を書き戻す予
 
 - 入力: `digest` コンポーネントが `digests` 行(Markdown + item_ids)を確定してから本層を呼ぶ。本層は選別・要約に関与しない。
 - 出力: 本層が書くのは `signals` / `telegram_state` / `digest_messages` / `item_notes`・`digest_notes`(感想。GH#92/#96)/ `dig_backlog_messages`・`dig_backlog_replies`・`dig_queue`(深掘りの指定。GH#104・GH#335)/ `dig_questions`(カードへの質問。GH#126)/ `digests.delivery_status`・`sent_at` と Vault ファイルのみ。`items` への書込は URL 投入(manual source 経由)だけ。
-- 失敗時: 配信失敗・Vault 書込失敗は設計 05 §4 の失敗通知で知らせる(朝バッチの段の失敗 = 朝バッチ失敗通知。watchdog が見るのはダイジェストの未生成・未配信と X ソースの連続失敗だけで、Vault 書込失敗は見ない)。本層は例外を握りつぶさず終了コードで返す。
+- 失敗時: 配信失敗・Vault 書込失敗は設計 05 §4 の失敗通知で知らせる(朝バッチの段の失敗 = 朝バッチ失敗通知。watchdog は Vault 書込失敗を見ない。見るものは設計 05 §4)。本層は例外を握りつぶさず終了コードで返す。

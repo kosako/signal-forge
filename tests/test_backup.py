@@ -8,15 +8,25 @@ import sqlite3
 import tarfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from app.analysis.profile import load_interest_profile
-from app.backup import GENERATIONS, BackupVerificationError, _rotate, backup_daily
+from app.backup import (
+    GENERATIONS,
+    STATE_LAST_OK_AT,
+    BackupVerificationError,
+    _rotate,
+    backup_daily,
+    record_backup_ok,
+    stale_backup_since,
+)
 from app.config import AnalysisConfig, Config, StorageConfig, load_config
 from app.connectors.x_oauth2 import XOAuth2Token, load_token, save_token
 from app.db import apply_migrations, connect
+from app.delivery.state import get_state
 
 logger = logging.getLogger("test-backup")
 EXCLUDED_LOG = "バックアップ置き場をアーカイブから除外"
@@ -826,3 +836,50 @@ def test_backup_removes_stale_partials_while_locked(conn, tmp_path, monkeypatch)
     assert not stale.exists()
     assert not legacy_stale.exists()
     assert unrelated.read_bytes() == b"keep"
+
+
+# --- 成功した時刻の記録(GH#751) ---
+
+LAST_OK = datetime(2026, 10, 18, 21, 50, tzinfo=UTC)  # 2026-10-19 06:50 JST
+
+
+def test_recorded_backup_turns_stale_after_48_hours(conn) -> None:
+    record_backup_ok(conn, logger, now=LAST_OK)
+    assert get_state(conn, STATE_LAST_OK_AT) == "2026-10-18T21:50:00Z"
+
+    limit = LAST_OK + timedelta(hours=48)
+    assert stale_backup_since(conn, limit) is None
+    assert stale_backup_since(conn, limit + timedelta(seconds=1)) == "2026-10-19 06:50"
+
+    record_backup_ok(conn, logger, now=limit)  # 次の成功で数え直す
+    assert stale_backup_since(conn, limit + timedelta(seconds=1)) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "",
+        "壊れた値",
+        "2026-10-01T00:00:00",  # タイムゾーンが無い
+        "0001-01-01T00:00:00+14:00",  # JST に直せない
+        "2099-01-01T00:00:00Z",  # 時計が戻った
+        b"\xff",  # 文字として読めない
+    ],
+)
+def test_missing_or_broken_record_is_not_stale(conn, value: str | bytes | None) -> None:
+    if value is not None:
+        conn.execute(
+            "INSERT INTO telegram_state (key, value) VALUES (?, CAST(? AS TEXT))",
+            (STATE_LAST_OK_AT, value),
+        )
+    assert stale_backup_since(conn, LAST_OK + timedelta(days=30)) is None
+
+
+def test_record_failure_is_only_logged(conn, caplog) -> None:
+    conn.execute("DROP TABLE telegram_state")
+    with caplog.at_level(logging.WARNING):
+        record_backup_ok(conn, logger, run_id="01RUNID")
+    (record,) = caplog.records
+    assert "バックアップが成功した時刻を残せない: OperationalError" in record.getMessage()
+    assert (record.run_id, record.stage) == ("01RUNID", "backup")

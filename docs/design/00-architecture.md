@@ -196,6 +196,7 @@ class LLMEngine(Protocol):
 | Telegram 送信失敗 | 指数バックオフで3回。export は deliver より前段(§2 の順序)なので Obsidian への蓄積は完了済み。全滅時は `delivery_status='failed'` のまま終了し、再走時に digest_messages 台帳で未送信のみ再送(SQLite が正本なので再送可能)。再走は当日分しか送らないので、日をまたいだ分は自動で繰り越さず、`intel deliver --date` で日付を指定して送る(設計 04 §2。GH#247) |
 | Telegram 完全未設定 | deliver 段を skip(WARN ログ)。M2a 前の未セットアップ状態を段失敗にしない。欠落検知は doctor #4 の責務(設計 05 §2) |
 | 朝バッチ全体の異常終了 | watchdog(受信デーモン `intel poll` の内蔵タイマー。7:15 JST に digests の当日行を確認)が未生成を検知し Telegram に通知 |
+| 朝バッチが配信の後で毎朝止まる | 段の失敗なら朝バッチが通知する。process ごと止まると通知できないので、最後の段のバックアップが 48 時間より古くなったら watchdog が通知する(設計 05 §4。GH#751) |
 | 受信デーモン死亡 | launchd KeepAlive が再起動。getUpdates は offset カーソルで再開(取りこぼしなし) |
 
 冪等性: collect はソース別カーソル+content_hash 重複排除で再実行安全。`intel run` の再実行は当日 digest を再生成せず、**未配信(`delivery_status ≠ 'sent'`)の場合のみ送信し、配信済みなら skip する**(理由: 二重配信で KPI 分母を汚さない)。障害の空で当日 digest を確定しなかった日(上の表。GH#191)は、再実行がその日の digest を初めて作って配信する。確定して配信済みの digest の作り直しは `--force` だけ(訂正版の仕組みは持たない)。送信途中失敗時の「未送信アイテムのみ再送」は設計 04 §2(digest_messages 台帳)に従う。
