@@ -88,12 +88,10 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
     if shutil.which("sqlite3") is None:
         pytest.skip("sqlite3 CLI が必要")
 
-    runbook = RUNBOOK.read_text(encoding="utf-8")
-    restore_steps = runbook.split("**復旧手順**", 1)[1].split("```sh", 1)[1].split("```", 1)[0]
-    check = re.search(r"(?ms)^# 展開した DB .*?(?=^# 1\.)", restore_steps)
-    move = re.search(r"(?ms)^# 4\. .*?(?=^# 5\.)", restore_steps)
-    assert check is not None
-    assert move is not None
+    steps = RUNBOOK.read_text(encoding="utf-8").split("**復旧手順**", 1)[1].split("\n### ", 1)[0]
+    blocks = {part.split("\n", 1)[0]: code_blocks(part) for part in steps.split("\n#### ")[1:]}
+    check = blocks["アーカイブを展開して確かめる"][-1]
+    [move] = blocks["手順 4. 確かめた DB を配置する"]
 
     db_path = tmp_path / "current" / "intel.db"
     db_path.parent.mkdir()
@@ -124,8 +122,8 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
 
     script = (
         "RESTORE_UNPACKED=1\nRESTORE_OK=\nRESTORE_PLACED=\n"
-        + check.group()
-        + move.group()
+        + check
+        + move
         + '[ "${RESTORE_PLACED}" = 1 ]\n'
     )
     result = subprocess.run(
@@ -163,15 +161,17 @@ def code_blocks(text: str) -> list[str]:
     return [re.sub(rf"(?m)^{indent}", "", body) for indent, body in blocks]
 
 
-def has_trailing_comment(line: str) -> bool:
-    # 引用した # は説明ではない。引数だけの行の説明も見つけるため、引用は空白でない文字に替える
+def has_comment(line: str) -> bool:
+    # 引用した # は説明ではない
     unquoted = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", "Q", line)
-    return re.search(r"^\s*[^\s#].*\s#", unquoted) is not None
+    return re.search(r"(^|\s)#", unquoted) is not None
 
 
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
+        ("# 説明", True),
+        ("  #    (b) `intel answer` の説明", True),
         ("db=~/x.db   # 説明", True),
         ('  "SELECT 1;" # 説明', True),
         ("'a' # 説明", True),
@@ -180,16 +180,17 @@ def has_trailing_comment(line: str) -> bool:
         ("a=${#b}; grep '^#!' x", False),
     ],
 )
-def test_trailing_comment_is_told_from_quoted_hash(line: str, expected: bool) -> None:
-    assert has_trailing_comment(line) is expected
+def test_comment_is_told_from_quoted_hash(line: str, expected: bool) -> None:
+    assert has_comment(line) is expected
 
 
 @pytest.mark.parametrize("path", [README, RUNBOOK], ids=lambda path: path.name)
-def test_shell_blocks_have_no_trailing_comments(path: Path) -> None:
-    # 対話の zsh は # をコメントとして扱わない。説明が引数になるか、行ごと失敗する(GH#754)
+def test_shell_blocks_have_no_comments(path: Path) -> None:
+    # 対話の zsh は # をコメントとして扱わない。説明が引数になるか行ごと失敗し、`…` は実行される
+    # (GH#754)
     lines = "".join(code_blocks(path.read_text(encoding="utf-8"))).splitlines()
     assert lines
-    assert [line for line in lines if has_trailing_comment(line)] == []
+    assert [line for line in lines if has_comment(line)] == []
 
 
 def test_readme_update_stops_poller_before_pull() -> None:
