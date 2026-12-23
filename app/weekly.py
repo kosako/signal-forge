@@ -110,7 +110,7 @@ class Material:
     key: str  # prompt の中の id(材料は s1…、集計は k1…)
     kind: str  # SIGNAL_LABELS の種類か "stat"
     text: str  # prompt に入れる本文(材料は外部由来。集計はコードの文だが、話題の名前を含みうる)
-    title: str | None = None  # 送るときの例に使う見出し(外部由来)
+    title: str | None = None  # 送るときの例に使う見出し(外部由来。見出しの無い X の投稿は None)
     at: str = ""  # 材料の時刻(UTC の 'YYYY-MM-DDTHH:MM:SSZ')
 
 
@@ -223,7 +223,8 @@ def collect_signals(conn: sqlite3.Connection, now: datetime) -> list[Material]:
     記事への反応は、記事ごとにその週の最新の 1 つ(押し直しは最新を採る)。読んだは、その週に
     読んだにして、週の終わり(now)の時点でも読んだのままの記事。最新は週の終わりより前の行から
     選ぶ(集める間に受信デーモンが now の後の行を書いても、週の材料を変えない)。本文の無い材料
-    (X の本文の保存期間が過ぎたなど)は渡さない。
+    (X の本文の保存期間が過ぎたなど)は渡さない。title は evidence_json に期限なしで残るので、
+    見出しの無い X の投稿でも本文を入れない(X の本文は恒久保存しない。設計 01 §6・GH#732)。
     """
     start, end = _iso(now - timedelta(days=WINDOW_DAYS)), _iso(now)
     found: list[tuple[str, str, str, str | None]] = []  # (kind, at, text, title)
@@ -267,7 +268,7 @@ def collect_signals(conn: sqlite3.Connection, now: datetime) -> list[Material]:
     ):
         text = row["text_excerpt"] or row["title"]
         if text:
-            found.append((f"x_{row['kind']}", row["observed_at"], text, row["title"] or text))
+            found.append((f"x_{row['kind']}", row["observed_at"], text, row["title"] or None))
     for row in conn.execute(
         f"""
         SELECT f.created_at, {_LATEST_TITLE.format(item="f.item_id")} AS title
