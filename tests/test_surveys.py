@@ -1637,6 +1637,116 @@ def test_run_poller_keeps_receiving_after_unexpected_timer_error(
     failed = [r.getMessage() for r in caplog.records if r.getMessage().startswith("内蔵タイマー ")]
     assert len(failed) == len(attempt_cycles)
     assert all(m.startswith(f"内蔵タイマー {name} 失敗: KeyError ") for m in failed)
+    assert surveys_module.timer_failures(conn) == {name: SUNDAY}  # 朝の知らせと doctor が読む
+
+
+@pytest.mark.parametrize(
+    ("error", "is_recorded"),
+    [
+        (KeyError("title"), True),
+        (sqlite3.IntegrityError("UNIQUE constraint failed"), True),
+        (DeliveryError("HTTP 400"), False),
+        (sqlite3.OperationalError("database is locked"), False),
+        (sqlite3.OperationalError("no such table: items"), False),
+    ],
+    ids=["bug", "constraint", "send", "locked", "permanent"],
+)
+def test_only_unexpected_timer_failure_is_recorded(
+    conn, tmp_path, monkeypatch, error, is_recorded
+) -> None:
+    # GH#731: 送信の失敗とロック競合は試し直しで直りうる。恒久的な DB エラーはプロセスを落とす
+    earlier = {"watchdog": WATCHDOG_DUE - timedelta(days=1), "前の失敗": WATCHDOG_DUE}
+    surveys_module.set_timer_failures(conn, earlier)
+
+    def broken(*args):
+        raise error
+
+    monkeypatch.setattr(surveys_module, "_watchdog_problems", broken)
+
+    with pytest.raises(type(error)):
+        run_due_timers(conn, make_config(tmp_path), FakeApi(), logger, WATCHDOG_DUE)
+
+    failed_now = {"watchdog": WATCHDOG_DUE} if is_recorded else {}
+    assert surveys_module.timer_failures(conn) == earlier | failed_now
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "{",
+        "[1]",
+        '{"watchdog": 1}',
+        '{"watchdog": "昨日"}',
+        '{"watchdog": "0001-01-01T00:00:00+09:00"}',
+        '{"watchdog": "9999-12-31T23:59:59+00:00"}',
+    ],
+)
+def test_unreadable_timer_failures_are_rewritten_by_the_next_failure(conn, value) -> None:
+    # GH#731: 読めない記録は無いものとして扱い、次の失敗の記録で書き直す
+    set_state(conn, surveys_module.STATE_TIMER_FAILURES, value)
+    assert surveys_module.timer_failures(conn) == {}
+
+    failure = surveys_module._TimerFailure(KeyError("title"), WATCHDOG_DUE)
+    surveys_module._record_timer_failures(conn, {"watchdog": failure}, logger)
+
+    assert surveys_module.timer_failures(conn) == {"watchdog": WATCHDOG_DUE}
+
+
+def test_timer_failure_is_recorded_at_the_time_it_failed(conn, tmp_path, monkeypatch) -> None:
+    # GH#731: 前のタイマーが長引いても、周期の始まりでなく、それぞれが失敗した時刻を残す
+    clock = {"now": WATCHDOG_DUE}
+
+    def broken(*args):
+        clock["now"] += timedelta(minutes=3)
+        raise KeyError("title")
+
+    monkeypatch.setattr(surveys_module, "_watchdog_problems", broken)
+    monkeypatch.setattr(surveys_module, "_notify_failed_updates", broken)
+
+    with pytest.raises(KeyError):
+        run_due_timers(
+            conn,
+            make_config(tmp_path),
+            FakeApi(),
+            logger,
+            WATCHDOG_DUE,
+            now_fn=lambda: clock["now"],
+        )
+
+    assert surveys_module.timer_failures(conn) == {
+        "watchdog": WATCHDOG_DUE + timedelta(minutes=3),
+        "処理できなかった操作の通知": WATCHDOG_DUE + timedelta(minutes=6),
+    }
+
+
+def test_timer_failure_that_cannot_be_recorded_does_not_stop_receiving(
+    conn, tmp_path, monkeypatch, caplog
+) -> None:
+    # GH#731: 失敗の記録は受信を止めないための経路の中なので、書けなくても受信へ進む
+    def broken(*args):
+        raise KeyError("title")
+
+    def unwritable(*args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(surveys_module, "_watchdog_problems", broken)
+    monkeypatch.setattr(surveys_module, "set_timer_failures", unwritable)
+    api = FakeApi()
+    stops = iter([False, True])
+
+    with caplog.at_level(logging.ERROR, logger=logger.name):
+        run_poller(
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            should_stop=lambda: next(stops),
+            answer_worker=FakeWorker(),
+            now_fn=lambda: WATCHDOG_DUE,
+        )
+
+    assert len(api.offsets) == 1
+    assert "失敗した内蔵タイマーを記録できない: OperationalError" in caplog.text
 
 
 def break_table(db_path: Path, name: str) -> None:
@@ -2439,6 +2549,24 @@ def test_permanent_db_error_is_raised_over_other_failures_of_the_evening(
         in caplog.text
     )
     assert "記事の本文" not in caplog.text
+
+
+def test_unexpected_error_of_the_evening_is_raised_over_send_failure(conn, tmp_path) -> None:
+    # GH#731: 一覧の送信の失敗が先にあっても、追い掛けで起きた想定外の例外を翌朝に知らせられる
+    class BrokenFollowupApi(FakeApi):
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            if "まだ読んでいない記事" in text:
+                raise DeliveryError("HTTP 400")
+            raise KeyError("title")
+
+    now = jst_now("21:30")
+    item = add_item(conn, "https://a/followup", title="追い掛けの記事")
+    add_dig_reaction(conn, item, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
+
+    with pytest.raises(KeyError):
+        run_due_timers(conn, config_with_cap(tmp_path, 2), BrokenFollowupApi(), logger, now)
+
+    assert surveys_module.timer_failures(conn)["夜アンケート"] == now
 
 
 def test_permanent_db_error_of_old_cursor_is_raised_over_record_failure(

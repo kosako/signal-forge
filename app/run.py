@@ -919,27 +919,49 @@ def notify_poller_liveness(
     *,
     now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> None:
-    """朝バッチの後、poller の受信停止を当日一度だけ知らせる。"""
+    """朝バッチの後、poller の受信停止と、想定外の例外で失敗した内蔵タイマーを当日一度だけ知らせる。
+
+    失敗したタイマー(GH#731)は、受信が動いていても知らせる。載せるのは、前に知らせた後に失敗した
+    ものだけ。
+    """
     from app.delivery.state import get_state, set_state
+    from app.delivery.surveys import (
+        STATE_TIMER_FAILURES_NOTIFIED,
+        format_timer_failures,
+        set_timer_failures,
+        timer_failures,
+    )
 
     try:
         now = now_fn()
         stale, last_ok = poller_liveness(conn, now)
-        if not stale:
+        recorded = timer_failures(conn)
+        notified = timer_failures(conn, STATE_TIMER_FAILURES_NOTIFIED)
+        failed = {name: at for name, at in recorded.items() if notified.get(name) != at}
+        if not stale and not failed:
             return
         today = now.astimezone(JST).date().isoformat()
         if get_state(conn, POLLER_LIVENESS_NOTIFIED_DATE_KEY) == today:
             return
-        notice = (
-            f"受信デーモン (poller) が {last_ok} から受信できていません。"
-            "ボタン、URL、夜の一覧、watchdog が止まっています。\n"
-            "確認と復旧: runbook §20"
-        )
-        if _send_owner_notice(config, env, notice, run_id, logger, what="受信停止の知らせ"):
+        problems = []
+        if stale:
+            problems.append(
+                f"受信デーモン (poller) が {last_ok} から受信できていません。"
+                "ボタン、URL、夜の一覧、watchdog が止まっています。"
+            )
+        if failed:
+            problems.append(
+                "受信デーモンの定時の処理が、想定外の例外で失敗しました (最後に失敗した日時): "
+                f"{format_timer_failures(failed)}"
+            )
+        notice = "\n".join([*problems, "確認と復旧: runbook §20"])
+        if _send_owner_notice(config, env, notice, run_id, logger, what="受信デーモンの知らせ"):
+            # 日付より先に残す。日付だけが残ると、同じ失敗を翌朝にも知らせる
+            set_timer_failures(conn, recorded, STATE_TIMER_FAILURES_NOTIFIED)
             set_state(conn, POLLER_LIVENESS_NOTIFIED_DATE_KEY, today)
     except Exception as e:
         logger.error(
-            f"受信停止の知らせを作る・記録する処理に失敗: {type(e).__name__}",
+            f"受信デーモンの知らせを作る・記録する処理に失敗: {type(e).__name__}",
             extra={"run_id": run_id, "stage": "run"},
         )
 

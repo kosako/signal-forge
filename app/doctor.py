@@ -17,7 +17,7 @@ import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -28,6 +28,7 @@ from app.backup import BACKUP_ARCHIVE_NAME, BackupVerificationError, verify_back
 from app.config import Config, ConfigError, load_config, load_env
 from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations, verify_ledger
 from app.delivery.poller import poller_liveness
+from app.delivery.surveys import format_timer_failures, timer_failures
 from app.purge import RAW_PAYLOAD_EXPIRED, X_SIGNAL_EXCERPT_EXPIRED
 from app.vault_dir import VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VaultGuard, VaultStalled
@@ -35,6 +36,8 @@ from app.vault_guard import VaultGuard, VaultStalled
 BACKUP_STALE_HOURS = 48
 # purge は朝に 1 日 1 回なので、次の実行までの 24 時間と実行時刻のずれに 6 時間を見込む。
 TTL_LEFTOVER_GRACE_HOURS = 30
+# 内蔵タイマーの想定外の失敗(GH#731)を WARN にする長さ。毎日の処理が次に動くまで
+TIMER_FAILURE_WARN_FOR = timedelta(hours=24)
 LAUNCHD_JOBS = ("com.intel.morning", "com.intel.poller")  # 設計 05 §1
 
 # X コネクタ(plan #15)が要求する .env キー(scripts/day0_x_probe.py と同一)
@@ -726,6 +729,17 @@ def _check_launchd(
             "launchd",
             "WARN",
             f"2ジョブともロード済み。受信停止の疑い。最後の受信成功: {last_ok}。runbook §20",
+        )
+    failed = {
+        name: at for name, at in timer_failures(conn).items() if now - at <= TIMER_FAILURE_WARN_FOR
+    }
+    if failed:
+        return CheckResult(
+            8,
+            "launchd",
+            "WARN",
+            f"2ジョブともロード済み。最後の受信成功: {last_ok}。24 時間以内に想定外の例外で"
+            f"失敗した定時の処理: {format_timer_failures(failed)}。runbook §20",
         )
     return CheckResult(8, "launchd", "PASS", f"2ジョブともロード済み。最後の受信成功: {last_ok}")
 
