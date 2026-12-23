@@ -122,10 +122,10 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 
    中身を自分の関心に書き換える(形式は [設計 03 §4](docs/design/03-analysis-ranking.md))。
 
-5. DB を作る。migration は collect・run・poll などのコマンドが起動時に当てる。`doctor`(フラグなし)・`x-auth`・`x-insights`・`focus`(`--update` なし)は当てない。フラグなしの doctor は DB も作らず、無ければ #3 が FAIL になる。副作用の少ない次のコマンドを 1 回走らせると、DB(既定 `~/.local/share/intel/intel.db`)と表ができる。
+5. DB を作る。migration は collect・run・poll などのコマンドが起動時に当てる。`doctor`(フラグなし)・`x-auth`・`x-insights`・`focus`(`--update` なし)は当てない。フラグなしの doctor は DB も作らず、無ければ #3 が FAIL になる。副作用の少ない次のコマンドを 1 回走らせると、DB(既定 `~/.local/share/intel/intel.db`)と表ができる。migration を当て、当月コストを表示するだけのコマンド。
 
    ```sh
-   uv run intel doctor --cost   # migration を当て、当月コストを表示するだけ
+   uv run intel doctor --cost
    ```
 
 6. ソースを登録する。ソースの正本は DB の `sources` 表で、追加と無効化は SQL で行う。RSS は `config` の JSON に `url` を入れる。
@@ -257,11 +257,13 @@ uv run intel doctor
 ## 開発
 
 ```sh
-uv sync                # dev 依存(pytest・ruff)も入る
+uv sync
 uv run pytest
 uv run ruff check .
-uv run ruff format .   # 整形をそろえる(CI は --check でずれを見つける)
+uv run ruff format .
 ```
+
+`uv sync` で dev 依存(pytest・ruff)も入る。最後の行は整形をそろえる(CI は `--check` でずれを見つける)。
 
 - CI は GitHub Actions で、PR と main への push ごとに pytest と ruff(lint と整形の検査)を走らせる(secret は使わない)。job の `test` は merge に必須の check。手元でも PR ごとに同じ検査を走らせる。型の検査(mypy)は見送っていて、理由と見直す時期は `.github/engineering-catalog.yaml` にある。
 - CI の手順と ruff の共通の規則は [engineering-catalog](https://github.com/kosako/engineering-catalog) の組み合わせ `python-uv` から取り込む(`.copier-answers.yml` に取り込んだ版がある)。部品 `python-uv-ci` の pin は Dependabot が上げる。template で置いた `dependabot.yml` と `ruff-base.toml` は `copier update` で上げる。`ci.yml` はこの repo が持つ file で、`copier update` では変わらないので直接直す。lint のこの repo の事情は、`pyproject.toml` に `extend-` で始まる設定で足す。整形の対象から外す file は、`[tool.ruff.format]` の `exclude` に書く(今は Markdown だけ)。

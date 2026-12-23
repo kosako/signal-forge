@@ -158,15 +158,22 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
             assert not Path(f"{db_path}{suffix}.pre-restore").exists()
 
 
-def test_restore_code_block_has_no_inline_comments() -> None:
-    runbook = RUNBOOK.read_text(encoding="utf-8")
-    restore_steps = runbook.split("**復旧手順**", 1)[1].split("```sh", 1)[1].split("```", 1)[0]
-    assert not re.search(r"(?m)^(?![ \t]*#)[^\n]*[ \t]+#", restore_steps)
-
-
 def code_blocks(text: str) -> list[str]:
     blocks = re.findall(r"(?ms)^( *)```sh\n(.*?)^\1```", text)
     return [re.sub(rf"(?m)^{indent}", "", body) for indent, body in blocks]
+
+
+@pytest.mark.parametrize("path", [README, RUNBOOK], ids=lambda path: path.name)
+def test_shell_blocks_have_no_trailing_comments(path: Path) -> None:
+    # 対話の zsh は # をコメントとして扱わない。説明が引数になるか、行ごと失敗する(GH#754)
+    lines = [
+        line
+        for block in code_blocks(path.read_text(encoding="utf-8"))
+        for line in block.splitlines()
+    ]
+    assert lines
+    unquoted = [re.sub(r"'[^']*'|\"[^\"]*\"", "", line) for line in lines]
+    assert [line for line in unquoted if re.search(r"^\s*[^\s#].*\s#", line)] == []
 
 
 def test_readme_update_stops_poller_before_pull() -> None:
