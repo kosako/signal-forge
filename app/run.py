@@ -1001,8 +1001,9 @@ def notify_startup_failure(config: Config, env: dict[str, str], error: Exception
     try:
         create_api(env).send_message(config.telegram.owner_chat_id, notice)
     except Exception as e:
-        # 空き容量が無い朝は、標準エラー出力(launchd のログ)にも書けない。元の例外を隠さない
-        with contextlib.suppress(OSError):
+        # 空き容量が無い朝は、標準エラー出力(launchd のログ)にも書けない。何が起きても、
+        # 呼び出し側が投げ直す元の例外を隠さない
+        with contextlib.suppress(Exception):
             print(f"起動の失敗を知らせられない: {type(e).__name__}: {e}", file=sys.stderr)
 
 

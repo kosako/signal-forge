@@ -1075,25 +1075,55 @@ uv run intel translate                       # 残っている依頼と、送り
 受信デーモン(poller)も同じ DB を使う。DB か migration が原因なら、poller も次に起動し直したときに落ち続け、
 ボタンや URL の受信と watchdog が止まる。
 
-1. 例外の文と場所を見る。`morning.log` には残らない。
+1. 例外の文と場所(traceback)を見る。`morning.log` には残らない。launchd の起動なら `morning-launchd.log` に、
+   手で動かしたときは端末に出る。その起動でログが切り替わったときは、`morning-launchd.log.1` に続く。
 
    ```sh
    tail -n 60 ~/.local/state/intel/logs/morning-launchd.log
+   tail -n 60 ~/.local/state/intel/logs/morning-launchd.log.1
    uv run intel doctor
    df -h ~/.local/share/intel ~/.local/state/intel/logs
    ```
 
-2. 例外の型で分ける。DB か migration が原因なら、doctor の #3 が FAIL になり、同じ文が出る。
-   - `DatabaseError`(`file is not a database`・`database disk image is malformed`): DB が壊れている。
-     §7 の復旧手順で、バックアップから戻す。
+2. 例外の型で分ける。
+   - `DatabaseError`(`file is not a database`・`database disk image is malformed`): 下の
+     「DB が壊れていると出たとき」で、本体が壊れているかを先に確かめる。
    - `MigrationError`: §7 の「migration が途中で失敗したとき」か「台帳がコードより先に進んだとき」に従う。
    - `OperationalError`: 文で分ける。`database is locked` は、ほかのプロセスが DB を長く使っている。
      `disk I/O error`・`database or disk is full`・`unable to open database file` は、空き容量と、
      DB の置き場の権限を直す。
-   - `PermissionError`・`FileExistsError` などの `OSError` の仲間: traceback が指す DB かログの置き場の、
-     権限と空き容量を直す。
+   - `FileExistsError`・`NotADirectoryError`: traceback が指す DB かログの置き場に、directory ではなく
+     ファイルがある。`ls -ld` で種類を、`head` で中身を見てから、別の名前に移す。
+   - `PermissionError` などのほかの `OSError`: traceback が指す場所の権限と空き容量を直す。
 3. 直したら `uv run intel run` で再走する。また起動で落ちれば、もう 1 通届く。
 4. poller が止まっていたら、§20 の手順で起動し直す。
+
+**DB が壊れていると出たとき**
+
+migration を適用する前に取るコピー(`intel.db.bak`・`intel.db.bak.retry`)だけが壊れていても、同じ例外になる。
+本体が正常なのに古いバックアップへ戻すと、その後のデータを失い、コピーは壊れたままなので、また同じ所で落ちる。
+
+```sh
+db=~/.local/share/intel/intel.db   # [storage].db_path を設定していればその値
+sqlite3 -init /dev/null "file:$db?mode=rw" 'PRAGMA integrity_check;'
+```
+
+- `ok` だけが出た: 本体は正常。traceback に `_backup_to` があれば、原因はコピーにある。壊れたコピーだけを
+  別の名前に移し、migration を適用し直す。
+
+  ```sh
+  for f in "$db.bak" "$db.bak.retry"; do
+    if [ -f "$f" ] && [ "$(sqlite3 -init /dev/null "file:$f?mode=ro&immutable=1" 'PRAGMA integrity_check;' 2>/dev/null)" != ok ]; then
+      mv "$f" "$f.broken" && echo "移した: $f"
+    fi
+  done
+  uv run intel doctor --cost
+  ```
+
+- `ok` 以外の行か、上の 2 つの文の error が出た: 本体が壊れている。§7 の復旧手順で、バックアップから戻す。
+- `unable to open database file` が出た: 壊れているのではなく、`db` の場所か権限が違う。
+
+`-readonly` は使わない。poller が止まっていると、正常な DB も開けないことがある。
 
 `config.toml` か `.env` を読めない朝と、依存関係が壊れて `intel` が始まらない朝は、この知らせを送れない。
 動いている poller が、watchdog の「未生成」で知らせる。

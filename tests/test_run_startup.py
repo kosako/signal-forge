@@ -12,6 +12,7 @@ from typer.testing import CliRunner, Result
 
 from app import logs, run
 from app.cli import app
+from app.config import load_config
 from app.db import MigrationError, apply_migrations, connect
 from app.delivery.telegram import DeliveryError
 
@@ -35,6 +36,8 @@ def api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeApi:
     env.write_text("TELEGRAM_BOT_TOKEN=test-token\n", encoding="utf-8")
     env.chmod(0o600)
     monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
+    # migration の適用の前に、HOME の下の plist と既定の設定を読む(GH#745)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     fake = FakeApi()
     monkeypatch.setattr(run, "create_api", lambda env: fake)
     return fake
@@ -146,18 +149,24 @@ def test_send_failure_keeps_original_error(
     assert "起動の失敗を知らせられない: DeliveryError: Telegram に届かない" in result.stderr
 
 
-def test_send_failure_without_writable_stderr_keeps_original_error(
-    tmp_path: Path, api: FakeApi, monkeypatch: pytest.MonkeyPatch
+class FullDisk(io.StringIO):
+    def write(self, s: str) -> int:
+        raise OSError(28, "No space left on device")
+
+
+def closed_stream() -> io.StringIO:
+    stream = io.StringIO()
+    stream.close()
+    return stream
+
+
+@pytest.mark.parametrize("stream", [FullDisk(), closed_stream()], ids=["空き容量なし", "閉じた"])
+def test_send_failure_without_writable_stderr_does_not_raise(
+    tmp_path: Path, api: FakeApi, monkeypatch: pytest.MonkeyPatch, stream: io.StringIO
 ) -> None:
-    # 空き容量が無い朝は、送信の失敗を launchd のログに書くときも落ちうる
-    class FullDisk(io.StringIO):
-        def write(self, s: str) -> int:
-            raise OSError(28, "No space left on device")
-
-    from app.config import load_config
-
+    # 送信の失敗を書けなくても、元の例外を投げ直すところまで進む
     api.error = DeliveryError("Telegram に届かない")
-    monkeypatch.setattr(sys, "stderr", FullDisk())
+    monkeypatch.setattr(sys, "stderr", stream)
     run.notify_startup_failure(load_config(tmp_path), {"TELEGRAM_BOT_TOKEN": "t"}, OSError("元"))
 
 
