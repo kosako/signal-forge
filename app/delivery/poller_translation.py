@@ -8,6 +8,7 @@ import sqlite3
 from app.config import Config
 from app.delivery.answer_worker import TranslateWorker
 from app.delivery.poller_common import (
+    _answer_best_effort,
     _digest_item_keyboard,
     _digest_item_message,
     _edit_markup_best_effort,
@@ -115,5 +116,5 @@ def _accept_translation(
         if outcome is None
         else _ANSWERS[outcome].format(cap=config.dig.translation_daily_cap)
     )
-    api.answer_callback_query(callback_id, text=text)
+    _answer_best_effort(api, callback_id, text, logger, log_extra)
     return True

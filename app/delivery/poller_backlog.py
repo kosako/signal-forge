@@ -11,6 +11,7 @@ from datetime import datetime
 from app.config import Config
 from app.delivery.answer_worker import DigNowWorker
 from app.delivery.poller_common import (
+    _answer_best_effort,
     _digest_item_keyboard,
     _digest_item_message,
     _edit_markup_best_effort,
@@ -734,7 +735,7 @@ def _accept_dig_now(
         logger.info(f"今すぐのボタン: {outcome}", extra=log_extra)
     if outcome in _NOW_KICK and dig_now_worker is not None:
         dig_now_worker.kick(logger)  # 答えが期限切れで失敗しても起動する(GH#730)
-    api.answer_callback_query(callback_id, text=_now_answer(outcome, item_id, ahead))
+    _answer_best_effort(api, callback_id, _now_answer(outcome, item_id, ahead), logger, log_extra)
     return True
 
 

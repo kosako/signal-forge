@@ -16,6 +16,7 @@ from app.delivery.poller import poll_once
 from app.delivery.surveys import followup_keyboard, send_evening_survey
 from app.delivery.telegram import DeliveryError, dig_card_keyboard, reaction_keyboard
 from tests.test_followup_buttons import (
+    ENGLISH,
     MESSAGE_ID,
     NOW,
     ExpiredApi,
@@ -387,26 +388,57 @@ def test_star_refresh_failure_is_not_a_failed_update(conn, config) -> None:
 # --- 再配達・二重押し・古い盤面 ---
 
 
-@pytest.mark.parametrize("name", ["g", "d", "f"])
-def test_board_is_updated_even_if_the_answer_expired(conn, config, name) -> None:
-    # 応答の期限が切れても、初回と再配達のどちらでも盤面を今の状態にする
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        *(("g", code) for code in ("up", "n", "j", "k")),
+        *(("d", code) for code in "srxmjk"),
+        *(("f", code) for code in "ynwjmk"),
+    ],
+)
+def test_star_is_updated_even_if_the_answer_expired(conn, config, name, code) -> None:
+    # 朝に別のメッセージで保存版にした記事。応答の期限が切れても、初回と再配達のどちらでも
+    # 盤面の ⭐ が今の状態になり、処理できなかった操作(poll が 0 件を見る)にも数えない
     if name == "g":
-        [item] = add_digest_item_messages(conn)
-        press, board = digest_press(item, "k"), reaction_keyboard(item, kept=True)
+        [item] = add_digest_item_messages(conn, body=ENGLISH)
+        board = reaction_keyboard(item, with_now=True, with_translation=True)
+        press = (
+            reaction_press(item, code, update_id=1, markup=board)
+            if code == "up"
+            else digest_press(item, code, markup=board)
+        )
     elif name == "d":
-        _item, dig_id = add_dig_card(conn)
-        press = dig_button(dig_id, "k")
-        board = dig_card_keyboard(dig_id, "https://a/dig/700", with_requests=True, kept=True)
+        item, dig_id = add_dig_card(conn)
+        conn.execute("UPDATE dig_results SET translation_ja = '訳した文。'")
+        board = dig_card_keyboard(dig_id, "https://a/dig/700", with_requests=True, translation=True)
+        # 📝 要約と 👎 不要は、前に送ったカードにだけ残るボタン
+        board["inline_keyboard"].append(
+            [{"text": "前のボタン", "callback_data": f"d:{dig_id}:{c}"} for c in "sx"]
+        )
+        press = card_press(dig_id, code, board)
     else:
         item = add_marked_item(conn)
-        sent = followup_keyboard(item, with_detail=True)
-        press = followup_press(item, "k", markup=sent)
-        board = followup_keyboard(item, with_detail=True, kept=True)
+        board = followup_keyboard(item, with_now=True, with_translation=True, with_detail=True)
+        press = followup_press(item, code, markup=board)
+    conn.execute("INSERT INTO item_keeps (item_id) VALUES (?)", (item,))
 
     api = poll(conn, config, press, {**press, "update_id": 2}, api=ExpiredApi())
 
-    assert len(kept(conn)) == 1
-    assert [markup for _, _, markup in api.edited] == [board, board]
+    stars = [
+        button["text"]
+        for _, _, markup in api.edited
+        for row in markup["inline_keyboard"]
+        for button in row
+        if "⭐" in button["text"]
+    ]
+    assert stars == ["⭐ 保存版 ✓"] * 2
+    assert kept(conn) == [item]
+
+
+def test_discuss_on_an_old_card_survives_an_expired_answer(conn, config) -> None:
+    _item, dig_id = add_dig_card(conn)
+    poll(conn, config, dig_button(dig_id, "t"), api=ExpiredApi())
+    assert conn.execute("SELECT count(*) FROM dig_discussions").fetchone()[0] == 1
 
 
 def test_redelivery_after_undo_does_not_keep_again(conn, config) -> None:
@@ -502,6 +534,42 @@ def test_followup_answer_for_another_item_is_rejected(conn, config, code, change
     assert followup_answers(conn) == []
     assert api.answered == [("cb1", REJECTED)]
     assert api.edited == []
+
+
+@pytest.mark.parametrize("evidence", ["board", "ledger"])
+def test_reaction_for_another_item_is_rejected(conn, config, evidence) -> None:
+    # 記事 8 のメッセージに記事 7 の反応が来ても、記録せず、記事 7 の盤面(⭐ を含む)に差し替えない
+    other, shown = add_digest_item_messages(conn, (54, 55))
+    if evidence == "board":  # 台帳に無い前のメッセージ
+        conn.execute("DELETE FROM digest_messages")
+        markup = reaction_keyboard(shown)
+    else:
+        markup = {"inline_keyboard": []}
+    api = poll(conn, config, reaction_press(other, "up", update_id=1, markup=markup))
+
+    assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 0
+    assert api.answered == [("cb1", REJECTED)]
+    assert api.edited == []
+
+
+def test_reaction_is_recorded_when_the_message_cannot_be_checked(conn, config) -> None:
+    # 盤面も台帳も手がかりにならないだけでは、反応を捨てない
+    [item] = add_digest_item_messages(conn)
+    conn.execute("DELETE FROM digest_messages")
+    markup = {"inline_keyboard": []}
+    poll(conn, config, reaction_press(item, "up", update_id=1, markup=markup))
+
+    assert [row["value"] for row in conn.execute("SELECT value FROM signals")] == ["useful"]
+
+
+def test_rejected_detail_does_not_touch_the_board(conn, config) -> None:
+    # 詳しくの無い前の追い掛けに「詳しく」が来た。⭐ の表示が古くても、断った操作では盤面を変えない
+    item = add_marked_item(conn)
+    conn.execute("INSERT INTO item_keeps (item_id) VALUES (?)", (item,))
+    api = poll(conn, config, followup_press(item, "m", markup=followup_keyboard(item)))
+
+    assert api.answered == [("cb1", REJECTED)]
+    assert (api.sent, api.edited) == ([], [])
 
 
 @pytest.mark.parametrize("data", ["b:{item}:k", "s:{item}:k", "g:0:k", "g:x:k", "g:{item}:kk"])

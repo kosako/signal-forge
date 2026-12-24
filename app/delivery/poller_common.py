@@ -96,6 +96,31 @@ def _digest_item_message(
     return message_id if row is not None else None
 
 
+def _is_another_items_message(
+    conn: sqlite3.Connection, callback: dict, item_id: int, code: str
+) -> bool:
+    """反応のボタンが、別の記事のメッセージから届いたと分かるか。
+
+    盤面に押したボタンが無いか、digest_messages で別の記事のメッセージなら True。
+    盤面は記事の id から作り直すので、そのまま受け付けると別の記事の盤面に差し替わる。どちらでも
+    分からなければ False(反応は KPI の材料なので、確かめられないだけでは捨てない)。
+    """
+    shown = _shown_callback_data(callback)
+    if shown and f"s:{item_id}:{code}" not in shown:
+        return True
+    message = callback.get("message")
+    message_id = message.get("message_id") if isinstance(message, dict) else None
+    if type(message_id) is not int:
+        return False
+    sent_items = {
+        row["item_id"]
+        for row in conn.execute(
+            "SELECT item_id FROM digest_messages WHERE message_id = ?", (message_id,)
+        )
+    }
+    return bool(sent_items) and item_id not in sent_items
+
+
 def _digest_item_keyboard(
     conn: sqlite3.Connection, callback: dict, item_id: int, *, selected: str | None
 ) -> dict:

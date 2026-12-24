@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from app.config import Config
 from app.delivery.answer_worker import AnswerWorker
 from app.delivery.poller_common import (
+    _answer_best_effort,
     _edit_markup_best_effort,
     _mark_processed_callback,
     _processed_callback_exists,
@@ -111,10 +112,11 @@ def _record_dig_request(
         return
     if not accepted:
         logger.info("受け付け済みの深掘りのボタン(再配達・二重押し)", extra=log_extra)
-        api.answer_callback_query(callback_id, text=_DIG_REQUEST_REPEATED[failed_notice])
+        repeated_text = _DIG_REQUEST_REPEATED[failed_notice]
+        _answer_best_effort(api, callback_id, repeated_text, logger, log_extra)
         return
     logger.info("深掘りのボタンを受け付けた", extra=log_extra)
-    api.answer_callback_query(callback_id, text=accepted_text)
+    _answer_best_effort(api, callback_id, accepted_text, logger, log_extra)
     if answer_worker is not None:
         answer_worker.kick(logger)
 
@@ -215,7 +217,7 @@ def _record_dig_discuss(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info("議論を開いた" if started else "議論は開いている(書かない)", extra=log_extra)
-    api.answer_callback_query(callback_id, text=_DIG_DISCUSS_ANSWERS[started])
+    _answer_best_effort(api, callback_id, _DIG_DISCUSS_ANSWERS[started], logger, log_extra)
 
 
 # 深掘りカードの読んだのボタン(GH#398)の code → 読んだにするか(False = 取り消す)
@@ -291,7 +293,7 @@ def _record_dig_read(
         if (answer_read, written, dismissed) == (False, True, True)
         else _DIG_READ_ANSWERS[(answer_read, written)]
     )
-    api.answer_callback_query(callback_id, text=answer)
+    _answer_best_effort(api, callback_id, answer, logger, log_extra)
     keyboard = _dig_card_board(
         config, dig_result_id, card, read=current_read, dismissed=dismissed, kept=kept
     )
@@ -383,7 +385,7 @@ def _record_dig_dismiss(
         if passed
         else _DIG_DISMISS_ANSWERS[(answer_dismissed, written)]
     )
-    api.answer_callback_query(callback_id, text=answer)
+    _answer_best_effort(api, callback_id, answer, logger, log_extra)
     keyboard = _dig_card_board(
         config, dig_result_id, card, read=read, dismissed=current_dismissed, kept=kept
     )
@@ -438,7 +440,7 @@ def _record_dig_translation(
         sent_at = _TRANSLATIONS_SENT_UNRECORDED[dig_result_id]
         if _mark_translation_sent(conn, dig_result_id, callback_id, sent_at, logger, log_extra):
             del _TRANSLATIONS_SENT_UNRECORDED[dig_result_id]
-        api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["sent"])
+        _answer_best_effort(api, callback_id, _DIG_TRANSLATION_ANSWERS["sent"], logger, log_extra)
         return
     try:
         row = conn.execute(
@@ -452,17 +454,14 @@ def _record_dig_translation(
         return
     if duplicate or row["translation_sent_at"] is not None:
         logger.info("和訳は送ってある(送らない)", extra=log_extra)
-        api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["sent"])
+        _answer_best_effort(api, callback_id, _DIG_TRANSLATION_ANSWERS["sent"], logger, log_extra)
         return
     messages = translation_messages(row["translation_ja"] or "")
     if not messages:
         logger.info("和訳の文が無い(保存の期間を過ぎた)", extra=log_extra)
-        api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["none"])
+        _answer_best_effort(api, callback_id, _DIG_TRANSLATION_ANSWERS["none"], logger, log_extra)
         return
-    try:
-        api.answer_callback_query(callback_id, text=_DIG_TRANSLATION_ANSWERS["sending"])
-    except DeliveryError as e:  # 応答の期限切れなど。和訳は送る
-        logger.warning(f"和訳のボタンに応答できなかった(送る): {e}", extra=log_extra)
+    _answer_best_effort(api, callback_id, _DIG_TRANSLATION_ANSWERS["sending"], logger, log_extra)
     chat_id = config.telegram.owner_chat_id
     sent = 0
     try:

@@ -619,7 +619,6 @@ def _handle_callback(
             return
         if prefix == "d" and arg.isdigit() and code == "t":
             _record_dig_discuss(conn, config, api, callback, callback_id, int(arg), logger)
-            _refresh_keep_button(conn, config, api, callback, prefix, int(arg), logger)
             return
         if prefix == "d" and arg.isdigit() and code == "j":
             _record_dig_translation(conn, config, api, callback, callback_id, int(arg), logger)
