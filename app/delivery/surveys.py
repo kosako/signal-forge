@@ -40,6 +40,8 @@ from app.delivery.telegram import (
     escape_and_truncate,
     escape_attr,
     escape_text,
+    extra_button_rows,
+    keep_button,
     now_and_translation_buttons,
     pack_line_groups,
     visible_length,
@@ -55,6 +57,7 @@ from app.dig import (
     refetchable_items,
 )
 from app.dig_take import dismissed_items, read_items
+from app.item_keep import kept_items
 from app.item_translation_ledger import translatable_items
 from app.jst import JST, jst_day_bounds_utc, today_jst
 from app.source_health import X_FAILURE_ALERT, source_failure_alerts
@@ -305,13 +308,15 @@ def followup_keyboard(
     with_translation: bool = False,
     translation_marked: bool = False,
     with_detail: bool = False,
+    kept: bool = False,
 ) -> dict:
     """🔖追い掛け(深掘りした?)。selected は y|n。
 
-    2 行目からは GH#720 のボタンで、1 行に 2 つまで並べる(3 つ並べると、携帯の幅で文言が切れる)。
+    2 行目からは GH#720 と GH#757 のボタンで、1 行に 2 つまで並べる(3 つ並べると、携帯の幅で文言が
+    切れる)。
     digest の記事と同じ「⚡ 今すぐ深掘り」と「🇯🇵 和訳」は、使える記事にだけ付ける。今すぐの code は
     w(n は「いいえ」)。「📖 詳しく」は digest の記事の本文を返信で送る。何度でも押せるので、✓ は
-    付けない。
+    付けない。最後の「⭐ 保存版」はどの記事にも付け、kept(保存版にしてある)なら ✓ を付ける。
     """
     rows = [
         [
@@ -329,8 +334,8 @@ def followup_keyboard(
     )
     if with_detail:
         extra.append({"text": "📖 詳しく", "callback_data": f"f:{item_id}:m"})
-    rows += [extra[i : i + 2] for i in range(0, len(extra), 2)]
-    return {"inline_keyboard": rows}
+    extra.append(keep_button(f"f:{item_id}", kept))
+    return {"inline_keyboard": rows + extra_button_rows(extra)}
 
 
 class BacklogButtons(NamedTuple):
@@ -817,8 +822,20 @@ def send_evening_survey(
     try:
         followups = _followup_targets(conn, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
         followup_ids = [row["item_id"] for row in followups]
+        # ⭐ は ⚡ と 🇯🇵 とは別に読む(片方を読めない夜も、もう片方の表示を記録に合わせる)
+        kept: set[int] = set()
         try:
-            keyboards = _followup_keyboards(conn, config, followup_ids, today)
+            kept = kept_items(conn, followup_ids)
+        except sqlite3.Error as e:
+            logger.error(
+                "追い掛けの保存版の印を読めない(付けていない表示で送る): %s (%s)",
+                type(e).__name__,
+                _raised_at(e),
+                extra={"stage": "poll"},
+            )
+            failures.append(e)
+        try:
+            keyboards = _followup_keyboards(conn, config, followup_ids, today, kept)
         except sqlite3.Error as e:
             # ⚡ と 🇯🇵 を付けるか決められなくても、追い掛けはその 2 つ無しで送る(夜の送信は送る前に
             # 記録済みなので、止めるとその日は 1 通も届かない)。失敗は送った後に投げ直す。例外の
@@ -830,7 +847,9 @@ def send_evening_survey(
                 extra={"stage": "poll"},
             )
             failures.append(e)
-            keyboards = {i: followup_keyboard(i, with_detail=True) for i in followup_ids}
+            keyboards = {
+                i: followup_keyboard(i, with_detail=True, kept=i in kept) for i in followup_ids
+            }
         for row in followups:
             api.send_message(
                 chat_id,
@@ -1608,13 +1627,18 @@ def _followup_targets(conn: sqlite3.Connection, dig_date: str) -> list[sqlite3.R
 
 
 def _followup_keyboards(
-    conn: sqlite3.Connection, config: Config, item_ids: Sequence[int], today: str
+    conn: sqlite3.Connection,
+    config: Config,
+    item_ids: Sequence[int],
+    today: str,
+    kept: Collection[int],
 ) -> dict[int, dict]:
     """追い掛けの 1 通ごとのボタン(item id → 盤面。GH#720)。today は送る日(JST)。
 
     ⚡ 今すぐは夜の一覧の行と同じ条件(_can_dig_now)で、深掘りの段が動いているときだけ付ける。
     今すぐの依頼を受け付けてある記事には、✓ を付けて送る。🇯🇵 和訳は digest の記事と同じ条件。
     📖 詳しくはどの記事にも付ける(🔖 は digest に載せた記事にだけ付き、どれにも分析がある)。
+    ⭐ 保存版(GH#757)もどの記事にも付け、保存版にしてある記事(kept)には ✓ を付けて送る。
     """
     now_ids: set[int] = set()
     if config.dig.daily_cap > 0:
@@ -1635,6 +1659,7 @@ def _followup_keyboards(
             now_marked=item_id in now_marked,
             with_translation=item_id in translation_ids,
             with_detail=True,
+            kept=item_id in kept,
         )
         for item_id in item_ids
     }

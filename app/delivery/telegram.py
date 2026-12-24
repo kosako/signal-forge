@@ -36,6 +36,7 @@ from app.deliver_lock import delivery_lock
 from app.dig import items_with_material
 from app.digest.builder import BOOKMARK_SECTION_MAX
 from app.http import FatalError, FetchDeadlineError, request_bounded
+from app.item_keep import kept_items
 from app.item_translation_ledger import translatable_items
 from app.language import language_mark
 from app.models import (
@@ -110,6 +111,12 @@ _REACTION_BUTTONS = (
 _DIG_NOW_LABEL = "⚡ 今すぐ深掘り"
 # 和訳のボタン。digest の記事(GH#719。callback_data `g:{item_id}:j`)と深掘りカード(GH#708)で共通
 _TRANSLATION_LABEL = "🇯🇵 和訳"
+# 保存版のボタン(GH#757)。digest の記事(`g:{item_id}`)・深掘りカード(`d:{dig_result_id}`)・追い掛け
+# (`f:{item_id}`)で共通。code は k(保存版にする)と o(外す)で、正本は設計 04 §3
+_KEEP_LABEL = "⭐ 保存版"
+_KEEP_CODE = {False: "k", True: "o"}  # 今の状態(保存版にしてあるか)→ 押したときの操作
+# 反応の行の下のボタンは、1 行に 2 つまで(3 つ並べると、携帯の幅で文言が切れる。GH#720)
+_EXTRA_PER_ROW = 2
 # ヘッダの出来事の調査のボタン(GH#415 の 4 本目。callback_data `e:{digest_id}:{N}` の正本は設計
 # 04 §3)。N はヘッダの今日の IT ニュースの番号。1 行に 3 つまで並べる
 INVESTIGATE_LABEL = "🔎 {n}"
@@ -357,6 +364,7 @@ def _deliver_locked(
     now_ids = items_with_material(conn, config, item_ids) if config.dig.daily_cap > 0 else set()
     # 和訳のボタン(GH#719)は、日本語以外の Web の記事にだけ付ける(X の投稿には付けない)
     translation_ids = translatable_items(conn, config, item_ids)
+    kept_ids = kept_items(conn, item_ids)  # 送り直しや、前に別のメッセージで付けた記事(GH#757)
 
     sent = 0
     try:
@@ -405,6 +413,7 @@ def _deliver_locked(
                     row["item_id"],
                     with_now=row["item_id"] in now_ids,
                     with_translation=row["item_id"] in translation_ids,
+                    kept=row["item_id"] in kept_ids,
                 ),
             )
             _record_message(conn, digest_id, row["item_id"], message_id, logger, run_id, sleep)
@@ -904,12 +913,14 @@ def reaction_keyboard(
     now_marked: bool = False,
     with_translation: bool = False,
     translation_marked: bool = False,
+    kept: bool = False,
 ) -> dict:
     """4ボタン InlineKeyboard。selected(up|dig|knw|no)のボタンに ✓ を付ける。
 
-    2 行目は、with_now なら「⚡ 今すぐ深掘り」(GH#388)、with_translation なら「🇯🇵 和訳」(GH#719)。
-    now_marked(今すぐの依頼を受け付けた・掘り終えた)と translation_marked(和訳を受け付けた・送った)
-    なら、それぞれに ✓ を付ける。
+    2 行目からは、with_now なら「⚡ 今すぐ深掘り」(GH#388)、with_translation なら「🇯🇵 和訳」
+    (GH#719)、どの記事にも「⭐ 保存版」(GH#757)を、1 行に 2 つまで並べる。now_marked(今すぐの
+    依頼を受け付けた・掘り終えた)・translation_marked(和訳を受け付けた・送った)・kept(保存版に
+    してある)なら、それぞれに ✓ を付ける。
     """
     rows = [
         [
@@ -920,7 +931,7 @@ def reaction_keyboard(
             for label, code in _REACTION_BUTTONS
         ]
     ]
-    second_row = now_and_translation_buttons(
+    extra = now_and_translation_buttons(
         f"g:{item_id}",
         now_code="n",
         with_now=with_now,
@@ -928,9 +939,25 @@ def reaction_keyboard(
         with_translation=with_translation,
         translation_marked=translation_marked,
     )
-    if second_row:
-        rows.append(second_row)
-    return {"inline_keyboard": rows}
+    extra.append(keep_button(f"g:{item_id}", kept))
+    return {"inline_keyboard": rows + extra_button_rows(extra)}
+
+
+def extra_button_rows(buttons: list[dict]) -> list[list[dict]]:
+    """反応・はい / いいえの行の下に並べるボタンを、1 行に 2 つまでに分ける。"""
+    return [buttons[i : i + _EXTRA_PER_ROW] for i in range(0, len(buttons), _EXTRA_PER_ROW)]
+
+
+def keep_button(prefix: str, kept: bool) -> dict:
+    """「⭐ 保存版」のボタン(GH#757)。kept なら ✓ を付け、押すと外す。
+
+    prefix は callback_data の前半。押したときの操作を code で分けるので、古い盤面のボタンや
+    二重押しで、状態が逆にならない。
+    """
+    return {
+        "text": f"{_KEEP_LABEL} ✓" if kept else _KEEP_LABEL,
+        "callback_data": f"{prefix}:{_KEEP_CODE[kept]}",
+    }
 
 
 def now_and_translation_buttons(
@@ -981,6 +1008,7 @@ def dig_card_keyboard(
     read: bool = False,
     dismissed: bool = False,
     translation: bool = False,
+    kept: bool = False,
 ) -> dict:
     """深掘りカードのボタン。1 行目は 🔗 元記事(URL ボタン)/ 📖 詳しく / 🇯🇵 和訳(GH#141・
     GH#403・GH#706・GH#708)。
@@ -988,9 +1016,10 @@ def dig_card_keyboard(
     URL ボタンは http(s) の URL のときだけ付ける(不正な URL があると sendMessage 自体が
     400 になり、カードが届かなくなるため)。詳しくは返事をする設定のときだけ付ける。和訳は
     translation(台帳に和訳の文がある)のときだけ付ける。
-    2 行目は ✅ 読んだ(GH#398)。read(読んだにしてある)なら取り消すボタンに替える。dismissed
-    (夜の一覧の行や前のカードで不要にしてある)なら、その右に ↩️ 不要を取り消すを付ける
-    (GH#706)。返事をしない設定でも付ける(どちらの記録も返事を作らない)。
+    2 行目は ✅ 読んだ(GH#398)と ⭐ 保存版(GH#757)。read(読んだにしてある)なら取り消すボタンに
+    替え、kept(保存版にしてある)なら ✓ を付ける。dismissed(夜の一覧の行や前のカードで不要にして
+    ある)なら、3 行目に ↩️ 不要を取り消すを付ける(GH#706)。返事をしない設定でも付ける(どの記録も
+    返事を作らない)。
     """
     row: list[dict] = []
     if _is_button_url(url):
@@ -1003,13 +1032,15 @@ def dig_card_keyboard(
     if translation:
         label, code = _DIG_TRANSLATION_BUTTON
         row.append({"text": label, "callback_data": f"d:{dig_result_id}:{code}"})
-    marks = [_DIG_READ_BUTTONS[read]]
-    if dismissed:
-        marks.append(_DIG_UNDISMISS_BUTTON)
-    mark_row = [
-        {"text": label, "callback_data": f"d:{dig_result_id}:{code}"} for label, code in marks
+    label, code = _DIG_READ_BUTTONS[read]
+    marks = [
+        {"text": label, "callback_data": f"d:{dig_result_id}:{code}"},
+        keep_button(f"d:{dig_result_id}", kept),
     ]
-    return {"inline_keyboard": [row, mark_row] if row else [mark_row]}
+    if dismissed:
+        label, code = _DIG_UNDISMISS_BUTTON
+        marks.append({"text": label, "callback_data": f"d:{dig_result_id}:{code}"})
+    return {"inline_keyboard": ([row] if row else []) + extra_button_rows(marks)}
 
 
 def _is_button_url(url: str | None) -> bool:

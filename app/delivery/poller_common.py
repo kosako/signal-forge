@@ -14,6 +14,7 @@ from app.delivery.telegram import (
 from app.dig import (
     dig_now_marked,
 )
+from app.item_keep import is_kept
 from app.item_translation_ledger import translation_accepted
 
 # callback_data の code → signals.value(設計 04 §3 / 01 §7)
@@ -95,14 +96,40 @@ def _digest_item_message(
     return message_id if row is not None else None
 
 
+def _is_another_items_message(
+    conn: sqlite3.Connection, callback: dict, item_id: int, code: str
+) -> bool:
+    """反応のボタンが、別の記事のメッセージから届いたと分かるか。
+
+    盤面に押したボタンが無いか、digest_messages で別の記事のメッセージなら True。
+    盤面は記事の id から作り直すので、そのまま受け付けると別の記事の盤面に差し替わる。どちらでも
+    分からなければ False(反応は KPI の材料なので、確かめられないだけでは捨てない)。
+    """
+    shown = _shown_callback_data(callback)
+    if shown and f"s:{item_id}:{code}" not in shown:
+        return True
+    message = callback.get("message")
+    message_id = message.get("message_id") if isinstance(message, dict) else None
+    if type(message_id) is not int:
+        return False
+    sent_items = {
+        row["item_id"]
+        for row in conn.execute(
+            "SELECT item_id FROM digest_messages WHERE message_id = ?", (message_id,)
+        )
+    }
+    return bool(sent_items) and item_id not in sent_items
+
+
 def _digest_item_keyboard(
     conn: sqlite3.Connection, callback: dict, item_id: int, *, selected: str | None
 ) -> dict:
-    """digest の記事の盤面を作り直す(反応の ✓ = selected、今すぐと和訳の ✓ = 今の状態)。
+    """digest の記事の盤面を作り直す(反応の ✓ = selected、今すぐ・和訳・保存版の ✓ = 今の状態)。
 
     今すぐ(GH#388)と和訳(GH#719)のボタンは、押されたメッセージに付いていたときだけ残す
     (送ったときに条件に合わなかった記事と、そのボタンができる前の配信には付いていない)。Telegram の
-    値の文言は使わず、callback_data だけを読む。
+    値の文言は使わず、callback_data だけを読む。保存版(GH#757)は条件が無いので、いつも付ける
+    (ボタンができる前の配信でも、どれかのボタンを押すと付く)。
     """
     shown = _shown_callback_data(callback)
     message = callback.get("message")
@@ -118,7 +145,21 @@ def _digest_item_keyboard(
         translation_marked=with_translation
         and type(message_id) is int
         and translation_accepted(conn, item_id, message_id),
+        kept=is_kept(conn, item_id),
     )
+
+
+def _answer_best_effort(
+    api: TelegramApi, callback_id: str, text: str, logger: logging.Logger, log_extra: dict
+) -> None:
+    """記録や送信を終えた後の answer。失敗しても(応答の期限切れなど)、後の処理に進む。
+
+    失敗を投げると盤面の更新が飛び、終わっている操作に、押し直しを促す通知が出る。
+    """
+    try:
+        api.answer_callback_query(callback_id, text=text)
+    except DeliveryError as e:
+        logger.warning(f"ボタンに応答できなかった: {e}", extra=log_extra)
 
 
 def _edit_markup_best_effort(

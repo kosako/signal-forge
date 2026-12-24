@@ -20,6 +20,7 @@ from app.dig import DigCandidate
 from app.dig_take import is_dismissed, is_read
 from app.export.neutralize import neutralize_note
 from app.export.obsidian import atomic_write
+from app.item_keep import is_kept
 from app.vault_dir import VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VAULT_TIMEOUT_S, VaultGuard, VaultStalled
 
@@ -329,7 +330,8 @@ def _send_pending_cards(
     for row in rows:
         # 🔗 元記事 / 📖 詳しく(GH#141。スマホの Telegram で完結させる)と ✅ 読んだ(GH#398)。
         # 💬 話すと 👎 不要は付けない(GH#706)。掘り直したカードでは今の状態を出し、不要にして
-        # ある item なら ↩️ 不要を取り消すも付ける。対訳の日本語があれば 🇯🇵 和訳も(GH#708)
+        # ある item なら ↩️ 不要を取り消すも付ける。対訳の日本語があれば 🇯🇵 和訳も(GH#708)。
+        # ⭐ 保存版(GH#757)は、朝の記事のメッセージで付けてあれば ✓ を付けて送る
         keyboard = dig_card_keyboard(
             row["id"],
             row["canonical_url"],
@@ -337,6 +339,7 @@ def _send_pending_cards(
             read=is_read(conn, row["item_id"]),
             dismissed=is_dismissed(conn, row["item_id"]),
             translation=bool(row["has_translation"]),
+            kept=is_kept(conn, row["item_id"]),
         )
         try:
             message_id = api.send_message(

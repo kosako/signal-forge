@@ -1953,15 +1953,19 @@ def test_card_is_sent_with_source_and_request_buttons(conn, config, answer_daily
         assert buttons[1:] == [{"text": "📖 詳しく", "callback_data": f"d:{dig_id}:m"}]
     else:
         assert buttons[1:] == []  # 返事をしない設定では詳しくを出さない
-    # 2 行目は ✅ 読んだ(GH#398)だけ。返事をしない設定でも付ける
-    assert api.markups[0]["inline_keyboard"][1] == [
-        {"text": "✅ 読んだ", "callback_data": f"d:{dig_id}:r"},
+    # 2 行目は ✅ 読んだ(GH#398)と ⭐ 保存版(GH#757)。返事をしない設定でも付ける
+    assert api.markups[0]["inline_keyboard"][1:] == [
+        [
+            {"text": "✅ 読んだ", "callback_data": f"d:{dig_id}:r"},
+            {"text": "⭐ 保存版", "callback_data": f"d:{dig_id}:k"},
+        ]
     ]
 
 
 def test_redug_card_shows_the_current_read_and_dismiss_state(conn, config) -> None:
     # GH#403: 掘り直したカードは、前のカードで付けた読んだ・不要の今の状態のボタンで送る。不要に
-    # してある item には、取り消す手段として ↩️ 不要を取り消すを付ける(GH#706)
+    # してある item には、取り消す手段として ↩️ 不要を取り消すを付ける(GH#706)。朝の記事の
+    # メッセージで付けた ⭐ 保存版(GH#757)も ✓ を付けて送る
     item = add_item(conn, "https://a.example/1")
     old_id = conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, message_id)"
@@ -1981,14 +1985,18 @@ def test_redug_card_shows_the_current_read_and_dismiss_state(conn, config) -> No
     conn.execute(
         "INSERT INTO dig_dismissals (item_id, dig_result_id) VALUES (?, ?)", (item, old_id)
     )
+    conn.execute("INSERT INTO item_keeps (item_id) VALUES (?)", (item,))
     conn.commit()
     api = FakeApi()
 
     run_dig_stage(conn, config, make_factory({}), api, logger, today="2026-07-23")
 
-    assert api.markups[0]["inline_keyboard"][1] == [
-        {"text": "↩️ 読んだを取り消す", "callback_data": f"d:{dig_id}:u"},
-        {"text": "↩️ 不要を取り消す", "callback_data": f"d:{dig_id}:y"},
+    assert api.markups[0]["inline_keyboard"][1:] == [
+        [
+            {"text": "↩️ 読んだを取り消す", "callback_data": f"d:{dig_id}:u"},
+            {"text": "⭐ 保存版 ✓", "callback_data": f"d:{dig_id}:o"},
+        ],
+        [{"text": "↩️ 不要を取り消す", "callback_data": f"d:{dig_id}:y"}],
     ]
 
 

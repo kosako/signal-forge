@@ -6,14 +6,17 @@ import logging
 import sqlite3
 from datetime import datetime
 
+from app.config import Config
 from app.delivery.poller_common import (
     _REACTION_VALUES,
+    _answer_best_effort,
     _digest_date_of_item,
     _digest_item_keyboard,
     _edit_markup_best_effort,
+    _is_another_items_message,
     _latest_reaction_code,
 )
-from app.delivery.poller_followup import _followup_board
+from app.delivery.poller_followup import _followup_board, _pressed_followup, _reject
 from app.delivery.surveys import (
     READ_MIN_CHOICES,
     q1_keyboard,
@@ -39,6 +42,10 @@ def _record_reaction(
     # 検証+INSERT を answer より先に行う(ローカル SQLite でミリ秒オーダー。10秒失効に
     # 対して十分速く、「記帳できたら記録しました / 記帳できなければ警告」を answer 1回の
     # 制約(設計 04 §3)で満たすには書込を先にする必要がある)
+    if _is_another_items_message(conn, callback, item_id, code):
+        logger.warning("別の記事のメッセージの反応を破棄", extra={"stage": "poll"})
+        api.answer_callback_query(callback_id, text="⚠️ この記事には対応できません")
+        return
     already_recorded = _signal_callback_exists(conn, callback_id, logger)
     if already_recorded is None:
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
@@ -62,7 +69,10 @@ def _record_reaction(
     else:
         inserted = False
 
-    api.answer_callback_query(callback_id, text=f"{_REACTION_EMOJI[code]} 記録しました")
+    log_extra = {"stage": "poll", "item_id": item_id}
+    _answer_best_effort(
+        api, callback_id, f"{_REACTION_EMOJI[code]} 記録しました", logger, log_extra
+    )
     if inserted:
         logger.info(
             "reaction 記録",
@@ -147,6 +157,7 @@ def _record_survey(
 
 def _record_followup(
     conn: sqlite3.Connection,
+    config: Config,
     api: TelegramApi,
     callback: dict,
     callback_id: str,
@@ -159,7 +170,13 @@ def _record_followup(
     item の**最新 reaction が dig のときだけ**記帳する(タイブレークは送信側と同一)。
     dig の後に 👎 等へ訂正された item は 🔖 対象でなくなるため、古い追い掛けボタン
     からの回答を過去の dig 日へフォールバックさせない(followup_dig 率の汚染防止)。
+
+    押されたメッセージの盤面に、押したボタンがあることを確かめる(ほかの追い掛けのボタンと同じ)。
+    盤面は記事の id から作り直すので、確かめないと、別の記事の盤面に差し替えうる。
     """
+    if _pressed_followup(config, callback, item_id, code) is None:
+        _reject(api, callback_id, logger)
+        return
     already_recorded = _signal_callback_exists(conn, callback_id, logger)
     if already_recorded is None:
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
@@ -194,7 +211,8 @@ def _record_followup(
     else:
         inserted = False
 
-    api.answer_callback_query(callback_id, text="🔖 記録しました")
+    log_extra = {"stage": "poll", "item_id": item_id}
+    _answer_best_effort(api, callback_id, "🔖 記録しました", logger, log_extra)
     if inserted:
         logger.info(
             "followup_dig 記録",

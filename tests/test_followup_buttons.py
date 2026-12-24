@@ -139,13 +139,17 @@ def translation_rows(conn) -> list[tuple]:
 # --- 盤面 ---
 
 
-def test_keyboard_without_extra_buttons_is_unchanged() -> None:
+KEEP_BUTTON = {"text": "⭐ 保存版", "callback_data": "f:7:k"}
+
+
+def test_keyboard_without_extra_buttons_has_answers_and_keep() -> None:
     assert followup_keyboard(7, selected="n") == {
         "inline_keyboard": [
             [
                 {"text": "はい", "callback_data": "f:7:y"},
                 {"text": "いいえ ✓", "callback_data": "f:7:n"},
-            ]
+            ],
+            [KEEP_BUTTON],
         ]
     }
 
@@ -158,10 +162,10 @@ DETAIL_BUTTON = {"text": "📖 詳しく", "callback_data": "f:7:m"}
 @pytest.mark.parametrize(
     ("with_now", "with_translation", "rows"),
     [
-        (True, True, [[NOW_BUTTON, TRANSLATION_BUTTON], [DETAIL_BUTTON]]),
-        (True, False, [[NOW_BUTTON, DETAIL_BUTTON]]),
-        (False, True, [[TRANSLATION_BUTTON, DETAIL_BUTTON]]),
-        (False, False, [[DETAIL_BUTTON]]),
+        (True, True, [[NOW_BUTTON, TRANSLATION_BUTTON], [DETAIL_BUTTON, KEEP_BUTTON]]),
+        (True, False, [[NOW_BUTTON, DETAIL_BUTTON], [KEEP_BUTTON]]),
+        (False, True, [[TRANSLATION_BUTTON, DETAIL_BUTTON], [KEEP_BUTTON]]),
+        (False, False, [[DETAIL_BUTTON, KEEP_BUTTON]]),
     ],
 )
 def test_keyboard_puts_two_buttons_per_row(with_now, with_translation, rows) -> None:

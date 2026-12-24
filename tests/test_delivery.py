@@ -296,9 +296,30 @@ def test_item_message_has_dig_now_button_when_body_is_enough(conn, tmp_path, dai
     rows = [m["inline_keyboard"] for m in markups]
     assert all(len(row[0]) == 4 for row in rows)  # 反応の 4 ボタンは今までどおり
     if daily_cap > 0:
-        assert rows[0][1] == [{"text": "⚡ 今すぐ深掘り", "callback_data": f"g:{enough}:n"}]
+        assert rows[0][1][0] == {"text": "⚡ 今すぐ深掘り", "callback_data": f"g:{enough}:n"}
         assert len(f"g:{2**63 - 1}:n".encode()) <= 64
-    assert [len(row) for row in rows] == ([2, 1, 1] if daily_cap > 0 else [1, 1, 1])
+    # ⭐ 保存版(GH#757)はどの記事にも付け、今すぐと同じ行に並べる
+    assert [[b["callback_data"][-1] for b in row[1]] for row in rows] == [
+        ["n", "k"] if daily_cap > 0 else ["k"],
+        ["k"],
+        ["k"],
+    ]
+    assert [len(row) for row in rows] == [2, 2, 2]
+
+
+def test_item_message_marks_kept_item_when_sent(conn, tmp_path) -> None:
+    # GH#757: 送り直しや、前に別のメッセージで付けた記事は、⭐ に ✓ を付けて送る
+    kept, other = add_item(conn, "https://a/1"), add_item(conn, "https://a/2")
+    conn.execute("INSERT INTO item_keeps (item_id) VALUES (?)", (kept,))
+    digest_id = add_digest(conn, [kept, other])
+    recorder = ApiRecorder()
+    deliver_digest(conn, make_config(tmp_path), recorder.api(), digest_id, logger)
+
+    markups = [json.loads(r["reply_markup"]) for r in recorder.requests[1:3]]
+    assert [m["inline_keyboard"][-1] for m in markups] == [
+        [{"text": "⭐ 保存版 ✓", "callback_data": f"g:{kept}:o"}],
+        [{"text": "⭐ 保存版", "callback_data": f"g:{other}:k"}],
+    ]
 
 
 ENGLISH_BODY = "The company said that sales rose in the quarter. " * 10
@@ -327,8 +348,10 @@ def test_item_message_has_translation_button_only_for_foreign_web_articles(
     ]
     now = [[f"g:{i}:n"] if daily_cap else [] for i in (english, japanese, x_post)]
     translation = [f"g:{english}:j"] if translation_cap else []
-    assert second == [now[0] + translation, now[1], now[2], []]
-    assert all(len(m["inline_keyboard"]) <= 2 for m in markups)  # 今すぐと同じ行に並べる
+    keep = [[f"g:{i}:k"] for i in (english, japanese, x_post, no_body)]  # GH#757。どの記事にも
+    assert second == [now[0] + translation + keep[0], now[1] + keep[1], now[2] + keep[2], keep[3]]
+    # 1 行に 2 つまで(3 つ並べると、携帯の幅で文言が切れる)
+    assert all(len(row) <= 2 for m in markups for row in m["inline_keyboard"][1:])
     assert len(f"g:{2**63 - 1}:j".encode()) <= 64
 
 
