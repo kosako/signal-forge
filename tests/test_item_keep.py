@@ -414,7 +414,8 @@ def press_after(conn, name: str, code: str, later: str | None) -> tuple[dict, di
         board = dig_card_keyboard(dig_id, "https://a/dig/700", with_requests=True, translation=True)
         press = card_press(dig_id, code, board)
     elif name == "f":
-        item = add_marked_item(conn, X_URL)
+        # X の投稿は、本文が残っていても和訳を断る。和訳は Web の記事で押す
+        item = add_marked_item(conn) if code == "j" else add_marked_item(conn, X_URL)
         board = followup_keyboard(item, with_now=True, with_translation=True, with_detail=True)
         press = followup_press(item, code, markup=board)
     else:

@@ -7,6 +7,7 @@ from app.delivery.poller_version import current_start
 # この process が読み込むコードの版。poll が記録する。ほかの読み込みより先に計算する(GH#749)
 _START = current_start()
 
+import sqlite3  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import typer  # noqa: E402
@@ -585,30 +586,53 @@ def x_signals(
     typer.echo(f"reads={totals['api_reads']} new_signals={totals['new_signals']}")
 
 
+def _open_readonly(db_path: Path) -> sqlite3.Connection:
+    """表示だけの command の接続。DB を作らず、書き込まない。無ければ案内を出して exit 1 で終わる。
+
+    connect()・apply_migrations は、DB の作成・WAL 化・migration の適用で書き込むので使わない。
+    path は URI の形に直して渡す(そのまま埋め込むと、名前の `#` や `?` の後ろが切れて別の file を
+    開き、読み取り専用の指定も効かなくなる)。
+    """
+    try:
+        conn = sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True)
+    except sqlite3.OperationalError:
+        typer.echo(f"DB がまだ無い({db_path})。先に intel run / collect で初期化する", err=True)
+        raise typer.Exit(code=1) from None
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 @app.command(name="x-insights")
 def x_insights(
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
 ) -> None:
     """X 興味シグナルの週次インサイト(常連著者・頻出テーマ。読取専用 = GH#58 S1c)。"""
-    import sqlite3
-
     from app.config import load_config
     from app.insights import render_insights
 
     config = load_config(config_dir)
-    # 読取専用契約: connect()/apply_migrations は DB 作成・WAL 化・migration 適用の
-    # 書込を行うため使わない。未初期化・未 migration は変更せず fail fast する
-    try:
-        conn = sqlite3.connect(f"file:{config.db_path}?mode=ro", uri=True)
-    except sqlite3.OperationalError:
-        typer.echo(
-            f"DB がまだ無い({config.db_path})。先に intel run / collect で初期化する",
-            err=True,
-        )
-        raise typer.Exit(code=1) from None
-    conn.row_factory = sqlite3.Row
+    conn = _open_readonly(config.db_path)
     try:
         typer.echo(render_insights(conn, config))
+    except sqlite3.OperationalError as e:
+        typer.echo(f"DB が読めない({e})。migration 未適用なら intel run で適用", err=True)
+        raise typer.Exit(code=1) from None
+    finally:
+        conn.close()
+
+
+@app.command()
+def kept(
+    config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
+) -> None:
+    """⭐ 保存版にした記事の一覧(読取専用。GH#757)。"""
+    from app.config import load_config
+    from app.keep_list import render_kept
+
+    config = load_config(config_dir)
+    conn = _open_readonly(config.db_path)
+    try:
+        typer.echo(render_kept(conn, config))
     except sqlite3.OperationalError as e:
         typer.echo(f"DB が読めない({e})。migration 未適用なら intel run で適用", err=True)
         raise typer.Exit(code=1) from None
@@ -626,8 +650,6 @@ def focus(
     ),
 ) -> None:
     """今の重点(興味シグナルから見つけた話題と重み。GH#433)。既定は表示だけ。"""
-    import sqlite3
-
     from app.config import load_config
     from app.focus import render_focus
 
@@ -646,16 +668,7 @@ def focus(
             + (" llm_failed" if result.llm_failed else "")
         )
     else:
-        # 表示だけのときは x-insights と同じく読み取りの接続(DB の作成・migration をしない)
-        try:
-            conn = sqlite3.connect(f"file:{config.db_path}?mode=ro", uri=True)
-        except sqlite3.OperationalError:
-            typer.echo(
-                f"DB がまだ無い({config.db_path})。先に intel run / collect で初期化する",
-                err=True,
-            )
-            raise typer.Exit(code=1) from None
-        conn.row_factory = sqlite3.Row
+        conn = _open_readonly(config.db_path)
     try:
         x_state = None
         if config.x.enabled and config.x_search.slots:
@@ -680,8 +693,6 @@ def weekly(
     ),
 ) -> None:
     """週の仮説の問い(GH#440)。既定は最新の週の問いと答え・補足の表示だけ。"""
-    import sqlite3
-
     from app.config import load_config
     from app.weekly import render_preview, render_week
 
@@ -707,14 +718,7 @@ def weekly(
         typer.echo(render_preview(questions))
         typer.echo(f"(材料 {result.signals} 件・捨てた仮説 {result.dropped} 件)")
         return
-    try:
-        conn = sqlite3.connect(f"file:{config.db_path}?mode=ro", uri=True)
-    except sqlite3.OperationalError:
-        typer.echo(
-            f"DB がまだ無い({config.db_path})。先に intel run / collect で初期化する", err=True
-        )
-        raise typer.Exit(code=1) from None
-    conn.row_factory = sqlite3.Row
+    conn = _open_readonly(config.db_path)
     try:
         typer.echo(render_week(conn))
     except sqlite3.OperationalError as e:
