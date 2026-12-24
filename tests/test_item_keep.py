@@ -387,6 +387,105 @@ def test_star_refresh_failure_is_not_a_failed_update(conn, config) -> None:
     assert kept(conn) == []
 
 
+# --- どのボタンにも共通の決まり(送った後に条件が変わったメッセージで確かめる) ---
+
+BUTTONS = [
+    *(("g", code) for code in ("up", "dig", "knw", "no", "n", "j", "k")),
+    *(("d", code) for code in "mjrk"),
+    *(("f", code) for code in "ynwjmk"),
+]
+LATER = {
+    "そのまま": (DigConfig(), None),
+    "本文が消えた": (DigConfig(), "DELETE FROM documents"),
+    "分析が消えた": (DigConfig(), "DELETE FROM analyses"),
+    "台帳を読めない": (DigConfig(), "DROP TABLE processed_callbacks"),
+    "和訳の文が消えた": (DigConfig(), "UPDATE dig_results SET translation_ja = NULL"),
+    "返事をしない": (DigConfig(answer_daily_cap=0), None),
+    "深掘りをしない": (DigConfig(daily_cap=0), None),
+    "和訳をしない": (DigConfig(translation_daily_cap=0), None),
+}
+
+
+def press_after(conn, name: str, code: str, later: str | None) -> tuple[dict, dict]:
+    """全部のボタンが付いた盤面と、別のメッセージで保存版にして条件が変わった後に押す callback。"""
+    if name == "d":
+        item, dig_id = add_dig_card(conn)
+        conn.execute("UPDATE dig_results SET translation_ja = '訳した文。'")
+        board = dig_card_keyboard(dig_id, "https://a/dig/700", with_requests=True, translation=True)
+        press = card_press(dig_id, code, board)
+    elif name == "f":
+        item = add_marked_item(conn, X_URL)
+        board = followup_keyboard(item, with_now=True, with_translation=True, with_detail=True)
+        press = followup_press(item, code, markup=board)
+    else:
+        [item] = add_digest_item_messages(conn, body=ENGLISH)
+        board = reaction_keyboard(item, with_now=True, with_translation=True)
+        press = (
+            digest_press(item, code, markup=board)
+            if len(code) == 1
+            else reaction_press(item, code, update_id=1, markup=board)
+        )
+    conn.execute("INSERT INTO item_keeps (item_id) VALUES (?)", (item,))
+    if later:
+        conn.execute(later)
+    return board, press
+
+
+def buttons(board: dict) -> set[str]:
+    """盤面にあるボタンの種類。押すと入れ替わるボタン(する・外す、読んだ・取り消す)は同じ種類。"""
+    return {
+        button["callback_data"].removesuffix(":o").removesuffix(":k")
+        if button["callback_data"].endswith((":o", ":k"))
+        else button["callback_data"].replace(":u", ":r")
+        for row in board["inline_keyboard"]
+        for button in row
+        if "callback_data" in button
+    }
+
+
+@pytest.mark.parametrize("later", LATER)
+@pytest.mark.parametrize(("name", "code"), BUTTONS)
+def test_no_press_removes_a_button_from_the_message(conn, config, name, code, later) -> None:
+    dig, change = LATER[later]
+    board, press = press_after(conn, name, code, change)
+
+    api = poll(conn, replace(config, dig=dig), press)
+
+    for _, _, edited in api.edited:
+        assert buttons(edited) >= buttons(board)
+
+
+def records(conn) -> list[list[tuple]]:
+    """押された操作の記録(poller の受信位置と失敗の台帳は除く)。"""
+    names = [
+        row["name"]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1")
+        if row["name"] not in ("failed_updates", "telegram_state", "sqlite_sequence")
+    ]
+    return [[tuple(row) for row in conn.execute(f"SELECT * FROM {name}")] for name in names]
+
+
+@pytest.mark.parametrize("later", LATER)
+@pytest.mark.parametrize(("name", "code"), BUTTONS)
+def test_press_with_an_expired_answer_is_recorded_or_reported(
+    conn, config, name, code, later
+) -> None:
+    # 応答が届かないときは、操作が記録されるか返信が届くか、処理できなかった操作に数えるかのどれか。
+    # どれでもないと、押したことが消えても気付けない
+    dig, change = LATER[later]
+    _board, press = press_after(conn, name, code, change)
+    before = records(conn)
+    api = ExpiredApi([[press]])
+
+    poll_once(conn, replace(config, dig=dig), api, logger, now_fn=lambda: NOW)
+
+    done = records(conn) != before or bool(api.sent)
+    failed = conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0]
+    assert failed == (0 if done else 1)
+    if failed:
+        assert api.edited == []
+
+
 # --- 再配達・二重押し・古い盤面 ---
 
 
@@ -603,6 +702,14 @@ def test_rejected_detail_does_not_touch_the_board(conn, config) -> None:
     api = poll(conn, config, followup_press(item, "m", markup=followup_keyboard(item)))
 
     assert api.answered == [("cb1", REJECTED)]
+    assert (api.sent, api.edited) == ([], [])
+
+
+def test_detail_without_a_summary_does_not_touch_the_board(conn, config) -> None:
+    _board, press = press_after(conn, "f", "m", "DELETE FROM analyses")
+    api = poll(conn, config, press)
+
+    assert api.answered == [("cb1", "⚠️ この記事の要約が見つかりません")]
     assert (api.sent, api.edited) == ([], [])
 
 

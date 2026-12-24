@@ -14,6 +14,7 @@ from app.delivery.poller_common import (
     _edit_markup_best_effort,
     _mark_processed_callback,
     _processed_callback_exists,
+    _shown_callback_data,
 )
 from app.delivery.telegram import (
     DeliveryError,
@@ -147,6 +148,7 @@ def _pressed_dig_card(
 
 def _dig_card_board(
     config: Config,
+    callback: dict,
     dig_result_id: int,
     card: sqlite3.Row,
     *,
@@ -154,14 +156,19 @@ def _dig_card_board(
     dismissed: bool,
     kept: bool,
 ) -> dict:
-    """深掘りカードの盤面を作り直す(card は _pressed_dig_card の行)。1 行目は送ったときと同じ。"""
+    """深掘りカードの盤面を作り直す(card は _pressed_dig_card の行)。1 行目は送ったときと同じ規則。
+
+    押されたカードに付いていた詳しくと和訳は、条件に合わなくなっても残す。返事をしない設定に変えた・
+    和訳の文が保存の期間を過ぎて消えたカードでも、押せば理由と対訳ノートの場所を答える(GH#757)。
+    """
+    shown = _shown_callback_data(callback)
     return dig_card_keyboard(
         dig_result_id,
         card["canonical_url"],
-        with_requests=config.dig.answer_daily_cap > 0,
+        with_requests=config.dig.answer_daily_cap > 0 or f"d:{dig_result_id}:m" in shown,
         read=read,
         dismissed=dismissed,
-        translation=bool(card["has_translation"]),
+        translation=bool(card["has_translation"]) or f"d:{dig_result_id}:j" in shown,
         kept=kept,
     )
 
@@ -297,7 +304,7 @@ def _record_dig_read(
     )
     _answer_best_effort(api, callback_id, answer, logger, log_extra)
     keyboard = _dig_card_board(
-        config, dig_result_id, card, read=current_read, dismissed=dismissed, kept=kept
+        config, callback, dig_result_id, card, read=current_read, dismissed=dismissed, kept=kept
     )
     _edit_markup_best_effort(api, callback, keyboard, logger)
 
@@ -389,7 +396,7 @@ def _record_dig_dismiss(
     )
     _answer_best_effort(api, callback_id, answer, logger, log_extra)
     keyboard = _dig_card_board(
-        config, dig_result_id, card, read=read, dismissed=current_dismissed, kept=kept
+        config, callback, dig_result_id, card, read=read, dismissed=current_dismissed, kept=kept
     )
     _edit_markup_best_effort(api, callback, keyboard, logger)
 

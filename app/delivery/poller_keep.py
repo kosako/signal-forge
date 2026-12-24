@@ -155,6 +155,7 @@ def _pressed_item(
     item_id = card["item_id"]
     return item_id, lambda: _dig_card_board(
         config,
+        callback,
         arg,
         card,
         read=is_read(conn, item_id),

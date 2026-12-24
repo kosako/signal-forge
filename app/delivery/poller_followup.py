@@ -131,13 +131,19 @@ def _record_followup_detail(
     いても読める)。同じ callback の再配達では送らない。callback は、送れたと分かった後に記録する。
     その間に止まったとき・記録に失敗したとき・送信の結果が分からないときの再配達は、もう一度送る
     (届かないより重なる方を選ぶ)。1 通だけなので、送ってから結果を answer で返す。
-    追い掛けと結び付かなければ False を返す。
+    追い掛けと結び付かないときと、送る本文を読めないときは、何も送らずに断って False を返す。
     """
     message_id = _pressed_followup(config, callback, item_id, "m")
     if message_id is None:
         _reject(api, callback_id, logger)
         return False
-    answer = _send_followup_detail(conn, config, api, callback_id, item_id, message_id, logger)
+    refusal, answer = _send_followup_detail(
+        conn, config, api, callback_id, item_id, message_id, logger
+    )
+    if refusal:
+        # 何も送っていないので、応答に失敗したら、処理できなかった操作として後で知らせる
+        api.answer_callback_query(callback_id, text=answer)
+        return False
     log_extra = {"stage": "poll", "item_id": item_id}
     _answer_best_effort(api, callback_id, answer, logger, log_extra)
     return True
@@ -151,32 +157,32 @@ def _send_followup_detail(
     item_id: int,
     message_id: int,
     logger: logging.Logger,
-) -> str:
-    """詳しくの本文を送り、answer の文を返す。"""
+) -> tuple[bool, str]:
+    """詳しくの本文を送り、(送る前に断ったか, answer の文) を返す。"""
     log_extra = {"stage": "poll", "item_id": item_id}
     try:
         if _processed_callback_exists(conn, callback_id):
             logger.info("詳しくは送ってある(再配達)", extra=log_extra)
-            return "📖 返信で送ってあります"
+            return False, "📖 返信で送ってあります"
         text = item_card_text(conn, item_id)
     except sqlite3.Error as e:
         logger.error(f"詳しくの本文を読めなかった: {type(e).__name__}: {e}", extra=log_extra)
-        return "⚠️ 読み込みに失敗、もう一度押してください"
+        return True, "⚠️ 読み込みに失敗、もう一度押してください"
     if text is None:
         logger.warning("分析の無い記事の詳しくを破棄", extra=log_extra)
-        return "⚠️ この記事の要約が見つかりません"
+        return True, "⚠️ この記事の要約が見つかりません"
     try:
         api.send_message(config.telegram.owner_chat_id, text, reply_to_message_id=message_id)
     except DeliveryError as e:
         # Telegram が受け取った後に応答だけを失ったときも、ここに来る。届いていないとは言い切れない
         logger.error(f"詳しくの送信を確認できなかった: {e}", extra=log_extra)
-        return "⚠️ 送信を確認できませんでした。届いていなければ、もう一度押してください"
+        return False, "⚠️ 送信を確認できませんでした。届いていなければ、もう一度押してください"
     try:
         _mark_processed_callback(conn, callback_id, "followup_detail")
     except sqlite3.Error as e:
         logger.error(f"詳しくを送った印を書けなかった: {type(e).__name__}: {e}", extra=log_extra)
     logger.info("詳しくを送った", extra=log_extra)
-    return "📖 返信で送りました"
+    return False, "📖 返信で送りました"
 
 
 def _reject(api: TelegramApi, callback_id: str, logger: logging.Logger) -> None:
