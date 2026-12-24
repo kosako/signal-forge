@@ -617,6 +617,36 @@ def x_insights(
 
 
 @app.command()
+def kept(
+    config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
+) -> None:
+    """⭐ 保存版にした記事の一覧(読取専用。GH#757)。"""
+    import sqlite3
+
+    from app.config import load_config
+    from app.keep_list import render_kept
+
+    config = load_config(config_dir)
+    # x-insights と同じく読み取りの接続(DB の作成・migration をしない)
+    try:
+        conn = sqlite3.connect(f"file:{config.db_path}?mode=ro", uri=True)
+    except sqlite3.OperationalError:
+        typer.echo(
+            f"DB がまだ無い({config.db_path})。先に intel run / collect で初期化する",
+            err=True,
+        )
+        raise typer.Exit(code=1) from None
+    conn.row_factory = sqlite3.Row
+    try:
+        typer.echo(render_kept(conn, config))
+    except sqlite3.OperationalError as e:
+        typer.echo(f"DB が読めない({e})。migration 未適用なら intel run で適用", err=True)
+        raise typer.Exit(code=1) from None
+    finally:
+        conn.close()
+
+
+@app.command()
 def focus(
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
     update: bool = typer.Option(
