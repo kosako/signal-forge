@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from app.config import Config
+from app.config import Config, DigConfig
 from app.db import apply_migrations, connect
 from app.delivery import surveys
 from app.delivery.poller import poll_once
@@ -19,6 +20,7 @@ from tests.test_followup_buttons import (
     ENGLISH,
     MESSAGE_ID,
     NOW,
+    X_URL,
     ExpiredApi,
     add_marked_item,
     followup_answers,
@@ -435,6 +437,38 @@ def test_star_is_updated_even_if_the_answer_expired(conn, config, name, code) ->
     assert kept(conn) == [item]
 
 
+@pytest.mark.parametrize(
+    ("press_name", "dig", "setup"),
+    [
+        ("w", DigConfig(), "DELETE FROM documents"),  # 本文が無く掘れない
+        ("j", DigConfig(), "DELETE FROM documents"),  # 本文が無く和訳できない
+        ("j", DigConfig(translation_daily_cap=1), "today"),  # 今日の和訳の上限
+        ("card", DigConfig(), "UPDATE dig_results SET translation_ja = ''"),  # 和訳の文が消えた
+    ],
+)
+def test_expired_refusal_is_a_failed_update(conn, config, press_name, dig, setup) -> None:
+    # 断った操作は依頼が残らない。応答も届かないと気付けないので、処理できなかった操作に数える
+    item = add_marked_item(conn, X_URL if press_name == "w" else "https://a.example/1")
+    board = followup_keyboard(item, with_now=True, with_translation=True, with_detail=True)
+    press = followup_press(item, press_name, markup=board)
+    if press_name == "card":
+        _item, dig_id = add_dig_card(conn)
+        press = dig_button(dig_id, "j")
+    if setup == "today":
+        other = add_marked_item(conn, "https://a.example/2")
+        setup = (
+            "INSERT INTO item_translations (item_id, reply_to_message_id, status) "
+            f"VALUES ({other}, 1, 'requested')"
+        )
+    conn.execute(setup)
+    api = ExpiredApi([[press]])
+
+    poll_once(conn, replace(config, dig=dig), api, logger, now_fn=lambda: NOW)
+
+    assert (api.sent, api.edited) == ([], [])
+    assert conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0] == 1
+
+
 def test_discuss_on_an_old_card_survives_an_expired_answer(conn, config) -> None:
     _item, dig_id = add_dig_card(conn)
     poll(conn, config, dig_button(dig_id, "t"), api=ExpiredApi())
@@ -570,6 +604,34 @@ def test_rejected_detail_does_not_touch_the_board(conn, config) -> None:
 
     assert api.answered == [("cb1", REJECTED)]
     assert (api.sent, api.edited) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("code", "cap", "setup", "answer"),
+    [
+        ("m", 0, None, "返事をしない設定です"),
+        (
+            "j",
+            20,
+            "UPDATE dig_results SET translation_ja = NULL",
+            "和訳がありません(保存の期間を過ぎました。対訳ノートは PC の Obsidian にあります)",
+        ),
+    ],
+)
+def test_refused_card_button_does_not_rebuild_the_card(
+    conn, tmp_path, code, cap, setup, answer
+) -> None:
+    # 送った後に設定を変えた・文が消えたカード。作り直すと、断ったボタンがカードから消える
+    item, _board, presses = surface(conn, "d", kept=False)
+    conn.execute("INSERT INTO item_keeps (item_id) VALUES (?)", (item,))
+    if setup:
+        conn.execute(setup)
+    press = presses["mj".index(code)]
+
+    api = poll(conn, answer_config(tmp_path, cap=cap), press)
+
+    assert [text for _, text in api.answered] == [answer]
+    assert api.edited == []
 
 
 @pytest.mark.parametrize("data", ["b:{item}:k", "s:{item}:k", "g:0:k", "g:x:k", "g:{item}:kk"])

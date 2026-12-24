@@ -124,21 +124,23 @@ def _record_followup_detail(
     callback_id: str,
     item_id: int,
     logger: logging.Logger,
-) -> None:
+) -> bool:
     """追い掛けの「📖 詳しく」。digest の記事のメッセージと同じ本文を、追い掛けへの返信で送る。
 
     保存済みの分析から作るので LLM は呼ばず、その場で送る。押し直せばもう一度送る(前の返信が流れて
     いても読める)。同じ callback の再配達では送らない。callback は、送れたと分かった後に記録する。
     その間に止まったとき・記録に失敗したとき・送信の結果が分からないときの再配達は、もう一度送る
     (届かないより重なる方を選ぶ)。1 通だけなので、送ってから結果を answer で返す。
+    追い掛けと結び付かなければ False を返す。
     """
     message_id = _pressed_followup(config, callback, item_id, "m")
     if message_id is None:
         _reject(api, callback_id, logger)
-        return
+        return False
     answer = _send_followup_detail(conn, config, api, callback_id, item_id, message_id, logger)
     log_extra = {"stage": "poll", "item_id": item_id}
     _answer_best_effort(api, callback_id, answer, logger, log_extra)
+    return True
 
 
 def _send_followup_detail(

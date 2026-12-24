@@ -32,6 +32,7 @@ _ANSWERS = {
 _KICK = frozenset({"accepted", "unsent"})  # intel translate を起動する答え
 # 今ある依頼に当てて答えた callback。その依頼が後で失敗して閉じても、再配達で受け付け直さない
 _RECORDED = frozenset({"accepted", "requested", "running", "unsent"})
+_REFUSED = frozenset({"unavailable", "capped"})  # 断った。依頼は残らない
 
 
 def _record_digest_translation(
@@ -116,5 +117,9 @@ def _accept_translation(
         if outcome is None
         else _ANSWERS[outcome].format(cap=config.dig.translation_daily_cap)
     )
-    _answer_best_effort(api, callback_id, text, logger, log_extra)
+    if outcome in _REFUSED:
+        # 依頼が残らないので、応答に失敗したら、処理できなかった操作として後で知らせる
+        api.answer_callback_query(callback_id, text=text)
+    else:
+        _answer_best_effort(api, callback_id, text, logger, log_extra)
     return True

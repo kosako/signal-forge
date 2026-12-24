@@ -587,8 +587,8 @@ def _handle_callback(
             )
             return
         if prefix == "f" and arg.isdigit() and code == "m":
-            _record_followup_detail(conn, config, api, callback, callback_id, int(arg), logger)
-            _refresh_keep_button(conn, config, api, callback, prefix, int(arg), logger)
+            if _record_followup_detail(conn, config, api, callback, callback_id, int(arg), logger):
+                _refresh_keep_button(conn, config, api, callback, prefix, int(arg), logger)
             return
         if prefix == "f" and arg.isdigit() and code == "j":
             _record_followup_translation(
@@ -603,7 +603,7 @@ def _handle_callback(
             )
             return
         if prefix == "d" and arg.isdigit() and code in _DIG_REQUESTS:
-            _record_dig_request(
+            if _record_dig_request(
                 conn,
                 config,
                 api,
@@ -614,15 +614,15 @@ def _handle_callback(
                 logger,
                 now_fn(),
                 answer_worker,
-            )
-            _refresh_keep_button(conn, config, api, callback, prefix, int(arg), logger)
+            ):
+                _refresh_keep_button(conn, config, api, callback, prefix, int(arg), logger)
             return
         if prefix == "d" and arg.isdigit() and code == "t":
             _record_dig_discuss(conn, config, api, callback, callback_id, int(arg), logger)
             return
         if prefix == "d" and arg.isdigit() and code == "j":
-            _record_dig_translation(conn, config, api, callback, callback_id, int(arg), logger)
-            _refresh_keep_button(conn, config, api, callback, prefix, int(arg), logger)
+            if _record_dig_translation(conn, config, api, callback, callback_id, int(arg), logger):
+                _refresh_keep_button(conn, config, api, callback, prefix, int(arg), logger)
             return
         if prefix == "d" and arg.isdigit() and code in _DIG_READ_CODES:
             _record_dig_read(

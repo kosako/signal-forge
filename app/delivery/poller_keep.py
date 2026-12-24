@@ -112,18 +112,17 @@ def _refresh_keep_button(
 ) -> None:
     """盤面を変えないボタン(詳しく・カードの和訳)の後に、⭐ の表示が古ければ盤面を作り直す。
 
-    別のメッセージで付け外しした記事の表示を、押したときに今の状態にする。⭐ の無い盤面には触らない
-    (前に送ったカードを作り直すと、💬 話すと 👎 不要が消える)。押したボタンの無い盤面にも触らない
-    (受け付けていない操作)。押された操作は終わっているので、ここで失敗しても、処理の失敗(押し直しを
-    促す通知)にしない。
+    別のメッセージで付け外しした記事の表示を、押したときに今の状態にする。受け付けた操作の後だけに
+    呼ぶ。⭐ の無い盤面には触らない(前に送ったカードを作り直すと、💬 話すと 👎 不要が消える)。
+    押された操作は終わっているので、ここで失敗しても、処理の失敗(押し直しを促す通知)にしない。
     """
     try:
         target = _pressed_item(conn, config, callback, prefix, arg)
         if target is None:
             return
         item_id, board = target
-        stale = keep_button(f"{prefix}:{arg}", not is_kept(conn, item_id))["callback_data"]
-        if {stale, callback.get("data")} <= _shown_callback_data(callback):
+        stale = keep_button(f"{prefix}:{arg}", not is_kept(conn, item_id))
+        if stale["callback_data"] in _shown_callback_data(callback):
             _edit_markup_best_effort(api, callback, board(), logger)
     except (sqlite3.Error, DeliveryError) as e:
         logger.warning(

@@ -603,6 +603,7 @@ _NOW_ANSWERS: dict[NowRequestOutcome, str] = {
     "no_item": "⚠️ この番号の記事が見つかりません",
 }
 _NOW_KICK = frozenset({"accepted", "unsent"})  # dig-now を起動する答え
+_NOW_REFUSED = frozenset({"dug_today", "no_body", "no_item"})  # 断った。依頼は残らない
 # 前に待っている依頼があるときの answer(GH#396)。今すぐの深掘りは 1 件ずつ順に作るので、後ろの
 # 依頼は前の件の分だけ待つ。前の件が無いときは _NOW_ANSWERS のまま
 _NOW_QUEUED_ANSWERS: dict[NowRequestOutcome, str] = {
@@ -735,7 +736,12 @@ def _accept_dig_now(
         logger.info(f"今すぐのボタン: {outcome}", extra=log_extra)
     if outcome in _NOW_KICK and dig_now_worker is not None:
         dig_now_worker.kick(logger)  # 答えが期限切れで失敗しても起動する(GH#730)
-    _answer_best_effort(api, callback_id, _now_answer(outcome, item_id, ahead), logger, log_extra)
+    answer = _now_answer(outcome, item_id, ahead)
+    if outcome in _NOW_REFUSED:
+        # 依頼が残らないので、応答に失敗したら、処理できなかった操作として後で知らせる
+        api.answer_callback_query(callback_id, text=answer)
+    else:
+        _answer_best_effort(api, callback_id, answer, logger, log_extra)
     return True
 
 
