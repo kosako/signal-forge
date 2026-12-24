@@ -35,6 +35,7 @@ from app.dig_take import (
     mark_dismissed,
     mark_read,
 )
+from app.item_keep import is_kept
 from app.jst import JST
 
 # 深掘りカードのボタン(GH#141)の code → 台帳の request と、受け付けたときの知らせ
@@ -140,6 +141,27 @@ def _pressed_dig_card(
     ).fetchone()
 
 
+def _dig_card_board(
+    config: Config,
+    dig_result_id: int,
+    card: sqlite3.Row,
+    *,
+    read: bool,
+    dismissed: bool,
+    kept: bool,
+) -> dict:
+    """深掘りカードの盤面を作り直す(card は _pressed_dig_card の行)。1 行目は送ったときと同じ。"""
+    return dig_card_keyboard(
+        dig_result_id,
+        card["canonical_url"],
+        with_requests=config.dig.answer_daily_cap > 0,
+        read=read,
+        dismissed=dismissed,
+        translation=bool(card["has_translation"]),
+        kept=kept,
+    )
+
+
 # 深掘りカードの「💬 話す」(GH#407)の answer。開いた / もう開いている
 _DIG_DISCUSS_ANSWERS = {
     True: (
@@ -225,7 +247,7 @@ def _record_dig_read(
     押されたメッセージがそのカードであることを確かめる(📝 要約・📖 詳しく と同じ)。最新の記録の
     確認と記録は 1 つのトランザクションで行い(mark_read)、再配達・二重押しで同じ値を 2 回
     書かない。盤面は押した後の状態のボタンに差し替える(読んだ ⇄ 取り消す。不要にしてある
-    item には ↩️ 不要を取り消すも付ける。GH#706)。
+    item には ↩️ 不要を取り消すも付ける。GH#706。⭐ 保存版は今の状態のまま。GH#757)。
     """
     card = _pressed_dig_card(conn, config, callback, dig_result_id)
     if card is None:
@@ -245,6 +267,7 @@ def _record_dig_read(
                 _mark_processed_callback(conn, callback_id, "dig_read")
             current_read = is_read(conn, card["item_id"])
             dismissed = is_dismissed(conn, card["item_id"])
+            kept = is_kept(conn, card["item_id"])
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -269,13 +292,8 @@ def _record_dig_read(
         else _DIG_READ_ANSWERS[(answer_read, written)]
     )
     api.answer_callback_query(callback_id, text=answer)
-    keyboard = dig_card_keyboard(
-        dig_result_id,
-        card["canonical_url"],
-        with_requests=config.dig.answer_daily_cap > 0,
-        read=current_read,
-        dismissed=dismissed,
-        translation=bool(card["has_translation"]),
+    keyboard = _dig_card_board(
+        config, dig_result_id, card, read=current_read, dismissed=dismissed, kept=kept
     )
     _edit_markup_best_effort(api, callback, keyboard, logger)
 
@@ -315,8 +333,8 @@ def _record_dig_dismiss(
     押されたメッセージがそのカードであることを確かめる(読んだのボタンと同じ)。今の状態の確認と
     記録は 1 つのトランザクションで行い(mark_dismissed)、再配達・二重押しで 2 回書かない。
     反応(signals)には書かない(ダイジェストの 👎 とは別の操作。ユーザーの判断)。盤面は押した後の
-    状態のボタンに差し替える(不要にしたら ↩️ 不要を取り消すを付け、取り消したら外す。読んだの
-    ボタンは今の状態のまま)。
+    状態のボタンに差し替える(不要にしたら ↩️ 不要を取り消すを付け、取り消したら外す。読んだと
+    保存版のボタンは今の状態のまま)。
 
     不要にするとき、調べ直しの依頼などでキューに戻っている(queued)item は、未消化一覧の
     「⏭️ 外す」と同じくパスにする(明朝の予定に載せて掘り直さない)。ほかの状態でも受付の順序の
@@ -341,6 +359,7 @@ def _record_dig_dismiss(
                 _mark_processed_callback(conn, callback_id, "dig_dismiss")
             read = is_read(conn, card["item_id"])
             current_dismissed = is_dismissed(conn, card["item_id"])
+            kept = is_kept(conn, card["item_id"])
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -365,13 +384,8 @@ def _record_dig_dismiss(
         else _DIG_DISMISS_ANSWERS[(answer_dismissed, written)]
     )
     api.answer_callback_query(callback_id, text=answer)
-    keyboard = dig_card_keyboard(
-        dig_result_id,
-        card["canonical_url"],
-        with_requests=config.dig.answer_daily_cap > 0,
-        read=read,
-        dismissed=current_dismissed,
-        translation=bool(card["has_translation"]),
+    keyboard = _dig_card_board(
+        config, dig_result_id, card, read=read, dismissed=current_dismissed, kept=kept
     )
     _edit_markup_best_effort(api, callback, keyboard, logger)
 

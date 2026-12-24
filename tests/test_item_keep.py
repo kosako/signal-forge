@@ -1,0 +1,363 @@
+"""1 つの記事を扱うメッセージに付ける「⭐ 保存版」(GH#757。設計 04 §3・06 §11)。"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from app.config import Config
+from app.db import apply_migrations, connect
+from app.delivery.poller import poll_once
+from app.delivery.surveys import followup_keyboard
+from app.delivery.telegram import dig_card_keyboard, reaction_keyboard
+from tests.test_followup_buttons import MESSAGE_ID, NOW, add_marked_item, send_followups
+from tests.test_followup_buttons import press as followup_press
+from tests.test_poller import (
+    CHAT_ID,
+    FakeApi,
+    FakeWorker,
+    add_dig_card,
+    add_digest_item_messages,
+    answer_config,
+    dig_button,
+    make_callback_update,
+    reaction_press,
+)
+
+logger = logging.getLogger("test-item-keep")
+
+KEPT = "⭐ 保存版にしました"
+KEPT_WITH_HINT = f"{KEPT}。良かった点は、このメッセージへのリプライで残せます"
+REJECTED = "⚠️ この記事には対応できません"
+
+
+@pytest.fixture
+def conn(tmp_path: Path) -> sqlite3.Connection:
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path)
+    conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'feed')")  # id=2
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Config:
+    return answer_config(tmp_path)
+
+
+def digest_press(item: int, code: str, *, update_id: int = 1, markup: dict | None = None) -> dict:
+    update = make_callback_update(item, update_id=update_id, data=f"g:{item}:{code}")
+    update["callback_query"]["message"]["reply_markup"] = markup or reaction_keyboard(item)
+    return update
+
+
+def poll(conn, config: Config, *updates: dict) -> FakeApi:
+    api = FakeApi([list(updates)])
+    poll_once(conn, config, api, logger, now_fn=lambda: NOW, dig_now_worker=FakeWorker())
+    assert conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0] == 0
+    return api
+
+
+def kept(conn) -> list[int]:
+    return [row["item_id"] for row in conn.execute("SELECT item_id FROM item_keeps ORDER BY 1")]
+
+
+def add_dig_card_for(conn, item: int, *, message_id: int = 700) -> int:
+    dig_id = conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text, message_id) "
+        "VALUES (?, 'note', 'カード', ?)",
+        (item, message_id),
+    ).lastrowid
+    conn.commit()
+    return dig_id
+
+
+# --- 付ける・外す ---
+
+
+def test_keep_and_undo_from_digest_item(conn, config) -> None:
+    [item] = add_digest_item_messages(conn)
+    api = poll(conn, config, digest_press(item, "k"))
+
+    assert kept(conn) == [item]
+    assert api.answered == [("cb1", KEPT_WITH_HINT)]
+    assert api.edited == [(CHAT_ID, 55, reaction_keyboard(item, kept=True))]
+
+    api = poll(conn, config, digest_press(item, "o", update_id=2))
+
+    assert kept(conn) == []
+    assert api.answered == [("cb2", "保存版から外しました")]
+    assert api.edited == [(CHAT_ID, 55, reaction_keyboard(item))]
+    # 反応・読んだの台帳(KPI・今の重点・週の仮説の問いの材料)には書かない
+    assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("answer_daily_cap", [20, 0])
+def test_keep_and_undo_from_dig_card(conn, tmp_path, answer_daily_cap) -> None:
+    config = answer_config(tmp_path, cap=answer_daily_cap)
+    _item, dig_id = add_dig_card(conn)
+    api = poll(conn, config, dig_button(dig_id, "k"), dig_button(dig_id, "o", update_id=2))
+
+    def board(*, kept: bool) -> dict:
+        with_requests = answer_daily_cap > 0
+        return dig_card_keyboard(
+            dig_id, "https://a/dig/700", with_requests=with_requests, kept=kept
+        )
+
+    assert api.answered == [("cb1", KEPT_WITH_HINT), ("cb2", "保存版から外しました")]
+    assert api.edited == [(CHAT_ID, 700, board(kept=True)), (CHAT_ID, 700, board(kept=False))]
+    assert kept(conn) == []
+
+
+def test_keep_from_dig_card_records_the_item_not_the_card(conn, config) -> None:
+    add_digest_item_messages(conn)  # 記事の id と深掘りの id をずらす
+    item, dig_id = add_dig_card(conn)
+    assert item != dig_id
+
+    poll(conn, config, dig_button(dig_id, "k"))
+
+    assert kept(conn) == [item]
+
+
+def test_keep_and_undo_from_followup(conn, config) -> None:
+    item = add_marked_item(conn)
+    [sent] = send_followups(conn, config)
+    api = poll(conn, config, followup_press(item, "k", markup=sent))
+
+    assert kept(conn) == [item]
+    # 追い掛けへのリプライは受け付けていないので、案内しない
+    assert api.answered == [("cb1", KEPT)]
+    board = followup_keyboard(
+        item, with_now=True, with_translation=True, with_detail=True, kept=True
+    )
+    assert api.edited == [(CHAT_ID, MESSAGE_ID, board)]
+
+    api = poll(
+        conn, config, followup_press(item, "o", update_id=2, callback_id="cb2", markup=board)
+    )
+
+    assert kept(conn) == []
+    assert api.edited == [(CHAT_ID, MESSAGE_ID, sent)]
+    assert [row["kind"] for row in conn.execute("SELECT kind FROM signals")] == ["reaction"]
+
+
+def test_messages_of_the_same_item_share_one_record(conn, config) -> None:
+    # 朝の記事で付けた ⭐ を、深掘りカードから外せる
+    [item] = add_digest_item_messages(conn)
+    dig_id = add_dig_card_for(conn, item)
+
+    api = poll(
+        conn,
+        config,
+        digest_press(item, "k"),
+        dig_button(dig_id, "k", update_id=2),  # カードの盤面はまだ ⭐ の無い表示
+        dig_button(dig_id, "o", update_id=3),
+    )
+
+    assert [text for _, text in api.answered] == [
+        KEPT_WITH_HINT,
+        "⭐ 保存版にしてあります",
+        "保存版から外しました",
+    ]
+    assert kept(conn) == []
+
+
+# --- ほかのボタンとの組み合わせ ---
+
+
+def test_other_buttons_keep_the_star(conn, config) -> None:
+    [item] = add_digest_item_messages(conn)
+    dig_id = add_dig_card_for(conn, item)
+    board = reaction_keyboard(item, with_now=True)
+    api = poll(
+        conn,
+        config,
+        digest_press(item, "k", markup=board),
+        reaction_press(item, "up", update_id=2, markup=board),
+        digest_press(item, "n", update_id=3, markup=board),
+        dig_button(dig_id, "r", update_id=4),
+        dig_button(dig_id, "x", update_id=5),
+    )
+
+    def card(**state: bool) -> dict:
+        return dig_card_keyboard(
+            dig_id, "https://a/now/55", with_requests=True, read=True, kept=True, **state
+        )
+
+    now_marked = api.edited[2][2]["inline_keyboard"][1][0]["text"].endswith("✓")
+    assert [markup for _, _, markup in api.edited] == [
+        reaction_keyboard(item, with_now=True, kept=True),
+        reaction_keyboard(item, selected="up", with_now=True, kept=True),
+        reaction_keyboard(item, selected="up", with_now=True, now_marked=now_marked, kept=True),
+        card(),
+        card(dismissed=True),
+    ]
+    assert kept(conn) == [item]
+
+
+def test_star_keeps_the_other_marks(conn, config) -> None:
+    [item] = add_digest_item_messages(conn)
+    dig_id = add_dig_card_for(conn, item)
+    api = poll(
+        conn,
+        config,
+        reaction_press(item, "dig", update_id=1, markup=reaction_keyboard(item)),
+        digest_press(item, "k", update_id=2),
+        dig_button(dig_id, "r", update_id=3),
+        dig_button(dig_id, "x", update_id=4),
+        dig_button(dig_id, "o", update_id=5),
+    )
+
+    assert api.edited[1][2] == reaction_keyboard(item, selected="dig", kept=True)
+    assert api.edited[4][2] == dig_card_keyboard(
+        dig_id, "https://a/now/55", with_requests=True, read=True, dismissed=True
+    )
+    values = conn.execute("SELECT kind, value FROM signals ORDER BY id").fetchall()
+    assert [tuple(row) for row in values] == [("reaction", "dig"), ("followup_dig", "yes")]
+    assert conn.execute("SELECT count(*) FROM dig_dismissals").fetchone()[0] == 1
+
+
+def test_followup_answer_keeps_the_star(conn, config) -> None:
+    item = add_marked_item(conn)
+    board = followup_keyboard(item, with_detail=True)
+    api = poll(
+        conn,
+        config,
+        followup_press(item, "k", markup=board),
+        followup_press(item, "y", update_id=2, callback_id="cb2", markup=board),
+    )
+
+    assert api.edited[-1][2] == followup_keyboard(item, selected="y", with_detail=True, kept=True)
+
+
+def test_message_sent_before_the_button_gets_it_when_another_is_pressed(conn, config) -> None:
+    [item] = add_digest_item_messages(conn)
+    old = {"inline_keyboard": reaction_keyboard(item)["inline_keyboard"][:1]}
+    api = poll(conn, config, reaction_press(item, "up", update_id=1, markup=old))
+
+    assert api.edited == [(CHAT_ID, 55, reaction_keyboard(item, selected="up"))]
+    assert {"text": "⭐ 保存版", "callback_data": f"g:{item}:k"} in api.edited[0][2][
+        "inline_keyboard"
+    ][1]
+
+
+def test_followup_is_sent_with_the_current_star(conn, config) -> None:
+    item = add_marked_item(conn)
+    conn.execute("INSERT INTO item_keeps (item_id) VALUES (?)", (item,))
+
+    [board] = send_followups(conn, config)
+
+    assert board["inline_keyboard"][-1][-1] == {
+        "text": "⭐ 保存版 ✓",
+        "callback_data": f"f:{item}:o",
+    }
+
+
+# --- 再配達・二重押し・古い盤面 ---
+
+
+def test_redelivery_after_undo_does_not_keep_again(conn, config) -> None:
+    [item] = add_digest_item_messages(conn)
+    api = poll(
+        conn,
+        config,
+        digest_press(item, "k", update_id=1),
+        digest_press(item, "o", update_id=2),
+        digest_press(item, "k", update_id=1),  # 1 回目の再配達
+    )
+
+    assert kept(conn) == []
+    assert api.answered[-1] == ("cb1", "保存版にはしていません")
+    assert api.edited[-1][2] == reaction_keyboard(item)
+    kinds = conn.execute("SELECT callback_id, kind FROM processed_callbacks ORDER BY 1").fetchall()
+    assert [tuple(row) for row in kinds] == [("cb1", "item_keep"), ("cb2", "item_keep")]
+
+
+def test_pressing_the_same_button_twice_writes_once(conn, config) -> None:
+    [item] = add_digest_item_messages(conn)
+    poll(conn, config, digest_press(item, "k"))
+    conn.execute("UPDATE item_keeps SET kept_at = '2026-12-01T00:00:00Z'")
+    api = poll(conn, config, digest_press(item, "k", update_id=2))
+
+    row = conn.execute("SELECT item_id, kept_at FROM item_keeps").fetchall()
+    assert [tuple(r) for r in row] == [(item, "2026-12-01T00:00:00Z")]
+    assert api.answered == [("cb2", "⭐ 保存版にしてあります")]
+
+    api = poll(
+        conn,
+        config,
+        digest_press(item, "o", update_id=3),
+        digest_press(item, "o", update_id=4),
+    )
+    assert [text for _, text in api.answered] == ["保存版から外しました", "保存版にはしていません"]
+
+
+def test_followup_second_press_is_accepted_after_the_board_was_replaced(conn, config) -> None:
+    # 続けて押すと、2 回目が届いたときに盤面はもう ✓ の付いた形に替わっていることがある
+    item = add_marked_item(conn)
+    board = followup_keyboard(item, with_detail=True, kept=True)
+    conn.execute("INSERT INTO item_keeps (item_id) VALUES (?)", (item,))
+
+    api = poll(conn, config, followup_press(item, "k", markup=board))
+
+    assert api.answered == [("cb1", "⭐ 保存版にしてあります")]
+
+
+# --- 結び付かないボタン・失敗 ---
+
+
+def other_message(update: dict, **message: object) -> dict:
+    update["callback_query"]["message"].update(message)
+    return update
+
+
+@pytest.mark.parametrize("surface", ["g", "d", "f"])
+@pytest.mark.parametrize("change", [{"message_id": 9999}, {"chat": {"id": CHAT_ID + 1}}])
+def test_button_on_another_message_is_rejected(conn, config, surface, change) -> None:
+    if surface == "g":
+        [item] = add_digest_item_messages(conn)
+        update = digest_press(item, "k")
+    elif surface == "d":
+        _item, dig_id = add_dig_card(conn)
+        update = dig_button(dig_id, "k")
+    else:
+        item = add_marked_item(conn)
+        board = followup_keyboard(item, with_detail=True)
+        if "message_id" in change:  # 追い掛けの台帳は無い。盤面に ⭐ の無いメッセージを断る
+            board = {"inline_keyboard": board["inline_keyboard"][:1]}
+        update = followup_press(item, "k", markup=board)
+    api = poll(conn, config, other_message(update, **change))
+
+    assert kept(conn) == []
+    assert api.answered == [("cb1", REJECTED)]
+    assert api.edited == []
+
+
+@pytest.mark.parametrize("data", ["b:{item}:k", "s:{item}:k", "g:0:k", "g:x:k", "g:{item}:kk"])
+def test_malformed_keep_callback_writes_nothing(conn, config, data) -> None:
+    [item] = add_digest_item_messages(conn)
+    api = poll(conn, config, make_callback_update(item, data=data.format(item=item)))
+
+    assert kept(conn) == []
+    assert api.edited == []
+
+
+def test_write_failure_is_answered_and_can_be_pressed_again(conn, config) -> None:
+    [item] = add_digest_item_messages(conn)
+    conn.execute(
+        "CREATE TRIGGER fail_keep BEFORE INSERT ON item_keeps "
+        "BEGIN SELECT RAISE(ABORT, 'disk'); END"
+    )
+    api = poll(conn, config, digest_press(item, "k"))
+
+    assert api.answered == [("cb1", "⚠️ 記録失敗、もう一度")]
+    assert api.edited == []
+    assert conn.execute("SELECT count(*) FROM processed_callbacks").fetchone()[0] == 0
+
+    conn.execute("DROP TRIGGER fail_keep")
+    poll(conn, config, digest_press(item, "k", update_id=2))
+    assert kept(conn) == [item]

@@ -40,6 +40,8 @@ from app.delivery.telegram import (
     escape_and_truncate,
     escape_attr,
     escape_text,
+    extra_button_rows,
+    keep_button,
     now_and_translation_buttons,
     pack_line_groups,
     visible_length,
@@ -55,6 +57,7 @@ from app.dig import (
     refetchable_items,
 )
 from app.dig_take import dismissed_items, read_items
+from app.item_keep import kept_items
 from app.item_translation_ledger import translatable_items
 from app.jst import JST, jst_day_bounds_utc, today_jst
 from app.source_health import X_FAILURE_ALERT, source_failure_alerts
@@ -305,13 +308,15 @@ def followup_keyboard(
     with_translation: bool = False,
     translation_marked: bool = False,
     with_detail: bool = False,
+    kept: bool = False,
 ) -> dict:
     """🔖追い掛け(深掘りした?)。selected は y|n。
 
-    2 行目からは GH#720 のボタンで、1 行に 2 つまで並べる(3 つ並べると、携帯の幅で文言が切れる)。
+    2 行目からは GH#720 と GH#757 のボタンで、1 行に 2 つまで並べる(3 つ並べると、携帯の幅で文言が
+    切れる)。
     digest の記事と同じ「⚡ 今すぐ深掘り」と「🇯🇵 和訳」は、使える記事にだけ付ける。今すぐの code は
     w(n は「いいえ」)。「📖 詳しく」は digest の記事の本文を返信で送る。何度でも押せるので、✓ は
-    付けない。
+    付けない。最後の「⭐ 保存版」はどの記事にも付け、kept(保存版にしてある)なら ✓ を付ける。
     """
     rows = [
         [
@@ -329,8 +334,8 @@ def followup_keyboard(
     )
     if with_detail:
         extra.append({"text": "📖 詳しく", "callback_data": f"f:{item_id}:m"})
-    rows += [extra[i : i + 2] for i in range(0, len(extra), 2)]
-    return {"inline_keyboard": rows}
+    extra.append(keep_button(f"f:{item_id}", kept))
+    return {"inline_keyboard": rows + extra_button_rows(extra)}
 
 
 class BacklogButtons(NamedTuple):
@@ -1615,6 +1620,7 @@ def _followup_keyboards(
     ⚡ 今すぐは夜の一覧の行と同じ条件(_can_dig_now)で、深掘りの段が動いているときだけ付ける。
     今すぐの依頼を受け付けてある記事には、✓ を付けて送る。🇯🇵 和訳は digest の記事と同じ条件。
     📖 詳しくはどの記事にも付ける(🔖 は digest に載せた記事にだけ付き、どれにも分析がある)。
+    ⭐ 保存版(GH#757)もどの記事にも付け、保存版にしてある記事には ✓ を付けて送る。
     """
     now_ids: set[int] = set()
     if config.dig.daily_cap > 0:
@@ -1628,6 +1634,7 @@ def _followup_keyboards(
         }
     now_marked = dig_now_marked(conn, now_ids)
     translation_ids = translatable_items(conn, config, item_ids)
+    kept_ids = kept_items(conn, item_ids)
     return {
         item_id: followup_keyboard(
             item_id,
@@ -1635,6 +1642,7 @@ def _followup_keyboards(
             now_marked=item_id in now_marked,
             with_translation=item_id in translation_ids,
             with_detail=True,
+            kept=item_id in kept_ids,
         )
         for item_id in item_ids
     }

@@ -71,6 +71,7 @@ from app.delivery.poller_followup import (
     _record_followup_now,
     _record_followup_translation,
 )
+from app.delivery.poller_keep import KEEP_CODES, KEEP_PREFIXES, _record_keep
 from app.delivery.poller_messages import (
     _DIGEST_NOTE_SQL,
     _ITEM_NOTE_SQL,
@@ -690,6 +691,20 @@ def _handle_callback(
                 logger,
                 now_fn(),
                 dig_now_worker,
+            )
+            return
+        # ⭐ 保存版(GH#757)。朝の記事(g)・深掘りカード(d)・追い掛け(f)で共通の操作
+        if prefix in KEEP_PREFIXES and arg.isdigit() and code in KEEP_CODES:
+            _record_keep(
+                conn,
+                config,
+                api,
+                callback,
+                callback_id,
+                prefix,
+                int(arg),
+                KEEP_CODES[code],
+                logger,
             )
             return
         if prefix == "g" and arg.isdigit() and code == "n":

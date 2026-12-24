@@ -24,6 +24,7 @@ sources 1 ──< items ──1 documents              (本文キャッシュ、
                 │ ├──1 dig_queue               (深掘りキュー。GH#104)
                 │ ├──< dig_results ──< dig_questions (深掘りの実行結果 / カードへの質問と返事。GH#105・#126)
                 │ ├──< item_translations       (記事の和訳の依頼と結果。GH#719)
+                │ ├──1 item_keeps              (⭐ 保存版にした記事。GH#757)
                 │ └── dup_of_item_id ──> items (自己参照: 24h dedup の親)
 signals(kind='survey_*') … item_id NULL(日単位の回答)
 x_signals ──> items(item_id NULL 可)          (X の興味シグナル。🔖 だけ items に紐付く。GH#58・#99)
@@ -442,6 +443,7 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 - `item_translations`(migration 058。GH#719)= 記事の和訳(設計 06 §10)の依頼と結果。1 回の依頼が 1 行。`item_id`・`reply_to_message_id`(返信先のメッセージ)・`status`(requested → running → done / failed)・`failure`(失敗の種類。例外の型名か `interrupted` / `no_source` / `empty` / `expired`。外部由来の本文は残さない)を持つ。失敗した行を除いて、同じ記事の同じメッセージの依頼は 1 行だけ(部分 UNIQUE)。失敗した行は残し、頼み直しは新しい行にする。1 日の上限は、失敗した分も含めた受け付けの数(`requested_at` を JST の暦日で数える)で判定するため
   - `translation_ja` は送る前に記帳し、送信に失敗しても LLM を呼び直さない。`sent_parts` は送り終えた通数で、途中で送れなくなったら続きから送る。`sent_at` は和訳か、作れなかった知らせを送り終えた時刻
   - `translated_at` は訳した時刻。同じ記事のほかの依頼や深掘りの対訳を使い回したときは、元の時刻を写す。使い回しで、§6 の削除ジョブが消す時期を延ばさないため
+- `item_keeps`(migration 060。GH#757)= 「⭐ 保存版」にした記事(設計 06 §11)。`item_id`(主キー。1 つの記事に 1 行)と `kept_at`(保存版にした時刻)を持つ。朝の記事・深掘りカード・追い掛けのどのメッセージから押しても同じ行になり、外すと行を消す。`signals` には書かないので、KPI、ソースの健康診断、今の重点、週の仮説の問いには影響しない。期限は無く、削除ジョブ(§6)の対象にしない
 - sources の行 `hn:focus`(GH#433 の 5 本目)= 今の重点の検索の語で Hacker News を検索した記事の帰属先(設計 02 §6)。type は rss(本文の抽出・保存の期間・ノートへの書き出しが RSS の記事と同じ)、config は `{"mode": "hn_focus"}`、enabled=0(collect の段では回さない。`x:bookmark` と同じ)。migration は無く、focus_collect 段が初めて走るときに作る。同じ名前で別の形の行があれば、記事を混ぜずに段の失敗にする
 
 ## 8. digests

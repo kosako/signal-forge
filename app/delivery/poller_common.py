@@ -14,6 +14,7 @@ from app.delivery.telegram import (
 from app.dig import (
     dig_now_marked,
 )
+from app.item_keep import is_kept
 from app.item_translation_ledger import translation_accepted
 
 # callback_data の code → signals.value(設計 04 §3 / 01 §7)
@@ -98,11 +99,12 @@ def _digest_item_message(
 def _digest_item_keyboard(
     conn: sqlite3.Connection, callback: dict, item_id: int, *, selected: str | None
 ) -> dict:
-    """digest の記事の盤面を作り直す(反応の ✓ = selected、今すぐと和訳の ✓ = 今の状態)。
+    """digest の記事の盤面を作り直す(反応の ✓ = selected、今すぐ・和訳・保存版の ✓ = 今の状態)。
 
     今すぐ(GH#388)と和訳(GH#719)のボタンは、押されたメッセージに付いていたときだけ残す
     (送ったときに条件に合わなかった記事と、そのボタンができる前の配信には付いていない)。Telegram の
-    値の文言は使わず、callback_data だけを読む。
+    値の文言は使わず、callback_data だけを読む。保存版(GH#757)は条件が無いので、いつも付ける
+    (ボタンができる前の配信でも、どれかのボタンを押すと付く)。
     """
     shown = _shown_callback_data(callback)
     message = callback.get("message")
@@ -118,6 +120,7 @@ def _digest_item_keyboard(
         translation_marked=with_translation
         and type(message_id) is int
         and translation_accepted(conn, item_id, message_id),
+        kept=is_kept(conn, item_id),
     )
 
 

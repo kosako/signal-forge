@@ -25,6 +25,7 @@ from app.delivery.poller_translation import _accept_translation
 from app.delivery.surveys import followup_keyboard
 from app.delivery.telegram import DeliveryError, TelegramApi, item_card_text
 from app.dig import dig_now_marked
+from app.item_keep import is_kept
 from app.item_translation_ledger import translation_accepted
 
 
@@ -43,7 +44,7 @@ def _followup_board(conn: sqlite3.Connection, callback: dict, item_id: int) -> d
     """追い掛けの盤面を作り直す。はい / いいえの ✓ は最新の followup_dig、ほかの ✓ は今の状態。
 
     ほかのボタンは、押されたメッセージに付いていたときだけ残す(送ったときに条件に合わなかった記事と、
-    そのボタンができる前の追い掛けには付いていない)。
+    そのボタンができる前の追い掛けには付いていない)。保存版(GH#757)は条件が無いので、いつも付ける。
     """
     shown = _shown_callback_data(callback)
     with_now = f"f:{item_id}:w" in shown
@@ -65,6 +66,7 @@ def _followup_board(conn: sqlite3.Connection, callback: dict, item_id: int) -> d
         and type(message_id) is int
         and translation_accepted(conn, item_id, message_id),
         with_detail=f"f:{item_id}:m" in shown,
+        kept=is_kept(conn, item_id),
     )
 
 

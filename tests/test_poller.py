@@ -2638,27 +2638,28 @@ def test_dig_card_keyboard_only_links_safe_urls(url, has_url_button) -> None:
 READ = {"text": "✅ 読んだ", "callback_data": "d:5:r"}
 UNREAD = {"text": "↩️ 読んだを取り消す", "callback_data": "d:5:u"}
 UNDISMISS = {"text": "↩️ 不要を取り消す", "callback_data": "d:5:y"}
+KEEP = {"text": "⭐ 保存版", "callback_data": "d:5:k"}
+KEPT = {"text": "⭐ 保存版 ✓", "callback_data": "d:5:o"}
 
 
 @pytest.mark.parametrize(
-    ("read", "dismissed", "row"),
+    ("read", "dismissed", "kept", "rows"),
     [
-        (False, False, [READ]),
-        (True, False, [UNREAD]),
-        (False, True, [READ, UNDISMISS]),
-        (True, True, [UNREAD, UNDISMISS]),
+        (False, False, False, [[READ, KEEP]]),
+        (True, False, False, [[UNREAD, KEEP]]),
+        (True, False, True, [[UNREAD, KEPT]]),
+        (False, True, False, [[READ, KEEP], [UNDISMISS]]),
+        (True, True, True, [[UNREAD, KEPT], [UNDISMISS]]),
     ],
 )
-def test_dig_card_keyboard_has_read_and_dismiss_row(read, dismissed, row) -> None:
-    # GH#398: 2 行目は ✅ 読んだ。押した後は取り消すボタン。👎 不要は付けず(GH#706)、不要にして
-    # ある item にだけ ↩️ 不要を取り消すを付ける。返事をしない設定でも付ける
-    keyboard = dig_card_keyboard(
-        5, "https://a.example/1", with_requests=True, read=read, dismissed=dismissed
-    )
-    assert keyboard["inline_keyboard"][1] == row
-    assert dig_card_keyboard(5, None, with_requests=False, read=read, dismissed=dismissed) == {
-        "inline_keyboard": [row]
-    }
+def test_dig_card_keyboard_has_read_keep_and_dismiss_rows(read, dismissed, kept, rows) -> None:
+    # GH#398: 2 行目は ✅ 読んだ。押した後は取り消すボタン。その右に ⭐ 保存版(GH#757)。👎 不要は
+    # 付けず(GH#706)、不要にしてある item にだけ ↩️ 不要を取り消すを付ける。返事をしない設定でも
+    # 付ける
+    state = {"read": read, "dismissed": dismissed, "kept": kept}
+    keyboard = dig_card_keyboard(5, "https://a.example/1", with_requests=True, **state)
+    assert keyboard["inline_keyboard"][1:] == rows
+    assert dig_card_keyboard(5, None, with_requests=False, **state) == {"inline_keyboard": rows}
 
 
 TRANSLATION = {"text": "🇯🇵 和訳", "callback_data": "d:5:j"}
@@ -2673,7 +2674,7 @@ def test_dig_card_keyboard_has_translation_button_only_when_asked() -> None:
         TRANSLATION,
     ]
     assert dig_card_keyboard(5, None, with_requests=False, translation=True) == {
-        "inline_keyboard": [[TRANSLATION], [READ]]
+        "inline_keyboard": [[TRANSLATION], [READ, KEEP]]
     }
     assert "d:5:j" not in str(dig_card_keyboard(5, "https://a.example/1", with_requests=True))
 
@@ -2938,6 +2939,7 @@ def test_read_button_records_read_and_undo(conn, tmp_path) -> None:
     assert api.answered == [("cb2", "↩️ 読んだを取り消しました(夜の一覧に戻ります)")]
     assert api.edited[0][2]["inline_keyboard"][1] == [
         {"text": "✅ 読んだ", "callback_data": f"d:{dig_id}:r"},
+        {"text": "⭐ 保存版", "callback_data": f"d:{dig_id}:k"},
     ]
 
 
@@ -3545,14 +3547,18 @@ def translation_rows(conn) -> list[tuple]:
         ({}, ["⚡ 今すぐ深掘り", "🇯🇵 和訳"]),
         ({"now_marked": True}, ["⚡ 今すぐ深掘り ✓", "🇯🇵 和訳"]),
         ({"translation_marked": True}, ["⚡ 今すぐ深掘り", "🇯🇵 和訳 ✓"]),
-        ({"with_now": False, "translation_marked": True}, ["🇯🇵 和訳 ✓"]),
+        ({"with_now": False, "translation_marked": True}, ["🇯🇵 和訳 ✓", "⭐ 保存版"]),
+        ({"with_translation": False, "kept": True}, ["⚡ 今すぐ深掘り", "⭐ 保存版 ✓"]),
     ],
 )
 def test_reaction_keyboard_marks_now_and_translation_separately(marks, second_row) -> None:
     board = reaction_keyboard(7, **{"with_now": True, "with_translation": True, **marks})
 
     assert [b["text"] for b in board["inline_keyboard"][1]] == second_row
-    assert board["inline_keyboard"][1][-1]["callback_data"] == "g:7:j"
+    # 3 つあるときは、⭐ 保存版(GH#757)を次の行に送る
+    assert [b["callback_data"] for row in board["inline_keyboard"][2:] for b in row] == (
+        ["g:7:k"] if "⭐" not in "".join(second_row) else []
+    )
 
 
 def test_digest_translation_button_accepts_request(conn, tmp_path) -> None:
