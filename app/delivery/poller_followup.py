@@ -15,6 +15,7 @@ from app.config import Config
 from app.delivery.answer_worker import DigNowWorker, TranslateWorker
 from app.delivery.poller_backlog import _accept_dig_now
 from app.delivery.poller_common import (
+    _answer_best_effort,
     _edit_markup_best_effort,
     _mark_processed_callback,
     _owner_message_id,
@@ -135,13 +136,9 @@ def _record_followup_detail(
     if message_id is None:
         _reject(api, callback_id, logger)
         return
-    log_extra = {"stage": "poll", "item_id": item_id}
     answer = _send_followup_detail(conn, config, api, callback_id, item_id, message_id, logger)
-    try:
-        api.answer_callback_query(callback_id, text=answer)
-    except DeliveryError as e:
-        # 応答の期限切れなど。送信は終わっているので、処理の失敗(押し直しを促す通知)にしない
-        logger.warning(f"詳しくのボタンに応答できなかった: {e}", extra=log_extra)
+    log_extra = {"stage": "poll", "item_id": item_id}
+    _answer_best_effort(api, callback_id, answer, logger, log_extra)
 
 
 def _send_followup_detail(

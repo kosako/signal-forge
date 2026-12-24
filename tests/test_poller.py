@@ -175,7 +175,13 @@ def make_callback_update(
         "data": data if data is not None else f"s:{item_id}:{code}",
     }
     if with_message:
-        callback["message"] = {"message_id": 55, "chat": {"id": CHAT_ID}}
+        # Telegram は押されたメッセージの盤面も渡す。押したボタンだけの盤面にする
+        button = {"text": "押したボタン", "callback_data": callback["data"]}
+        callback["message"] = {
+            "message_id": 55,
+            "chat": {"id": CHAT_ID},
+            "reply_markup": {"inline_keyboard": [[button]]},
+        }
     return {"update_id": update_id, "callback_query": callback}
 
 

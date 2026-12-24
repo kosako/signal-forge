@@ -124,6 +124,19 @@ def _digest_item_keyboard(
     )
 
 
+def _answer_best_effort(
+    api: TelegramApi, callback_id: str, text: str, logger: logging.Logger, log_extra: dict
+) -> None:
+    """記録や送信を終えた後の answer。失敗しても(応答の期限切れなど)、後の処理に進む。
+
+    失敗を投げると盤面の更新が飛び、終わっている操作に、押し直しを促す通知が出る。
+    """
+    try:
+        api.answer_callback_query(callback_id, text=text)
+    except DeliveryError as e:
+        logger.warning(f"ボタンに応答できなかった: {e}", extra=log_extra)
+
+
 def _edit_markup_best_effort(
     api: TelegramApi, callback: dict, markup: dict, logger: logging.Logger
 ) -> None:
