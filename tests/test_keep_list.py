@@ -120,6 +120,40 @@ def test_external_text_stays_on_one_line_without_control_characters(conn, config
     assert not [line for line in text.split("\n") if line.startswith("  深掘り:")]
 
 
+def test_note_path_keeps_spaces_and_stays_on_one_line(conn, tmp_path) -> None:
+    # 連続する空白は path の一部。1 個に潰すと、表示した path でノートを開けない
+    vault = "/My  Vault" + chr(0x0A) + chr(0x1B) + chr(0x2028) + "x"
+    item = add_item(conn, "https://a.example/1")
+    keep(conn, item, "2026-12-01T00:00:00Z")
+    add_dig(conn, item, "二つ  空白")
+    config = Config(config_dir=tmp_path, obsidian=ObsidianConfig(vault_path=vault))
+
+    escaped = "/My  Vault@n@x1b@u2028x".replace("@", chr(0x5C))
+    line = f"  深掘り: {escaped}/SignalForge/DeepDive/二つ  空白.md"
+    assert render_kept(conn, config).split(chr(0x0A))[-1] == line
+
+
+def test_all_parts_are_read_at_the_same_point_in_time(conn, config, tmp_path) -> None:
+    # 記事を読んだ直後に、受信デーモンが ⭐ を外した
+    item = add_item(conn, "https://a.example/1")
+    keep(conn, item, "2026-12-01T00:00:00Z")
+    add_dig(conn, item, "ノート")
+    reader = sqlite3.connect(tmp_path / "intel.db")
+    reader.row_factory = sqlite3.Row
+
+    def undo_before_notes(statement: str) -> None:
+        if "FROM item_notes" in statement:
+            conn.execute("DELETE FROM item_keeps")
+
+    reader.set_trace_callback(undo_before_notes)
+    text = render_kept(reader, config)
+    reader.set_trace_callback(None)
+
+    assert "深掘り: /vault/SignalForge/DeepDive/ノート.md" in text
+    assert render_kept(reader, config).startswith("⭐ 保存版にした記事はありません")
+    reader.close()
+
+
 def test_item_without_analysis_and_vault(conn, tmp_path) -> None:
     # 分析の前に送った URL の投入などでも、保存版の行は落とさない
     item = conn.execute(
@@ -142,11 +176,11 @@ def test_empty_list_tells_how_to_add(conn, config) -> None:
     assert render_kept(conn, config).startswith("⭐ 保存版にした記事はありません")
 
 
-def write_config(tmp_path: Path) -> Path:
+def write_config(tmp_path: Path, db_name: str = "intel.db") -> Path:
     conf = tmp_path / "conf"
     conf.mkdir()
     (conf / "config.toml").write_text(
-        f'[storage]\ndb_path = "{tmp_path / "intel.db"}"\n', encoding="utf-8"
+        f'[storage]\ndb_path = "{tmp_path / db_name}"\n', encoding="utf-8"
     )
     return conf
 
@@ -167,12 +201,31 @@ def test_cli_only_reads_the_db(conn, tmp_path) -> None:
 def test_cli_does_not_create_or_migrate_the_db(tmp_path) -> None:
     conf = write_config(tmp_path)
     result = CliRunner().invoke(app, ["kept", "--config-dir", str(conf)])
-    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit) and result.exit_code == 1
+    assert "DB がまだ無い" in result.output
     assert not (tmp_path / "intel.db").exists()
 
     sqlite3.connect(tmp_path / "intel.db").execute("CREATE TABLE items (id INTEGER)").close()
     before = (tmp_path / "intel.db").read_bytes()
     result = CliRunner().invoke(app, ["kept", "--config-dir", str(conf)])
-    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit) and result.exit_code == 1
     assert "migration" in result.output
     assert (tmp_path / "intel.db").read_bytes() == before
+
+
+@pytest.mark.parametrize("command", ["kept", "x-insights", "focus", "weekly"])
+@pytest.mark.parametrize("name", ["intel.db#2", "intel.db?mode=rwc", "100%41.db"])
+def test_display_commands_open_the_configured_file(tmp_path, command, name) -> None:
+    # URI の区切りになる文字を含む名前でも、別の file を開いたり作ったりしない
+    conf = write_config(tmp_path, name)
+    result = CliRunner().invoke(app, [command, "--config-dir", str(conf)])
+    assert isinstance(result.exception, SystemExit) and result.exit_code == 1
+    assert "DB がまだ無い" in result.output
+    assert [path.name for path in tmp_path.iterdir()] == ["conf"]
+
+    db_path = tmp_path / name
+    conn = connect(db_path)
+    apply_migrations(conn, db_path)
+    conn.close()
+    result = CliRunner().invoke(app, [command, "--config-dir", str(conf)])
+    assert result.exit_code == 0, result.output

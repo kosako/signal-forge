@@ -18,11 +18,25 @@ from app.jst import JST
 
 # 端末の制御に使われる文字(C0・DEL・C1)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# path の表示を崩す文字(端末の制御と行の区切り)。空白は path の一部なので残す
+_PATH_BREAK = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _INDENT = "  "
 
 
 def render_kept(conn: sqlite3.Connection, config: Config) -> str:
-    """保存版にした記事を、付けた時刻の新しい順に並べる(読み取りだけ)。"""
+    """保存版にした記事を、付けた時刻の新しい順に並べる(読み取りだけ)。
+
+    記事・リプライ・ノートを同じ時点の DB から読む(途中で ⭐ を外されても、中身の欠けた記事を
+    出さない)。
+    """
+    conn.execute("BEGIN")
+    try:
+        return _render(conn, config)
+    finally:
+        conn.execute("ROLLBACK")
+
+
+def _render(conn: sqlite3.Connection, config: Config) -> str:
     rows = conn.execute(
         """
         SELECT keeps.item_id, keeps.kept_at, items.title, items.canonical_url,
@@ -81,11 +95,11 @@ def _grouped(conn: sqlite3.Connection, sql: str) -> dict[int, list[sqlite3.Row]]
 
 
 def _note_path(config: Config, note_name: str) -> str:
-    """ノートの path。vault が未設定なら、vault の中の相対 path。"""
+    """ノートの path(vault が未設定なら、vault の中の相対 path)。表示を崩す文字だけ escape する。"""
     path = Path(config.obsidian.folder) / DEEPDIVE_FOLDER / f"{note_name}.md"
     if config.obsidian.vault_path is not None:
         path = Path(config.obsidian.vault_path).expanduser() / path
-    return _one_line(str(path))
+    return _PATH_BREAK.sub(lambda match: ascii(match.group())[1:-1], str(path))
 
 
 def _jst_day(created_at: str) -> str:
