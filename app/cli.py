@@ -20,6 +20,11 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
+reader_app = typer.Typer(
+    help="外のアプリへ渡す JSON を出す(読取専用。ADR 0008)。", no_args_is_help=True
+)
+app.add_typer(reader_app, name="reader")
+
 # 手動 backfill は日次予算の別枠なので、CLI で費用に直結する件数を制限する(GH#608)。
 X_SIGNALS_BACKFILL_MAX_LIMIT = 200
 X_SIGNALS_BACKFILL_DEFAULT_LIMIT = 100
@@ -638,6 +643,39 @@ def kept(
         raise typer.Exit(code=1) from None
     finally:
         conn.close()
+
+
+@reader_app.command(name="list")
+def reader_list_command(
+    config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
+    known: typer.FileText | None = typer.Option(
+        None,
+        encoding="utf-8",
+        help="前に受け取った id と rev の JSON。変わった項目だけを出す(- なら標準入力)",
+    ),
+) -> None:
+    """記事・ニュース・深掘り・調査の一覧を JSON で出す(読取専用。GH#763・設計 07)。"""
+    import json
+
+    from app.config import load_config
+    from app.reader_list import parse_known, reader_list
+
+    try:
+        revs = parse_known(known.read()) if known is not None else None
+    except ValueError as e:
+        typer.echo(f"--known を読めない({e})", err=True)
+        raise typer.Exit(code=2) from None
+    config = load_config(config_dir)
+    conn = _open_readonly(config.db_path)
+    try:
+        result = reader_list(conn, config, revs)
+    except sqlite3.OperationalError as e:
+        typer.echo(f"DB が読めない({e})。migration 未適用なら intel run で適用", err=True)
+        raise typer.Exit(code=1) from None
+    finally:
+        conn.close()
+    # ASCII だけで出す(別の process から呼ばれ、文字コードの設定が無くても壊れないように)
+    typer.echo(json.dumps(result))
 
 
 @app.command()

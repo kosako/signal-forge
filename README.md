@@ -171,6 +171,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 | `x-insights` | X の興味シグナルの週次インサイトを表示する | 読み取り専用(migration も当てない) |
 | `focus` | 今の重点(興味シグナルから見つけた話題と重み)を表示する。`--update` で朝バッチの focus 段を走らせてから表示する([設計 03 §4.1](docs/design/03-analysis-ranking.md)) | 既定は読み取り専用(migration も当てない)。`--update` は LLM を呼び、台帳に書く |
 | `kept` | 「⭐ 保存版」にした記事の一覧を表示する([設計 06 §11](docs/design/06-deepdive-experience.md)) | 読み取り専用(migration も当てない) |
+| `reader list` | 朝の記事・ニュース・深掘り・調査の一覧を、外のアプリへ渡す JSON で出す([設計 07](docs/design/07-outside-reader.md)) | `--known FILE` 前に受け取った id と rev を渡すと、変わった項目だけを出す(`-` なら標準入力)。読み取り専用(migration も当てない) |
 | `poll` | 受信デーモン(long polling で常駐、内蔵タイマー付き) | 通常は launchd が起動する |
 | `run` | 朝バッチの全段を順に実行する | `--force` 当日のダイジェストを作り直し、Telegram にも送り直す |
 | `doctor` | 14 項目を検査する。フラグなしでは DB を作らず、無ければ #3 が FAIL。FAIL があれば exit 1 | `--purge` 期限切れの削除だけを行う / `--cost` 当月コストだけを表示する |
