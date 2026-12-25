@@ -4648,6 +4648,16 @@ def test_post_excerpts_stay_in_the_vault_only(conn, config, url, is_post) -> Non
     assert (row["kept_note_markdown"] == note) is not is_post
     assert ("投稿の写し" in row["kept_note_markdown"]) is not is_post
     assert (row["source_note_markdown"] is None) is is_post
+    # 公開の記帳は投稿の対訳を消すので、作らなかったことはノートの名前で見る
+    assert (row["source_note_name"] is None) is is_post
+    # 外のアプリへ渡すカードの中身(GH#763)も同じ
+    assert json.loads(row["card_json"]) == {
+        "title": "日本語見出し",
+        "writer_stance": "現場リーダー向けの週刊ニュースレター著者",
+        "for_you": "あなたの運用と直結します",
+        "for_world": "議論の重心を動かす論考です",
+        "quotes": [] if is_post else [{"text": "投稿の写し", "why": "一言"}],
+    }
 
 
 def test_pending_post_translation_from_an_older_version_is_not_kept(conn, config) -> None:

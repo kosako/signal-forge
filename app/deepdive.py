@@ -1205,6 +1205,7 @@ def _dig_one(
         else note_body
     )
     card_text = _card_text(config, candidate, draft, note_name, source_note_name, review)
+    card_json = _card_json(draft, excerpts=not is_tweet_body)
     review_findings = None
     if review is not None and review.status in ("clean", "revised", "revise_failed"):
         review_findings = json.dumps(
@@ -1219,9 +1220,10 @@ def _dig_one(
             """
             INSERT INTO dig_results
               (item_id, run_id, note_name, source_note_name, angle, card_text,
-               note_markdown, kept_note_markdown, source_note_markdown, translation_ja,
-               review_status, review_findings, review_cost_usd, on_demand, dig_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               card_json, note_markdown, kept_note_markdown, source_note_markdown,
+               translation_ja, review_status, review_findings, review_cost_usd, on_demand,
+               dig_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 candidate.item_id,
@@ -1230,6 +1232,7 @@ def _dig_one(
                 source_note_name,
                 candidate.angle,
                 card_text,
+                card_json,
                 note_body,
                 kept_note_body,
                 source_note_body,
@@ -2212,6 +2215,27 @@ def _card_text(
         f"{_card_quotes(draft)}"
         f"{note_line}\n"
         f"{guide}"
+    )
+
+
+def _card_json(draft: DigDraft, *, excerpts: bool) -> str:
+    """外のアプリへ渡すカードの中身(ADR 0008。欄の形は設計 01 §7)。
+
+    Telegram のカードと同じ材料を、escape も長さの打ち切りもせずに欄へ分ける。excerpts=False
+    (X の投稿)なら引用を入れない。引用への一言は引用が無いと意味を成さないので、一緒に外す。
+    """
+    quotes = draft.quotes if excerpts else []
+    return json.dumps(
+        {
+            "title": draft.title_ja.strip(),
+            "writer_stance": draft.writer_stance.strip(),
+            "for_you": draft.for_you.strip(),
+            "for_world": draft.for_world.strip(),
+            "quotes": [
+                {"text": _quote_text(quote).strip(), "why": quote.why.strip()} for quote in quotes
+            ],
+        },
+        ensure_ascii=False,
     )
 
 
