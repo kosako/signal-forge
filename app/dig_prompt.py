@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import secrets
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -13,6 +12,7 @@ from app.analysis.profile import load_interest_profile
 from app.config import Config
 from app.dig import DigCandidate
 from app.language import looks_japanese
+from app.normalize import is_x_url
 from app.prompting import fill_template, load_writing_guide, sanitize, sanitize_body
 
 # 解説とその直しには書き方の手引きを入れる(GH#381)。直しは解説の入力を含む。
@@ -27,9 +27,6 @@ AUTO_BRIEF = "私の文脈(関心プロファイル)との接点を軸に、主�
 _CARD_TITLE_MAX = 200
 
 _TWEET_QUOTES_MAX = 1  # X の投稿は必要最小限の抜粋だけ(本文非保持 = GH#2)
-
-# ツイート URL(リンクなし 🔖 の canonical)。本文非保持ポリシー(GH#2)の対象判定
-_TWEET_HOSTS = frozenset({"x.com", "twitter.com", "mobile.twitter.com"})
 
 
 class DigQuote(BaseModel):
@@ -78,7 +75,7 @@ def build_dig_prompt(config: Config, candidate: DigCandidate, source_note_name: 
         source_note_link = f"原文/対訳ノート `[[{source_note_name}]]` への wikilink"
     else:
         source_note_link = "原典 URL(原文/対訳ノートは無し)"
-    if _is_tweet_url(candidate.canonical_url):
+    if is_x_url(candidate.canonical_url):
         quote_policy = (
             "引用の制約: この本文は X ポストであり、全文の再掲・長い引用をしない"
             "(必要最小限の抜粋のみ。保存ポリシー上の制約)。"
@@ -86,7 +83,7 @@ def build_dig_prompt(config: Config, candidate: DigCandidate, source_note_name: 
     else:
         quote_policy = "引用は必要な範囲で可(出典を明示)。"
     # 原文からの引用(quotes)の規則(GH#394)。数と長さの上限は _verified_quotes でも守らせる
-    if _is_tweet_url(candidate.canonical_url):
+    if is_x_url(candidate.canonical_url):
         quote_limit = (
             f"この本文は X ポストなので、選ぶのは {_TWEET_QUOTES_MAX} 個まで、ポストの一部の"
             "短い抜粋だけにする(全文や大半を写さない)。"
@@ -140,14 +137,6 @@ def _prompt_body(config: Config, candidate: DigCandidate, nonce: str) -> str:
     if len(body) > limit:
         return sanitize_body(body[:limit], nonce) + "\n(…以降は長さ上限で切り詰め)"
     return sanitize_body(body, nonce)
-
-
-def _is_tweet_url(url: str) -> bool:
-    # canonical_url の正規化(01 §4)が www.x.com を x.com に寄せるのは GH#232 からで、
-    # それより前の行は www つきのまま残るため、ここで剥がしてから判定する(www.x.com が
-    # ポリシー判定をすり抜けて本文が恒久保存される穴。Codex P1)
-    host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
-    return host in _TWEET_HOSTS
 
 
 def _is_japanese_source(candidate: DigCandidate) -> bool:

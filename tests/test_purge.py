@@ -93,6 +93,36 @@ def test_card_translations_older_than_cache_ttl_are_nullified(conn, tmp_path) ->
     ] == [("n31", None, "2026-07-01T00:00:00Z"), ("n29", "和訳", None)]
 
 
+def test_source_notes_older_than_cache_ttl_are_nullified(conn, tmp_path) -> None:
+    # 台帳に残した対訳(原文を含む)も、カードを作った時刻から cache_ttl_days で消す(GH#762)。解説は
+    # 残す。まだ vault に書き出していない行は、本文がほかに無いので消さない
+    item = add_item(conn, "https://a/1", source_id=2, fetched_days_ago=1)
+    # 期限は公開した時刻でなく、カードを作った時刻から数える
+    for name, days, published in (("old", 31, 1), ("recent", 29, 29), ("unsaved", 31, None)):
+        conn.execute(
+            "INSERT INTO dig_results (item_id, note_name, card_text, kept_note_markdown,"
+            " source_note_markdown, created_at, published_at)"
+            " VALUES (?, ?, 'カード', '解説', '対訳', ?, ?)",
+            (
+                item,
+                name,
+                utc_iso(timedelta(days=-days)),
+                utc_iso(timedelta(days=-published)) if published is not None else None,
+            ),
+        )
+
+    counts = purge_expired(conn, Config(config_dir=tmp_path), logger)
+
+    assert counts["source_notes_nullified"] == 1
+    assert [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT note_name, kept_note_markdown, source_note_markdown FROM dig_results"
+            " ORDER BY id"
+        )
+    ] == [("old", "解説", None), ("recent", "解説", "対訳"), ("unsaved", "解説", "対訳")]
+
+
 def test_item_translations_older_than_cache_ttl_are_nullified(conn, tmp_path) -> None:
     # 記事の和訳(GH#719)も同じ期間で消す。数え始めは、頼まれた時刻ではなく訳した時刻
     item = add_item(conn, "https://a/1", source_id=2, fetched_days_ago=1)
@@ -287,6 +317,7 @@ def test_purge_is_idempotent(conn, tmp_path) -> None:
         "short_url_resolutions_deleted": 0,
         "processed_callbacks_deleted": 0,
         "translations_nullified": 0,
+        "source_notes_nullified": 0,
         "item_translations_nullified": 0,
     }
 

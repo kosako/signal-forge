@@ -105,7 +105,6 @@ from app.dig_prompt import (
     DigDraft,
     DigQuote,
     _is_japanese_source,
-    _is_tweet_url,
     _item_meta_lines,
     _prompt_body,
     build_dig_prompt,
@@ -144,6 +143,7 @@ from app.investigate import (
 from app.investigate import close_failed as close_investigation_failed
 from app.investigate_ledger import has_unsent_investigations
 from app.jst import today_jst
+from app.normalize import is_x_url
 from app.prompting import fill_template, sanitize, sanitize_body
 from app.vault_guard import VaultGuard
 
@@ -1164,7 +1164,7 @@ def _dig_one(
 
     # 原文/対訳ノート: ツイート本文のみのアイテムは作らない(X 本文非保持 = GH#2。
     # Web 記事・gist は私的利用の範囲で全文保全・対訳可。設計 06 §5.2)
-    is_tweet_body = _is_tweet_url(candidate.canonical_url)
+    is_tweet_body = is_x_url(candidate.canonical_url)
     source_note_name: str | None = None
     source_note_body: str | None = None
     translation_ja: str | None = None  # カードの 🇯🇵 和訳で送る日本語(GH#708)
@@ -1198,6 +1198,12 @@ def _dig_one(
         # 直した版は引用も出し直すので、もう一度照合する(直さなかった版には何もしない)
         draft = _verified_quotes(config, candidate, draft, logger, run_id)
     note_body = _explainer_note(candidate, draft, source_note_name, review)
+    # 外のアプリへ渡すために公開の後も残す解説(ADR 0008)。X の投稿では、投稿の文の写しを入れずに組む
+    kept_note_body = (
+        _explainer_note(candidate, draft, source_note_name, review, excerpts=False)
+        if is_tweet_body
+        else note_body
+    )
     card_text = _card_text(config, candidate, draft, note_name, source_note_name, review)
     review_findings = None
     if review is not None and review.status in ("clean", "revised", "revise_failed"):
@@ -1213,9 +1219,9 @@ def _dig_one(
             """
             INSERT INTO dig_results
               (item_id, run_id, note_name, source_note_name, angle, card_text,
-               note_markdown, source_note_markdown, translation_ja,
+               note_markdown, kept_note_markdown, source_note_markdown, translation_ja,
                review_status, review_findings, review_cost_usd, on_demand, dig_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 candidate.item_id,
@@ -1225,6 +1231,7 @@ def _dig_one(
                 candidate.angle,
                 card_text,
                 note_body,
+                kept_note_body,
                 source_note_body,
                 translation_ja,
                 review.status if review is not None else None,
@@ -1467,7 +1474,7 @@ def _verified_quotes(
     # 範囲の直後の字(上限で英単語が切れていれば、その続き)。範囲が空白で終わるなら語は続かない
     tail = "" if head[-1:].isspace() else body[len(head) : len(head) + 1]
     tail = tail.translate(_QUOTE_MATCH_TRANSLATION).strip()
-    is_tweet = _is_tweet_url(candidate.canonical_url)
+    is_tweet = is_x_url(candidate.canonical_url)
     japanese = _is_japanese_source(candidate)
     limit = _TWEET_QUOTES_MAX if is_tweet else QUOTES_MAX
     kept: list[DigQuote] = []
@@ -1786,8 +1793,11 @@ def _one_line(value: str, max_length: int) -> str:
     return flattened
 
 
-def _review_callout(review: ReviewOutcome) -> str:
-    """解説ノートの末尾(take 領域の上)に置くレビューの記録(Obsidian の callout)。"""
+def _review_callout(review: ReviewOutcome, *, findings: bool = True) -> str:
+    """解説ノートの末尾(take 領域の上)に置くレビューの記録(Obsidian の callout)。
+
+    指摘は、読み違いを示すために原文を引くことがある。findings=False なら件数の行だけにする。
+    """
     who = f"別 AI のレビュー({review.model})" if review.model else "別 AI のレビュー"
     count = len(review.findings)
     if review.status == "clean":
@@ -1805,7 +1815,7 @@ def _review_callout(review: ReviewOutcome) -> str:
     else:  # revise_failed
         head = f"> [!warning]- {who}: 指摘 {count} 件(直すのに失敗。本文は直す前のまま)"
     lines = [head]
-    for index, finding in enumerate(review.findings, start=1):
+    for index, finding in enumerate(review.findings if findings else (), start=1):
         lines.append(
             f"> {index}. {_REVIEW_SEVERITY_MARKS[finding.severity]} "
             f"{_REVIEW_KIND_LABELS[finding.kind]} — "
@@ -2022,8 +2032,15 @@ def _explainer_note(
     draft: DigDraft,
     source_note_name: str | None,
     review: ReviewOutcome | None = None,
+    *,
+    excerpts: bool = True,
 ) -> str:
-    """解説ノート(kind: deepdive)。フォーマットの正はデモ実物(設計 06 §0・§5.1)。"""
+    """解説ノート(kind: deepdive)。フォーマットの正はデモ実物(設計 06 §0・§5.1)。
+
+    excerpts=False なら、原文の写しが入る所(引用の節と、レビューの指摘の行)を入れない。本文は
+    LLM の文なので、短く引いた語句までは見ない(X の投稿では、長い引用と全文の再掲をプロンプトで
+    禁じている)。
+    """
     frontmatter: dict = {
         "id": candidate.item_id,
         "kind": "deepdive",
@@ -2044,8 +2061,12 @@ def _explainer_note(
         frontmatter["previous"] = f"[[{candidate.previous_note_name}]]"
     if review is not None:
         frontmatter["review"] = review.status  # 別 AI のレビューの結果(GH#153)
-    body = _with_quotes_section(draft.note_markdown.strip(), draft)
-    review_block = f"\n\n{_review_callout(review)}" if review is not None else "\n"
+    body = draft.note_markdown.strip()
+    if excerpts:
+        body = _with_quotes_section(body, draft)
+    review_block = "\n"
+    if review is not None:
+        review_block = f"\n\n{_review_callout(review, findings=excerpts)}"
     # LLM の本文とレビューの指摘は untrusted。本文の側をまとめて直す(GH#377。テンプレートの
     # 部分は直す対象の形を含まないので変わらない)
     allowed = source_urls(candidate.body or "") | {candidate.canonical_url}

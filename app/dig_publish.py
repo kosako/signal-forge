@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
+import re
 import sqlite3
 import stat
 import threading
@@ -21,6 +22,7 @@ from app.dig_take import is_dismissed, is_read
 from app.export.neutralize import neutralize_note
 from app.export.obsidian import atomic_write
 from app.item_keep import is_kept
+from app.normalize import is_x_url
 from app.vault_dir import VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VAULT_TIMEOUT_S, VaultGuard, VaultStalled
 
@@ -30,6 +32,9 @@ DEEPDIVE_FOLDER = "DeepDive"  # vault の folder 配下(書込先はここに限
 # 別の実行が握っていたら、この時間だけ待って諦める(ふだんの公開は数ミリ秒で終わる)
 _PUBLISH_LOCK_NAME = "dig-publish.lock"
 _PUBLISH_LOCK_WAIT_S = VAULT_TIMEOUT_S
+
+# 対訳のノートの名前(deepdive._dig_one)。日本語の記事では、同じ位置が「原文」になる
+_TRANSLATION_NOTE_NAME = re.compile(r"\d+-\d+-対訳-")
 
 
 class DigError(Exception):
@@ -54,7 +59,9 @@ def _publish_pending_notes(
 ) -> list[str]:
     """未公開ノート(過去の中断分を含む)を台帳の本文から vault へ書き出す。
 
-    公開後は本文列を NULL 化して台帳を軽く保つ(恒久保存はノート側 = ADR 0004)。
+    公開後は、解説と、日本語の記事の原文のノートの本文を NULL にする。外のアプリへ渡す解説は、生成の
+    ときに別の列(kept_note_markdown)へ記帳してある(ADR 0008)。対訳(purge が期限で消す)と調査の本文は
+    その列のまま残す。知見の置き場はノート側のまま(ADR 0004)で、公開した行は書き出し直さない。
 
     vault へのアクセスは 1 件ごとに時間の上限を付ける(GH#234。仕組みは GH#145 と同じ)。
     macOS のプライバシーの確認待ちなどで止まると、カードの送信と朝バッチの後続の段・失敗通知
@@ -65,8 +72,9 @@ def _publish_pending_notes(
     """
     failures: list[str] = []
     rows = conn.execute(
-        "SELECT id, item_id, note_name, source_note_name, note_markdown,"
-        " source_note_markdown FROM dig_results WHERE published_at IS NULL ORDER BY id"
+        "SELECT r.id, r.item_id, r.note_name, r.source_note_name, r.note_markdown,"
+        " r.source_note_markdown, i.canonical_url FROM dig_results r"
+        " JOIN items i ON i.id = r.item_id WHERE r.published_at IS NULL ORDER BY r.id"
     ).fetchall()
     # 出来事の調査(GH#415)の未公開のノートも、同じロック・同じ時間の上限で書き出す
     investigations = conn.execute(
@@ -135,7 +143,7 @@ class _PendingNote:
     log_name: str  # ログの名前(item=5 / investigation=3)
     log_extra: dict
     write: Callable[[], None]  # vault-io のスレッドで動く。DB に触れない
-    mark_published: Callable[[], None]  # 書けた後に台帳に記帳する(本文の列を NULL にする)
+    mark_published: Callable[[], None]  # 書けた後に台帳に記帳する(読んだ本文は書き戻さない)
 
 
 def _dig_note_unit(
@@ -145,11 +153,17 @@ def _dig_note_unit(
     logger: logging.Logger,
     run_id: str | None,
 ) -> _PendingNote:
+    # X の投稿の対訳は作らない(deepdive._dig_one)。前の版がホストの別名で作った未公開の行は残さない
+    keep_translation = _TRANSLATION_NOTE_NAME.match(
+        row["source_note_name"] or ""
+    ) is not None and not is_x_url(row["canonical_url"])
+
     def mark() -> None:
         conn.execute(
             "UPDATE dig_results SET published_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),"
-            " note_markdown = NULL, source_note_markdown = NULL WHERE id = ?",
-            (row["id"],),
+            " note_markdown = NULL,"
+            " source_note_markdown = CASE WHEN ? THEN source_note_markdown END WHERE id = ?",
+            (keep_translation, row["id"]),
         )
 
     return _PendingNote(
@@ -179,8 +193,8 @@ def _investigation_note_unit(
 
     def mark() -> None:
         conn.execute(
-            "UPDATE news_investigations SET published_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),"
-            " note_markdown = NULL WHERE id = ?",
+            "UPDATE news_investigations SET published_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+            " WHERE id = ?",
             (row["id"],),
         )
 

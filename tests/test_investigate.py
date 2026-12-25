@@ -647,12 +647,13 @@ def test_dig_now_makes_investigation_note_and_card(conn, config) -> None:
 
     row = status_of(conn)
     assert row["status"] == "done" and row["message_id"] == 901
-    assert row["published_at"] is not None and row["note_markdown"] is None  # 公開したら本文は NULL
+    assert row["published_at"] is not None
     [(chat_id, card)] = api.sent
     assert chat_id == 10 and card == row["card_text"]
     assert api.markups == [None]  # ボタンは付けない
     note = deepdive_dir(config) / f"{row['note_name']}.md"
     assert "kind: investigation" in note.read_text()
+    assert row["note_markdown"] == note.read_text()  # 公開した後も台帳に残す(ADR 0008)
     assert not has_unsent_investigations(conn)
 
 

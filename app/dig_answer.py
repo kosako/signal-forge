@@ -730,8 +730,8 @@ def _retried_questions(conn: sqlite3.Connection, retry_of: int | None) -> list[s
 def _materials(config: Config, row: sqlite3.Row, nonce: str, vault: VaultGuard) -> str:
     """カード(台帳)+ 解説ノート + 原文/対訳ノート(vault)。
 
-    ノート本文は公開時に台帳から消える(migration 010)ので vault から読む。本人が
-    ノートを動かした・消した場合や vault が応答しない場合も、手元の材料で答えられるよう
+    ノート本文は vault から読む(台帳に残る本文(ADR 0008)には、本人が足したメモと感想が無い)。
+    本人がノートを動かした・消した場合や vault が応答しない場合も、手元の材料で答えられるよう
     欠落は注記で済ませる。
     """
     deepdive_dir = _deepdive_dir(config)

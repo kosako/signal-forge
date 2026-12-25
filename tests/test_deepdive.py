@@ -318,7 +318,9 @@ def test_dig_happy_path_en_article(conn, config) -> None:
     assert result["angle"] == "承認フローの観点で"
     assert result["message_id"] == 901
     assert result["published_at"] is not None
-    assert result["note_markdown"] is None  # 公開後は本文列を持たない(軽量化)
+    # 解説と対訳は、公開した後も台帳に残す(外のアプリへ渡すため。ADR 0008)
+    assert (result["note_markdown"], result["kept_note_markdown"]) == (None, content)
+    assert result["source_note_markdown"] == source_content
     # 🇯🇵 和訳で送る日本語の文は、原文の折りたたみを除いて公開の後も残す(GH#708)
     assert "訳文" in result["translation_ja"]
     assert "原文(英語)" not in result["translation_ja"]
@@ -623,7 +625,7 @@ def test_unpublished_note_published_from_ledger_without_llm(conn, config) -> Non
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text,"
         " note_markdown, source_note_markdown)"
-        " VALUES (?, 'n-深掘り', 'n-対訳', 'カード', '解説本文', '対訳本文')",
+        " VALUES (?, 'n-深掘り', '20260722-1-対訳-n', 'カード', '解説本文', '対訳本文')",
         (item,),
     )
     conn.commit()
@@ -634,11 +636,46 @@ def test_unpublished_note_published_from_ledger_without_llm(conn, config) -> Non
 
     assert engines == {}  # LLM は呼ばれない(キューは空)
     assert (deepdive_dir(config) / "n-深掘り.md").read_text() == "解説本文"
-    assert (deepdive_dir(config) / "n-対訳.md").read_text() == "対訳本文"
+    assert (deepdive_dir(config) / "20260722-1-対訳-n.md").read_text() == "対訳本文"
     row = conn.execute("SELECT * FROM dig_results").fetchone()
     assert row["published_at"] is not None
-    assert row["note_markdown"] is None and row["source_note_markdown"] is None  # 軽量化
+    # 残す解説(migration 061)を記帳していない前の版の行では、解説は残らない
+    assert (row["note_markdown"], row["kept_note_markdown"]) == (None, None)
+    assert row["source_note_markdown"] == "対訳本文"
     assert api.sent == [(10, "カード")]  # 公開後に送信
+
+
+def test_kept_text_is_not_published_again(conn, config) -> None:
+    # 本文が台帳に残っていても、公開した行は書き出し直さない(本人が消したノートを作り直さない)
+    item = add_item(conn, "https://blog.example/post")
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text, note_markdown,"
+        " kept_note_markdown) VALUES (?, 'n-深掘り', 'カード', '解説本文', '解説本文')",
+        (item,),
+    )
+    conn.commit()
+    api = FakeApi()
+    run_dig_stage(conn, config, make_factory({}), api, logger, today="2026-07-23")
+    note = deepdive_dir(config) / "n-深掘り.md"
+    note.unlink()
+
+    run_dig_stage(conn, config, make_factory({}), api, logger, today="2026-07-24")
+
+    assert not note.exists() and [card for _, card in api.sent].count("カード") == 1
+
+
+def test_japanese_original_text_is_not_kept_after_publish(conn, config) -> None:
+    # 日本語の記事の原文を写したノートは外へ渡さないので、公開したら台帳に残さない(ADR 0008)。
+    # 題に「対訳」とあっても、対訳のノートとはみなさない
+    item = add_item(conn, "https://ja.example/post", title="1-2-対訳-の話", language="ja")
+    enqueue(conn, item)
+
+    run_dig_stage(conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22")
+
+    row = conn.execute("SELECT * FROM dig_results").fetchone()
+    assert "-原文-" in row["source_note_name"]
+    assert (deepdive_dir(config) / f"{row['source_note_name']}.md").is_file()
+    assert row["kept_note_markdown"] is not None and row["source_note_markdown"] is None
 
 
 def test_existing_note_not_overwritten_on_publish_retry(conn, config) -> None:
@@ -834,7 +871,10 @@ def test_second_note_failure_resumes_after_reconnect_without_llm(
     assert explainer.read_text(encoding="utf-8") == explainer_body + "\n手書きの take\n"
     assert len(resumed) == 1
     assert resumed[0]["published_at"] is not None and resumed[0]["message_id"] == 901
-    assert resumed[0]["note_markdown"] is None and resumed[0]["source_note_markdown"] is None
+    assert (resumed[0]["kept_note_markdown"], resumed[0]["source_note_markdown"]) == (
+        explainer_body,
+        source_body,
+    )
     assert api.notes_at_send == [sorted([explainer.name, source.name])]
 
 
@@ -2072,7 +2112,7 @@ def test_review_findings_revised_once_and_recorded(conn, config) -> None:
     recorded = json.loads(row["review_findings"])
     assert [f["kind"] for f in recorded] == ["unsupported", "omission"]
     assert row["review_cost_usd"] == pytest.approx(0.12)
-    assert row["note_markdown"] is None  # 本文列は公開後に消すが、review_* は残る
+    assert row["kept_note_markdown"] == note
 
     # ノート: frontmatter と take 領域の上の記録 / カード: 1 行
     frontmatter = yaml.safe_load(note.split("---")[1])
@@ -4547,6 +4587,118 @@ def test_note_quotes_section_goes_after_the_outline(conn, config, note, after, b
     if before is not None:
         assert text.index(section) < text.index(before)
     assert "## 原文から" not in deepdive._explainer_note(candidate, draft_with([], note), None)
+
+
+@pytest.mark.parametrize("status", ["revised", "revise_failed", "clean"])
+def test_explainer_without_excerpts_drops_only_quotes_and_findings(conn, config, status) -> None:
+    # 残す解説は、LLM の本文に同じ見出しやリンクの定義があっても、本文を変えずに写しだけを入れない
+    candidate = candidate_for(conn, config, "https://x.com/u/status/1", EN_BODY, "en")
+    note = "## 骨子\n~~~md\n## 原文から\n~~~\n残す説明\n## ソース\n\n[!note]: ref\n[!warning]: ref"
+    findings = () if status == "clean" else (finding(problem="原文は投稿の写し"),)
+    review = deepdive.ReviewOutcome(status, "claude-opus-5-5", findings)
+    draft = draft_with([quote("o", ja="投稿の写し")], note)
+
+    full = deepdive._explainer_note(candidate, draft, None, review)
+    kept = deepdive._explainer_note(candidate, draft, None, review, excerpts=False)
+
+    assert full.count("投稿の写し") == 1 + len(findings) and "投稿の写し" not in kept
+    assert "~~~md\n## 原文から\n~~~\n残す説明\n## ソース" in kept
+    # 書き出すノートから、引用の節と指摘の行だけを除いたものと同じになる
+    section = "## 原文から\n\n> 投稿の写し\n\n→ 一言\n\n"
+    assert full.count(section) == 1
+    lines = full.replace(section, "").split("\n")
+    assert kept == "\n".join(line for line in lines if not line.startswith("> 1. "))
+    assert f"review: {status}" in kept and ("指摘なし" if not findings else "指摘 1 件") in kept
+
+
+class QuotingEngine(ScriptedEngine):
+    """本文の先頭の文を引用する。"""
+
+    def complete_structured(self, prompt, schema, timeout_s=120):
+        out = super().complete_structured(prompt, schema, timeout_s)
+        if schema is DigDraft:
+            return out.model_copy(
+                update={"quotes": [quote("Most agent failures", ja="投稿の写し")]}
+            )
+        return out
+
+
+@pytest.mark.parametrize(
+    ("url", "is_post"),
+    [
+        ("https://x.com/u/status/1", True),
+        ("https://mobile.x.com/u/status/1", True),
+        ("https://x.com./u/status/1", True),
+        ("https://blog.example/q", False),
+    ],
+)
+def test_post_excerpts_stay_in_the_vault_only(conn, config, url, is_post) -> None:
+    # X の投稿の文を写した引用は、vault のノートにだけ載せ、台帳に残す解説には入れない。Web の
+    # 記事では残す。投稿の対訳(原文を含む)は、ホストの別名でも作らない
+    enqueue(conn, add_item(conn, url, body=EN_BODY))
+
+    run_dig_stage(
+        conn, config, lambda effort: QuotingEngine(), FakeApi(), logger, today="2026-07-22"
+    )
+
+    row = conn.execute("SELECT * FROM dig_results").fetchone()
+    note = (deepdive_dir(config) / f"{row['note_name']}.md").read_text()
+    assert row["published_at"] is not None and row["note_markdown"] is None
+    assert "投稿の写し" in note
+    assert (row["kept_note_markdown"] == note) is not is_post
+    assert ("投稿の写し" in row["kept_note_markdown"]) is not is_post
+    assert (row["source_note_markdown"] is None) is is_post
+
+
+def test_pending_post_translation_from_an_older_version_is_not_kept(conn, config) -> None:
+    # 前の版は mobile.x.com の投稿を Web の記事として訳していた。公開待ちで残っていても、原文を含む
+    # 対訳は台帳に残さない
+    item = add_item(conn, "https://mobile.x.com/u/status/1")
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text, note_markdown,"
+        " source_note_markdown)"
+        " VALUES (?, 'n-深掘り', '20260722-1-対訳-n', 'カード', '解説', '対訳')",
+        (item,),
+    )
+    conn.commit()
+
+    run_dig_stage(conn, config, make_factory({}), FakeApi(), logger, today="2026-07-23")
+
+    row = conn.execute("SELECT * FROM dig_results").fetchone()
+    assert row["published_at"] is not None and row["source_note_markdown"] is None
+    assert (deepdive_dir(config) / "20260722-1-対訳-n.md").read_text() == "対訳"
+
+
+def test_text_removed_during_publish_is_not_written_back(conn, config, monkeypatch) -> None:
+    # 書き出しの間に台帳から消した本文は、公開の記帳で戻さない(削除リクエスト。設計 01 §6)
+    item = add_item(conn, "https://blog.example/post")
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text, note_markdown,"
+        " kept_note_markdown, source_note_markdown)"
+        " VALUES (?, 'n-深掘り', '20260722-1-対訳-n', 'カード', '解説', '解説', '対訳')",
+        (item,),
+    )
+    conn.commit()
+    unit_of = dig_publish._dig_note_unit
+
+    def removed_after_read(*args):
+        unit = unit_of(*args)
+        conn.execute(
+            "UPDATE dig_results SET note_markdown = NULL, kept_note_markdown = NULL,"
+            " source_note_markdown = NULL"
+        )
+        return unit
+
+    monkeypatch.setattr(dig_publish, "_dig_note_unit", removed_after_read)
+    run_dig_stage(conn, config, make_factory({}), FakeApi(), logger, today="2026-07-23")
+
+    row = conn.execute("SELECT * FROM dig_results").fetchone()
+    assert row["published_at"] is not None
+    assert (row["note_markdown"], row["kept_note_markdown"], row["source_note_markdown"]) == (
+        None,
+        None,
+        None,
+    )
 
 
 def test_note_quotes_show_markdown_syntax_as_text(conn, config) -> None:
