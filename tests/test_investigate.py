@@ -608,6 +608,161 @@ def test_note_uses_url_as_searched_post_link_text(conn) -> None:
     )
 
 
+def test_card_json_keeps_fields_apart_without_post_text(conn, config) -> None:
+    # 外のアプリへ渡すカードの中身(GH#763)。投稿の文は、検索した投稿の題にも、投稿を指す記事の原題
+    # にも出さない。escape と長さの打ち切りはしない
+    seed_event(conn)
+    request(conn)
+    claimed = claim_investigation(conn)
+    [report, tv, post] = gather_materials(conn, claimed)
+    shared = {"published_at": "2026-11-13T00:00:00Z", "item_id": None}
+    materials = [
+        report,
+        tv,
+        replace(post, title="分析の見出し", original_title="投稿の文"),
+        # RSS の記事が投稿を指す形。分析の見出しが無いので、原題(投稿の文)が題になっている
+        replace(
+            post,
+            number=4,
+            kind="article",
+            title="投稿の文",
+            original_title="投稿の文",
+            host="mobile.x.com",
+            url="https://mobile.x.com/u/status/4",
+        ),
+        replace(
+            post,
+            number=5,
+            kind="searched_post",
+            title="投稿の文の先頭",
+            original_title="",
+            url="https://x.com/i/web/status/5",
+            **shared,
+        ),
+        # 検索した報道が投稿を指す形。URL で分かるものと、媒体の host でしか分からないもの
+        replace(
+            post,
+            number=6,
+            kind="news",
+            title="投稿の文",
+            original_title="",
+            host="",
+            url="https://x.com/u/status/6",
+            **shared,
+        ),
+        replace(
+            post,
+            number=7,
+            kind="headline",
+            title="投稿の文",
+            original_title="",
+            host="x.com",
+            url="https://news.google.example/rss/articles/7",
+            **shared,
+        ),
+        replace(
+            post,
+            number=8,
+            kind="headline",
+            title="報道の見出し",
+            original_title="",
+            host="press.example",
+            url="https://news.google.example/rss/articles/8",
+            **shared,
+        ),
+        replace(report, number=9, title="使わなかった記事", url="https://unused.example/9"),
+    ]
+    draft = InvestigationDraft(
+        title_ja="<障害> & 復旧",
+        what_happened="長" * 3000 + "[1][2]。",
+        background="",
+        impact="影響[4]。",
+        coverage="伝え方[6][7][8]。",
+        reactions=[InvestigationReaction(stance="不満", summary="仕事が止まった", sources=[3, 5])],
+        unknowns=["復旧の見込み"],
+    )
+
+    generated = generate_investigation(
+        config,
+        factory(DraftEngine(draft)),
+        claimed,
+        materials,
+        search=SearchOutcome("ok", "語", 4, 2),
+        x=XOutcome("ok", "語", 1),
+    )
+
+    card = json.loads(generated.card_json)
+    assert [(m["number"], m["kind"], m["title"]) for m in card.pop("materials")] == [
+        (1, "article", "Microsoft 365 の障害"),
+        (2, "article", "在宅勤務に影響"),
+        (3, "post", "分析の見出し"),
+        (4, "article", None),
+        (5, "searched_post", None),
+        (6, "news", None),
+        (7, "headline", None),
+        (8, "headline", "報道の見出し"),
+    ]
+    assert card == {
+        "title": "<障害> & 復旧",
+        "what_happened": "長" * 3000 + "[1][2]。",
+        "background": "",
+        "impact": "影響[4]。",
+        "coverage": "伝え方[6][7][8]。",
+        "reactions": [{"stance": "不満", "summary": "仕事が止まった", "sources": [3, 5]}],
+        "unknowns": ["復旧の見込み"],
+        "materials_summary": "材料: 手元 4 件・検索した報道 2 件・X の投稿 1 件",
+    }
+    assert "投稿の文" not in generated.card_json
+
+
+def test_card_json_drops_headline_of_unknown_outlet(conn, config) -> None:
+    # Google ニュースが媒体の URL を返さないと、投稿でも URL と host は Google のものになる
+    on, claimed, materials = search_inputs(conn, config)
+    found, search = search_news(
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
+        search=lambda *a, **k: [],
+        headlines=lambda *a, **k: [
+            headline("https://news.google.com/a", "投稿の文", ""),
+            headline("https://news.google.com/b", "報道の見出し", "press.example"),
+        ],
+        fetch=lambda *a: "本文",
+    )
+    draft = DRAFT.model_copy(update={"coverage": "伝え方[4][5]。"})
+
+    generated = generate_investigation(
+        config, factory(DraftEngine(draft)), claimed, [*materials, *found], search=search
+    )
+
+    card = json.loads(generated.card_json)
+    assert {m["number"]: m["title"] for m in card["materials"] if m["kind"] == "headline"} == {
+        4: None,
+        5: "報道の見出し",
+    }
+
+
+def test_card_json_lists_own_articles_when_nothing_is_cited(conn, config) -> None:
+    seed_event(conn)
+    request(conn)
+    claimed = claim_investigation(conn)
+    materials = gather_materials(conn, claimed)
+    draft = DRAFT.model_copy(
+        update={"title_ja": "", "impact": "", "coverage": "", "background": "", "reactions": []}
+        | {"what_happened": ""}
+    )
+
+    generated = generate_investigation(config, factory(DraftEngine(draft)), claimed, materials)
+
+    card = json.loads(generated.card_json)
+    assert card["title"] == "Microsoft 365 で障害"  # 題が空なら、頼んだ出来事の見出し
+    assert [(m["number"], m["host"], m["url"], m["published_at"]) for m in card["materials"]] == [
+        (m.number, m.host, m.url, m.published_at) for m in materials[:2]
+    ]
+
+
 def test_generate_needs_material_with_body(conn, config) -> None:
     item = add_item(conn, "https://a.example/1", body="短い")
     add_digest(conn, ("A", "a。", [item]))
@@ -654,6 +809,7 @@ def test_dig_now_makes_investigation_note_and_card(conn, config) -> None:
     note = deepdive_dir(config) / f"{row['note_name']}.md"
     assert "kind: investigation" in note.read_text()
     assert row["note_markdown"] == note.read_text()  # 公開した後も台帳に残す(ADR 0008)
+    assert json.loads(row["card_json"])["title"] == "Microsoft 365 の長時間の障害"
     assert not has_unsent_investigations(conn)
 
 

@@ -45,6 +45,7 @@ from app.export.obsidian import FORBIDDEN_IN_SLUG, render_frontmatter
 from app.extraction.extractor import fetch_article_text
 from app.http import HttpClient
 from app.models import NewsEntry, link_host, parse_news_json
+from app.normalize import is_x_url
 from app.prompting import fill_template, load_writing_guide, sanitize, sanitize_body
 
 PROMPT_VERSION = "investigate-v002"
@@ -220,6 +221,7 @@ class GeneratedInvestigation:
     note_name: str
     note_markdown: str
     card_text: str
+    card_json: str  # 外のアプリへ渡すカードの中身(ADR 0008)
 
 
 # --- 依頼の台帳 ---
@@ -301,12 +303,13 @@ def record_generated(
     """
     conn.execute(
         "UPDATE news_investigations SET status = 'done', note_name = ?, note_markdown = ?, "
-        "card_text = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') "
+        "card_text = ?, card_json = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') "
         "WHERE id = ? AND status = 'running'",
         (
             generated.note_name,
             generated.note_markdown,
             generated.card_text,
+            generated.card_json,
             investigation_id,
         ),
     )
@@ -900,6 +903,7 @@ def generate_investigation(
         note_name=name,
         note_markdown=render_note(request, draft, materials, created, search, x),
         card_text=render_card(request, draft, materials, search, x),
+        card_json=card_json(request, draft, materials, search, x),
     )
 
 
@@ -1033,6 +1037,12 @@ def note_name(request: InvestigationRequest) -> str:
     return f"{request.digest_date.replace('-', '')}-調査{request.id}-{slug}"
 
 
+def _cited_materials(draft: InvestigationDraft, materials: list[Material]) -> list[Material]:
+    """本文と X の反応が根拠に挙げた材料(番号の順)。"""
+    cited = cited_numbers(draft)
+    return [m for m in materials if m.number in cited]
+
+
 def _card_materials(
     draft: InvestigationDraft, materials: list[Material]
 ) -> tuple[list[Material], list[Material]]:
@@ -1042,9 +1052,8 @@ def _card_materials(
     番号(カードに必ず出る。3 個 × 5 件 = 投稿の行の上限)を先に取り、残りの枠に本文の番号を入れる。
     並びは番号の順。
     """
-    cited = cited_numbers(draft)
     reacted = {n for r in draft.reactions[:REACTIONS_MAX] for n in r.sources[:REACTION_SOURCES_MAX]}
-    chosen = [m for m in materials if m.number in cited]
+    chosen = _cited_materials(draft, materials)
     if not chosen:
         return [m for m in materials if m.kind == "article"][:CARD_MATERIALS_MAX], []
 
@@ -1109,6 +1118,67 @@ def render_card(
     if search is not None:
         lines += ["", search_summary(search, x)]
     return "\n".join(lines)
+
+
+def card_json(
+    request: InvestigationRequest,
+    draft: InvestigationDraft,
+    materials: list[Material],
+    search: SearchOutcome,
+    x: XOutcome,
+) -> str:
+    """外のアプリへ渡すカードの中身(ADR 0008。欄の形は設計 01 §7)。
+
+    Telegram のカードと同じ材料を、escape も長さの打ち切りもせずに欄へ分ける。本文の [番号] は
+    materials の number を指す。並べるのは根拠に挙げた材料で、1 つも無ければ手元の記事とする。
+    """
+    listed = _cited_materials(draft, materials) or [m for m in materials if m.kind == "article"]
+    return json.dumps(
+        {
+            "title": draft.title_ja or request.label,
+            "what_happened": draft.what_happened,
+            "background": draft.background,
+            "impact": draft.impact,
+            "coverage": draft.coverage,
+            "reactions": [
+                {"stance": r.stance, "summary": r.summary, "sources": r.sources}
+                for r in draft.reactions
+            ],
+            "unknowns": draft.unknowns,
+            "materials": [
+                {
+                    "number": m.number,
+                    "kind": m.kind,
+                    "title": _shareable_title(m),
+                    "host": m.host,
+                    "url": m.url,
+                    "published_at": m.published_at,
+                }
+                for m in listed
+            ],
+            "materials_summary": search_summary(search, x),
+        },
+        ensure_ascii=False,
+    )
+
+
+def _shareable_title(material: Material) -> str | None:
+    """外へ渡す材料の題。X の投稿は、分析が付けた日本語の見出しだけを渡す。
+
+    検索で足した材料の題と、手元の記事の原題は、X の投稿を指していれば投稿の文でありうる。
+    期限の無い中身に入れない(ADR 0008)ので None にする。Google ニュースの見出しは URL が
+    Google のものなので、媒体の host も見る。媒体の host を取れなかった見出し(host は Google の
+    まま)は、投稿でないと言えないので、同じ扱いにする。
+    """
+    may_be_post = (
+        is_x_url(material.url)
+        or is_x_url(f"https://{material.host}")
+        or (material.kind == "headline" and material.host == link_host(material.url))
+    )
+    has_headline = material.item_id is not None and material.title != material.original_title
+    if may_be_post and not has_headline:
+        return None
+    return material.title or None
 
 
 def search_summary(search: SearchOutcome, x: XOutcome | None = None) -> str:
