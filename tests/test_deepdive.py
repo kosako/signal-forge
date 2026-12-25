@@ -4650,6 +4650,25 @@ def test_post_excerpts_stay_in_the_vault_only(conn, config, url, is_post) -> Non
     assert (row["source_note_markdown"] is None) is is_post
 
 
+def test_pending_post_translation_from_an_older_version_is_not_kept(conn, config) -> None:
+    # 前の版は mobile.x.com の投稿を Web の記事として訳していた。公開待ちで残っていても、原文を含む
+    # 対訳は台帳に残さない
+    item = add_item(conn, "https://mobile.x.com/u/status/1")
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text, note_markdown,"
+        " source_note_markdown)"
+        " VALUES (?, 'n-深掘り', '20260722-1-対訳-n', 'カード', '解説', '対訳')",
+        (item,),
+    )
+    conn.commit()
+
+    run_dig_stage(conn, config, make_factory({}), FakeApi(), logger, today="2026-07-23")
+
+    row = conn.execute("SELECT * FROM dig_results").fetchone()
+    assert row["published_at"] is not None and row["source_note_markdown"] is None
+    assert (deepdive_dir(config) / "20260722-1-対訳-n.md").read_text() == "対訳"
+
+
 def test_text_removed_during_publish_is_not_written_back(conn, config, monkeypatch) -> None:
     # 書き出しの間に台帳から消した本文は、公開の記帳で戻さない(削除リクエスト。設計 01 §6)
     item = add_item(conn, "https://blog.example/post")

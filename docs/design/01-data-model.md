@@ -341,47 +341,15 @@ collect と extraction は DB 経由でのみ受け渡す(設計 00 §3)ため�
 
 - `documents.expires_at` は**挿入時に確定**する: RSS/manual は `extracted_at + cache_ttl_days`(config、既定 30 日)、X 由来は `x_cache_ttl_days`(**7 日で確定。Day 0 の Developer Agreement 確認(2026-07-06、Issue #2)より: 規約に一律の保存期間上限は存在せず、義務は「X 側の削除・変更との同期」。TTL 7日は削除・非公開化が最長7日で自動的にキャッシュから消える同期実装として妥当**)。理由: purge 側が `expires_at <= now` の比較だけで済み、ソース種別の分岐を持たない。
 - X の本文は DB から 7 日で消える。日次バックアップは 14 世代を保つため、バックアップには最長で約 3 週間(7 日 + 14 世代)残る(GH#598、2026-12-09 の判断)。
-- **削除リクエストの即時対応(Developer Agreement IV.B)**: X または投稿者から特定コンテンツの削除要求を受けたら **24時間以内**に消す義務がある(TTL では代替できない)。個人用途で発生確率は低く、専用コマンドは作らない。手動で次の順に消す。
-  1. 朝バッチ・夜の送信・poller と、別に動く `intel` のコマンドを止める(止まったことの確かめ方は設計 05 §5 の復旧手順と同じ)。動いたまま消すと、読み取り済みの本文を公開や送信が書き出しうるため。バックアップが実行中でないことも見る。
-  2. 対象の `items.id` と、X の投稿なら投稿の ID を控える。記事になっていない投稿(出来事の調査が検索で足した投稿、like・self_rt)は、投稿の ID だけでよい。self_rt の ID は RT 元の投稿の id(§7)。
-  3. `sqlite3` で DB を開き、`.parameter set :item_id <items.id>` と `.parameter set :post_id "'<投稿の ID>'"` を入れて、下の SQL を流す。無いほうは入れない(NULL になり、どの行にも当たらない)。まだ送っていない深掘り・返事・和訳の行は消し、まだ送っていない調査は `failed` に、深掘りの待ちは「おくり」(`passed`)にする。本文だけを空にすると、次の実行が空のまま公開・送信したり、記事を取り直したりするため。
-  4. 質問(`dig_questions.question`)に、本人が投稿や記事の文を貼っていないかを見る。貼っていれば空文字にする。
-  5. vault の `SignalForge` を、`items.id`・記事の URL・投稿の ID で探し、Items・DeepDive のノートを消す。DeepDive の解説と調査のノートには、投稿の引用や対訳が載っている。Telegram に届いたカードと返事に引用があれば、画面から消す。
-  6. 既存の日次バックアップの全世代(`intel-YYYYMMDD.tar.gz`)と、DB の隣の `<DB>.bak`・`<DB>.bak.retry` を消す。削除前の本文を含む世代を残さないため。新しい日次世代は次の朝の backup 段で作られる(GH#598、2026-12-09 の判断)。
-  7. 止めたジョブを戻す。
-
-  ```sql
-  PRAGMA foreign_keys = ON;
-  BEGIN IMMEDIATE;
-  DELETE FROM documents WHERE item_id = :item_id;
-  UPDATE items SET raw_payload = NULL WHERE id = :item_id;
-  UPDATE x_signals SET text_excerpt = NULL WHERE tweet_id = :post_id;
-  UPDATE dig_queue SET status = 'passed', now_requested_at = NULL, now_started_at = NULL
-    WHERE item_id = :item_id;
-  DELETE FROM item_translations WHERE item_id = :item_id AND sent_at IS NULL;
-  UPDATE item_translations SET translation_ja = NULL WHERE item_id = :item_id;
-  DELETE FROM dig_questions WHERE answer_message_id IS NULL
-    AND dig_result_id IN (SELECT id FROM dig_results WHERE item_id = :item_id);
-  UPDATE dig_questions SET answer = '' WHERE answer IS NOT NULL
-    AND dig_result_id IN (SELECT id FROM dig_results WHERE item_id = :item_id);
-  DELETE FROM dig_results WHERE item_id = :item_id AND message_id IS NULL;
-  UPDATE dig_results SET note_markdown = NULL, kept_note_markdown = NULL, source_note_markdown = NULL,
-    translation_ja = NULL, review_findings = NULL, card_text = '' WHERE item_id = :item_id;
-  UPDATE news_investigations SET note_markdown = NULL, card_text = NULL,
-    status = CASE WHEN message_id IS NULL THEN 'failed' ELSE status END,
-    failure = CASE WHEN message_id IS NULL THEN 'withdrawn' ELSE failure END
-    WHERE :item_id IN (SELECT value FROM json_each(item_ids))
-       OR instr(note_markdown, :post_id) OR instr(card_text, :post_id);
-  COMMIT;
-  VACUUM;
-  ```
+- **削除リクエストの即時対応(Developer Agreement IV.B)**: X または投稿者から特定コンテンツの削除要求を受けたら **24時間以内**に消す義務がある(TTL では代替できない)。MVP は手動対応で、手順は本節に完結させる: 該当 item の `documents` 行 DELETE + `raw_payload` NULL 化 + 台帳に残した解説と対訳(`dig_results.kept_note_markdown`・`source_note_markdown`。§7)の NULL 化 + Obsidian の Items・DeepDive のノートの削除(DeepDive の解説には、X の投稿の引用も載る)+ `x_signals` の本文抜粋 `text_excerpt` の NULL 化(投稿 ID が `tweet_id` に一致する行を kind を問わず。like / self_rt は item を持たないので item からは辿れない。self_rt の `tweet_id` は RT 元の投稿の id。§7)。個人用途で発生確率は低く、専用コマンドは作らない。この手順は、深掘りの台帳のほかの列・質問と感想・再送・再取得を含まない(GH#768 で作り直す)。
+- 削除リクエストでは、バックアップが実行中でないことを確認する。DB から消した後、既存の日次バックアップの全世代(`intel-YYYYMMDD.tar.gz`)と DB の隣の `<DB>.bak`・`<DB>.bak.retry` も消す。削除前の本文を含む世代を残さないため。新しい日次世代は次の朝の backup 段で作られる(GH#598、2026-12-09 の判断)。
 - 削除ジョブは `intel run` の backup の直前の段(段の順序の正本は設計 00 §2。単独実行は `intel doctor --purge`):
   1. `DELETE FROM documents WHERE expires_at <= now`
   2. `raw_payload` の NULL 化は **documents から独立して**行う: 本文キャッシュの取得時刻 + TTL <= now の**全行**(documents の有無・status を問わない。duplicate・skipped・抽出未実行の行も対象)の `raw_payload` を NULL 化。TTL はソース別(X: `x_cache_ttl_days` / RSS・manual: `cache_ttl_days`)。理由: documents.expires_at 起点にすると documents 行を持たない items が purge から漏れる。特に X は full_text の無期限残存が本文非保持ポリシー違反になる(恒久保存は `analyses.summary` + メタ + URL のみ)。TTL 超過残存は doctor #11 が同じ条件で検査する(設計 05 §2)。取得時刻は payload の `cached_at` があればそれ、無ければ `items.fetched_at`。`cached_at` が異常な値(文字列でない・`%Y-%m-%dT%H:%M:%SZ` の形の実在する日時でない・未来)なら、`fetched_at` が新しくても期限切れとして扱い NULL 化する(X の本文を長く残す向きに外さない)。実在する日時かは、SQLite の日時の関数で正規化を強いた値(修飾子 `'+0 days'`)との一致で見る(時の 24・2/30・平年の 2/29 は繰り上がり、時の 25・分や秒の 60・月日の 00 は NULL になって一致しない)。`cached_at` は TTL 切れの skip 済みの X の投稿をブックマークで戻し、今回の全文を書き戻したときだけ付く(書き戻した本文を古い時刻で直ちに消さないため。設計 02 §2。GH#332)。`fetched_at` は初回の取込の時刻として動かさない(週次の健康診断の新着の判定と 24h dedup が使う)
   3. `short_url_resolutions` の 30 日より前の行を消す(フィードに残る期間を超えたら既知の判定に要らない。消しても次に解決し直すだけ。GH#340)。中身は URL だけで本文を含まないので、X の本文非保持ポリシーの対象ではない(短縮 URL と解決先の URL は `items.url` / `canonical_url` にも残る)
   4. `processed_callbacks` の 30 日より前の行を消す。同じ callback の再配達期間より十分長く保つ(GH#654)。
   5. 深掘りカードの 🇯🇵 和訳の文(`dig_results.translation_ja`。GH#708)は、カードを作った時刻(`created_at`)から `cache_ttl_days` を過ぎたら NULL にする。和訳は日本語以外の Web 記事の本文から作った文なので、記事の本文と同じ期間だけ持つ(対訳の全文は vault の対訳ノートに残る)。カードの行と送った印は残す。記事の和訳(`item_translations.translation_ja`。GH#719)も同じ期間で NULL にし、訳した時刻(`translated_at`)から数える。purge は文を消すだけで、依頼の状態は変えない。送り終えていない依頼は、次の `intel translate` が失敗(`expired`)として閉じて知らせる。
-  6. 深掘りの対訳ノートの写し(`dig_results.source_note_markdown`。GH#762)は、カードを作った時刻(`created_at`)から `cache_ttl_days` を過ぎたら NULL にする。原文を含むため(ADR 0008)。vault の対訳ノートと、解説(`note_markdown`)は残す。まだ vault に書き出していない行(`published_at` が NULL)は、本文がほかに無いので消さない。
+  6. 深掘りの対訳ノートの写し(`dig_results.source_note_markdown`。GH#762)は、カードを作った時刻(`created_at`)から `cache_ttl_days` を過ぎたら NULL にする。原文を含むため(ADR 0008)。vault の対訳ノートと、外のアプリへ渡す解説(`kept_note_markdown`)は残す。まだ vault に書き出していない行(`published_at` が NULL)は、本文がほかに無いので消さない。
   7. 削除行と NULL 化行の合算が 1,000 行を超えた回は `VACUUM`(NULL 化も大きな空きを生むため合算で判定)。理由: auto_vacuum のブートストラップ順序の罠を避け、DB は高々百 MB 級なので都度 VACUUM で十分。
 
 ## 7. signals の表現(4ボタン+夜アンケート+追い掛け)
