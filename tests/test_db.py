@@ -457,6 +457,66 @@ def test_card_json_migration_leaves_existing_rows_null(tmp_path: Path) -> None:
     conn.close()
 
 
+def test_copies_post_migration_marks_only_safe_rows(tmp_path: Path) -> None:
+    # 投稿の文を渡していないと分かる過去の分析だけを 0 にし、残りは NULL(確かめていない)のままにする
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in MIGRATIONS_DIR.glob("*.sql"):
+        if int(path.name[:3]) <= 62:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path, migrations_dir=before)
+    conn.execute(
+        "INSERT INTO sources (id, type, name) VALUES (8, 'rss', 'f'), (9, 'x', 'x:bookmark')"
+    )
+    old, new = "2026-12-22T22:57:18Z", "2026-12-22T22:57:19Z"
+    cases = [
+        (8, "https://a.example/1", new, 0),
+        (8, "https://linux.com/1", new, 0),
+        (8, "https://x.com/u/status/1", old, None),
+        (8, "https://mobile.twitter.com/u/status/2", old, None),
+        (9, "https://x.com/i/web/status/3", old, None),
+        (9, "https://a.example/2", old, 0),  # 投稿の文を渡すようになる前
+        (9, "https://a.example/3", new, None),
+    ]
+    for number, (source, url, analyzed_at, _) in enumerate(cases, start=1):
+        conn.execute(
+            "INSERT INTO items (id, source_id, url, canonical_url, content_hash)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (number, source, url, url, f"sha256:{number}"),
+        )
+        conn.execute(
+            "INSERT INTO analyses (item_id, summary, category, relevance_score, novelty,"
+            " recommendation_reason, implication, engine, model, prompt_version, input_hash,"
+            " analyzed_at) VALUES (?, '要約', 'その他', 0, 'new', 'r', 'i', 'codex-cli', 'm', 'v',"
+            " 'h', ?)",
+            (number, analyzed_at),
+        )
+    # 062 の版が記帳したカードは、題を確かめていないので残さない
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text, card_json)"
+        " VALUES (1, 'n', 'カード', '{}')"
+    )
+    conn.execute(
+        "INSERT INTO digests (id, digest_date, markdown, item_ids, item_count)"
+        " VALUES (1, '2026-12-25', '# md', '[1]', 1)"
+    )
+    conn.execute(
+        "INSERT INTO news_investigations"
+        " (digest_id, generation_key, event_index, label, summary, item_ids, card_json)"
+        " VALUES (1, 'k', 1, '出来事', '要約', '[1]', '{}')"
+    )
+
+    assert apply_migrations(conn, db_path) == ["063_analyses_copies_post.sql"]
+
+    rows = conn.execute("SELECT copies_post FROM analyses ORDER BY item_id").fetchall()
+    assert [row[0] for row in rows] == [expected for *_, expected in cases]
+    for table in ("dig_results", "news_investigations"):
+        assert conn.execute(f"SELECT card_json FROM {table}").fetchone()[0] is None
+    conn.close()
+
+
 def test_dig_date_migration_backfills_existing_jst_date(tmp_path: Path) -> None:
     before = tmp_path / "before"
     before.mkdir()

@@ -4682,6 +4682,34 @@ def test_card_json_has_no_title_copied_from_post(conn, config, url, title, shown
     assert "日本語見出し" in row["card_text"]
 
 
+@pytest.mark.parametrize("from_digest", [False, True])
+@pytest.mark.parametrize(
+    ("copies_post", "shown"),
+    [(1, None), (None, None), (0, "日本語見出し")],  # None は、確かめていない分析
+)
+def test_card_json_has_no_title_copied_through_analysis(
+    conn, config, copies_post, shown, from_digest
+) -> None:
+    # リンク付きのブックマークの分析は投稿の文から作られることがあり、その見出しと要約を材料に渡す
+    item = add_item(conn, "https://blog.example/q", title=None, body=EN_BODY)
+    conn.execute(
+        "INSERT INTO analyses (item_id, title_ja, summary, category, relevance_score, novelty,"
+        " recommendation_reason, implication, engine, model, prompt_version, input_hash,"
+        " copies_post) VALUES (?, '見出し', '要約', '課題直結', 80, 'new', '理由', '示唆',"
+        " 'codex-cli', 'm', 'analyze-v001', 'sha256:a', ?)",
+        (item, copies_post),
+    )
+    if from_digest:  # 朝の配信の上位から選ぶ
+        add_digest(conn, "2026-07-22", [item])
+    else:
+        enqueue(conn, item)
+
+    run_dig_stage(conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22")
+
+    row = conn.execute("SELECT card_json FROM dig_results").fetchone()
+    assert json.loads(row["card_json"])["title"] == shown
+
+
 def test_pending_post_translation_from_an_older_version_is_not_kept(conn, config) -> None:
     # 前の版は mobile.x.com の投稿を Web の記事として訳していた。公開待ちで残っていても、原文を含む
     # 対訳は台帳に残さない

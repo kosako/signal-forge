@@ -19,9 +19,8 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 
 from app.config import Config
-from app.investigate_ledger import trend_generation_key
 from app.models import link_host, parse_focus_json, parse_news_json
-from app.normalize import is_x_url, may_copy_post
+from app.normalize import is_x_url, shareable_title
 
 VERSION = 1
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
@@ -182,12 +181,10 @@ class _Reader:
         # degraded の行の要約・理由・示唆は、分析の失敗を表す定型文か原題
         analyzed = row["analysis_id"] is not None and not row["degraded"]
         is_post = is_x_url(row["canonical_url"])
-        original, title = row["title"], row["title_ja"] or row["title"]
-        hidden = may_copy_post(is_post, row["copies_post"])
-        if is_post:
-            original = None  # 投稿の文でありうる
-        if hidden:
-            title = None
+        original = None if is_post else row["title"]  # 投稿の原題は、投稿の文でありうる
+        title = shareable_title(
+            row["canonical_url"], row["title"], row["title_ja"], row["copies_post"]
+        )
         return {
             "id": f"article:{row['id']}",
             "type": "article",
@@ -203,7 +200,7 @@ class _Reader:
             "body_missing": analyzed and bool(row["extraction_failed"]),
             "category": row["category"] if analyzed else None,
             "topic": row["topic"] if analyzed else None,
-            "summary": row["summary"] if analyzed and not hidden else None,
+            "summary": row["summary"] if analyzed and row["copies_post"] == 0 else None,
             "implication": row["implication"] if analyzed else None,
             "reason": row["recommendation_reason"] if analyzed else None,
         }
@@ -336,21 +333,17 @@ class _Reader:
             SELECT n.id, n.digest_id, n.generation_key, n.event_index, n.label, n.summary,
                    n.item_ids, n.status,
                    n.requested_at, n.finished_at, n.card_json, n.note_markdown,
-                   digests.digest_date, digests.generated_at, digests.trend_json
+                   digests.digest_date, digests.trend_json
             FROM news_investigations AS n JOIN digests ON digests.id = n.digest_id
             ORDER BY n.id
             """
         ):
-            # 依頼は配信の世代に付く。作り直した配信の出来事には、番号や中身が同じでも結ばない
+            # 依頼は、届けたヘッダに付く。作り直した配信の出来事には、番号や中身が同じでも結ばない。
+            # 届ける前に CLI で頼んだものは、作り直しを見分けられないので結ばない
             events = parse_news_json(row["trend_json"]) or []
             position = row["event_index"]
-            current = row["generation_key"] in headers or (
-                row["trend_json"] is not None
-                and row["generation_key"] == trend_generation_key(row["trend_json"])
-                and row["requested_at"] >= row["generated_at"]
-            )
             same = (
-                current
+                row["generation_key"] in headers
                 and position <= len(events)
                 and (events[position - 1].label, events[position - 1].summary)
                 == (row["label"], row["summary"])

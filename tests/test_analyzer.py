@@ -732,7 +732,8 @@ def test_unread_bookmark_post_text_is_not_kept_in_degraded_row(conn, tmp_path) -
     engine = FakeEngine([LLMError("落ちた")] * 2)
     with pytest.raises(FullDegradationError):
         analyze_selected(conn, make_config(tmp_path), engine, "p", [item_id], logger)
-    assert conn.execute("SELECT summary FROM analyses").fetchone()[0] == "(タイトルなし)"
+    row = conn.execute("SELECT summary, copies_post FROM analyses").fetchone()
+    assert tuple(row) == ("(タイトルなし)", 0)
 
 
 def test_post_text_is_not_added_when_body_is_enough(conn, tmp_path) -> None:
@@ -855,14 +856,16 @@ EN_BODY = (
     ("url", "title", "body", "headline", "summary", "expected"),
     [
         ("https://x.com/u/status/1", None, "短い投稿です。続きの文", "短い投稿です", "要約", 1),
-        # 末尾の URL は比べない
+        # 投稿の URL は、除いた形でも比べる。空白なしで続く文は残す
+        ("https://x.com/u/status/1", None, "https://t.co/a。次の文", "次の文という指摘", "要約", 1),
+        ("https://x.com/u/status/1", None, "https://t.co/a", "https://t.co/a", "要約", 1),
         ("https://x.com/u/status/1", None, "投稿 https://t.co/a", "投稿という指摘", "要約", 1),
         ("https://mobile.x.com/u/status/1", None, "前の文。\n次", "見出し", "前の文。次", 1),
         ("https://x.com/u/status/1", None, "短い投稿です", "別の見出し", "別の要約", 0),
         ("https://x.com/u/status/1", "投稿の\n文", "", "投稿の 文", "要約", 1),
         ("https://x.com/u/status/1", "投稿の文", "", "", "要約", 1),  # 空の見出しは題に戻る
-        ("https://x.com/u/status/1", None, "", "見出し", "要約", None),
-        ("https://a.example/1", "記事の題", "記事の本文", "記事の題", "記事の本文", None),
+        ("https://x.com/u/status/1", None, "", "見出し", "要約", 0),
+        ("https://a.example/1", "記事の題", "記事の本文", "記事の題", "記事の本文", 0),
     ],
 )
 def test_copy_of_post_is_recorded(
@@ -884,12 +887,20 @@ def test_copy_of_post_is_recorded(
     assert conn.execute("SELECT copies_post FROM analyses").fetchone()[0] == expected
 
 
-@pytest.mark.parametrize(("headline", "expected"), [("別の見出し", 0), (None, 1)])
+@pytest.mark.parametrize(
+    ("response", "headline", "expected"),
+    [
+        (httpx.Response(404), "別の見出し", 0),
+        (httpx.Response(404), None, 1),
+        # リンク先を読めたら投稿の文は渡さないので、同じ語があってもコピーではない
+        (httpx.Response(200, html=ARTICLE_HTML), None, 0),
+    ],
+)
 def test_copy_of_bookmarked_post_is_recorded_on_linked_page(
-    conn, tmp_path, headline, expected
+    conn, tmp_path, response, headline, expected
 ) -> None:
     tweet = x.linked_tw("b1", "https://a.example/post", text=POST)
-    item_id = bookmarked_item(conn, tmp_path, tweet, httpx.Response(404))
+    item_id = bookmarked_item(conn, tmp_path, tweet, response)
     answer = analysis_for(item_id, title_ja=headline or POST[:40])
 
     analyze_selected(

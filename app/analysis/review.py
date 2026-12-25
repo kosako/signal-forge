@@ -528,7 +528,7 @@ def _insert_fixed(
             analysis_row["extraction_failed"],
             # 元の記事の言語は入力から決めた値で、直した中身に依らない(GH#439)
             analysis_row["source_language"],
-            _copies_post(item_row, fixed),
+            _copies_post(item_row, fixed.title_ja, fixed.summary),
         ),
     )
     return int(cursor.lastrowid)

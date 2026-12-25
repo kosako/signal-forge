@@ -100,11 +100,6 @@ def investigated_indexes(conn: sqlite3.Connection, digest_id: int, generation_ke
     }
 
 
-def trend_generation_key(trend_json: str) -> str:
-    """ヘッダを送る前の配信に頼んだ調査の、世代の印。"""
-    return f"trend:{hashlib.sha256(trend_json.encode()).hexdigest()}"
-
-
 def cli_investigation_event(
     conn: sqlite3.Connection, digest_date: str, event_index: int
 ) -> tuple[int, str, NewsEntry] | None:
@@ -126,7 +121,7 @@ def cli_investigation_event(
         trend_json = digest["trend_json"]
         if trend_json is None:
             return None
-        generation_key = trend_generation_key(trend_json)
+        generation_key = f"trend:{hashlib.sha256(trend_json.encode()).hexdigest()}"
         entries = parse_news_json(trend_json) or []
     if not 1 <= event_index <= len(entries):
         return None

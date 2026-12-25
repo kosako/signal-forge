@@ -553,7 +553,7 @@ def _insert_analysis(
             input_hash,
             _extraction_failed(row),
             _source_language(row),
-            _copies_post(row, analysis),
+            _copies_post(row, analysis.title_ja, analysis.summary),
         ),
     )
 
@@ -571,8 +571,8 @@ def _insert_degraded(
         INSERT OR IGNORE INTO analyses
           (item_id, run_id, summary, category, topic, relevance_score, novelty,
            negative_labels, recommendation_reason, implication, degraded, engine, model,
-           prompt_version, input_hash, extraction_failed, source_language)
-        VALUES (?, ?, ?, 'その他', NULL, 0, 'new', '[]', ?, ?, 1, ?, ?, ?, ?, ?, ?)
+           prompt_version, input_hash, extraction_failed, source_language, copies_post)
+        VALUES (?, ?, ?, 'その他', NULL, 0, 'new', '[]', ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             row["id"],
@@ -586,23 +586,22 @@ def _insert_degraded(
             input_hash,
             _extraction_failed(row),
             _source_language(row),
+            _copies_post(row, None, row["title"] or ""),
         ),
     )
 
 
-def _copies_post(row: sqlite3.Row, analysis: ItemAnalysis) -> int | None:
+def _copies_post(row: sqlite3.Row, title_ja: str | None, summary: str) -> int:
     """見出しか要約が、X の投稿の文のコピーか(analyses.copies_post。GH#763)。
 
-    投稿の文は、投稿を指す記事の題と本文と、リンク付きのブックマークの文(bookmark_text)。どれも
-    無ければ None。見出しが空なら、表示する側は題に戻るので、題を見出しとみなして比べる。
+    比べるのは、LLM に渡した投稿の文。投稿そのものの記事では題と本文、リンク先を読めなかった
+    ブックマークでは足した投稿の文(_material)。渡していなければ、コピーではない。見出しが無ければ、
+    表示する側は題に戻るので、題を見出しとみなす。
     """
-    posts = [row["bookmark_text"]]
+    posts = [] if _extraction_status(row) == "ok" else [row["bookmark_text"]]
     if is_x_url(row["canonical_url"]):
         posts += [row["title"], row["extracted_text"]]
-    posts = [text for text in posts if text]
-    if not posts:
-        return None
-    outputs = (analysis.title_ja or row["title"], analysis.summary)
+    outputs = (title_ja or row["title"], summary)
     return int(any(copies_text(output, post) for output in outputs for post in posts))
 
 

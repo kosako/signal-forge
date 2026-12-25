@@ -1036,7 +1036,7 @@ def _select_from_digest(
                i.title, i.author, i.published_at, i.canonical_url,
                d.extracted_text, d.language,
                date(d.extracted_at, '+9 hours') AS fetched_date,
-               a.title_ja, a.summary
+               a.title_ja, a.summary, a.copies_post
         FROM digests g
         JOIN json_each(g.item_ids) AS listed
         JOIN items i ON i.id = listed.value
@@ -1073,6 +1073,7 @@ def _select_from_digest(
                 language=row["language"],
                 title_ja=row["title_ja"],
                 summary=row["summary"],
+                copies_post=row["copies_post"],
                 fetched_date=row["fetched_date"],
                 from_digest=True,
             )
@@ -1205,7 +1206,7 @@ def _dig_one(
         else note_body
     )
     card_text = _card_text(config, candidate, draft, note_name, source_note_name, review)
-    card_json = _card_json(draft, (candidate.title, candidate.body) if is_tweet_body else None)
+    card_json = _card_json(candidate, draft)
     review_findings = None
     if review is not None and review.status in ("clean", "revised", "revise_failed"):
         review_findings = json.dumps(
@@ -2218,15 +2219,20 @@ def _card_text(
     )
 
 
-def _card_json(draft: DigDraft, post: tuple[str | None, ...] | None) -> str:
+def _card_json(candidate: DigCandidate, draft: DigDraft) -> str:
     """外のアプリへ渡すカードの中身(ADR 0008。欄の形は設計 01 §7)。
 
-    Telegram のカードと同じ材料を、escape も長さの打ち切りもせずに欄へ分ける。X の投稿なら、投稿の
-    文(題と本文)を post で受け取り、引用と、投稿の文のコピーになった題を入れない。引用への一言は、
-    引用が無いと意味を成さないので、一緒に外す。
+    Telegram のカードと同じ材料を、escape も長さの打ち切りもせずに欄へ分ける。投稿の文の
+    コピーでありうる題と、X の投稿からの引用は入れない。引用への一言は、引用が無いと意味を成さない
+    ので、一緒に外す。
     """
-    quotes = draft.quotes if post is None else []
-    copied = any(copies_text(draft.title_ja, text) for text in post or ())
+    is_post = is_x_url(candidate.canonical_url)
+    if is_post:
+        copied = any(copies_text(draft.title_ja, t) for t in (candidate.title, candidate.body))
+    else:
+        # リンク付きのブックマークの分析。投稿の文でありうる見出しと要約を、材料に渡している
+        copied = candidate.summary is not None and candidate.copies_post != 0
+    quotes = [] if is_post else draft.quotes
     return json.dumps(
         {
             "title": None if copied else draft.title_ja.strip(),

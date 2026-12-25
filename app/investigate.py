@@ -45,7 +45,7 @@ from app.export.obsidian import FORBIDDEN_IN_SLUG, render_frontmatter
 from app.extraction.extractor import fetch_article_text
 from app.http import HttpClient
 from app.models import NewsEntry, link_host, parse_news_json
-from app.normalize import is_x_url, may_copy_post
+from app.normalize import is_x_url, shareable_title
 from app.prompting import fill_template, load_writing_guide, sanitize, sanitize_body
 
 PROMPT_VERSION = "investigate-v002"
@@ -214,8 +214,8 @@ class Material:
     # 手元の記事の原題(items.title)。title は分析の日本語の見出しを先にするので、検索した報道との
     # 題の重なり(転載)を見るときに両方を使う
     original_title: str = ""
-    # 手元の記事の title が、X の投稿の文のコピーか(analyses.copies_post)
-    copies_post: int | None = None
+    # 手元の記事の、外へ渡せる題(X の投稿の文でありうるものは None)
+    shareable_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -428,7 +428,9 @@ def gather_materials(conn: sqlite3.Connection, request: InvestigationRequest) ->
                 url=row["canonical_url"],
                 published_at=row["published_at"],
                 body=row["extracted_text"] or "",
-                copies_post=row["copies_post"],
+                shareable_title=shareable_title(
+                    row["canonical_url"], row["title"], row["title_ja"], row["copies_post"]
+                ),
             )
         )
     return materials
@@ -1168,24 +1170,20 @@ def card_json(
 
 
 def _shareable_title(material: Material) -> str | None:
-    """外へ渡す材料の題。X の投稿は、分析が付けた日本語の見出しだけを渡す。
+    """外へ渡す材料の題。X の投稿の文でありうるものは、期限の無い中身に入れない(ADR 0008)ので None。
 
-    検索で足した材料の題と、手元の記事の原題は、X の投稿を指していれば投稿の文でありうる。分析の
-    見出しも、投稿の文のコピーになっていることがある。
-    期限の無い中身に入れない(ADR 0008)ので None にする。Google ニュースの見出しは URL が
-    Google のものなので、媒体の host も見る。媒体の host を取れなかった見出し(host は Google の
-    まま)は、投稿でないと言えないので、同じ扱いにする。
+    検索で足した材料の題は、X の投稿を指していれば投稿の文でありうる。Google ニュースの見出しは
+    URL が Google のものなので、媒体の host も見る。媒体の host を取れなかった見出し(host は
+    Google のまま)は、投稿でないと言えないので、同じ扱いにする。
     """
+    if material.item_id is not None:
+        return material.shareable_title
     may_be_post = (
         is_x_url(material.url)
         or is_x_url(f"https://{material.host}")
         or (material.kind == "headline" and material.host == link_host(material.url))
     )
-    if material.item_id is None:
-        hidden = may_be_post
-    else:
-        hidden = may_copy_post(may_be_post, material.copies_post)
-    return None if hidden else material.title or None
+    return None if may_be_post else material.title or None
 
 
 def search_summary(search: SearchOutcome, x: XOutcome | None = None) -> str:

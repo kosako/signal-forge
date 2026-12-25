@@ -173,21 +173,28 @@ def copies_text(output: str | None, source: str | None) -> bool:
 
     X の投稿の文のコピーを、期限なしで残さない・外へ渡さないために使う(ADR 0008)。もとの文は
     改行を空白に変えて先頭だけを LLM に渡すので(app/prompting.py)、文字の種類・空白・記号の
-    違いと、途中までのコピーは、同じものとみなす。投稿の末尾に付く URL は比べない。
+    違いと、途中までのコピーは、同じものとみなす。投稿に付く URL は、除いた形でも比べる。
     """
-    a, b = (
-        re.sub(r"https?://\S+|[\W_]+", "", unicodedata.normalize("NFKC", text or "")).casefold()
-        for text in (output, source)
-    )
-    return a != "" and b != "" and (a in b or b in a)
+    for ignored in (r"[\W_]+", r"https?://[!-~]+|[\W_]+"):  # URL は ASCII の続く所まで
+        a, b = (
+            re.sub(ignored, "", unicodedata.normalize("NFKC", text or "")).casefold()
+            for text in (output, source)
+        )
+        if a != "" and b != "" and (a in b or b in a):
+            return True
+    return False
 
 
-def may_copy_post(is_post: bool, copies_post: int | None) -> bool:
-    """分析の見出しと要約が、X の投稿の文のコピーでありうるか(analyses.copies_post)。
+def shareable_title(
+    url: str, title: str | None, title_ja: str | None, copies_post: int | None
+) -> str | None:
+    """外へ期限なしで渡せる記事の題。無ければ None(ADR 0008)。
 
-    投稿の分析で確かめていないもの(NULL)は、ありうるとみなす。
+    分析の見出しは、X の投稿の文のコピーでないと確かめたもの(analyses.copies_post = 0)だけを使う。
+    無ければ原題にするが、投稿の原題は投稿の文でありうるので使わない。
     """
-    return copies_post != 0 if is_post else copies_post == 1
+    headline = title_ja if copies_post == 0 else None
+    return headline or (None if is_x_url(url) else title) or None
 
 
 def normalize_text_for_hash(title: str | None, body: str | None) -> str:
