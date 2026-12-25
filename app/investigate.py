@@ -1165,13 +1165,13 @@ def card_json(
 def _shareable_title(material: Material) -> str | None:
     """外へ渡す材料の題。X の投稿は、分析が付けた日本語の見出しだけを渡す。
 
-    検索で足した投稿の題は投稿の文の先頭で、投稿を指す記事の原題も投稿の文でありうる。どちらも
-    期限の無い中身に入れない(ADR 0008)ので None にする。
+    検索で足した材料の題と、手元の記事の原題は、X の投稿を指していれば投稿の文でありうる。
+    期限の無い中身に入れない(ADR 0008)ので None にする。Google ニュースの見出しは URL が
+    Google のものなので、媒体の host も見る。
     """
-    if material.kind == "searched_post":
-        return None
-    is_post = material.kind == "post" or is_x_url(material.url)
-    if is_post and material.title == material.original_title:
+    is_post = is_x_url(material.url) or is_x_url(f"https://{material.host}")
+    has_headline = material.item_id is not None and material.title != material.original_title
+    if is_post and not has_headline:
         return None
     return material.title or None
 

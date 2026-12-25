@@ -411,6 +411,44 @@ def test_investigation_generation_migration_preserves_children(tmp_path: Path) -
     conn.close()
 
 
+def test_card_json_migration_leaves_existing_rows_null(tmp_path: Path) -> None:
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in MIGRATIONS_DIR.glob("*.sql"):
+        if int(path.name[:3]) <= 61:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path, migrations_dir=before)
+    conn.execute(
+        "INSERT INTO items (id, source_id, url, canonical_url, title, content_hash)"
+        " VALUES (1, 1, 'https://a.example/1', 'https://a.example/1', '題', 'sha256:1')"
+    )
+    # 版が違うプロセスは、migration の後も列の名前を挙げずに書く
+    add_dig = "INSERT INTO dig_results (item_id, note_name, card_text) VALUES (1, ?, 'カード')"
+    add_investigation = (
+        "INSERT INTO news_investigations"
+        " (digest_id, generation_key, event_index, label, summary, item_ids)"
+        " VALUES (1, 'k', ?, '出来事', '要約', '[1]')"
+    )
+    conn.execute(
+        "INSERT INTO digests (id, digest_date, markdown, item_ids, item_count)"
+        " VALUES (1, '2026-12-25', '# md', '[1]', 1)"
+    )
+    conn.execute(add_dig, ("前",))
+    conn.execute(add_investigation, (1,))
+
+    assert apply_migrations(conn, db_path) == ["062_card_json.sql"]
+    conn.execute(add_dig, ("後",))
+    conn.execute(add_investigation, (2,))
+
+    for table in ("dig_results", "news_investigations"):
+        assert [row[0] for row in conn.execute(f"SELECT card_json FROM {table}")] == [None, None]
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            conn.execute(f"UPDATE {table} SET card_json = '壊れた JSON'")
+    conn.close()
+
+
 def test_dig_date_migration_backfills_existing_jst_date(tmp_path: Path) -> None:
     before = tmp_path / "before"
     before.mkdir()
