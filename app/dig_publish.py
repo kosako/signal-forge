@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
+import re
 import sqlite3
 import stat
 import threading
@@ -17,6 +18,7 @@ from pathlib import Path
 from app.config import Config
 from app.delivery.telegram import TelegramApi, dig_card_keyboard
 from app.dig import DigCandidate
+from app.dig_prompt import _is_tweet_url
 from app.dig_take import is_dismissed, is_read
 from app.export.neutralize import neutralize_note
 from app.export.obsidian import atomic_write
@@ -30,6 +32,21 @@ DEEPDIVE_FOLDER = "DeepDive"  # vault の folder 配下(書込先はここに限
 # 別の実行が握っていたら、この時間だけ待って諦める(ふだんの公開は数ミリ秒で終わる)
 _PUBLISH_LOCK_NAME = "dig-publish.lock"
 _PUBLISH_LOCK_WAIT_S = VAULT_TIMEOUT_S
+
+NOTE_QUOTES_HEADING = "## 原文から"  # 解説ノートの、原文を写した引用の節(GH#394)
+# 引用の節の始まりから、次の見出し・レビューの記録(callout)・手書きの領域の線の手前まで。引用は
+# 1 行にして記号を escape してあるので(deepdive._with_quotes_section)、引用の文では止まらない
+_NOTE_QUOTES_SECTION = re.compile(
+    rf"^{NOTE_QUOTES_HEADING}[^\S\n]*\n.*?(?=^\#{{1,2}} |^---$|^> \[!|\Z)", re.MULTILINE | re.DOTALL
+)
+# レビューの記録の、指摘の行(deepdive._review_callout。1 件 1 行)。指摘は、読み違いを示すために
+# 原文を引くことがある
+REVIEW_CALLOUT_LABEL = "別 AI のレビュー"
+_NOTE_REVIEW_FINDINGS = re.compile(
+    rf"^(> \[!\w+\]-? {REVIEW_CALLOUT_LABEL}[^\n]*\n)(?:> [^\n]*\n)+", re.MULTILINE
+)
+# 対訳のノートの名前(deepdive._dig_one)。日本語の記事では、同じ位置が「原文」になる
+_TRANSLATION_NOTE_NAME = re.compile(r"\d+-\d+-対訳-")
 
 
 class DigError(Exception):
@@ -54,7 +71,8 @@ def _publish_pending_notes(
 ) -> list[str]:
     """未公開ノート(過去の中断分を含む)を台帳の本文から vault へ書き出す。
 
-    公開後は本文列を NULL 化して台帳を軽く保つ(恒久保存はノート側 = ADR 0004)。
+    公開した後も、解説・対訳・調査の本文は台帳に残す(外のアプリへ渡すため。ADR 0008)。残す範囲は
+    _kept_texts。知見の置き場はノート側のまま(ADR 0004)で、公開した行は書き出し直さない。
 
     vault へのアクセスは 1 件ごとに時間の上限を付ける(GH#234。仕組みは GH#145 と同じ)。
     macOS のプライバシーの確認待ちなどで止まると、カードの送信と朝バッチの後続の段・失敗通知
@@ -65,8 +83,9 @@ def _publish_pending_notes(
     """
     failures: list[str] = []
     rows = conn.execute(
-        "SELECT id, item_id, note_name, source_note_name, note_markdown,"
-        " source_note_markdown FROM dig_results WHERE published_at IS NULL ORDER BY id"
+        "SELECT r.id, r.item_id, r.note_name, r.source_note_name, r.note_markdown,"
+        " r.source_note_markdown, i.canonical_url FROM dig_results r"
+        " JOIN items i ON i.id = r.item_id WHERE r.published_at IS NULL ORDER BY r.id"
     ).fetchall()
     # 出来事の調査(GH#415)の未公開のノートも、同じロック・同じ時間の上限で書き出す
     investigations = conn.execute(
@@ -135,7 +154,31 @@ class _PendingNote:
     log_name: str  # ログの名前(item=5 / investigation=3)
     log_extra: dict
     write: Callable[[], None]  # vault-io のスレッドで動く。DB に触れない
-    mark_published: Callable[[], None]  # 書けた後に台帳に記帳する(本文の列を NULL にする)
+    mark_published: Callable[[], None]  # 書けた後に台帳に記帳する
+
+
+def without_source_excerpts(note: str) -> str:
+    """解説ノートから、原文の写しが入る所(引用の節と、レビューの指摘の行)を除く。
+
+    本文は LLM の文なので、短い語句の写しまでは見ない(X の投稿では、長い引用と全文の再掲を
+    プロンプトで禁じている。dig_prompt.build_dig_prompt)。
+    """
+    return _NOTE_REVIEW_FINDINGS.sub(r"\1", _NOTE_QUOTES_SECTION.sub("", note))
+
+
+def _kept_texts(row: sqlite3.Row) -> tuple[str | None, str | None]:
+    """公開した後も台帳に残す (解説, 対訳)(ADR 0008)。
+
+    X の投稿の解説からは、投稿の文を写した引用を除く(設計 01 §7)。カードの文(card_text)と
+    レビューの指摘(review_findings)は別の列で、ここでは変えない。
+    日本語の記事の原文を写したノートは、外へ渡さないので残さない。対訳は purge が期限で消す。
+    """
+    note, source = row["note_markdown"], row["source_note_markdown"]
+    if note is not None and _is_tweet_url(row["canonical_url"]):
+        note = without_source_excerpts(note)
+    if _TRANSLATION_NOTE_NAME.match(row["source_note_name"] or "") is None:
+        source = None
+    return note, source
 
 
 def _dig_note_unit(
@@ -148,8 +191,8 @@ def _dig_note_unit(
     def mark() -> None:
         conn.execute(
             "UPDATE dig_results SET published_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),"
-            " note_markdown = NULL, source_note_markdown = NULL WHERE id = ?",
-            (row["id"],),
+            " note_markdown = ?, source_note_markdown = ? WHERE id = ?",
+            (*_kept_texts(row), row["id"]),
         )
 
     return _PendingNote(
@@ -179,8 +222,8 @@ def _investigation_note_unit(
 
     def mark() -> None:
         conn.execute(
-            "UPDATE news_investigations SET published_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),"
-            " note_markdown = NULL WHERE id = ?",
+            "UPDATE news_investigations SET published_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+            " WHERE id = ?",
             (row["id"],),
         )
 

@@ -115,6 +115,8 @@ from app.dig_prompt import (
 )
 from app.dig_publish import (
     DEEPDIVE_FOLDER,
+    NOTE_QUOTES_HEADING,
+    REVIEW_CALLOUT_LABEL,
     DigError,
     _db_file,
     _publish_pending_notes,
@@ -1788,7 +1790,7 @@ def _one_line(value: str, max_length: int) -> str:
 
 def _review_callout(review: ReviewOutcome) -> str:
     """解説ノートの末尾(take 領域の上)に置くレビューの記録(Obsidian の callout)。"""
-    who = f"別 AI のレビュー({review.model})" if review.model else "別 AI のレビュー"
+    who = f"{REVIEW_CALLOUT_LABEL}({review.model})" if review.model else REVIEW_CALLOUT_LABEL
     count = len(review.findings)
     if review.status == "clean":
         return f"> [!note] {who}: 指摘なし\n"
@@ -2065,7 +2067,7 @@ def _with_quotes_section(note: str, draft: DigDraft) -> str:
     """
     if not draft.quotes:
         return note
-    parts = ["## 原文から"]
+    parts = [NOTE_QUOTES_HEADING]
     for quote in draft.quotes:
         text = _markdown_literal(_one_line(_quote_text(quote), _NOTE_QUOTE_MAX))
         why = _markdown_literal(_one_line(quote.why, _NOTE_QUOTE_WHY_MAX))

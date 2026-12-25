@@ -13,7 +13,10 @@
    cache_ttl_days を過ぎたら NULL にする(カードを作った時刻から数える。和訳は Web 記事だけ)。記事の
    和訳(item_translations.translation_ja。GH#719)も同じで、訳した時刻から数える。依頼の
    状態は変えない(送り終えていない依頼は、次の intel translate が期限切れとして閉じる)
-6. 削除行+NULL 化行の合計が 1,000 行を超えた回は VACUUM(空き回収の意図)
+6. 深掘りの対訳ノートの写し(dig_results.source_note_markdown。GH#762)も、カードを作った時刻から
+   cache_ttl_days を過ぎたら NULL にする(原文を含むため。ADR 0008)。まだ vault に書き出していない
+   行は、本文がほかに無いので残す
+7. 削除行+NULL 化行の合計が 1,000 行を超えた回は VACUUM(空き回収の意図)
 """
 
 from __future__ import annotations
@@ -112,6 +115,13 @@ def purge_expired(
         (config.retention.cache_ttl_days,),
     ).rowcount
 
+    source_notes_nullified = conn.execute(
+        "UPDATE dig_results SET source_note_markdown = NULL WHERE source_note_markdown IS NOT NULL"
+        " AND published_at IS NOT NULL"
+        " AND created_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || ? || ' days')",
+        (config.retention.cache_ttl_days,),
+    ).rowcount
+
     item_translations_nullified = conn.execute(
         "UPDATE item_translations SET translation_ja = NULL WHERE translation_ja IS NOT NULL"
         " AND translated_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || ? || ' days')",
@@ -127,6 +137,7 @@ def purge_expired(
         + resolutions_deleted
         + callbacks_deleted
         + translations_nullified
+        + source_notes_nullified
         + item_translations_nullified
     )
     if total_changed > VACUUM_THRESHOLD_ROWS:
@@ -139,6 +150,7 @@ def purge_expired(
         "short_url_resolutions_deleted": resolutions_deleted,
         "processed_callbacks_deleted": callbacks_deleted,
         "translations_nullified": translations_nullified,
+        "source_notes_nullified": source_notes_nullified,
         "item_translations_nullified": item_translations_nullified,
     }
     logger.info("purge 完了", extra={"run_id": run_id, "stage": "purge", "extra": counts})
