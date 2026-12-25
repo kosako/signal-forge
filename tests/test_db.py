@@ -474,6 +474,9 @@ def test_copies_post_migration_marks_only_safe_rows(tmp_path: Path) -> None:
     cases = [
         (8, "https://a.example/1", new, 0),
         (8, "https://linux.com/1", new, 0),
+        (8, "https://x.company/1", new, 0),
+        (8, "https://a.example/mobile.twitter.com/1", new, 0),
+        (8, "https://x.com", old, None),
         (8, "https://x.com/u/status/1", old, None),
         (8, "https://mobile.twitter.com/u/status/2", old, None),
         (9, "https://x.com/i/web/status/3", old, None),

@@ -33,6 +33,8 @@ _X_DOMAINS = frozenset(h.removeprefix("www.").removeprefix("mobile.") for h in X
 _X_STATUS_PATH = re.compile(r"^/(?:[A-Za-z0-9_]+|i/web)/status(?:es)?/(\d+)")
 
 _URL_IN_TEXT = re.compile(r"https?://\S+")
+# 空白を挟まずに続く文を残せるように、URL を ASCII の続く所までとし、括弧と引用符で止める
+_ASCII_URL = re.compile(r"https?://[\w./?=&%#~:@!$+,;*-]+", re.ASCII)
 _WHITESPACE = re.compile(r"\s+")
 
 HASH_RULE_PREFIX = "h1|"
@@ -168,21 +170,25 @@ def is_x_url(url: str) -> bool:
     )
 
 
-def copies_text(output: str | None, source: str | None) -> bool:
+def copies_text(output: str | None, source: str | None, *, min_chars: int = 1) -> bool:
     """LLM の出力が、もとの文のコピーか(どちらかが、もう一方を含むか)。
 
     X の投稿の文のコピーを、期限なしで残さない・外へ渡さないために使う(ADR 0008)。もとの文は
     改行を空白に変えて先頭だけを LLM に渡すので(app/prompting.py)、文字の種類・空白・記号の
     違いと、途中までのコピーは、同じものとみなす。投稿に付く URL は、除いた形でも比べる。
+    短い方が min_chars 字に満たない一致は、数えない。
     """
-    for ignored in (r"[\W_]+", r"https?://[!-~]+|[\W_]+"):  # URL は ASCII の続く所まで
-        a, b = (
-            re.sub(ignored, "", unicodedata.normalize("NFKC", text or "")).casefold()
-            for text in (output, source)
-        )
-        if a != "" and b != "" and (a in b or b in a):
+    whole = (output or "", source or "")
+    without_urls = (_ASCII_URL.sub("", whole[0]), _ASCII_URL.sub("", whole[1]))
+    for a, b in (map(_letters, whole), map(_letters, without_urls)):
+        if min(len(a), len(b)) >= min_chars and (a in b or b in a):
             return True
     return False
+
+
+def _letters(text: str | None) -> str:
+    """文字の種類をそろえ、空白と記号を除いた文。"""
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text or "")).casefold()
 
 
 def shareable_title(

@@ -2227,11 +2227,10 @@ def _card_json(candidate: DigCandidate, draft: DigDraft) -> str:
     ので、一緒に外す。
     """
     is_post = is_x_url(candidate.canonical_url)
-    if is_post:
+    # 分析の要約も材料に渡すので、投稿の文でありうる要約なら、比べずに外す
+    copied = candidate.summary is not None and candidate.copies_post != 0
+    if is_post and not copied:
         copied = any(copies_text(draft.title_ja, t) for t in (candidate.title, candidate.body))
-    else:
-        # リンク付きのブックマークの分析。投稿の文でありうる見出しと要約を、材料に渡している
-        copied = candidate.summary is not None and candidate.copies_post != 0
     quotes = [] if is_post else draft.quotes
     return json.dumps(
         {

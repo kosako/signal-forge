@@ -10,12 +10,18 @@ ALTER TABLE analyses ADD COLUMN copies_post INTEGER CHECK (copies_post IN (0, 1)
 -- もの(リンク付きのブックマーク)以外と、ブックマークの投稿の文を渡すようになる(GH#736)前のもの。
 UPDATE analyses SET copies_post = 0
 WHERE EXISTS (
-  SELECT 1 FROM items JOIN sources ON sources.id = items.source_id
-  WHERE items.id = analyses.item_id
-    AND items.canonical_url NOT LIKE '%://x.com%' AND items.canonical_url NOT LIKE '%.x.com%'
-    AND items.canonical_url NOT LIKE '%://twitter.com%'
-    AND items.canonical_url NOT LIKE '%.twitter.com%'
-    AND (sources.type <> 'x' OR analyses.analyzed_at < '2026-12-22T22:57:19Z')
+  SELECT 1 FROM (
+    -- host は '.' を先頭に付けたホスト名(https://a.example/1 なら .a.example)
+    SELECT sources.type AS source_type,
+           '.' || substr(rest, 1, instr(rest, '/') - 1) AS host
+    FROM (
+      SELECT id, source_id,
+             substr(canonical_url, instr(canonical_url, '://') + 3) || '/' AS rest
+      FROM items WHERE id = analyses.item_id
+    ) AS item JOIN sources ON sources.id = item.source_id
+  )
+  WHERE host NOT LIKE '%.x.com' AND host NOT LIKE '%.twitter.com'
+    AND (source_type <> 'x' OR analyses.analyzed_at < '2026-12-22T22:57:19Z')
 );
 
 -- 062 の版が記帳したカードは、題が投稿の文のコピーかを確かめていないので残さない。

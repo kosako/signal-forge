@@ -4682,16 +4682,17 @@ def test_card_json_has_no_title_copied_from_post(conn, config, url, title, shown
     assert "日本語見出し" in row["card_text"]
 
 
+@pytest.mark.parametrize("url", ["https://blog.example/q", "https://x.com/u/status/1"])
 @pytest.mark.parametrize("from_digest", [False, True])
 @pytest.mark.parametrize(
     ("copies_post", "shown"),
     [(1, None), (None, None), (0, "日本語見出し")],  # None は、確かめていない分析
 )
 def test_card_json_has_no_title_copied_through_analysis(
-    conn, config, copies_post, shown, from_digest
+    conn, config, copies_post, shown, from_digest, url
 ) -> None:
-    # リンク付きのブックマークの分析は投稿の文から作られることがあり、その見出しと要約を材料に渡す
-    item = add_item(conn, "https://blog.example/q", title=None, body=EN_BODY)
+    # 分析の要約も材料に渡す。リンク付きのブックマークや、同じ束のほかの投稿の文でありうる
+    item = add_item(conn, url, title=None, body=EN_BODY)
     conn.execute(
         "INSERT INTO analyses (item_id, title_ja, summary, category, relevance_score, novelty,"
         " recommendation_reason, implication, engine, model, prompt_version, input_hash,"
