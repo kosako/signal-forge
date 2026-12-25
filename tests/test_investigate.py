@@ -620,13 +620,13 @@ def test_card_json_keeps_fields_apart_without_post_text(conn, config) -> None:
         report,
         tv,
         replace(post, title="分析の見出し", original_title="投稿の文"),
-        # RSS の記事が投稿を指す形。分析の見出しが無いので、原題(投稿の文)が題になっている
+        # RSS の記事が投稿を指す形。分析の見出しが無いか、原題(投稿の文)のコピーになっている
         replace(
             post,
             number=4,
             kind="article",
             title="投稿の文",
-            original_title="投稿の文",
+            original_title="投稿の\n文の全体",
             host="mobile.x.com",
             url="https://mobile.x.com/u/status/4",
         ),

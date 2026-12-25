@@ -71,6 +71,7 @@ def seed(conn) -> None:
     conn.execute(
         "UPDATE digests SET digest_date = '2026-12-20', generated_at = '2026-12-19T21:30:00Z'"
     )
+    send_header(conn)
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text, card_json,"
         " kept_note_markdown, source_note_markdown, angle, created_at, published_at)"
@@ -80,9 +81,17 @@ def seed(conn) -> None:
     conn.execute(
         "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, summary,"
         " item_ids, status, requested_at, finished_at, note_name, note_markdown, card_text,"
-        " card_json) VALUES (1, 'k', 1, '出来事', '起きたこと', '[1, 3]', 'done', ?, ?, 'i',"
+        " card_json) VALUES (1, 'header:1', 1, '出来事', '起きたこと', '[1, 3]', 'done', ?, ?, 'i',"
         " '調査の全文', 'カード', '{\"title\": \"調査の題\"}')",
         (MADE, MADE),
+    )
+
+
+def send_header(conn) -> None:
+    """配信したヘッダ。調査の依頼は、ヘッダごとの世代(header:<id>)に付く。"""
+    conn.execute(
+        "INSERT INTO digest_messages (digest_id, message_id, news_json)"
+        " SELECT id, 100 + (SELECT count(*) FROM digest_messages), trend_json FROM digests"
     )
 
 
@@ -275,7 +284,7 @@ CHANGES = [
     ),
     (
         "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, summary,"
-        " item_ids) VALUES (1, 'k', 2, '別の出来事', '別のこと', '[2]')",
+        " item_ids) VALUES (1, 'header:1', 2, '別の出来事', '別のこと', '[2]')",
         {"investigation:2", "news:1:2"},
     ),
     (
@@ -468,6 +477,11 @@ def test_post_text_never_comes_out(conn, config, url) -> None:
         (None, "分析の見出し", "分析の見出し"),
         ("投稿の写し", "分析の見出し", "分析の見出し"),
         ("投稿の写し", "投稿の写し", None),  # 分析が原題をそのまま返した
+        # 原題は、改行を空白に変えて先頭の 300 字だけを分析に渡す
+        ("投稿の\n写し", "投稿の 写し", None),
+        ("投稿の写し" * 100, "投稿の写し" * 60, None),
+        ("投稿の写し", "投稿の写し。", None),
+        ("投稿の写し", "「投稿の写し」という指摘", None),
     ],
 )
 def test_post_shows_only_the_headline_of_analysis(conn, config, title, title_ja, shown) -> None:
@@ -496,6 +510,129 @@ def test_failed_analysis_has_no_summary(conn, config) -> None:
         None
     }
     assert found["digest:1"]["degraded"] is True
+
+
+def test_request_states(conn, config) -> None:
+    seed(conn)
+
+    def requests() -> tuple[dict | None, dict | None]:
+        article = entries(conn, config)["article:2"]
+        return article["dig_request"], article["translation_request"]
+
+    def state(name: str, at: str) -> dict:
+        return {"state": name, "requested_at": at}
+
+    assert requests() == (None, None)
+    # 深掘り: 夜の一覧へのリプライ → 今すぐ → 作り始め → 明朝へ回す → できた
+    conn.execute(
+        "INSERT INTO dig_queue (item_id, source, requested_at)"
+        " VALUES (2, 'request', '2026-12-25T12:00:00Z')"
+    )
+    assert requests()[0] == state("accepted", "2026-12-25T12:00:00Z")
+    conn.execute("UPDATE dig_queue SET now_requested_at = '2026-12-25T13:00:00Z'")
+    assert requests()[0] == state("accepted", "2026-12-25T13:00:00Z")
+    conn.execute("UPDATE dig_queue SET now_started_at = '2026-12-25T13:00:05Z'")
+    assert requests()[0] == state("making", "2026-12-25T13:00:00Z")
+    conn.execute(
+        "UPDATE dig_queue SET now_requested_at = NULL, now_started_at = NULL,"
+        " requested_at = '2026-12-25T13:05:00Z'"
+    )
+    assert requests()[0] == state("accepted", "2026-12-25T13:05:00Z")
+    conn.execute("UPDATE dig_queue SET status = 'done'")
+    assert requests()[0] is None
+
+    # 和訳: 頼み直したら、前の失敗ではなく新しい依頼の状態になる
+    ask = (
+        "INSERT INTO item_translations (item_id, reply_to_message_id, requested_at)"
+        " VALUES (2, 5, ?)"
+    )
+    first, second = "2026-12-25T14:00:00Z", "2026-12-25T15:00:00Z"
+    conn.execute(ask, (first,))
+    assert requests()[1] == state("accepted", first)
+    conn.execute("UPDATE item_translations SET status = 'running'")
+    assert requests()[1] == state("making", first)
+    conn.execute("UPDATE item_translations SET status = 'failed'")
+    assert requests()[1] == state("failed", first)
+    conn.execute(ask, (second,))
+    assert requests()[1] == state("accepted", second)
+    conn.execute("UPDATE item_translations SET status = 'done' WHERE requested_at = ?", (second,))
+    assert requests()[1] == state("done", second)
+
+    # 調査
+    states = {}
+    for status in ("requested", "running", "done", "failed"):
+        conn.execute("UPDATE news_investigations SET status = ?", (status,))
+        found = entries(conn, config)
+        assert found["news:1:1"]["investigation"]["state"] == found["investigation:1"]["state"]
+        states[status] = found["investigation:1"]["state"]
+    assert states == {
+        "requested": "accepted",
+        "running": "making",
+        "done": "done",
+        "failed": "failed",
+    }
+
+
+def test_question_counts(conn, config) -> None:
+    seed(conn)
+    for message_id, status in enumerate(["pending", "answered", "answered", "failed"], start=9):
+        conn.execute(
+            "INSERT INTO dig_questions (dig_result_id, question, question_message_id, status)"
+            " VALUES (1, '質問', ?, ?)",
+            (message_id, status),
+        )
+    assert entries(conn, config)["dig:1"]["questions"] == {
+        "waiting": 1,
+        "answered": 2,
+        "failed": 1,
+    }
+
+
+def test_passed_request_does_not_keep_an_article(conn, config) -> None:
+    seed(conn)
+    conn.execute(
+        "INSERT INTO dig_queue (item_id, source, requested_at)"
+        " VALUES (3, 'request', '2026-12-25T12:00:00Z')"
+    )
+    assert "article:3" in entries(conn, config)
+    conn.execute("UPDATE dig_queue SET status = 'passed'")
+    assert "article:3" not in entries(conn, config)
+
+
+def test_investigation_belongs_to_one_generation(conn, config) -> None:
+    # 同じ中身で送り直しても、前のヘッダに頼んだ調査は、今の出来事に結ばない(GH#596)
+    seed(conn)
+    conn.execute("UPDATE digest_messages SET superseded_at = '2026-12-20T01:00:00Z'")
+    send_header(conn)
+    add = (
+        "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, summary,"
+        " item_ids) VALUES (1, ?, 1, '出来事', '起きたこと', ?)"
+    )
+    conn.execute(add, ("header:2", "[1, 3]"))
+    conn.execute(
+        "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, summary,"
+        " item_ids) VALUES (1, 'header:1', 2, '別の出来事', '別のこと', '[2]')"
+    )
+    found = entries(conn, config)
+    assert found["news:1:1"]["investigation"] == {"id": "investigation:2", "state": "accepted"}
+    assert found["news:1:2"]["investigation"] is None
+    assert [found[f"investigation:{i}"]["news"] for i in (1, 2, 3)] == [None, "news:1:1", None]
+
+    # 材料が違えば、別の出来事
+    conn.execute("UPDATE news_investigations SET item_ids = '[1]' WHERE id = 2")
+    assert entries(conn, config)["investigation:2"]["news"] is None
+
+
+def test_investigation_requested_before_delivery_is_tied(conn, config) -> None:
+    from app.investigate_ledger import cli_investigation_event, request_investigation
+
+    seed(conn)
+    conn.execute("DELETE FROM digest_messages")
+    conn.execute("DELETE FROM news_investigations")
+    digest_id, generation_key, entry = cli_investigation_event(conn, "2026-12-20", 1)
+    assert request_investigation(conn, digest_id, generation_key, 1, entry) == "accepted"
+    send_header(conn)
+    assert entries(conn, config)["investigation:1"]["news"] == "news:1:1"
 
 
 def test_investigation_is_not_tied_to_another_event(conn, config) -> None:

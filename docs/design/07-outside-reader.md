@@ -60,11 +60,11 @@ signal-forge は、相手がどこまで受け取ったかを覚えない。そ�
 
 ### article(記事)
 
-朝の配信に載った記事と、深掘り・和訳・保存版・感想・依頼のどれかがある記事を出す。取り込んだだけの記事は出さない。
+朝の配信に載った記事と、深掘り・和訳・保存版・感想・終わっていない深掘りの依頼のどれかがある記事を出す。取り込んだだけの記事は出さない。
 
 | 項目 | 中身 |
 |---|---|
-| `title`・`original_title` | 日本語の題(無ければ原題)と、それと違うときの原題。X の投稿では、分析が付けた見出しだけを題にする。原題は出さず、見出しが無いか原題と同じなら題は null |
+| `title`・`original_title` | 日本語の題(無ければ原題)と、それと違うときの原題。X の投稿では、分析が付けた見出しだけを題にする。原題は出さず、見出しが無いか原題のコピーなら題は null |
 | `url`・`is_post`・`source`・`published_at` | 元の記事の URL、X の投稿か、取得元の名前、公開の時刻(分からなければ null) |
 | `language` | 元の記事の言語(`ja`・`en`・`zh`・`ko`・`other`)。決められなければ null |
 | `analyzed` | 分析できたか。false なら、下の分野・話題・要約・示唆・理由は null |
@@ -72,7 +72,8 @@ signal-forge は、相手がどこまで受け取ったかを覚えない。そ�
 | `category`・`topic` | 分野(設計 01 §3 の `analyses.category` と同じ値)と話題(無ければ null) |
 | `summary`・`implication`・`reason` | 要約、自分への示唆、届いた理由 |
 | `reaction` | 最新の反応(`useful`・`dig`・`known`・`noise`)。無ければ null |
-| `read`・`dismissed`・`kept_at` | 読んだ、不要にした、保存版にした時刻 |
+| `read`・`dismissed` | 読んだにしてあるか、不要にしてあるか(true か false) |
+| `kept_at` | 保存版にした時刻。保存版でなければ null |
 | `notes` | 自分の感想の数 |
 | `dig_request` | 終わっていない深掘りの依頼(§5)。無ければ null |
 | `translation_request` | 最新の和訳の依頼(§5)。無ければ null |
@@ -88,13 +89,13 @@ signal-forge は、相手がどこまで受け取ったかを覚えない。そ�
 |---|---|
 | `article`・`created_at`・`angle` | 記事の `id`、作った時刻、頼んだときの観点(無ければ null) |
 | `review` | 別の AI のレビューの結果。設計 01 §7 の `review_status` と同じ値 |
-| `card` | カードの中身(設計 01 §7 の `dig_results.card_json`)。migration 062 より前のものは null |
+| `card` | カードの中身(設計 01 §7 の `dig_results.card_json`)。migration 062 より前のものは null。中の `title` も、X の投稿では null になりうる |
 | `questions` | 質問の数を、`waiting`(返事待ち)・`answered`・`failed` に分けたもの |
 | `texts` | 読める長い文(§6)。`explainer` = 解説、`bilingual` = 対訳 |
 
 ### investigation(出来事の調査)
 
-`news`(出来事の `id`。頼んだ後に配信を作り直し、同じ番号が別の出来事になったら null)、`date`、`title`、`summary`、`state`(§5)、`requested_at`、`finished_at`、`card`(設計 01 §7 の `news_investigations.card_json`。できていないときと、migration 062 より前のものは null)、`texts`(`note` = 調査のノート)を持つ。`title` と `summary` は、頼んだときの出来事のもの。
+`news`(出来事の `id`。頼んだ後に配信を作り直したら、中身が同じでも null)、`date`、`title`、`summary`、`state`(§5)、`requested_at`、`finished_at`、`card`(設計 01 §7 の `news_investigations.card_json`。できていないときと、migration 062 より前のものは null)、`texts`(`note` = 調査のノート)を持つ。`title` と `summary` は、頼んだときの出来事のもの。
 
 ## 5. 依頼の状態
 

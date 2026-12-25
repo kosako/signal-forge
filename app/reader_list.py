@@ -19,8 +19,9 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 
 from app.config import Config
+from app.investigate_ledger import trend_generation_key
 from app.models import link_host, parse_focus_json, parse_news_json
-from app.normalize import is_x_url
+from app.normalize import copies_title, is_x_url
 
 VERSION = 1
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
@@ -126,7 +127,8 @@ class _Reader:
                 "SELECT item_id FROM dig_results UNION SELECT item_id FROM item_translations"
                 " UNION SELECT item_id FROM item_keeps UNION SELECT item_id FROM item_notes"
                 " UNION SELECT item_id FROM dig_queue"
-                " WHERE requested_at IS NOT NULL OR now_requested_at IS NOT NULL"
+                " WHERE status = 'queued'"
+                " AND (requested_at IS NOT NULL OR now_requested_at IS NOT NULL)"
             )
         }
         rows = self._conn.execute(
@@ -181,8 +183,8 @@ class _Reader:
         is_post = is_x_url(row["canonical_url"])
         original, title = row["title"], row["title_ja"] or row["title"]
         if is_post:
-            # 原題は投稿の文でありうる。分析の見出しが原題のままなら、見出しも出さない
-            original, title = None, title if title != original else None
+            # 原題は投稿の文でありうる。分析の見出しが原題のコピーなら、見出しも出さない
+            original, title = None, None if copies_title(title or "", original) else title
         return {
             "id": f"article:{row['id']}",
             "type": "article",
@@ -315,22 +317,37 @@ class _Reader:
         ]
 
     def _investigations(self) -> list[dict]:
+        headers = {
+            f"header:{row[0]}"
+            for row in self._conn.execute(
+                "SELECT id FROM digest_messages"
+                " WHERE item_id IS NULL AND news_json IS NOT NULL AND superseded_at IS NULL"
+            )
+        }
         entries = []
         for row in self._conn.execute(
             """
-            SELECT n.id, n.digest_id, n.event_index, n.label, n.summary, n.status,
+            SELECT n.id, n.digest_id, n.generation_key, n.event_index, n.label, n.summary,
+                   n.item_ids, n.status,
                    n.requested_at, n.finished_at, n.card_json, n.note_markdown,
                    digests.digest_date, digests.trend_json
             FROM news_investigations AS n JOIN digests ON digests.id = n.digest_id
             ORDER BY n.id
             """
         ):
-            # 依頼した後に朝の配信を作り直すと、同じ番号が別の出来事になる。中身が同じときだけ結ぶ
+            # 依頼は配信の世代に付く。作り直した配信の出来事には、番号や中身が同じでも結ばない
             events = parse_news_json(row["trend_json"]) or []
             position = row["event_index"]
-            same = position <= len(events) and (
-                (events[position - 1].label, events[position - 1].summary)
+            current = row["generation_key"] in headers or (
+                row["trend_json"] is not None
+                and row["generation_key"] == trend_generation_key(row["trend_json"])
+            )
+            same = (
+                current
+                and position <= len(events)
+                and (events[position - 1].label, events[position - 1].summary)
                 == (row["label"], row["summary"])
+                and events[position - 1].source_ids == json.loads(row["item_ids"])
             )
             done = row["status"] == "done"
             entries.append(

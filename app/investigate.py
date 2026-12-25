@@ -45,7 +45,7 @@ from app.export.obsidian import FORBIDDEN_IN_SLUG, render_frontmatter
 from app.extraction.extractor import fetch_article_text
 from app.http import HttpClient
 from app.models import NewsEntry, link_host, parse_news_json
-from app.normalize import is_x_url
+from app.normalize import copies_title, is_x_url
 from app.prompting import fill_template, load_writing_guide, sanitize, sanitize_body
 
 PROMPT_VERSION = "investigate-v002"
@@ -1175,7 +1175,9 @@ def _shareable_title(material: Material) -> str | None:
         or is_x_url(f"https://{material.host}")
         or (material.kind == "headline" and material.host == link_host(material.url))
     )
-    has_headline = material.item_id is not None and material.title != material.original_title
+    has_headline = material.item_id is not None and not copies_title(
+        material.title, material.original_title
+    )
     if may_be_post and not has_headline:
         return None
     return material.title or None

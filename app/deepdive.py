@@ -143,7 +143,7 @@ from app.investigate import (
 from app.investigate import close_failed as close_investigation_failed
 from app.investigate_ledger import has_unsent_investigations
 from app.jst import today_jst
-from app.normalize import is_x_url
+from app.normalize import copies_title, is_x_url
 from app.prompting import fill_template, sanitize, sanitize_body
 from app.vault_guard import VaultGuard
 
@@ -1205,7 +1205,7 @@ def _dig_one(
         else note_body
     )
     card_text = _card_text(config, candidate, draft, note_name, source_note_name, review)
-    card_json = _card_json(draft, excerpts=not is_tweet_body)
+    card_json = _card_json(draft, candidate.title, is_post=is_tweet_body)
     review_findings = None
     if review is not None and review.status in ("clean", "revised", "revise_failed"):
         review_findings = json.dumps(
@@ -2218,16 +2218,18 @@ def _card_text(
     )
 
 
-def _card_json(draft: DigDraft, *, excerpts: bool) -> str:
+def _card_json(draft: DigDraft, original_title: str | None, *, is_post: bool) -> str:
     """外のアプリへ渡すカードの中身(ADR 0008。欄の形は設計 01 §7)。
 
-    Telegram のカードと同じ材料を、escape も長さの打ち切りもせずに欄へ分ける。excerpts=False
-    (X の投稿)なら引用を入れない。引用への一言は引用が無いと意味を成さないので、一緒に外す。
+    Telegram のカードと同じ材料を、escape も長さの打ち切りもせずに欄へ分ける。X の投稿なら、引用と、
+    原題(投稿の文でありうる)のコピーになった題を入れない。引用への一言は引用が無いと意味を成さないので、
+    一緒に外す。
     """
-    quotes = draft.quotes if excerpts else []
+    quotes = [] if is_post else draft.quotes
+    copied = is_post and copies_title(draft.title_ja, original_title)
     return json.dumps(
         {
-            "title": draft.title_ja.strip(),
+            "title": None if copied else draft.title_ja.strip(),
             "writer_stance": draft.writer_stance.strip(),
             "for_you": draft.for_you.strip(),
             "for_world": draft.for_world.strip(),

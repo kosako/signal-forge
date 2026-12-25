@@ -168,6 +168,22 @@ def is_x_url(url: str) -> bool:
     )
 
 
+def copies_title(headline: str, original: str | None) -> bool:
+    """LLM が付けた見出しが、原題のコピーか(どちらかが、もう一方を含むか)。
+
+    X の投稿の原題は投稿の文でありうるので、そのコピーを期限なしで残さない・外へ渡さないために
+    使う(ADR 0008)。原題は改行を空白に変えて先頭だけを LLM に渡すので(app/prompting.py)、
+    文字の種類・空白・記号の違いと、途中までのコピーは、同じものとみなす。
+    """
+    if not original:
+        return False
+    a, b = (
+        re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text)).casefold()
+        for text in (headline, original)
+    )
+    return a == b or (a != "" and b != "" and (a in b or b in a))
+
+
 def normalize_text_for_hash(title: str | None, body: str | None) -> str:
     """h1 の正規化テキスト(設計 01 §5)。dedup 適格判定(20字以上)にも使う。"""
     text = f"{title or ''}\n{body or ''}"
