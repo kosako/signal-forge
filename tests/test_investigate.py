@@ -715,6 +715,35 @@ def test_card_json_keeps_fields_apart_without_post_text(conn, config) -> None:
     assert "投稿の文" not in generated.card_json
 
 
+def test_card_json_drops_headline_of_unknown_outlet(conn, config) -> None:
+    # Google ニュースが媒体の URL を返さないと、投稿でも URL と host は Google のものになる
+    on, claimed, materials = search_inputs(conn, config)
+    found, search = search_news(
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
+        search=lambda *a, **k: [],
+        headlines=lambda *a, **k: [
+            headline("https://news.google.com/a", "投稿の文", ""),
+            headline("https://news.google.com/b", "報道の見出し", "press.example"),
+        ],
+        fetch=lambda *a: "本文",
+    )
+    draft = DRAFT.model_copy(update={"coverage": "伝え方[4][5]。"})
+
+    generated = generate_investigation(
+        config, factory(DraftEngine(draft)), claimed, [*materials, *found], search=search
+    )
+
+    card = json.loads(generated.card_json)
+    assert {m["number"]: m["title"] for m in card["materials"] if m["kind"] == "headline"} == {
+        4: None,
+        5: "報道の見出し",
+    }
+
+
 def test_card_json_lists_own_articles_when_nothing_is_cited(conn, config) -> None:
     seed_event(conn)
     request(conn)

@@ -1167,11 +1167,16 @@ def _shareable_title(material: Material) -> str | None:
 
     検索で足した材料の題と、手元の記事の原題は、X の投稿を指していれば投稿の文でありうる。
     期限の無い中身に入れない(ADR 0008)ので None にする。Google ニュースの見出しは URL が
-    Google のものなので、媒体の host も見る。
+    Google のものなので、媒体の host も見る。媒体の host を取れなかった見出し(host は Google の
+    まま)は、投稿でないと言えないので、同じ扱いにする。
     """
-    is_post = is_x_url(material.url) or is_x_url(f"https://{material.host}")
+    may_be_post = (
+        is_x_url(material.url)
+        or is_x_url(f"https://{material.host}")
+        or (material.kind == "headline" and material.host == link_host(material.url))
+    )
     has_headline = material.item_id is not None and material.title != material.original_title
-    if is_post and not has_headline:
+    if may_be_post and not has_headline:
         return None
     return material.title or None
 
