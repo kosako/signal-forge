@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from app.config import Config
 from app.investigate_ledger import trend_generation_key
 from app.models import link_host, parse_focus_json, parse_news_json
-from app.normalize import copies_title, is_x_url
+from app.normalize import is_x_url, may_copy_post
 
 VERSION = 1
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
@@ -138,6 +138,7 @@ class _Reader:
                    analyses.summary, analyses.implication, analyses.recommendation_reason,
                    analyses.category, analyses.topic,
                    analyses.degraded, analyses.extraction_failed, analyses.source_language,
+                   analyses.copies_post,
                    item_keeps.kept_at, dig_dismissals.item_id IS NOT NULL AS dismissed
             FROM items
             JOIN sources ON sources.id = items.source_id
@@ -182,9 +183,11 @@ class _Reader:
         analyzed = row["analysis_id"] is not None and not row["degraded"]
         is_post = is_x_url(row["canonical_url"])
         original, title = row["title"], row["title_ja"] or row["title"]
+        hidden = may_copy_post(is_post, row["copies_post"])
         if is_post:
-            # 原題は投稿の文でありうる。分析の見出しが原題のコピーなら、見出しも出さない
-            original, title = None, None if copies_title(title or "", original) else title
+            original = None  # 投稿の文でありうる
+        if hidden:
+            title = None
         return {
             "id": f"article:{row['id']}",
             "type": "article",
@@ -200,7 +203,7 @@ class _Reader:
             "body_missing": analyzed and bool(row["extraction_failed"]),
             "category": row["category"] if analyzed else None,
             "topic": row["topic"] if analyzed else None,
-            "summary": row["summary"] if analyzed else None,
+            "summary": row["summary"] if analyzed and not hidden else None,
             "implication": row["implication"] if analyzed else None,
             "reason": row["recommendation_reason"] if analyzed else None,
         }
@@ -227,7 +230,10 @@ class _Reader:
         """終わっていない深掘りの依頼。🔖 で自動で並んだだけの記事は、依頼に数えない。"""
         return {
             row["item_id"]: {
-                "state": "making" if row["now_started_at"] else "accepted",
+                # 今すぐの作成中にパスして頼み直すと、前の作り始めの印だけが残る
+                "state": "making"
+                if row["now_requested_at"] and row["now_started_at"]
+                else "accepted",
                 "requested_at": row["now_requested_at"] or row["requested_at"],
             }
             for row in self._conn.execute(
@@ -330,7 +336,7 @@ class _Reader:
             SELECT n.id, n.digest_id, n.generation_key, n.event_index, n.label, n.summary,
                    n.item_ids, n.status,
                    n.requested_at, n.finished_at, n.card_json, n.note_markdown,
-                   digests.digest_date, digests.trend_json
+                   digests.digest_date, digests.generated_at, digests.trend_json
             FROM news_investigations AS n JOIN digests ON digests.id = n.digest_id
             ORDER BY n.id
             """
@@ -341,6 +347,7 @@ class _Reader:
             current = row["generation_key"] in headers or (
                 row["trend_json"] is not None
                 and row["generation_key"] == trend_generation_key(row["trend_json"])
+                and row["requested_at"] >= row["generated_at"]
             )
             same = (
                 current

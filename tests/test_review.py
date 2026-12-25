@@ -291,6 +291,21 @@ def test_fixed_analysis_keeps_source_language_and_extraction_mark(conn, tmp_path
     assert (latest["source_language"], latest["extraction_failed"]) == ("en", 1)
 
 
+def test_copy_of_post_is_checked_again_for_fixed_analysis(conn, tmp_path) -> None:
+    # 投稿の文のコピーか(GH#763)は中身で決まるので、直した分析では比べ直す
+    a = add_item(conn, 1)
+    conn.execute("UPDATE items SET canonical_url = 'https://x.com/u/status/1', title = NULL")
+    conn.execute("UPDATE documents SET extracted_text = '投稿の文です。続きの文'")
+    codex_a = add_analysis(conn, a)
+    conn.execute("UPDATE analyses SET copies_post = 0 WHERE id = ?", (codex_a,))
+    engine = FakeClaude([{"results": [fixed(a, summary="投稿の文です")]}])
+
+    review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger, run_id="R")
+
+    rows = conn.execute("SELECT copies_post FROM analyses ORDER BY id").fetchall()
+    assert [row[0] for row in rows] == [0, 1]
+
+
 def test_fixed_without_change_is_recorded_as_ok(conn, tmp_path) -> None:
     # fixed と答えても値が同じなら行を足さない(直した数に数えない)。negative は順序を見ない
     a = add_item(conn, 1)

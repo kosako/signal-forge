@@ -851,6 +851,59 @@ EN_BODY = (
 )
 
 
+@pytest.mark.parametrize(
+    ("url", "title", "body", "headline", "summary", "expected"),
+    [
+        ("https://x.com/u/status/1", None, "短い投稿です。続きの文", "短い投稿です", "要約", 1),
+        # 末尾の URL は比べない
+        ("https://x.com/u/status/1", None, "投稿 https://t.co/a", "投稿という指摘", "要約", 1),
+        ("https://mobile.x.com/u/status/1", None, "前の文。\n次", "見出し", "前の文。次", 1),
+        ("https://x.com/u/status/1", None, "短い投稿です", "別の見出し", "別の要約", 0),
+        ("https://x.com/u/status/1", "投稿の\n文", "", "投稿の 文", "要約", 1),
+        ("https://x.com/u/status/1", "投稿の文", "", "", "要約", 1),  # 空の見出しは題に戻る
+        ("https://x.com/u/status/1", None, "", "見出し", "要約", None),
+        ("https://a.example/1", "記事の題", "記事の本文", "記事の題", "記事の本文", None),
+    ],
+)
+def test_copy_of_post_is_recorded(
+    conn, tmp_path, url, title, body, headline, summary, expected
+) -> None:
+    # 投稿の文は TTL で消えるので、コピーかどうかは分析の時に決めて残す(GH#763)
+    item_id = add_item(conn, url, title=title, body=body)
+    answer = analysis_for(item_id, title_ja=headline, summary=summary)
+
+    analyze_selected(
+        conn,
+        make_config(tmp_path),
+        FakeEngine([AnalysisBatch(results=[answer])]),
+        "p",
+        [item_id],
+        logger,
+    )
+
+    assert conn.execute("SELECT copies_post FROM analyses").fetchone()[0] == expected
+
+
+@pytest.mark.parametrize(("headline", "expected"), [("別の見出し", 0), (None, 1)])
+def test_copy_of_bookmarked_post_is_recorded_on_linked_page(
+    conn, tmp_path, headline, expected
+) -> None:
+    tweet = x.linked_tw("b1", "https://a.example/post", text=POST)
+    item_id = bookmarked_item(conn, tmp_path, tweet, httpx.Response(404))
+    answer = analysis_for(item_id, title_ja=headline or POST[:40])
+
+    analyze_selected(
+        conn,
+        make_config(tmp_path),
+        FakeEngine([AnalysisBatch(results=[answer])]),
+        "p",
+        [item_id],
+        logger,
+    )
+
+    assert conn.execute("SELECT copies_post FROM analyses").fetchone()[0] == expected
+
+
 def test_source_language_recorded_from_body_then_title(conn, tmp_path) -> None:
     # GH#439: 元の記事の言語を、取り出した本文から決めて残す。使える本文が無い(無い・PDF の
     # バイト列など)ときだけ見出しから決める。本文で決めなかった(日本語の混じった本文)ときは

@@ -4666,12 +4666,14 @@ def test_post_excerpts_stay_in_the_vault_only(conn, config, url, is_post) -> Non
         ("https://x.com/u/status/1", "日本語\n見出し。続きの文", None),  # RSS が投稿を指す形
         ("https://x.com/u/status/1", "Another text", "日本語見出し"),
         ("https://x.com/u/status/1", None, "日本語見出し"),
+        ("https://x.com/u/status/2", None, None),  # 本文(EN_BODY の後ろに足す文)のコピー
         ("https://blog.example/q", "日本語見出し", "日本語見出し"),
     ],
 )
 def test_card_json_has_no_title_copied_from_post(conn, config, url, title, shown) -> None:
     # 日本語の原題はそのまま見出しに使わせるので、投稿では原題(投稿の文)のコピーになりうる
-    enqueue(conn, add_item(conn, url, title=title, body=EN_BODY))
+    body = EN_BODY + ("\n\n日本語見出し!" if url.endswith("/2") else "")
+    enqueue(conn, add_item(conn, url, title=title, body=body))
 
     run_dig_stage(conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22")
 

@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 from app.analysis.analyzer import (
     MAX_TITLE,
     ItemAnalysis,
+    _copies_post,
     _item_block,
     _load_rows,
     _recent_titles,
@@ -391,7 +392,9 @@ def _review_batch(
                 fixed = reviewed.analysis  # 行は確かめた分析の item に足す(中の item_id は使わない)
                 changed = changed_fields(analysis_row, fixed)
             if fixed is not None and changed:
-                fixed_id = _insert_fixed(conn, analysis_row, fixed, engine, prompt_hash, run_id)
+                fixed_id = _insert_fixed(
+                    conn, analysis_row, item_rows[item_id], fixed, engine, prompt_hash, run_id
+                )
                 _insert_review(conn, analysis_row, call_id, "fixed", fixed_id, changed, reviewed)
                 counts.fixed += 1
                 for name in changed:
@@ -491,6 +494,7 @@ def _still_latest(conn: sqlite3.Connection, analysis_row: sqlite3.Row) -> bool:
 def _insert_fixed(
     conn: sqlite3.Connection,
     analysis_row: sqlite3.Row,
+    item_row: sqlite3.Row,
     fixed: ItemAnalysis,
     engine: AnthropicApiEngine,
     prompt_hash: str,
@@ -502,8 +506,8 @@ def _insert_fixed(
         INSERT INTO analyses
           (item_id, run_id, title_ja, summary, category, topic, relevance_score, novelty,
            negative_labels, recommendation_reason, implication, degraded, engine, model,
-           prompt_version, input_hash, extraction_failed, source_language)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+           prompt_version, input_hash, extraction_failed, source_language, copies_post)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             analysis_row["item_id"],
@@ -524,6 +528,7 @@ def _insert_fixed(
             analysis_row["extraction_failed"],
             # 元の記事の言語は入力から決めた値で、直した中身に依らない(GH#439)
             analysis_row["source_language"],
+            _copies_post(item_row, fixed),
         ),
     )
     return int(cursor.lastrowid)

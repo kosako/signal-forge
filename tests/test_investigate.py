@@ -246,6 +246,7 @@ def test_materials_keep_order_kind_and_skip_missing_items(conn) -> None:
         " 'p', 'h')",
         (post,),
     )
+    conn.execute("UPDATE analyses SET copies_post = 1")
     request(conn)
     claimed = claim_investigation(conn)
     conn.execute("DELETE FROM documents WHERE item_id = ?", (tv,))
@@ -257,6 +258,7 @@ def test_materials_keep_order_kind_and_skip_missing_items(conn) -> None:
     ]
     assert materials[1].body == ""  # 本文の無い材料は題だけ
     assert materials[2].title == "X の投稿の見出し"  # 分析の日本語の見出しを先に
+    assert [m.copies_post for m in materials] == [None, None, 1]
     # 消えた item は外して番号を詰める
     gone = replace(claimed, item_ids=(999999, *claimed.item_ids))
     assert [(m.number, m.item_id) for m in gather_materials(conn, gone)] == [
@@ -619,7 +621,7 @@ def test_card_json_keeps_fields_apart_without_post_text(conn, config) -> None:
     materials = [
         report,
         tv,
-        replace(post, title="分析の見出し", original_title="投稿の文"),
+        replace(post, title="分析の見出し", original_title="投稿の文", copies_post=0),
         # RSS の記事が投稿を指す形。分析の見出しが無いか、原題(投稿の文)のコピーになっている
         replace(
             post,
@@ -627,6 +629,7 @@ def test_card_json_keeps_fields_apart_without_post_text(conn, config) -> None:
             kind="article",
             title="投稿の文",
             original_title="投稿の\n文の全体",
+            copies_post=1,
             host="mobile.x.com",
             url="https://mobile.x.com/u/status/4",
         ),

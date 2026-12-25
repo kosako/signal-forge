@@ -43,6 +43,7 @@ from app.config import Config
 from app.db import record_budget_cut
 from app.language import detect_language, has_language_text
 from app.models import body_unread
+from app.normalize import copies_text, is_x_url
 from app.prompting import fill_template, sanitize, sanitize_body
 
 PROMPT_VERSION = "analyze-v004"
@@ -531,8 +532,8 @@ def _insert_analysis(
         INSERT OR IGNORE INTO analyses
           (item_id, run_id, title_ja, summary, category, topic, relevance_score, novelty,
            negative_labels, recommendation_reason, implication, degraded, engine, model,
-           prompt_version, input_hash, extraction_failed, source_language)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           prompt_version, input_hash, extraction_failed, source_language, copies_post)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             row["id"],
@@ -552,6 +553,7 @@ def _insert_analysis(
             input_hash,
             _extraction_failed(row),
             _source_language(row),
+            _copies_post(row, analysis),
         ),
     )
 
@@ -586,6 +588,22 @@ def _insert_degraded(
             _source_language(row),
         ),
     )
+
+
+def _copies_post(row: sqlite3.Row, analysis: ItemAnalysis) -> int | None:
+    """見出しか要約が、X の投稿の文のコピーか(analyses.copies_post。GH#763)。
+
+    投稿の文は、投稿を指す記事の題と本文と、リンク付きのブックマークの文(bookmark_text)。どれも
+    無ければ None。見出しが空なら、表示する側は題に戻るので、題を見出しとみなして比べる。
+    """
+    posts = [row["bookmark_text"]]
+    if is_x_url(row["canonical_url"]):
+        posts += [row["title"], row["extracted_text"]]
+    posts = [text for text in posts if text]
+    if not posts:
+        return None
+    outputs = (analysis.title_ja or row["title"], analysis.summary)
+    return int(any(copies_text(output, post) for output in outputs for post in posts))
 
 
 def _source_language(row: sqlite3.Row) -> str | None:

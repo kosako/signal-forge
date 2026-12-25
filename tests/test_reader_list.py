@@ -472,23 +472,27 @@ def test_post_text_never_comes_out(conn, config, url) -> None:
 
 
 @pytest.mark.parametrize(
-    ("title", "title_ja", "shown"),
+    ("url", "copies_post", "shown"),
     [
-        (None, "分析の見出し", "分析の見出し"),
-        ("投稿の写し", "分析の見出し", "分析の見出し"),
-        ("投稿の写し", "投稿の写し", None),  # 分析が原題をそのまま返した
-        # 原題は、改行を空白に変えて先頭の 300 字だけを分析に渡す
-        ("投稿の\n写し", "投稿の 写し", None),
-        ("投稿の写し" * 100, "投稿の写し" * 60, None),
-        ("投稿の写し", "投稿の写し。", None),
-        ("投稿の写し", "「投稿の写し」という指摘", None),
+        ("https://x.com/i/web/status/1", 0, True),
+        ("https://x.com/i/web/status/1", 1, False),
+        ("https://x.com/i/web/status/1", None, False),  # 確かめていない(migration 063 より前)
+        ("https://a.example/post", None, True),
+        # リンク付きのブックマークで、リンク先を読めずに投稿の文から作った分析
+        ("https://a.example/post", 1, False),
     ],
 )
-def test_post_shows_only_the_headline_of_analysis(conn, config, title, title_ja, shown) -> None:
-    item_id = add_item(conn, "https://x.com/i/web/status/1", title=title, title_ja=title_ja)
+def test_copy_of_post_in_analysis_is_not_listed(conn, config, url, copies_post, shown) -> None:
+    item_id = add_item(conn, url, title=None, title_ja="見出し")
+    conn.execute("UPDATE analyses SET copies_post = ?", (copies_post,))
+    summary = conn.execute("SELECT summary FROM analyses").fetchone()[0]
     add_digest(conn, [item_id])
+
     article = entries(conn, config)[f"article:{item_id}"]
-    assert (article["title"], article["original_title"]) == (shown, None)
+
+    expected = ("見出し", summary) if shown else (None, None)
+    assert (article["title"], article["summary"]) == expected
+    assert article["reason"] is not None  # 自分に向けて書いた欄は残す
 
 
 def test_source_text_of_unpublished_dig_is_not_listed(conn, config) -> None:
@@ -557,6 +561,13 @@ def test_request_states(conn, config) -> None:
     assert requests()[1] == state("accepted", second)
     conn.execute("UPDATE item_translations SET status = 'done' WHERE requested_at = ?", (second,))
     assert requests()[1] == state("done", second)
+
+    # 作っている途中にパスして、別の観点で頼み直した
+    conn.execute(
+        "UPDATE dig_queue SET status = 'queued', now_requested_at = NULL,"
+        " now_started_at = '2026-12-25T13:10:00Z', requested_at = '2026-12-25T13:11:00Z'"
+    )
+    assert requests()[0] == state("accepted", "2026-12-25T13:11:00Z")
 
     # 調査
     states = {}
@@ -633,6 +644,15 @@ def test_investigation_requested_before_delivery_is_tied(conn, config) -> None:
     assert request_investigation(conn, digest_id, generation_key, 1, entry) == "accepted"
     send_header(conn)
     assert entries(conn, config)["investigation:1"]["news"] == "news:1:1"
+
+    # 配信を作り直したら、中身が同じでも結ばない
+    known = {key: entry["rev"] for key, entry in entries(conn, config).items()}
+    conn.execute("UPDATE digest_messages SET superseded_at = '2999-01-01T00:00:00Z'")
+    conn.execute("UPDATE digests SET generated_at = '2999-01-01T00:00:00Z'")
+    send_header(conn)
+    changed = {entry["id"]: entry for entry in reader_list(conn, config, known)["entries"]}
+    assert changed["investigation:1"]["news"] is None
+    assert changed["news:1:1"]["investigation"] is None
 
 
 def test_investigation_is_not_tied_to_another_event(conn, config) -> None:
