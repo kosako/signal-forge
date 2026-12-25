@@ -8,6 +8,7 @@
   (⭐ を外す、期限で消える、--force で作り直す)
 - 長い文は載せず、有るかどうかと rev・消す時刻だけを載せる
 - X の投稿の本文・原題・引用は渡さない。LLM が書いた見出しと要約は、投稿でも渡す
+- 取り下げた記事(withdrawals)と、それをもとに作ったものは出さず、相手に消させる
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ def reader_list(
     moment = (now or datetime.now(UTC)).astimezone(UTC)
     conn.execute("BEGIN")
     try:
-        entries = _Reader(conn, config, moment.strftime(_TIME)).entries()
+        entries, withdrawn = _Reader(conn, config, moment.strftime(_TIME)).entries()
     finally:
         conn.execute("ROLLBACK")
     current = {entry["id"]: _rev(json.dumps(entry, sort_keys=True)) for entry in entries}
@@ -58,7 +59,11 @@ def reader_list(
             for entry in entries
             if known.get(entry["id"]) != current[entry["id"]]
         ],
-        "removed": [{"id": key, "reason": "gone"} for key in known if key not in current],
+        "removed": [
+            {"id": key, "reason": "withdrawn" if key in withdrawn else "gone"}
+            for key in known
+            if key not in current
+        ],
     }
 
 
@@ -81,19 +86,51 @@ class _Reader:
         self._now = now
         self._ttl = timedelta(days=config.retention.cache_ttl_days)
 
-    def entries(self) -> list[dict]:
+    def entries(self) -> tuple[list[dict], set[str]]:
+        """出す項目と、取り下げで出さない項目の id。"""
         digests = self._conn.execute(
             "SELECT id, digest_date, status, generated_at, sent_at, item_ids, bookmark_item_ids,"
             " trend_json, focus_json FROM digests ORDER BY id"
         ).fetchall()
         investigations = self._investigations()
-        return [
+        withdrawn = self._withdrawn(digests, investigations)
+        entries = [
             *(self._digest(row) for row in digests),
             *self._articles(digests),
             *self._news(digests, investigations),
             *self._digs(),
             *investigations,
         ]
+        shown = [_without(entry, withdrawn) for entry in entries if entry["id"] not in withdrawn]
+        return shown, withdrawn
+
+    def _withdrawn(self, digests: Iterable[sqlite3.Row], investigations: list[dict]) -> set[str]:
+        """取り下げた記事と、それをもとに作ったものの id(設計 07 §7 の表)。"""
+        refs: dict[str, set[int]] = {"item": set(), "investigation": set()}
+        for row in self._conn.execute("SELECT kind, ref_id FROM withdrawals"):
+            refs[row["kind"]].add(row["ref_id"])
+        items = refs["item"]
+        ids = {f"article:{item_id}" for item_id in items}
+        ids |= {
+            f"dig:{row['id']}"
+            for row in self._conn.execute("SELECT id, item_id FROM dig_results")
+            if row["item_id"] in items
+        }
+        # 出来事の文は、リンクにしなかった記事も材料にしている
+        ids |= {
+            f"news:{row['id']}:{position}"
+            for row in digests
+            for position, event in enumerate(parse_news_json(row["trend_json"]) or [], start=1)
+            if not items.isdisjoint((*event.source_ids, *event.item_ids))
+        }
+        ids |= {
+            f"investigation:{row['id']}"
+            for row in self._conn.execute("SELECT id, item_ids FROM news_investigations")
+            if row["id"] in refs["investigation"]
+            or not items.isdisjoint(json.loads(row["item_ids"]))
+        }
+        # 調査は出来事の見出しと文を持つので、出来事を出さないなら調査も出さない
+        return ids | {entry["id"] for entry in investigations if entry["news"] in ids}
 
     # --- 朝の配信と記事 ---
 
@@ -410,6 +447,19 @@ class _Reader:
                 """
             )
         ]
+
+
+def _without(entry: dict, withdrawn: set[str]) -> dict:
+    """取り下げた項目への参照を外す。"""
+    if entry["type"] == "digest":
+        kept = {
+            key: [ref for ref in entry[key] if ref not in withdrawn]
+            for key in ("articles", "bookmarks", "news")
+        }
+        return entry | kept
+    if entry["type"] == "news" and (entry["investigation"] or {}).get("id") in withdrawn:
+        return entry | {"investigation": None}
+    return entry
 
 
 def _text(kind: str, body: str | None, expires_at: str | None = None) -> dict | None:
