@@ -118,6 +118,7 @@ ADR(Architecture Decision Record)は、覆しにくい判断とその理由・�
 | [0005](adr/0005-operation-surface-separate-app.md) | 機能は signal-forge が口として持ち、操作するアプリは別プロジェクトで作る | Accepted | 2026-10-18 | 操作面を差し替えられる形に寄せる。当面の操作面は Telegram で、カードへの質問への返事を先に作る | 0004 の一部を置き換える。中央アプリへ出す口(0002 の MCP の方向)は口を出すときに改めて決める |
 | [0006](adr/0006-investigation-external-search.md) | 出来事の調査では、コードが外部の検索で材料を集めて LLM に渡す | Accepted | 2026-11-14 | 今日の IT ニュースの出来事を調べるとき、報道を GDELT(予備に Google ニュースの見出し)で、X の反応を X の検索で集める。検索と取得はコードが行い、LLM に道具を持たせない。月 $5 の上限 | 深掘り(記事 1 本)の「外部リサーチは持たない」は変えない。出来事の調査に限る |
 | [0007](adr/0007-python-vault-writer.md) | 深掘りの知見は Python が vault に書く | Accepted | 2026-12-02 | LLM はツールを持たずにドラフトを作り、orchestrator(Python)が vault に書く | 0004 の書き手を置き換える。0002 の MCP は読み出しの経路として残す |
+| [0008](adr/0008-outside-reader-json.md) | 記事と深掘りは、相手を問わない JSON で外のアプリへ渡す | Accepted | 2026-12-25 | 手元の command が JSON を出し入れし、運ぶのは相手側が担う。先に読むだけをつなぎ、解説の全文は DB にも残す | 0005 の「出すときに改めて決める」を決める。0002・0004・0007 は変えない |
 
 ADR の扱い:
 
