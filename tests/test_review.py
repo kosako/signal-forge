@@ -921,7 +921,7 @@ def test_analyze_stage_without_key_keeps_codex_values(conn, tmp_path, caplog) ->
 
 
 def test_month_cost_includes_review_calls(conn, tmp_path) -> None:
-    from app.doctor import llm_cost_text, month_cost_summary
+    from app.costs import llm_cost_text, month_cost_summary
 
     for created_at, cost in ((None, 0.3), ("2000-01-15T00:00:00Z", 9.0)):
         conn.execute(

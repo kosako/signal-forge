@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import calendar
 import os
 import secrets
 import sqlite3
@@ -31,6 +30,7 @@ from app.backup import (
     verify_backup_archive,
 )
 from app.config import Config, ConfigError, load_config, load_env
+from app.costs import month_cost_summary, month_cost_text, table_exists
 from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations, verify_ledger
 from app.delivery.poller import poller_liveness
 from app.delivery.poller_version import outdated_since
@@ -232,7 +232,7 @@ def _check_migrations(conn: sqlite3.Connection | None, config: Config | None) ->
     if conn is None or config is None:
         return CheckResult(3, "SQLite/migrations", "FAIL", _CONFIG_UNAVAILABLE)
     applied: dict[int, str] = {}
-    if _table_exists(conn, "schema_migrations"):
+    if table_exists(conn, "schema_migrations"):
         applied = {
             row["version"]: row["filename"]
             for row in conn.execute("SELECT version, filename FROM schema_migrations")
@@ -280,7 +280,7 @@ def _check_x(
 ) -> CheckResult:
     if config is None:
         return CheckResult(5, "X API", "FAIL", _CONFIG_UNAVAILABLE)
-    sources_ok = conn is not None and _table_exists(conn, "sources")
+    sources_ok = conn is not None and table_exists(conn, "sources")
     has_x_sources = bool(
         sources_ok and conn.execute("SELECT 1 FROM sources WHERE type = 'x' LIMIT 1").fetchone()
     )
@@ -772,123 +772,16 @@ def _launchctl_loaded(job: str) -> bool:
         return False
 
 
-def month_cost_summary(conn: sqlite3.Connection, config: Config) -> dict[str, float]:
-    """当月のコスト実績と着地見込み(doctor #9 / --cost で共用。月次レポート plan #25 は未実装)。"""
-    now = datetime.now(UTC)
-    month_prefix = now.strftime("%Y-%m")
-    llm_cost = conn.execute(
-        "SELECT coalesce(sum(estimated_cost_usd), 0) FROM analyses WHERE analyzed_at LIKE ? || '%'",
-        (month_prefix,),
-    ).fetchone()[0]
-    x_cost = conn.execute(
-        "SELECT coalesce(sum(estimated_cost_usd), 0) FROM collect_runs "
-        "WHERE started_at LIKE ? || '%'",
-        (month_prefix,),
-    ).fetchone()[0]
-    if _table_exists(conn, "dig_review_calls"):  # migration 050(GH#474)
-        llm_cost += conn.execute(
-            "SELECT coalesce(sum(cost_usd), 0) FROM dig_review_calls "
-            "WHERE created_at LIKE ? || '%'",
-            (month_prefix,),
-        ).fetchone()[0]
-    fallback_estimated = 0.0
-    if _table_exists(conn, "llm_fallback_calls"):  # migration 018(GH#156)
-        # トークン数が空の行は、応答の usage を受け取れず費用が分からなかった呼び出し。額は
-        # 課金されうる最大の額の見積もり(GH#241)
-        fallback_cost, fallback_estimated = conn.execute(
-            "SELECT coalesce(sum(cost_usd), 0), "
-            "coalesce(sum(CASE WHEN input_tokens IS NULL THEN cost_usd ELSE 0 END), 0) "
-            "FROM llm_fallback_calls WHERE created_at LIKE ? || '%'",
-            (month_prefix,),
-        ).fetchone()
-        llm_cost += fallback_cost
-    review_cost = 0.0
-    if _table_exists(conn, "analysis_review_calls"):  # migration 038(GH#423)
-        # 分析の確かめ。この段の月の上限([analysis_review].monthly_cap_usd)は確かめの側で止める。
-        # 費用が分からなかった呼び出しは、課金されうる最大の額で積んである(予備と同じ。GH#241)
-        review_cost = conn.execute(
-            "SELECT coalesce(sum(cost_usd), 0) FROM analysis_review_calls "
-            "WHERE created_at LIKE ? || '%'",
-            (month_prefix,),
-        ).fetchone()[0]
-        llm_cost += review_cost
-    if _table_exists(conn, "x_signal_runs"):  # migration 004 未適用の DB を落とさない
-        x_cost += conn.execute(
-            "SELECT coalesce(sum(estimated_cost_usd), 0) FROM x_signal_runs "
-            "WHERE started_at LIKE ? || '%'",
-            (month_prefix,),
-        ).fetchone()[0]
-    investigate_x = 0.0
-    if _table_exists(conn, "investigation_x_reads"):  # migration 036(GH#415 の 3 本目)
-        # 出来事の調査の X の反応。この機能の月の上限([investigate].x_monthly_cap_usd)は調査の
-        # 側で止める。ここでは全体の当月の費用に数える(ADR 0006)
-        investigate_x = conn.execute(
-            "SELECT coalesce(sum(estimated_cost_usd), 0) FROM investigation_x_reads "
-            "WHERE searched_at LIKE ? || '%'",
-            (month_prefix,),
-        ).fetchone()[0]
-        x_cost += investigate_x
-    days_in_month = calendar.monthrange(now.year, now.month)[1]
-    spent = llm_cost + x_cost
-    projected = spent / now.day * days_in_month
-    return {
-        "llm_usd": llm_cost,
-        "fallback_estimated_usd": fallback_estimated,  # llm_usd のうち予備の費用不明分の見積もり
-        "analysis_review_usd": review_cost,  # llm_usd のうち分析の確かめ(GH#423)
-        "analysis_review_cap_usd": config.analysis_review.monthly_cap_usd,
-        "x_usd": x_cost,
-        "investigate_x_usd": investigate_x,  # x_usd のうち出来事の調査の X の反応
-        "spent_usd": spent,
-        "projected_usd": projected,
-        "cap_usd": config.budget.monthly_cap_usd,
-    }
-
-
-def llm_cost_text(summary: dict[str, float]) -> str:
-    """LLM の当月の額(doctor #9 / --cost で共用)。
-
-    予備の費用不明分の見積もり(最大の額)を含むなら、その額を添える(GH#241)。分析の確かめの分が
-    あれば、その額と段の上限を添える(GH#423)。
-    """
-    text = f"LLM ${summary['llm_usd']:.2f}"
-    notes = []
-    if summary["fallback_estimated_usd"] > 0:
-        notes.append(f"うち予備の費用不明分の見積もり ${summary['fallback_estimated_usd']:.2f}")
-    if summary.get("analysis_review_usd", 0) > 0:
-        notes.append(
-            f"うち分析の確かめ ${summary['analysis_review_usd']:.2f} / "
-            f"上限 ${summary['analysis_review_cap_usd']:g}"
-        )
-    if notes:
-        text += "(" + "・".join(notes) + ")"
-    return text
-
-
-def x_cost_text(summary: dict[str, float], config: Config) -> str:
-    """X の当月の額(doctor #9)。出来事の調査の分があれば、その額と機能の上限を添える(GH#415)。"""
-    text = f"X ${summary['x_usd']:.2f}"
-    if summary["investigate_x_usd"] > 0:
-        text += (
-            f"(うち出来事の調査 ${summary['investigate_x_usd']:.2f} / "
-            f"上限 ${config.investigate.x_monthly_cap_usd:g})"
-        )
-    return text
-
-
 def _check_cost(conn: sqlite3.Connection | None, config: Config | None) -> CheckResult:
     if (
         conn is None
         or config is None
-        or not _table_exists(conn, "analyses")
-        or not _table_exists(conn, "collect_runs")
+        or not table_exists(conn, "analyses")
+        or not table_exists(conn, "collect_runs")
     ):
         return CheckResult(9, "当月コスト", "WARN", "config/DB 未初期化のため算出不可")
     summary = month_cost_summary(conn, config)
-    detail = (
-        f"実績 ${summary['spent_usd']:.2f}({llm_cost_text(summary)} / "
-        f"{x_cost_text(summary, config)})→ 着地見込み ${summary['projected_usd']:.2f} / "
-        f"上限 ${summary['cap_usd']:.0f}"
-    )
+    detail = month_cost_text(summary, config)
     if summary["projected_usd"] > summary["cap_usd"]:
         return CheckResult(9, "当月コスト", "WARN", f"超過ペース: {detail}")
     return CheckResult(9, "当月コスト", "PASS", detail)
@@ -932,7 +825,7 @@ def _check_ttl_leftovers(conn: sqlite3.Connection | None, config: Config | None)
     if (
         conn is None
         or config is None
-        or not all(_table_exists(conn, t) for t in ("documents", "items", "sources"))
+        or not all(table_exists(conn, t) for t in ("documents", "items", "sources"))
     ):
         return CheckResult(11, "TTL 残存", "WARN", "config/DB 未初期化のため算出不可")
     expired_docs = conn.execute(
@@ -951,7 +844,7 @@ def _check_ttl_leftovers(conn: sqlite3.Connection | None, config: Config | None)
     ).fetchone()[0]
     # x_signals の本文抜粋も purge の対象(記事行を持たないシグナルの分は上の 2 つに出ない。GH#250)
     stale_excerpts = 0
-    if _table_exists(conn, "x_signals"):
+    if table_exists(conn, "x_signals"):
         stale_excerpts = conn.execute(
             f"SELECT count(*) FROM x_signals WHERE {X_SIGNAL_EXCERPT_EXPIRED}",
             (config.retention.x_cache_ttl_days + grace_days,),
@@ -971,7 +864,7 @@ def _check_ttl_leftovers(conn: sqlite3.Connection | None, config: Config | None)
 
 def _check_source_health(conn: sqlite3.Connection | None, config: Config | None) -> CheckResult:
     """#14 連続失敗がしきい値以上の enabled なソース(設計 02 §2・§3)。自動 disable はしない。"""
-    if conn is None or config is None or not _table_exists(conn, "sources"):
+    if conn is None or config is None or not table_exists(conn, "sources"):
         return CheckResult(14, "ソース死活", "WARN", "config/DB 未初期化のため算出不可")
     from app.source_health import RSS_FAILURE_ALERT, X_FAILURE_ALERT, source_failure_alerts
 
@@ -990,12 +883,3 @@ def _check_source_health(conn: sqlite3.Connection | None, config: Config | None)
             " / ".join(alerts) + "。直すか sources.enabled=0 で止める",
         )
     return CheckResult(14, "ソース死活", "PASS", "連続失敗のソースなし")
-
-
-def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
-    return (
-        conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
-        ).fetchone()
-        is not None
-    )

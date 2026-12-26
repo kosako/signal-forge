@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from app.config import (
+    BudgetConfig,
     Config,
     DigConfig,
     FocusConfig,
@@ -573,6 +574,45 @@ def test_watchdog_silent_when_digest_sent(conn, tmp_path) -> None:
     assert api.sent == []
     assert get_state(conn, STATE_WATCHDOG_NOTIFIED) is None  # 問題なし = 通知枠を消費しない
     assert get_state(conn, STATE_WATCHDOG_CHECKED) == now.strftime("%Y-%m-%d")
+
+
+def test_month_cost_alert_is_sent_once_per_stage(conn, tmp_path) -> None:
+    # 有料の呼び出しの合計が月の上限を超えそうなとき・超えたときに、1 回ずつ知らせる(GH#780)
+    class FailingApi(FakeApi):
+        def send_message(self, chat_id, text, *, reply_markup=None):
+            raise DeliveryError("送信失敗")
+
+    source = conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'cost')").lastrowid
+
+    def spend(cost: float) -> None:
+        conn.execute(
+            "INSERT INTO collect_runs (source_id, status, estimated_cost_usd, started_at) "
+            "VALUES (?, 'ok', ?, '2026-10-02T21:30:00Z')",
+            (source, cost),
+        )
+
+    def morning(day: int, hhmm: str = "07:15", cap: float = 30, api=None) -> list[str]:
+        api = api or FakeApi()
+        set_state(conn, STATE_WATCHDOG_NOTIFIED, f"2026-10-{day:02}")
+        hour, minute = map(int, hhmm.split(":"))
+        config = replace(make_config(tmp_path), budget=BudgetConfig(monthly_cap_usd=cap))
+        now = datetime(2026, 10, day, hour, minute, tzinfo=JST)
+        run_due_timers(conn, config, api, logger, now)
+        return [text for _, text in api.sent]
+
+    spend(20)
+    assert morning(12, "07:14") == []
+    with pytest.raises(DeliveryError):
+        morning(12, api=FailingApi())
+    [text] = morning(12)  # 送れなかったら、次の周期に送り直す
+    assert text.startswith("💰 10 月の費用が上限を超えそうです")
+    assert "実績 $20.00(LLM $0.00 / X $20.00)" in text and "runbook §24" in text
+    assert morning(12) == morning(13) == []
+    assert "上限 $25" in morning(14, cap=25)[0]  # 上限を変えたら、もう一度知らせる
+    assert morning(14) == []  # 見るのは 1 日 1 回
+    spend(20)
+    assert "上限を超えました" in morning(15)[0]
+    assert morning(16) == []
 
 
 def test_watchdog_not_due_before_time(conn, tmp_path) -> None:

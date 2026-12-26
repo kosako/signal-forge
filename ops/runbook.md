@@ -1331,3 +1331,25 @@ rm "$bad.broken"
 ```sh
 db=~/.local/share/intel/intel.db && [ -f "$db" ] && sqlite3 -init /dev/null "$db" "UPDATE dig_results SET kept_note_markdown = NULL WHERE kept_note_markdown NOT LIKE '---%'; SELECT changes();"
 ```
+
+## 24. 月の費用が上限を超えそうだと知らされたとき(GH#780・設計 03 §7)
+
+有料の呼び出しの合計が、`config.toml` の `[budget].monthly_cap_usd`(既定 $30)を超えそうか、超えた。
+この上限では何も止まらない。内訳は知らせに載る。今の額は、次で見られる。
+
+```sh
+uv run intel doctor --cost
+```
+
+その額でよければ、`[budget].monthly_cap_usd` を上げる。減らすなら、多い経路から次のどれかを変える。
+
+| 減らすもの | 変える設定 | 減ったときの変化 |
+|---|---|---|
+| 分析の確かめ | `[analysis_review].monthly_cap_usd` を下げるか、`enabled = false` | Codex の分析を、別の LLM で確かめずに載せる |
+| X の収集 | `[x].daily_read_cap`・`[x_search].daily_read_cap` を下げる | X の投稿が減る。RSS は変わらない |
+| X の興味シグナル | `[x_signals].daily_read_cap` を下げる(0 で止まる) | ブックマーク・いいね・リポストの取り込みが遅れるか止まる |
+| 深掘りのレビュー | `[dig].review_monthly_cap_usd` を下げる | 達した後の解説は、レビューを通らない |
+| 出来事の調査の X | `[investigate].x_monthly_cap_usd` を下げる | 達した後の調査は、報道だけで調べる |
+| Codex の予備 | `[llm_fallback].monthly_cap_usd` を下げる | 達した後に Codex が失敗すると、その段は失敗か縮退になる |
+
+朝バッチは次の実行から新しい設定で動く。poller は設定を起動のときに読むので、§2 の手順で入れ直す。

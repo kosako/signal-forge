@@ -332,6 +332,7 @@ class RetentionConfig:
 
 @dataclass(frozen=True)
 class BudgetConfig:
+    # 有料の呼び出し全体の月の上限。超えそうなとき・超えたときに朝に知らせる。止めはしない(設計 03 §7)
     monthly_cap_usd: float = 30.0
 
 

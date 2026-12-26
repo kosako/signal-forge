@@ -31,6 +31,7 @@ from typing import NamedTuple
 from app import source_health
 from app.backup import stale_backup_since
 from app.config import Config
+from app.costs import month_cost_alert
 from app.db import is_permanent_db_error, is_transient_db_error
 from app.delivery.state import get_state, set_state
 from app.delivery.telegram import (
@@ -77,6 +78,8 @@ STATE_RUN_FAILURE_NOTIFIED = "run_failure_notified_date"  # 旧キー。配備�
 STATE_RUN_FAILURE_NOTIFIED_STAGES = "run_failure_notified_stages"
 STATE_FAILED_UPDATE_NOTIFIED = "failed_update_notified_date"
 STATE_SOURCE_REPORT_SENT = "source_report_sent_date"
+STATE_COST_CHECKED = "cost_checked_date"
+STATE_COST_NOTIFIED = "cost_notified"  # 知らせ終えた月と段階(costs.month_cost_alert の key)
 STATE_READ_CONFIRM_SENT = "read_confirm_sent_date"
 STATE_WEEKLY_SENT = "weekly_sent_date"
 # 想定外の例外で失敗した内蔵タイマー(GH#731)と子の見回り(GH#743)。{名前: 最後に失敗した時刻(UTC)}
@@ -634,6 +637,17 @@ def run_due_timers(
                 set_state(conn, STATE_WATCHDOG_NOTIFIED, today)
                 logger.warning(f"watchdog 通知: {' / '.join(problems)}", extra={"stage": "poll"})
             set_state(conn, STATE_WATCHDOG_CHECKED, today)
+    with _isolate_timer(conn, "費用の知らせ", failures, logger, current_time):
+        if (
+            _is_due(now, config.telegram.watchdog_time)
+            and get_state(conn, STATE_COST_CHECKED) != today
+        ):
+            alert = month_cost_alert(conn, config, now)
+            if alert is not None and get_state(conn, STATE_COST_NOTIFIED) != alert[0]:
+                api.send_message(_require_chat_id(config), escape_text(alert[1]))
+                set_state(conn, STATE_COST_NOTIFIED, alert[0])
+                logger.info("費用の知らせを送った", extra={"stage": "poll"})
+            set_state(conn, STATE_COST_CHECKED, today)
     with _isolate_timer(conn, "処理できなかった操作の通知", failures, logger, current_time):
         if get_state(conn, STATE_FAILED_UPDATE_NOTIFIED) != today:
             _notify_failed_updates(conn, config, api, now, today)
