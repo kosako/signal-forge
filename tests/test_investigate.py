@@ -27,6 +27,7 @@ from app.investigate import (
     SearchOutcome,
     SearchPlan,
     XOutcome,
+    _clean_fact_field,
     _ground_query,
     build_prompt,
     claim_investigation,
@@ -358,6 +359,38 @@ def test_fact_sentences_require_non_searched_citations(caplog) -> None:
         "事実の根拠の番号が残らない文を消した (欄: coverage、1 文)",
     ]
     assert [r.stage for r in caplog.records] == ["investigate"] * 4
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "removed"),
+    [
+        # 引用と名前の中の「。！？」では切らない(GH#786)
+        ("同社は「漏えいはない！」と否定した[1]。", "同社は「漏えいはない！」と否定した[1]。", 0),
+        ("Yahoo！ニュースは範囲を報じた[1]。", "Yahoo！ニュースは範囲を報じた[1]。", 0),
+        ("「止めた。直した。」と発表[1]。", "「止めた。直した。」と発表[1]。", 0),
+        ("原因(設定。手順。）を公表[1]。", "原因(設定。手順。）を公表[1]。", 0),
+        ("『「なぜ？」に回答。詳細。』[1]", "『「なぜ？」に回答。詳細。』[1]", 0),
+        ("直した。」と発表した[1]。", "直した。」と発表した[1]。", 0),
+        # 括弧を含んでも、番号の無い文は消す
+        ("「漏えいはない。」と否定した。復旧した[1]。", "復旧した[1]。", 1),
+        ("復旧した[1]。「漏えいはない。」", "復旧した[1]。", 1),
+        # 閉じていない括弧は無いものとして切る
+        ("「止めた。直した[1]。", "直した[1]。", 1),
+        ("（止めた。「直した[1]。」", "「直した[1]。」", 1),
+        ("「止めた。1)直した[1]。", "1)直した[1]。", 1),
+        ("「漏えい」を否定した。直した」と発表[1]。", "直した」と発表[1]。", 1),
+        # 「！」「？」の前後に番号の無い文を残さない
+        ("国家の犯行だ！被害は 1 万件[1]。", "被害は 1 万件[1]。", 1),
+        ("なぜか？ 設定の誤り[1]。", "設定の誤り[1]。", 1),
+        ("被害が判明！ 復旧した[1]。", "復旧した[1]。", 1),
+        ("障害が発生！？[1]続報はない。", "障害が発生！？[1]", 1),
+        ("障害が発生[1]！続報はない。", "障害が発生[1]！", 1),
+        ("復旧した。。[1]", "復旧した。。[1]", 0),
+        ("。復旧した[1]。", "復旧した[1]。", 0),
+    ],
+)
+def test_fact_sentences_keep_quotes_and_names_whole(text, expected, removed) -> None:
+    assert _clean_fact_field(text, {1}) == (expected, removed)
 
 
 def test_removed_fact_sentences_leave_no_card_or_note_heading(conn) -> None:
