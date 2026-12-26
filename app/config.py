@@ -99,9 +99,11 @@ class XSignalsConfig:
     内側での再配分 = 人間の config 変更(例: home 115 / search 35 / signals 15)。
     上限は JST の暦日の上限で、同じ日の実行で共有する(GH#178。backfill は台帳の印で別枠)。
 
-    重みは「種類の重み × 直近の重み」(ADR 0001)。直近の重みは半減期
-    half_life_days の指数減衰(移動平均の実装)。intel x-insights の表示にのみ
-    使い、ランキング・検索スロットへの自動反映はしない(S2 の人間ゲート)。
+    重みは「種類の重み × 直近の重み」(ADR 0001)。種類の重み weight_* は、intel x-insights の
+    表示と、今の重点の点(設計 03 §4.1。`intel focus` の表示も)に使う。[focus].enabled のときは、
+    朝の記事の並び、Hacker News の検索、検索スロットの入れ替えの案(入れ替えは人が承認する)、
+    週の問いに選ぶ話題にも効く。直近の重みの半減期 half_life_days(指数減衰)は x-insights
+    だけで、今の重点は [focus].half_life_days を使う。
     """
 
     daily_read_cap: int = 0
