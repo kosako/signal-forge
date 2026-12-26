@@ -62,6 +62,7 @@ def protected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "link").symlink_to(place)
     (tmp_path / "outside.md").touch()
     (place / "profile.md").symlink_to(tmp_path / "outside.md")
+    (place / "elsewhere").symlink_to(tmp_path)
     monkeypatch.setattr(conftest, "_PROTECTED", {str(place), os.path.realpath(place)})
     monkeypatch.setattr(conftest, "_ABOVE", {str(tmp_path)})
     return place
@@ -76,10 +77,13 @@ def protected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         lambda place: connect(Path(os.path.relpath(place / "intel.db"))),
         lambda place: (place.parent / "link" / "intel.db").write_text("x", encoding="utf-8"),
         lambda place: (place / "profile.md").read_text(encoding="utf-8"),  # 外を指す link
+        lambda place: (place / "elsewhere" / "outside.md").read_text(encoding="utf-8"),
         lambda place: (place / "profile.md").unlink(),
+        lambda place: (place.parent / "link" / "profile.md").unlink(),
         lambda place: os.open(place.parent, os.O_RDONLY),  # 途中の directory の fd
         lambda place: (place / "logs").mkdir(),
         lambda place: os.listdir(place),
+        lambda place: os.listdir(place.parent / "link"),
         lambda place: os.replace(place.parent / "missing", place / "intel.db"),
         lambda place: os.remove(os.fsencode(place / "intel.db")),
     ],
@@ -97,20 +101,34 @@ def test_places_next_to_a_protected_place_are_allowed(protected: Path) -> None:
     assert sorted(os.listdir(protected.parent))[-1] == beside.name
 
 
-@pytest.mark.parametrize("when", ["collection", "setup", "teardown"])
-def test_swallowed_touch_outside_a_test_fails_the_session(tmp_path: Path, when: str) -> None:
+@pytest.mark.parametrize(
+    ("when", "opened"),
+    [
+        ("collection", 'REAL_HOME / ".config/intel/config.toml"'),
+        ("setup", 'REAL_HOME / ".config/intel/config.toml"'),
+        ("teardown", 'REAL_HOME / ".config/intel/config.toml"'),
+        ("setup", '(REAL_HOME / ".config").resolve()'),  # 途中の directory の link の先
+    ],
+)
+def test_swallowed_touch_outside_a_test_fails_the_session(
+    tmp_path: Path, when: str, opened: str
+) -> None:
     # test の外で触り、例外が握られても、pytest が失敗で終わる。HOME を一時の場所にして動かすので、
     # 本物の置き場は使わない
+    (tmp_path / "home").mkdir()
+    (tmp_path / "dotfiles").mkdir()
+    (tmp_path / "home/.config").symlink_to(tmp_path / "dotfiles")
     (tmp_path / "test_inner.py").write_text(
         f"""
 import contextlib
+import os
 import pytest
 from conftest import REAL_HOME
 
 def touch(now):
     if now == "{when}":
         with contextlib.suppress(AssertionError):
-            (REAL_HOME / ".config/intel/config.toml").read_text()
+            os.close(os.open({opened}, os.O_RDONLY))
 
 touch("collection")
 
@@ -139,4 +157,4 @@ def test_nothing():
         check=False,
     )
     assert result.returncode == 1, result.stdout + result.stderr
-    assert ".config/intel/config.toml" in result.stdout
+    assert "open /" in result.stdout

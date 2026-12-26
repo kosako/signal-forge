@@ -34,7 +34,13 @@ _PLACES = [
 _PROTECTED = {f(place) for place in _PLACES for f in (os.path.abspath, os.path.realpath)}
 # HOME から置き場までの途中の directory。開いた fd からの相対 path(dir_fd)は audit hook に基準が
 # 渡らず、置き場かどうかを決められないので、fd を開くところで止める
-_ABOVE = {str(d) for place in _PLACES for d in place.parents if d.is_relative_to(REAL_HOME)}
+_ABOVE = {
+    f(d)
+    for place in _PLACES
+    for d in place.parents
+    if d.is_relative_to(REAL_HOME)
+    for f in (os.path.abspath, os.path.realpath)
+}
 # file を触る操作と、先頭から見る path の引数の数
 _FILE_EVENTS = {"open": 1, "sqlite3.connect": 1, "os.listdir": 1, "os.scandir": 1, "os.mkdir": 1}
 _FILE_EVENTS |= {"os.remove": 1, "os.rmdir": 1, "os.chmod": 1}
@@ -49,8 +55,9 @@ def _refuse_real_home(event: str, args: tuple[object, ...]) -> None:
         path = os.fsdecode(arg)
         if event == "sqlite3.connect" and path.startswith("file:"):
             path = unquote(urlsplit(path).path)
-        # 置き場を指す link も、置き場の中の link も見る
-        paths = {os.path.abspath(path), os.path.realpath(path)}
+        # 書いたままの path、親だけ link を解いた path(link 自体の操作)、link を解いた先のどれも見る
+        entry = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+        paths = {os.path.abspath(path), entry, os.path.realpath(path)}
         inside = any(p == q or p.startswith(q + os.sep) for p in paths for q in _PROTECTED)
         if inside or (event == "open" and paths & _ABOVE):
             _touched.append(f"{event} {path}")
