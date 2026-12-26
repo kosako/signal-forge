@@ -248,7 +248,9 @@ doctor の #3 が PASS なら、poller を起動する。「台帳の不整合�
 更新が終わったら、`git diff` の出力と、配置した plist がジョブ用の codex を指しているかで分かれる。
 
 ```sh
-grep -c intel-codex ~/Library/LaunchAgents/com.intel.morning.plist ~/Library/LaunchAgents/com.intel.poller.plist
+for name in com.intel.morning com.intel.poller; do
+  plutil -extract EnvironmentVariables.PATH raw -o - "${HOME}/Library/LaunchAgents/${name}.plist" | grep -c '/\.local/share/intel-codex/bin'
+done
 ```
 
 - `ops/launchd/` に差分があるか、上の出力のどちらかが 0 なら、plist を作り直す。0 は、ジョブ用の codex を分ける前の plist である。runbook §2 で morning も bootout し、§1 で plist を作り直してから、§2 で 2 つとも bootstrap する。コピーして配置しているので、雛形の変更は自動では反映されない。そのあと、下の block の 2 行目の doctor で確かめる。
