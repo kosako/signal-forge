@@ -15,6 +15,7 @@ import pytest
 
 from app.connectors.base import FatalError, RetryableError
 from app.connectors.x import XApiSession, XCredentials
+from app.costs import month_cost_alert, month_cost_summary, x_cost_text
 from app.db import MigrationError, apply_migrations, connect
 from app.delivery.poller_version import REPO_DIR, PollerStart, code_fingerprint, record_start
 from app.delivery.state import set_state
@@ -25,9 +26,7 @@ from app.doctor import (
     _check_ttl_leftovers,
     _users_me_username,
     has_failure,
-    month_cost_summary,
     run_doctor,
-    x_cost_text,
 )
 from app.vault_guard import VaultGuard
 
@@ -1453,12 +1452,45 @@ def test_month_cost_summary_uses_one_utc_month_at_boundary(
         "INSERT INTO collect_runs (source_id, status, estimated_cost_usd, started_at) "
         "VALUES (2, 'ok', 31, '2026-01-31T23:00:00Z')"
     )
-    monkeypatch.setattr("app.doctor.datetime", AdvancingDateTime)
+    monkeypatch.setattr("app.costs.datetime", AdvancingDateTime)
     summary = month_cost_summary(conn, load_config(config_dir))
     conn.close()
     assert AdvancingDateTime.calls == 1
     assert summary["spent_usd"] == 31
     assert summary["projected_usd"] == 31
+
+
+@pytest.mark.parametrize(
+    ("now", "spent", "expected"),
+    [
+        ("2026-02-06T22:15:00Z", 10, None),  # 6 日までは、見込みが上限を超えても知らせない
+        ("2026-02-07T22:15:00Z", 10, ("2026-02:pace:30.0", "上限を超えそうです")),
+        ("2026-02-07T22:15:00Z", 7.5, None),  # 見込みがちょうど上限
+        ("2026-02-02T22:15:00Z", 30.5, ("2026-02:over:30.0", "上限を超えました")),
+        ("2026-02-28T22:15:00Z", 30, None),
+        ("2028-02-29T22:15:00Z", 30, None),  # 30 / 29 * 29 は、誤差で 30 をわずかに超える
+        # JST では翌月 1 日の朝。UTC の前の月の締めとして見る
+        ("2026-03-01T07:15:00+09:00", 31, ("2026-02:over:30.0", "2 月の費用が上限を超えました")),
+    ],
+)
+def test_month_cost_alert_tells_pace_and_over(config_dir, tmp_path, now, spent, expected) -> None:
+    from app.config import load_config
+
+    conn = connect(tmp_path / "intel.db")
+    conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'feed')")
+    conn.execute(
+        "INSERT INTO collect_runs (source_id, status, estimated_cost_usd, started_at) "
+        "VALUES (2, 'ok', ?, ? || '-02-01T21:30:00Z')",
+        (spent, now[:4]),
+    )
+    alert = month_cost_alert(conn, load_config(config_dir), datetime.fromisoformat(now))
+    conn.close()
+    if expected is None:
+        assert alert is None
+    else:
+        key, text = alert
+        assert key == expected[0]
+        assert expected[1] in text and f"実績 ${spent:.2f}" in text and "上限 $30" in text
 
 
 def test_month_cost_summary_includes_investigation_x_reads(config_dir, tmp_path) -> None:
