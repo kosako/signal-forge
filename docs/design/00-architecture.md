@@ -120,6 +120,7 @@ app/
   keep_list.py    # ⭐ 保存版の一覧(intel kept。読み取りだけ)
   reader_list.py  # 外のアプリへ渡す一覧と全文の JSON(intel reader。読み取りだけ。設計 07)
   note_body.py    # ノートの前後に付ける決まった文と、それを除いた本文(作る側と渡す側が共用)
+  note_import.py  # これまでの深掘りの解説を vault から DB へ取り込む(1 回だけ手で動かす。GH#764)
   dig_answer.py   # カードへの質問への返事(GH#126。操作面に依存しない。ADR 0005)
   dig_take.py     # カードへのリプライのうち take を解説ノートと followup_dig に記録する(GH#106)
   export/obsidian.py    # Items/ + Daily/ への Markdown 書き出し(DeepDive/ への書き出しも
