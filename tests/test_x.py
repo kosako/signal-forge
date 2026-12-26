@@ -1,3 +1,4 @@
+import json
 import logging
 import sqlite3
 from pathlib import Path
@@ -745,6 +746,39 @@ def test_same_day_rerun_without_budget_keeps_source_failure_state(db, monkeypatc
     runs = db.execute("SELECT status, api_reads FROM collect_runs ORDER BY id").fetchall()
     assert [tuple(r) for r in runs] == [("error", 12), ("ok", 0)]
     assert source_failure_alerts(db, "x", X_FAILURE_ALERT) != []  # 警告に載ったまま
+
+
+@pytest.mark.parametrize(
+    ("mode", "used", "expected"),
+    [
+        ("home", 0, (0, 1)),  # 読みに行って 0 件
+        ("home", 130, (0, 0)),  # 当日の枠が無く、読んでいない
+        ("search", 0, (0, 1)),
+        ("search", 15, (0, 0)),  # 残り 20 を 3 スロットに分けると、下限の 10 に届かない
+        ("search", 7, (0, 0)),  # 残り 28 は 10/9/9。1 本目だけ要求し、残りは要求していない
+    ],
+)
+def test_empty_read_is_told_apart_from_no_request(db, monkeypatch, mode, used, expected) -> None:
+    # GH#778: どちらも api_reads は 0。分けないと、空の応答が続いても新着なしの知らせが出ない
+    monkeypatch.setattr("app.connectors.x.today_jst", lambda: "2026-10-24")
+    source_id = add_x_source(db, f"x:{mode}", json.dumps({"mode": mode}))
+    add_collect_run(db, source_id, "2026-10-23T20:00:00Z", used)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if urlsplit(str(request.url)).path.endswith("/users/me"):
+            return httpx.Response(200, json={"data": {"id": "me"}})
+        return httpx.Response(200, json={"meta": {"result_count": 0}})
+
+    router = _build_connectors(_config(True, slots=("a", "b", "c")), FULL_ENV, HttpClient(), db)[
+        "x"
+    ]
+    for connector in (router._home, router._search):
+        connector._session._client = httpx.Client(transport=httpx.MockTransport(handler))
+    collect_all(db, {"x": router}, logging.getLogger("test-x"))
+    run = db.execute(
+        "SELECT status, api_reads, requested FROM collect_runs ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert tuple(run) == ("ok", *expected)
 
 
 def test_build_x_connector_signs_requests() -> None:

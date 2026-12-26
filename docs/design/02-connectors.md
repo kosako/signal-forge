@@ -82,7 +82,7 @@ class Connector(Protocol):
 - **月次上限**: 課金は credits 従量(Day 0 実測)のため検索専用の別枠上限は持たず、合算日次 cap × 30(165 × 30 × $0.004 ≈ $19.8/月)と doctor #9 の当月集計(collect_runs の estimated_cost_usd 合算。検索も自動で載る)で管理する。
 - **出来事の調査の X の反応(`search_posts`。GH#415 の 3 本目・ADR 0006)**: 同じ search/recent を、出来事の調査が別の口で読む。items には入れず、調査の材料にだけ使う。1 回の調査で 1 ページ(`[investigate].x_posts` 件。既定 20)、関連の順(`sort_order=relevancy`)。語は調査の側が検査し(演算子の形の語・OR・括弧・引用符を外し、`#`・`@` は外して語にする。3 語・60 字まで)、送るときに上と同じ除外句を付ける(`(語) -is:retweet -is:reply`)。expansions は送らない(GH#386)。範囲は digest の日の 2 日前の 0 時(UTC)から翌日の終わりまでを、直近 7 日と「要求の 30 秒前まで」に狭める(残らなければ読まない)。試し直さずに 1 回だけ送る(429・5xx・通信の失敗も。試し直しの読み取りを月の上限と台帳の外にしない)。送った後の通信の失敗(応答の受信中の時間切れなど)は課金されたかが分からないので `x_posts` 件として数え、接続できなかった失敗は 0 件とする。上の日次の読取上限と `[x].combined_daily_read_cap` には数えず、この機能の月の上限(`[investigate].x_monthly_cap_usd`。既定 $5)で止める。費用は台帳 `investigation_x_reads`(設計 01 §7)に残し、doctor #9 の当月の集計にも載る。
 
-X のソースも、取得成功のまま新着 0 件が続く watchdog の対象になる。`collect_runs.api_reads > 0` の成功日だけを読んだ日とし、読取枠が無い日や要求しなかった日は数えない(GH#574)。
+X のソースも、取得成功のまま新着 0 件が続く watchdog の対象になる。成功した日のうち、投稿を 1 件でも読んだ日 (`collect_runs.api_reads > 0`) と、予定した読み取りをすべて要求した日 (`collect_runs.requested = 1`) を、読んだ日とする。読みに行って 0 件だった日は `api_reads` も 0 になるので、`requested` で数える(GH#778)。読取枠が無い日と、要求しなかったスロットを残して 1 件も読めなかった日は数えない(GH#574)。
 
 ### OAuth 2.0(PKCE)認証基盤(`connectors/x_oauth2.py`・S1 = GH#58)
 

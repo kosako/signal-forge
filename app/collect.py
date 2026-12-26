@@ -305,7 +305,7 @@ def _collect_source(
         f"""
         UPDATE collect_runs
         SET finished_at = {_NOW_UTC}, status = ?, error = ?, items_fetched = ?, api_reads = ?,
-            estimated_cost_usd = ?
+            estimated_cost_usd = ?, requested = ?
         WHERE id = ?
         """,
         (
@@ -314,6 +314,8 @@ def _collect_source(
             result.stats.items_fetched,
             result.stats.api_reads,
             result.stats.estimated_cost_usd,  # X は api_reads×単価、RSS は 0.0(設計 02 §2)
+            # 読みに行って 0 件だった日を、枠が無く読まなかった日と分ける(GH#778)
+            int(partial_error is None and not (result.budget_exhausted or result.skipped_slots)),
             run_row_id,
         ),
     )

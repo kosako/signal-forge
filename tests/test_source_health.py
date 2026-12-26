@@ -57,10 +57,13 @@ def _at(day: date) -> str:
     )
 
 
-def _read(conn, source_id: int, day: date, *, status: str = "ok", reads: int = 1) -> None:
+def _read(
+    conn, source_id: int, day: date, *, status: str = "ok", reads: int = 1, requested: int = 0
+) -> None:
     conn.execute(
-        "INSERT INTO collect_runs (source_id, started_at, status, api_reads) VALUES (?, ?, ?, ?)",
-        (source_id, _at(day), status, reads),
+        "INSERT INTO collect_runs (source_id, started_at, status, api_reads, requested) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (source_id, _at(day), status, reads, requested),
     )
 
 
@@ -154,6 +157,19 @@ def test_zero_yield_x_requires_api_reads_and_enabled_type(conn) -> None:
     _read(conn, source_id, today - timedelta(days=1))
     assert len(zero_yield_alerts(conn, ["rss", "x"], TODAY)) == 1
     assert zero_yield_alerts(conn, ["rss"], TODAY) == []
+
+
+def test_zero_yield_x_counts_requested_empty_reads(conn) -> None:
+    # 読みに行って 0 件だった日は api_reads も 0 になる。枠が無く読まなかった日とは分ける(GH#778)
+    today = date.fromisoformat(TODAY)
+    for name, requested in (("x:empty", 1), ("x:no-budget", 0)):
+        source_id = add_source(conn, name, type_="x")
+        _baseline(conn, source_id, today - timedelta(days=2))
+        for offset in range(3):
+            day = today - timedelta(days=offset)
+            _read(conn, source_id, day, reads=0, requested=requested)
+    [alert] = zero_yield_alerts(conn, ["rss", "x"], TODAY)
+    assert "x:empty" in alert and "3 日続けて" in alert
 
 
 def test_zero_yield_starts_yesterday_before_todays_read(conn) -> None:

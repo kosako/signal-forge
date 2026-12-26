@@ -64,7 +64,11 @@ def source_failure_alerts(conn: sqlite3.Connection, source_type: str, threshold:
 
 
 def zero_yield_alerts(conn: sqlite3.Connection, types: list[str], today: str) -> list[str]:
-    """普段は毎日新着があるのに、読めていても 0 件が続くソースを返す。日は JST。"""
+    """普段は毎日新着があるのに、読めていても 0 件が続くソースを返す。日は JST。
+
+    X は、投稿を 1 件でも読んだ日か、予定した読み取りをすべて要求した日を、読んだ日とする(GH#778)。
+    枠が無く読まなかった日は数えない。
+    """
     if not types:
         return []
     marks = ",".join("?" * len(types))
@@ -85,7 +89,7 @@ def zero_yield_alerts(conn: sqlite3.Connection, types: list[str], today: str) ->
         f"""SELECT r.source_id, date(r.started_at, '+9 hours') AS day
             FROM collect_runs r JOIN sources s ON s.id = r.source_id
             WHERE s.enabled = 1 AND s.type != 'manual' AND s.type IN ({marks})
-              AND r.status = 'ok' AND (s.type != 'x' OR r.api_reads > 0)
+              AND r.status = 'ok' AND (s.type != 'x' OR r.api_reads > 0 OR r.requested = 1)
               AND r.started_at >= ? AND r.started_at < ?
             GROUP BY r.source_id, day""",
         (*types, since, until),
