@@ -63,6 +63,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -148,6 +149,7 @@ from app.normalize import is_x_url
 from app.note_body import BILINGUAL_LEAD, EXPLAINER_TAIL
 from app.prompting import fill_template, sanitize, sanitize_body
 from app.vault_guard import VaultGuard
+from app.withdrawals import is_withdrawn_url
 
 TRANSLATE_PROMPT_VERSION = "dig-translate-v002"
 # レビューには手引きを入れない(GH#381)。元記事との食い違いだけを見る役で、文の書き方を指摘の
@@ -788,7 +790,15 @@ def _run_investigations(
             if http is None:
                 http = HttpClient()
             plan = plan_search(config, engine_factory, request, materials, x=x_read is not None)
-            found, search = search_news(config, http, request, materials, plan, logger=logger)
+            found, search = search_news(
+                config,
+                http,
+                request,
+                materials,
+                plan,
+                is_withdrawn=partial(is_withdrawn_url, conn),
+                logger=logger,
+            )
             materials = materials + found
             posts, x = search_x(conn, config, x_read, request, materials, plan, logger=logger)
             materials = materials + posts

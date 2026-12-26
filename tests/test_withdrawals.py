@@ -19,7 +19,7 @@ from app.delivery.surveys import _followup_targets, on_backlog, pending_dig_item
 from app.dig import queue_item_ids
 from app.insights import author_insights, recent_signals, render_insights, topic_insights
 from app.keep_list import render_kept
-from app.withdrawals import withdrawn_signal
+from app.withdrawals import is_withdrawn_post, is_withdrawn_url, withdrawn_signal
 
 DAY = "2026-12-20"  # JST
 AT = "2026-12-20T02:00:00Z"
@@ -273,3 +273,23 @@ def test_withdrawn_signal_finds_the_post_and_what_its_bookmark_points_to(conn) -
     withdraw(conn, "item", merged)
     # ブックマークの行だけでなく、同じ投稿のいいねも除く
     assert _withdrawn_signals(conn) == {("like", "11"), ("bookmark", "22"), ("like", "22")}
+
+
+def test_withdrawn_post_and_url_are_found_by_what_was_recorded(conn) -> None:
+    article = add_item(conn, "記事")
+    post = add_item(conn, "投稿", url=f"{POST}11")
+    linked = add_item(conn, "リンク先", source="x:bookmark", external_id="22")
+    urls = ["https://a.example/記事", f"{POST}11", f"{POST}22", "https://a.example/リンク先"]
+    assert not any(is_withdrawn_url(conn, url) for url in urls)
+
+    withdraw(conn, "investigation", article, post, linked)  # 番号が同じ調査の記録では当たらない
+    assert not any(is_withdrawn_url(conn, url) for url in urls)
+    withdraw(conn, "item", article, post, linked)
+    assert all(is_withdrawn_url(conn, url) for url in urls)
+    assert [is_withdrawn_post(conn, i) for i in ("11", "22", "1", "2")] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert not is_withdrawn_url(conn, "https://a.example/記")

@@ -1577,3 +1577,81 @@ def test_new_bookmark_enqueue_targets_merged_item(conn, tmp_path) -> None:
 
     row = dig_queue_row(conn, existing_id)
     assert row is not None and row["source"] == "bookmark"
+
+
+# --- 取り下げた投稿(GH#768・設計 07 §7) ---
+
+
+def withdraw_post(conn, tweet_id: str) -> None:
+    """投稿を取り下げた状態(手で足した投稿の行だけが残り、文は無い)。"""
+    url = f"https://x.com/i/web/status/{tweet_id}"
+    item_id = conn.execute(
+        "INSERT INTO items (source_id, url, canonical_url, content_hash, status) "
+        "SELECT id, ?, ?, 'sha256:x', 'digested' FROM sources WHERE name = 'manual'",
+        (url, url),
+    ).lastrowid
+    conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', ?)", (item_id,))
+
+
+def test_withdrawn_post_is_not_taken_in_again(conn, tmp_path) -> None:
+    withdraw_post(conn, "900")
+    source = {"id": "900", "author_id": "u9", "text": "取り下げた文"}
+    session = session_with(
+        [page(tw("900", text="取り下げた文"), tw("901", text="残る文"))],
+        [page(tw("900", text="取り下げた文"), tw("902"))],
+        [page(rt("1000", "900"), rt("1001", "903"), ref_tweets=[source])],
+    )
+    stats = collect_x_signals(conn, make_config(tmp_path), session, logger)
+    assert [(r["kind"], r["tweet_id"]) for r in conn.execute("SELECT * FROM x_signals")] == [
+        ("bookmark", "901"),
+        ("like", "902"),
+        ("self_rt", "903"),
+    ]
+    assert stats["new_signals"] == 3
+    # 保存の一覧と深掘りのキューにも入らない
+    queued = conn.execute("SELECT external_id FROM dig_queue JOIN items ON items.id = item_id")
+    assert [row["external_id"] for row in queued] == ["901"]
+
+    # 間違えて記録したときは、記録を消して読み直すと入る
+    conn.execute("DELETE FROM withdrawals")
+    collect_x_signals(conn, make_config(tmp_path), session, logger, backfill_limit=50)
+    assert [row["text_excerpt"] for row in rows(conn, "like")] == ["取り下げた文", "本文"]
+
+
+def test_skipped_withdrawn_post_does_not_stop_paging(conn, tmp_path) -> None:
+    """初めて見る取り下げた投稿は既知ではないので、続きのページも読む。"""
+    withdraw_post(conn, "900")
+    session = session_with([], [page(tw("900"), next_token="p2"), page(tw("902"))])
+    collect_x_signals(conn, make_config(tmp_path), session, logger)
+    assert [row["tweet_id"] for row in rows(conn, "like")] == ["902"]
+
+
+def test_recorded_withdrawn_post_still_stops_paging(conn, tmp_path) -> None:
+    """取り込んだ後に取り下げた投稿の行は残っているので、今までどおり、そこで打ち切る。"""
+    withdraw_post(conn, "900")
+    conn.execute("INSERT INTO x_signals (kind, tweet_id) VALUES ('like', '900')")
+    session = session_with([], [page(tw("900", text="文"), next_token="p2"), page(tw("902"))])
+    collect_x_signals(conn, make_config(tmp_path), session, logger)
+    assert [(r["tweet_id"], r["text_excerpt"]) for r in rows(conn, "like")] == [("900", None)]
+    assert page_tokens(session, "/liked_tweets") == [None]
+
+
+def test_withdrawn_post_is_not_taken_in_under_another_kind(conn, tmp_path) -> None:
+    """ブックマークの行が残る投稿に、後からいいねを付けても、文は入らない。"""
+    withdraw_post(conn, "900")
+    conn.execute("INSERT INTO x_signals (kind, tweet_id) VALUES ('bookmark', '900')")
+    session = session_with([], [page(tw("900", text="取り下げた文"))])
+    collect_x_signals(conn, make_config(tmp_path), session, logger)
+    assert rows(conn, "like") == []
+
+
+def test_backfill_does_not_itemize_a_withdrawn_bookmark(conn, tmp_path) -> None:
+    withdraw_post(conn, "900")
+    conn.execute("INSERT INTO x_signals (kind, tweet_id) VALUES ('bookmark', '900')")
+    link = tw("900") | {"entities": {"urls": [{"expanded_url": "https://a.example/new"}]}}
+    before = conn.execute("SELECT count(*) FROM items").fetchone()[0]
+    collect_x_signals(
+        conn, make_config(tmp_path), session_with([page(link)], []), logger, backfill_limit=50
+    )
+    assert conn.execute("SELECT count(*) FROM items").fetchone()[0] == before
+    assert rows(conn, "bookmark")[0]["item_id"] is None

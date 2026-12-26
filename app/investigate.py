@@ -48,6 +48,7 @@ from app.models import NewsEntry, link_host, parse_news_json
 from app.normalize import is_x_url
 from app.note_body import MATERIALS_HEADING
 from app.prompting import fill_template, load_writing_guide, sanitize, sanitize_body
+from app.withdrawals import is_withdrawn_url
 
 PROMPT_VERSION = "investigate-v002"
 QUERY_PROMPT_VERSION = "investigate-query-v001"  # 検索の語を作る(GH#415 の 2 本目)
@@ -474,6 +475,7 @@ def search_news(
     search: Callable[..., list[GdeltArticle]] = search_articles,
     headlines: Callable[..., list[NewsHeadline]] = search_headlines,
     fetch: Callable[[HttpClient, str], str | None] = fetch_article_text,
+    is_withdrawn: Callable[[str], bool] = lambda url: False,
     logger: logging.Logger | None = None,
 ) -> tuple[list[Material], SearchOutcome]:
     """同じ出来事の報道を探し、手元の材料の後ろに番号を続けて返す。
@@ -484,7 +486,8 @@ def search_news(
     足さない(調査は手元の記事だけで続ける)。
     配信記事の重なりと、手元の材料・足した報道と同じ host は外し、`[investigate].news_articles`
     本まで足す。GDELT の本文は `[investigate].news_fetch_budget_s` の間だけ取り、取れなかった
-    報道は題だけの材料にする。
+    報道は題だけの材料にする。GDELT の報道のうち、取り下げた記事と同じ URL のもの(is_withdrawn)は
+    本文を取る前に外す。Google ニュースの見出しは転送用の URL で届くので、見分けられない。
 
     検索と本文の取得は付け足しの材料なので、想定外の例外(外部の応答の想定していない壊れ方)も、
     その検索・その記事の失敗として扱い、手元の材料での調査を止めない(例外の型だけをログに残す)。
@@ -541,7 +544,7 @@ def search_news(
                 if len(found) >= limit:
                     break
                 host = link_host(article.url)
-                if not fresh(host, article.title):
+                if is_withdrawn(article.url) or not fresh(host, article.title):
                     continue
                 body = (
                     attempt(
@@ -628,8 +631,8 @@ def search_x(
     read は X の検索(`app.connectors.x_search.search_posts` を session に結び付けたもの。None = X の
     設定かキーが無い)。この機能の月の上限(`[investigate].x_monthly_cap_usd`)は、1 回分を足すと
     超えるなら読まない。送る前に上限の件数で台帳に予約の行を書き、応答の後に課金されうる読取の数に
-    直す(失敗も残す。数が分からなければ上限の件数のまま)。手元の材料と同じ投稿と同じ文の投稿は
-    外す。どの失敗でも手元の材料での調査を止めない。
+    直す(失敗も残す。数が分からなければ上限の件数のまま)。手元の材料と同じ投稿と同じ文の投稿、
+    取り下げた投稿は外す。どの失敗でも手元の材料での調査を止めない。
     """
     log = logger or logging.getLogger(__name__)
     if read is None or not _x_enabled(config):
@@ -682,6 +685,8 @@ def search_x(
         text_key = _title_key(post.text)
         # 手元の材料と同じ投稿と、同じ文の投稿(写し・bot の繰り返し)は 1 つにする
         if post.url in seen or (text_key and text_key in texts):
+            continue
+        if is_withdrawn_url(conn, post.url):
             continue
         seen.add(post.url)
         texts.add(text_key)

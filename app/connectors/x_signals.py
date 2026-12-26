@@ -68,6 +68,7 @@ from app.normalize import (
     normalize_text_for_hash,
     normalize_url,
 )
+from app.withdrawals import is_withdrawn_post
 
 API_BASE = "https://api.x.com/2"
 PAGE_MAX = 100  # 各エンドポイントの 1 ページ上限
@@ -417,13 +418,18 @@ def _collect_kind(
                 row = _to_signal_row(kind, tweet, users, ref_tweets)
                 if row is None:
                     continue  # self_rt の通常投稿・引用(読取は消費済み)
+                # 取り下げた投稿の文を、新しい行で戻さない(設計 07 §7)。既にある行は下へ進め、
+                # 既知到達の打ち切りを変えない
+                withdrawn = is_withdrawn_post(conn, row[0])
+                if withdrawn and not _is_recorded(conn, kind, row[0]):
+                    continue
                 inserted = conn.execute(
                     "INSERT OR IGNORE INTO x_signals (kind, tweet_id, author_id, "
                     "author_username, text_excerpt, tweet_created_at, run_id) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (kind, *row, run_id),
                 ).rowcount
-                if kind == "bookmark":
+                if kind == "bookmark" and not withdrawn:
                     # 新規シグナルに加え、既知だが item 未紐付けの行(item 化導入前の
                     # 既存シグナルを backfill 再読取した場合)も遡って item 化する。
                     # 深掘りキューへの自動投入は新規取込のみ(backfill = 過去分は
@@ -465,6 +471,15 @@ def _collect_kind(
             "> CAST(x_signal_cursors.since_id AS INTEGER)",
             (str(max_wrapper_id),),
         )
+
+
+def _is_recorded(conn: sqlite3.Connection, kind: str, tweet_id: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM x_signals WHERE kind = ? AND tweet_id = ?", (kind, tweet_id)
+        ).fetchone()
+        is not None
+    )
 
 
 def _rollback_page(conn: sqlite3.Connection) -> None:

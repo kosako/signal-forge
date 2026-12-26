@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 # normalize_url が X の投稿をそろえる形。そろえる前の www つきの行は、本番に残っていない(設計 01 §4)
 _POST_URL = "https://x.com/i/web/status/"
 
@@ -44,3 +46,24 @@ def withdrawn_signal(table: str) -> str:
         " OR wi.id IN (SELECT same.item_id FROM x_signals AS same"
         f" WHERE same.tweet_id = {table}.tweet_id)))"
     )
+
+
+def is_withdrawn_post(conn: sqlite3.Connection, tweet_id: str) -> bool:
+    """X の投稿が、withdrawn_signal の意味で取り下げ済みか(取り込みと検索の入口が使う)。"""
+    row = conn.execute(
+        f"SELECT {withdrawn_signal('post')} AS found FROM (SELECT ? AS tweet_id) AS post",
+        (tweet_id,),
+    ).fetchone()
+    return bool(row["found"])
+
+
+def is_withdrawn_url(conn: sqlite3.Connection, url: str) -> bool:
+    """正規化した URL(normalize_url の戻り値)の記事か投稿が取り下げ済みか。"""
+    if url.startswith(_POST_URL):
+        return is_withdrawn_post(conn, url.removeprefix(_POST_URL))
+    row = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM items WHERE items.canonical_url = ?"
+        f" AND {withdrawn_item('items.id')}) AS found",
+        (url,),
+    ).fetchone()
+    return bool(row["found"])
