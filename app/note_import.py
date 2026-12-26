@@ -26,10 +26,19 @@ from app.note_body import EXPLAINER_TAIL, split_frontmatter
 from app.vault_dir import VaultDir, folder_dir, open_regular
 from app.vault_guard import VaultGuard, VaultStalled
 
-# 手書き欄の始まり(EXPLAINER_TAIL)の片割れと、足した take の見出し(dig_take)。本文に残っていれば、
-# 最初の始まりが崩れていて、手書き欄の中の同じ文で分けたことになる。区切り線から始まる本文も通さない
-# ので、取り込んだ行は、frontmatter から始まる今の解説と見分けられる
-_HAND_AREA = re.compile(r"^[ \t]*---|手書き\s*メモ|\*\*take\*\*", re.MULTILINE)
+# 手書き欄の始まり(EXPLAINER_TAIL)の部品と、足した take の見出し(dig_take)。本文に 1 つでも残って
+# いれば、最初の始まりが崩れていて、手書き欄の中の同じ文で分けたことになる。区切り線から始まる本文も
+# 通さないので、取り込んだ行は、frontmatter から始まる今の解説と見分けられる
+_HAND_AREA = re.compile(
+    "|".join(
+        [
+            r"^[ \t]*---",
+            r"\*\*take\*\*",
+            *(r"\s*".join(words) for words in ("この下は", "手書きメモ", "take領域")),
+        ]
+    ),
+    re.MULTILINE,
+)
 # 引用の節(deepdive._with_quotes_section)。引用も一言も 1 行で、組ごとに空行で区切る
 _QUOTES = re.compile(r"^## 原文から\n\n(?:> [^\n]+\n\n→ [^\n]+(?:\n\n|\n?\Z))+", re.MULTILINE)
 # 引用の節を除いた後に残ってはいけない行(節の見出し、引用、一言)

@@ -186,8 +186,21 @@ def test_imported_rows_can_be_told_apart(conn, config) -> None:
         # 最初の手書き欄の始まりが崩れ、手書き欄の中に同じ文がある
         (WEB, lambda t: t.replace("---\n\n(この下", "---\n(この下") + MEMO, "手書き欄の始まり"),
         (WEB, lambda t: t.replace("---\n\n(この下", "(この下") + MEMO, "手書き欄の始まり"),
-        (WEB, lambda t: t.replace("---\n\n(この下は手書き", "手書き ") + MEMO, "手書き欄の始まり"),
-        (WEB, lambda t: t.replace("take 領域", "take領域") + MEMO, "手書き欄の始まり"),
+        (
+            WEB,
+            lambda t: t.replace("---\n\n(この下は手書きメモ・take 領域)", "この 下は") + MEMO,
+            "手書き欄",
+        ),
+        (
+            WEB,
+            lambda t: t.replace("---\n\n(この下は手書きメモ・take 領域)", "手書 きメモ") + MEMO,
+            "手書き欄",
+        ),
+        (
+            WEB,
+            lambda t: t.replace("---\n\n(この下は手書きメモ・take 領域)", "take領 域") + MEMO,
+            "手書き欄",
+        ),
         (
             WEB,
             lambda t: t.replace("(この下は手書きメモ・take 領域)", "") + MEMO,
