@@ -202,22 +202,27 @@ def test_restore_from_real_archive_into_home_without_config(tmp_path: Path, has_
     steps = steps.replace("<日付>", date).replace("<ファイル名>", "my-profile.md")
     cleanup = "".join(blocks[names[-1]])
     log = tmp_path / "uv.log"
-    write_tool(tmp_path / "bin" / "uv", f'echo "$*" >> "{log}"')
+    write_tool(tmp_path / "bin" / "uv", 'echo "$*" >> "${TEST_TMP}/uv.log"')
 
     def run(script: str) -> str:
         # 手順は HOME の下を動かして消すので、一時の HOME だけを渡す。引数の無い mktemp -d は
         # TMPDIR を見ない(macOS)ので、展開先も一時の場所に作らせる
-        guard = f"""[ "${{HOME}}" = "{home}" ] || exit 99
-mktemp() {{
-  if [ $# -eq 1 ]; then command mktemp -d "{tmp_path}/extract.XXXXXX"; else command mktemp "$@"; fi
-}}
+        guard = """[ "${HOME}" = "${TEST_HOME}" ] || exit 99
+mktemp() {
+  if [ $# -eq 1 ]; then command mktemp -d "${TEST_TMP}/extract.XXXXXX"; else command mktemp "$@"; fi
+}
 """
         result = subprocess.run(
             ["sh"],
             input=guard + script,
             text=True,
             capture_output=True,
-            env={"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "HOME": str(home)},
+            env={
+                "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+                "HOME": str(home),
+                "TEST_HOME": str(home),
+                "TEST_TMP": str(tmp_path),
+            },
             cwd=tmp_path,
             check=False,
         )
@@ -267,8 +272,16 @@ mktemp() {{
     finally:
         conn.close()
 
+    # 前の手順の退避も消し、名前が似ているだけのものは残す
+    for suffix in ("", "-wal", "-shm", ".migrate.incomplete"):
+        Path(f"{db_path}{suffix}.pre-restore").touch()
+    others = ["intel.db.pre-restore-notes.md", "intel.db.pre-restore.md"]
+    for name in others:
+        (db_path.parent / name).touch()
+    others.append("intel.db.test.pre-restore.20261226-070000.NOPQRS")
+    (db_path.parent / others[-1]).mkdir()
     run(cleanup)
-    assert sorted(path.name for path in db_path.parent.iterdir()) == ["intel.db"]
+    assert sorted(path.name for path in db_path.parent.iterdir()) == ["intel.db", *others]
 
 
 @pytest.mark.parametrize("failing", ["cp", "rm"])
@@ -286,12 +299,12 @@ def test_restore_retry_keeps_existing_db_files_together(tmp_path: Path, failing:
     restore_dir.mkdir()
     (restore_dir / "intel.db").write_text("restored", encoding="utf-8")
     # 1 回目だけ、一式の途中で失敗する
-    once = f'[ -e "{tmp_path}/failed" ] || {{ touch "{tmp_path}/failed"; %s exit 1; }}'
+    first = '[ ! -e "${TEST_TMP}/failed" ] && touch "${TEST_TMP}/failed"'
     write_tool(
         tmp_path / "bin" / failing,
-        f'case "$*" in *-wal*) {once % '/bin/rm -f -- "$3";'} ;; esac\nexec /bin/rm "$@"'
+        f'case "$*" in *-wal*) {first} && /bin/rm -f -- "$3" && exit 1 ;; esac\nexec /bin/rm "$@"'
         if failing == "rm"
-        else f'case "$2" in *-wal) {once % ""} ;; esac\nexec /bin/cp "$@"',
+        else f'case "$2" in *-wal) {first} && exit 1 ;; esac\nexec /bin/cp "$@"',
     )
 
     def run() -> str:
@@ -304,6 +317,7 @@ def test_restore_retry_keeps_existing_db_files_together(tmp_path: Path, failing:
                 "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
                 "DB_PATH": str(db_path),
                 "RESTORE_DIR": str(restore_dir),
+                "TEST_TMP": str(tmp_path),
             },
             check=False,
         ).stdout
