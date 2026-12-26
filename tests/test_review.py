@@ -75,6 +75,10 @@ def make_config(tmp_path: Path, **review) -> Config:
     )
 
 
+def _candidates(conn, tmp_path: Path) -> list[sqlite3.Row]:
+    return digest_candidates(conn, make_config(tmp_path), digest_date=REVIEW_DAY)
+
+
 def add_item(conn, n: int, *, status="analyzed", body="本文テキスト") -> int:
     url = f"https://e.example/{n}"
     item_id = conn.execute(
@@ -249,7 +253,7 @@ def test_fixed_analysis_becomes_latest_and_codex_row_is_kept(conn, tmp_path) -> 
         ).fetchone()
     ) == (50.0, "要約")
     # 直した行が item の最新の分析になり、ランキングの候補はその値を読む
-    candidates = {row["item_id"]: row for row in digest_candidates(conn, make_config(tmp_path))}
+    candidates = {row["item_id"]: row for row in _candidates(conn, tmp_path)}
     assert candidates[a]["relevance_score"] == 85
     assert candidates[a]["summary"] == "直した要約"
     assert candidates[b]["analysis_id"] == codex_b
@@ -286,7 +290,7 @@ def test_fixed_analysis_keeps_source_language_and_extraction_mark(conn, tmp_path
 
     review_analyses(conn, make_config(tmp_path), engine, "# 関心", logger, run_id="R")
 
-    latest = {row["item_id"]: row for row in digest_candidates(conn, make_config(tmp_path))}[a]
+    latest = {row["item_id"]: row for row in _candidates(conn, tmp_path)}[a]
     assert latest["analysis_id"] != codex_a
     assert (latest["source_language"], latest["extraction_failed"]) == ("en", 1)
 
@@ -785,7 +789,7 @@ def test_analyze_stage_reviews_after_analysis(conn, tmp_path) -> None:
 
     assert counts["analyzed"] == 1
     assert counts["review_day_start"] == counts["review_day_end"]
-    assert digest_candidates(conn, make_config(tmp_path))[0]["relevance_score"] == 88
+    assert _candidates(conn, tmp_path)[0]["relevance_score"] == 88
 
 
 def test_analyze_stage_reviews_analysis_saved_before_midnight(conn, tmp_path, monkeypatch) -> None:
@@ -849,7 +853,7 @@ def test_analyze_stage_reviews_saved_items_before_raising(conn, tmp_path) -> Non
         )
 
     assert len(engine.prompts) == 1
-    assert digest_candidates(conn, make_config(tmp_path))[0]["relevance_score"] == 77
+    assert _candidates(conn, tmp_path)[0]["relevance_score"] == 77
 
 
 def test_review_failure_after_analysis_failure_keeps_the_analysis_error(conn, tmp_path) -> None:
