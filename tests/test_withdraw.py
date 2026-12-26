@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
+from itertools import zip_longest
 from pathlib import Path
 
 import pytest
@@ -18,7 +20,14 @@ from app.investigate import (
     render_note,
 )
 from app.normalize import UrlError, content_hash, normalize_text_for_hash, normalize_url
-from app.withdraw import TEXT_COLUMNS, find_targets, render_withdraw, text_rows
+from app.note_body import md_url
+from app.withdraw import (
+    TEXT_COLUMNS,
+    _material_urls,
+    find_targets,
+    render_withdraw,
+    text_rows,
+)
 
 AT = "2026-12-20T02:00:00Z"
 POST = "https://x.com/i/web/status/"
@@ -181,16 +190,59 @@ def add_investigation(
     ).lastrowid
 
 
-def note_with(*urls: str) -> str:
+# 調査のノートの書き方(app/investigate.py・app/export/neutralize.py)に関わる記号と、改行に近い字
+NOTE_PIECES = [
+    *("a", "1", "記事", " ", "\u3000", "\xa0", "\x85", "\u2028", "\x0b", "\x0c", "\n", "\n\n"),
+    *(
+        "![",
+        "[",
+        "]",
+        "(",
+        ")",
+        "](",
+        "[[x]]",
+        "![[x]]",
+        "<",
+        ">",
+        "<b>",
+        "<!--",
+        "-->",
+        "\\",
+        "\\[",
+    ),
+    *(
+        "!",
+        "`",
+        "```",
+        "*",
+        "_",
+        "~",
+        "$",
+        "|",
+        '"',
+        "'",
+        "#t",
+        "?q=",
+        "&k=",
+        "&lt;",
+        "&#91;",
+        "%28",
+    ),
+    *("://", "https://b.example/", "1. [x](https://c.example/)(h・報道)", "\n## 材料\n"),
+    *("\nmaterials: 1\n", "\n---\n"),
+]
+
+
+def note_with(*urls: str, titles=(), body: str = "本文", name: str = "見出し") -> str:
     """材料に urls を持つ調査のノート(本番と同じ組み立てで作る)。"""
     draft = InvestigationDraft(
-        title_ja="題", what_happened="本文", background="", impact="", coverage=""
+        title_ja=name, what_happened=body, background="", impact="", coverage=""
     )
     materials = [
-        Material(n, None, "searched_post", "題", "a.example", url, None, "")
-        for n, url in enumerate(urls, start=1)
+        Material(n, None, "news", title, "a.example", url, None, "")
+        for n, (url, title) in enumerate(zip_longest(urls, titles, fillvalue="題"), start=1)
     ]
-    request = InvestigationRequest(1, 1, "2026-12-20", 1, "見出し", "要約", (), None)
+    request = InvestigationRequest(1, 1, "2026-12-20", 1, name, "要約", (), None)
     return render_note(request, draft, materials, AT)
 
 
@@ -329,23 +381,17 @@ def test_investigations_that_used_the_article_are_targets(conn) -> None:
         ("1234", "https://mobile.x.com/someone/status/1234", "https://mobile.x.com/someone"),
         ("https://a.example/w/A_(b)", "https://a.example/w/A_(b)", "https://a.example/w/A_"),
         ("https://a.example/?a=1&lt=2", "https://a.example/?a=1&lt=2", "https://a.example/?a=1<=2"),
-        (
-            "https://a.example/?a=1&nbsp=2",
-            "https://a.example/?a=1&nbsp=2",
-            "https://a.example/?a=1",
-        ),
-        ("https://a.example/a<b", "https://a.example/a<b", "https://a.example/a"),
-        ("https://a.example/a&lt;b", "https://a.example/a&lt;b", "https://a.example/a"),
+        ("https://a.example/a<1", "https://a.example/a<1", "https://a.example/a"),
     ],
 )
 def test_investigations_with_the_url_in_materials_are_candidates(conn, ref, same, other) -> None:
     found = add_investigation(conn, [], note=note_with("https://b.example/", same))
-    add_investigation(conn, [], note=note_with(other))
     # 材料の節より前は見ない(本文のリンクは、材料にしたことを示さない)
-    add_investigation(conn, [], note=f"[題]({same})\n{note_with(other)}")
-    label = "材料に同じ URL がある調査"
-    assert candidate(render_withdraw(conn, [ref]), label) == str(found)
-    assert candidate(render_withdraw(conn, [ref], [], [found]), label) == "なし"
+    note = note_with(other).replace("本文", f"[題]({same})\n\n## 材料\n1. [題]({same})(a・記事)")
+    add_investigation(conn, [], note=note)
+    report = render_withdraw(conn, [ref])
+    assert candidate(report, "材料に同じ URL がある調査") == str(found)
+    assert candidate(report, "材料の URL を読めない調査") == "なし"
 
 
 def test_materials_are_compared_with_the_url_before_and_after_it_was_resolved(conn) -> None:
@@ -356,14 +402,39 @@ def test_materials_are_compared_with_the_url_before_and_after_it_was_resolved(co
     assert candidate(report, "材料に同じ URL がある調査") == ", ".join(map(str, found))
 
 
-def test_materials_are_read_even_when_the_note_escapes_every_link(conn) -> None:
-    url = "https://a.example/p[1]&lt;<2"
-    note = note_with("https://b.example/", url)
-    for char, escaped in (("://", "&#58;//"), ("[", "&#91;"), ("<", "&lt;")):
-        note = note.replace(char, escaped)
-    found = add_investigation(conn, [], note=note)
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://a.example/a![1]",  # `!` の前に `\` が付く
+        "https://a.example/記事\u3000続報",
+        "https://a.example/a<b",  # `&lt;` に変わる
+        "https://a.example/a&lt;b",  # 元からこの字のときと、区別できない
+        "https://a.example/a`b",
+    ],
+)
+def test_investigations_with_an_unreadable_material_are_listed(conn, url) -> None:
+    unreadable = add_investigation(conn, [], note=note_with("https://b.example/", url))
+    disarmed = note_with(url).replace("://", "&#58;//").replace("[", "&#91;")
+    ids = [unreadable, add_investigation(conn, [], note=disarmed)]
+    # 材料の数が分からないノートも、読めたことにしない
+    ids.append(add_investigation(conn, [], note=note_with(POST).replace("materials: 1\n", "")))
     report = render_withdraw(conn, [url])
-    assert candidate(report, "材料に同じ URL がある調査") == str(found)
+    assert candidate(report, "材料に同じ URL がある調査") == "なし"
+    assert candidate(report, "材料の URL を読めない調査") == ", ".join(map(str, ids))
+
+
+def test_materials_are_never_misread() -> None:
+    """読めたと答えたノートに、材料の URL の漏れが無い。記号の並びは固定の種で作る。"""
+    rng = random.Random(768)
+    outcomes = set()
+    for _ in range(400):
+        text = ["".join(rng.choices(NOTE_PIECES, k=rng.randint(0, 3))) for _ in range(6)]
+        urls = [f"https://a.example/{part}" for part in text[:2]]
+        note = note_with(*map(normalize_url, urls), titles=text[2:4], body=text[4], name=text[5])
+        read = _material_urls(note)
+        outcomes.add(read is None)
+        assert read is None or read == {md_url(normalize_url(url)) for url in urls}, note
+    assert outcomes == {True, False}
 
 
 def test_investigations_that_cannot_be_checked_are_listed_apart(conn) -> None:
@@ -373,7 +444,7 @@ def test_investigations_that_cannot_be_checked_are_listed_apart(conn) -> None:
     add_investigation(conn, [], note=note_with("https://b.example/"))
     report = render_withdraw(conn, ["1234"])
     assert candidate(report, "材料に同じ URL がある調査") == "なし"
-    assert candidate(report, "材料が DB に無い調査") == str(unknown)
+    assert candidate(report, "材料の URL を読めない調査") == str(unknown)
     assert candidate(report, "作っている途中の調査") == ", ".join(map(str, making))
 
 

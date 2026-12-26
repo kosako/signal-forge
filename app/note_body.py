@@ -31,6 +31,11 @@ DISCUSSION_FOOTER = (
 )
 
 
+def md_url(url: str) -> str:
+    """Markdown のリンクの宛先に書く形。括弧と空白でリンクが切れないようにする。"""
+    return url.replace("(", "%28").replace(")", "%29").replace(" ", "%20")
+
+
 def split_frontmatter(content: str) -> tuple[str, str]:
     """ノートを、先頭の frontmatter と本文に分ける。frontmatter が無ければ ("", 全体)。"""
     m = _FRONT_MATTER.match(content)

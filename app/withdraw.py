@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from app.normalize import UrlError, content_hash, is_x_url, normalize_url
-from app.note_body import MATERIALS_HEADING
+from app.note_body import MATERIALS_HEADING, md_url
 from app.withdrawals import POST_URL, stored_urls
 
 _ITEMS = "IN (SELECT value FROM json_each(:items))"
@@ -67,7 +67,11 @@ TEXT_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
     "investigation_x_reads": (f"investigation_id {_INVESTIGATIONS}", ("query",)),
 }
 
-_LINK_IN_NOTE = re.compile(r"\]\((https?://[^)\s]+)\)")
+# 調査のノートの frontmatter にある材料の数と、「材料」の 1 行(app/investigate.py の render_note)。
+# URL に、崩した跡でありうる記号(`\`・バッククォート・文字参照)があれば、行として読まない。題の中の
+# `]` は `\]` と書かれるので、リンクの終わりとして読まない
+_MATERIAL_COUNT = re.compile(r"^materials: ([0-9]+)$", re.M)
+_MATERIAL = re.compile(r"[0-9]+\. \[.*(?<!\\)\]\((https?://(?:(?!&lt;|&#)[^\s()\\`])+)\)\(.*\)")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # 端末の制御に使われる文字(C0・DEL・C1)
 # 文の無い記事と、URL を読めなかった記事(app/collect.py)の hash。どの記事とも同じ文ではない
 _NO_TEXT_HASHES = f"('', '{content_hash('')}')"
@@ -79,7 +83,7 @@ class Targets:
     items: list[int]
     posts: list[str]
     investigations: list[int]
-    urls: set[str]  # 調査の材料と比べる形(_url_key)
+    urls: set[str]  # 調査の材料と比べる URL(調査のノートに書く形)
     missing: list[str]  # 引数のうち、記事の行もシグナルの行も無いもの
 
     def params(self) -> dict[str, str]:
@@ -147,7 +151,8 @@ def find_targets(
         " WHERE id IN (SELECT value FROM json_each(?))) ORDER BY id",
         (json.dumps(sorted(found)),),
     ).fetchall()
-    urls = asked | {row[column] for row in items for column in ("url", "canonical_url")}
+    urls = asked | {row["canonical_url"] for row in items}
+    urls |= {_normalized(row["url"]) for row in items} - {None}
     ids = [row["id"] for row in items]
     investigations = conn.execute(
         "SELECT id FROM news_investigations WHERE id IN (SELECT value FROM json_each(?))"
@@ -159,7 +164,7 @@ def find_targets(
         items=ids,
         posts=sorted({_post_id(url) for url in urls} - {None}),
         investigations=[row["id"] for row in investigations],
-        urls={_url_key(url) for url in urls} - {None},
+        urls={md_url(url) for url in urls},
         missing=missing,
     )
 
@@ -184,33 +189,24 @@ def text_rows(conn: sqlite3.Connection, targets: Targets) -> dict[str, int]:
     return counts
 
 
+def _normalized(url: str) -> str | None:
+    try:
+        return normalize_url(url)
+    except UrlError:
+        return None
+
+
 def _post_id(url: str) -> str | None:
     """X の投稿の URL なら、その ID。normalize_url がそろえない host(mobile.x.com など)も読む。
 
     既定でないポートの URL は、normalize_url と同じく投稿とみなさない。
     """
-    try:
-        url = normalize_url(url)
-    except UrlError:
+    url = _normalized(url)
+    if url is None:
         return None
     split = urlsplit(url)
     path = _POST_PATH.fullmatch(split.path)
     return path[1] if path and split.port is None and is_x_url(url) else None
-
-
-def _url_key(url: str) -> str | None:
-    """調査のノートが記号を変えて書いた URL とも一致する形。候補を探すときだけに使う。
-
-    ノートの `&lt;` は、元の URL の文字か `<` を変えたものか区別できないので、`<` にそろえる。
-    読めない URL は None。
-    """
-    if post := _post_id(url):
-        return POST_URL + post
-    try:
-        key = normalize_url(url.replace("&#91;", "[").replace("&lt;", "<"))
-    except UrlError:
-        return None
-    return key.replace("%28", "(").replace("%29", ")").replace("%20", " ")
 
 
 def _report(conn: sqlite3.Connection, targets: Targets) -> list[str]:
@@ -273,6 +269,7 @@ def _candidates(conn: sqlite3.Connection, targets: Targets) -> list[tuple[str, l
         f" WHERE id NOT {_INVESTIGATIONS} AND status <> 'failed' ORDER BY id",
         params,
     ).fetchall()
+    materials = {row["id"]: _material_urls(row["note_markdown"]) for row in investigations}
     return [
         (
             "対象の投稿がリンクした先の記事(本文を読み切れなかった記事は、投稿の文も分析に使っている)",
@@ -295,15 +292,16 @@ def _candidates(conn: sqlite3.Connection, targets: Targets) -> list[tuple[str, l
             [
                 row["id"]
                 for row in investigations
-                if targets.urls & _material_urls(row["note_markdown"] or "")
+                if (urls := materials[row["id"]])
+                and (targets.urls & urls or any(_post_id(url) in targets.posts for url in urls))
             ],
         ),
         (
-            "材料が DB に無い調査(vault のノートの「材料」を見る)",
+            "材料の URL を読めない調査(vault のノートの「材料」を見る)",
             [
                 row["id"]
                 for row in investigations
-                if row["status"] == "done" and row["note_markdown"] is None
+                if row["status"] == "done" and materials[row["id"]] is None
             ],
         ),
         (
@@ -321,10 +319,17 @@ def _candidates(conn: sqlite3.Connection, targets: Targets) -> list[tuple[str, l
     ]
 
 
-def _material_urls(note: str) -> set[str | None]:
-    # リンクを見分けきれなかったノートは、`://` を崩して残している(app/export/neutralize.py)
-    section = note.partition(f"\n{MATERIALS_HEADING}\n")[2].replace("&#58;//", "://")
-    return {_url_key(url) for url in _LINK_IN_NOTE.findall(section)}
+def _material_urls(note: str | None) -> set[str] | None:
+    """調査のノートの「材料」にある URL。1 つでも、書いたとおりに読めない行があれば None。
+
+    ノートは外部の文に合わせてリンクの記号を崩すことがあり(app/export/neutralize.py)、崩れた行から
+    元の URL へは戻せない。戻そうとせず、読めた行の数を、frontmatter の材料の数と比べる。
+    """
+    note = note or ""
+    count = _MATERIAL_COUNT.search(note)
+    section = note.rpartition(f"\n{MATERIALS_HEADING}\n")[2]
+    found = [m[1] for m in map(_MATERIAL.fullmatch, section.split("\n")) if m]
+    return set(found) if count and len(found) == int(count[1]) else None
 
 
 def _join(values: Iterable[object]) -> str:
