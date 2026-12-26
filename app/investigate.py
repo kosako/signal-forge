@@ -133,7 +133,9 @@ _BRACKETS = {
 _OPENERS = frozenset("".join(_BRACKETS.values()))
 # 事実の文の終わりの候補(直後の閉じ括弧を含む)と、その後に続く番号(直前の文に含める)
 _SENTENCE_END = re.compile(rf"[。！？]+(?P<closing>[{re.escape(''.join(_BRACKETS))}]*)")
-_CITATIONS = re.compile(rf"(?:[ \t]*{_CITATION.pattern})+[。！？]*")
+_CITATIONS = re.compile(rf"(?:[ \t\u3000]*{_CITATION.pattern})+[。！？]*")
+# 引用と番号の後に続くと、同じ文の続きになる語(「漏えいはない。」[1]という説明を撤回した。)
+_CONTINUES = re.compile(r"(?:[、とをがはにでのもやへ]|など|から|まで|より)")
 
 
 class NoMaterialError(Exception):
@@ -1026,11 +1028,14 @@ def _fact_sentences(line: str) -> list[str]:
         if end.end() - 1 in inside:
             continue
         citations = _CITATIONS.match(line, end.end())
-        # 引用の終わりは、直後に番号があるとき(「復旧した。」[1])だけ文の終わりにする。地の文が続く
-        # 「復旧した。」と公表した[1]。は 1 文のまま残す
-        if not (citations if end["closing"] else _ends_sentence(line, end)):
-            continue
         stop = citations.end() if citations else end.end()
+        if end["closing"]:
+            # 引用で終わる文は、直後の番号まで。地の文が続くときは切らない(引用だけが残ると、撤回や
+            # 否定を伝える文の意味が逆になる)
+            if not citations or _CONTINUES.match(line, stop):
+                continue
+        elif not _ends_sentence(line, end):
+            continue
         sentences.append(line[start:stop])
         start = stop
     sentences.append(line[start:])
