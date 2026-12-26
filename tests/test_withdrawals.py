@@ -17,6 +17,7 @@ from app.config import Config
 from app.db import apply_migrations, connect
 from app.delivery.surveys import _followup_targets, on_backlog, pending_dig_items
 from app.dig import queue_item_ids
+from app.insights import author_insights, recent_signals, render_insights, topic_insights
 from app.keep_list import render_kept
 from app.withdrawals import withdrawn_signal
 
@@ -25,6 +26,7 @@ AT = "2026-12-20T02:00:00Z"
 NOW = datetime(2026, 12, 20, 3, 0, tzinfo=UTC)
 TARGET, CONTROL = "対象", "対照"
 POST = "https://x.com/i/web/status/"
+SPOT_CHECK = Path(__file__).resolve().parent.parent / "scripts/kpi/05-spot-check.sql"
 
 
 @pytest.fixture
@@ -54,9 +56,9 @@ def add_item(
     conn.execute(
         "INSERT INTO analyses (item_id, title_ja, summary, category, topic, relevance_score, "
         "novelty, recommendation_reason, implication, degraded, engine, model, prompt_version, "
-        "input_hash, analyzed_at) VALUES (?, ?, 's', '課題直結', 't', 80, 'new', 'r', 'i', 0, "
+        "input_hash, analyzed_at) VALUES (?, ?, 's', '課題直結', ?, 80, 'new', 'r', 'i', 0, "
         "'codex-cli', 'm', 'v', ?, ?)",
-        (item_id, name, name, AT),
+        (item_id, name, f"話題 {name}", name, AT),
     )
     return item_id
 
@@ -73,9 +75,9 @@ def add_x_signal(
     conn, kind: str, tweet_id: str, text: str | None, item_id: int | None = None
 ) -> None:
     conn.execute(
-        "INSERT INTO x_signals (kind, tweet_id, text_excerpt, observed_at, item_id) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (kind, tweet_id, text, AT, item_id),
+        "INSERT INTO x_signals (kind, tweet_id, author_id, text_excerpt, observed_at, item_id) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (kind, tweet_id, text and text.split()[0], text, AT, item_id),
     )
 
 
@@ -151,6 +153,13 @@ def _kept(conn, config) -> list[str]:
     return [line for line in render_kept(conn, config).splitlines() if line.startswith("■")]
 
 
+def _spot_check(conn, config) -> list[str]:
+    week_ago = "date('now', '+9 hours', '-7 days')"
+    sql = SPOT_CHECK.read_text(encoding="utf-8")
+    assert week_ago in sql
+    return sorted(row["title"] for row in conn.execute(sql.replace(week_ago, f"'{DAY}'")))
+
+
 def _examples(conn, config) -> list[str]:
     topics = [row["id"] for row in conn.execute("SELECT id FROM focus_topics ORDER BY id")]
     return [text for topic in topics for text in focus.topic_examples(conn, topic)]
@@ -177,6 +186,12 @@ LISTS: dict[str, Callable[[sqlite3.Connection, Config], list[str]]] = {
     "分析の確かめ": lambda conn, config: _titles(pending_reviews(conn, DAY)),
     "保存版": _kept,
     "重点の例": _examples,
+    "スポットチェック": _spot_check,
+    "インサイトの著者": lambda conn, config: [a.author for a in author_insights(conn, config)],
+    "インサイトの話題": lambda conn, config: [t.topic for t in topic_insights(conn, config)],
+    "インサイトの直近": lambda conn, config: [
+        row["text_excerpt"] for row in recent_signals(conn) if row["text_excerpt"]
+    ],
     **{f"週の問い {kind}": _weekly(kind) for kind in weekly.SIGNAL_LABELS},
     **{f"重点 {kind}": _focus(kind) for kind in focus.KIND_LABELS},
 }
@@ -203,13 +218,15 @@ def test_lists_leave_out_withdrawn_items(conn, config, name) -> None:
     assert LISTS[name](conn, config) == before
 
 
-def test_counts_leave_out_withdrawn_items(conn) -> None:
+def test_counts_leave_out_withdrawn_items(conn, config) -> None:
     targets = seed(conn, TARGET, 100)
     controls = seed(conn, CONTROL, 200)
     assert unreviewed_count(conn, DAY) == len(targets) + len(controls)
+    assert "(全 8 件" in render_insights(conn, config)
     listed = [row["item_id"] for row in pending_dig_items(conn)]
     withdraw(conn, "item", *targets)
     assert unreviewed_count(conn, DAY) == len(controls)
+    assert "(全 4 件" in render_insights(conn, config)
     assert [i for i in listed if on_backlog(conn, i)] == [i for i in listed if i in controls]
 
 
@@ -233,9 +250,11 @@ def test_a_withdrawn_investigation_does_not_hide_the_item_with_the_same_id(conn,
     assert {m.title for m in weekly.collect_signals(conn, NOW)} == {"出来事"}
 
 
-def _withdrawn_signals(conn) -> set[str]:
-    rows = conn.execute(f"SELECT x.tweet_id FROM x_signals AS x WHERE {withdrawn_signal('x')}")
-    return {row["tweet_id"] for row in rows}
+def _withdrawn_signals(conn) -> set[tuple[str, str]]:
+    rows = conn.execute(
+        f"SELECT x.kind, x.tweet_id FROM x_signals AS x WHERE {withdrawn_signal('x')}"
+    )
+    return {(row["kind"], row["tweet_id"]) for row in rows}
 
 
 def test_withdrawn_signal_finds_the_post_and_what_its_bookmark_points_to(conn) -> None:
@@ -250,6 +269,7 @@ def test_withdrawn_signal_finds_the_post_and_what_its_bookmark_points_to(conn) -
     assert _withdrawn_signals(conn) == set()
 
     withdraw(conn, "item", linked, guid)
-    assert _withdrawn_signals(conn) == {"11"}
+    assert _withdrawn_signals(conn) == {("like", "11")}
     withdraw(conn, "item", merged)
-    assert _withdrawn_signals(conn) == {"11", "22"}
+    # ブックマークの行だけでなく、同じ投稿のいいねも除く
+    assert _withdrawn_signals(conn) == {("like", "11"), ("bookmark", "22"), ("like", "22")}

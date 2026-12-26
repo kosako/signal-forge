@@ -4,12 +4,14 @@
 計算し直す一覧は、文を消しただけでは同じ記事をまた選ぶので、この条件で除く。記事やキューの status で
 仕事を選ぶ段には使わない(文を消すときに status を閉じる)。対象の一覧は設計 07 §7。
 
-引数は SQL の式かテーブルの別名で、値は渡さない。
+引数は SQL の式かテーブルの別名で、値は渡さない。scripts/kpi/05-spot-check.sql は sqlite3 で
+直接流すので、同じ条件をそこにも書いてある。
 """
 
 from __future__ import annotations
 
-_POST_URL = "https://x.com/i/web/status/"  # normalize_url が X の投稿をそろえる形
+# normalize_url が X の投稿をそろえる形。そろえる前の www つきの行は、本番に残っていない(設計 01 §4)
+_POST_URL = "https://x.com/i/web/status/"
 
 
 def withdrawn_item(item_id: str) -> str:

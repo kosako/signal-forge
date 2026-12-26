@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from app.config import Config
+from app.withdrawals import withdrawn_signal
 
 KIND_LABELS = {"bookmark": "🔖", "like": "❤️", "self_rt": "🔁"}
 AUTHOR_LIMIT = 10
@@ -58,6 +59,10 @@ def _recency_weight(config: Config, observed_at: str, now: datetime) -> float:
     return 0.5 ** (age_days / config.x_signals.half_life_days)
 
 
+# 取り下げた投稿は、どの集計にも一覧にも入れない(設計 07 §7)
+_SIGNALS = f"(SELECT * FROM x_signals AS x WHERE NOT {withdrawn_signal('x')}) AS s"
+
+
 def author_insights(
     conn: sqlite3.Connection,
     config: Config,
@@ -69,7 +74,7 @@ def author_insights(
     now = now or datetime.now(UTC)
     # 順序を明示(username の「後勝ち」を取得順の偶然に依存させない)
     rows = conn.execute(
-        "SELECT kind, author_id, author_username, observed_at FROM x_signals "
+        f"SELECT kind, author_id, author_username, observed_at FROM {_SIGNALS} "
         "WHERE author_id IS NOT NULL ORDER BY observed_at, id"
     ).fetchall()
     by_author: dict[str, dict] = {}
@@ -109,9 +114,9 @@ def topic_insights(
     # 1 シグナル : 高々 1 item に固定(external_id の一意性は (source_id, external_id)
     # 単位のため、素朴な JOIN は同一 tweet の item が複数あると重複加算する)
     rows = conn.execute(
-        """
+        f"""
         SELECT s.kind, s.observed_at, a.topic
-        FROM x_signals s
+        FROM {_SIGNALS}
         JOIN items i ON i.id = (
             SELECT i2.id FROM items i2
             JOIN sources s2 ON s2.id = i2.source_id AND s2.type = 'x'
@@ -142,7 +147,7 @@ def topic_insights(
 def recent_signals(conn: sqlite3.Connection, *, limit: int = RECENT_LIMIT) -> list[sqlite3.Row]:
     """直近シグナル(テーマ判断の材料。本文抜粋は TTL 内のみ残存)。"""
     return conn.execute(
-        "SELECT kind, author_username, text_excerpt, observed_at FROM x_signals "
+        f"SELECT kind, author_username, text_excerpt, observed_at FROM {_SIGNALS} "
         "ORDER BY observed_at DESC, id DESC LIMIT ?",
         (limit,),
     ).fetchall()
@@ -153,7 +158,7 @@ def render_insights(
 ) -> str:
     """週次レビュー用のプレーンテキスト(読取専用。提案はしない = S2 の領分)。"""
     now = now or datetime.now(UTC)
-    total = conn.execute("SELECT count(*) FROM x_signals").fetchone()[0]
+    total = conn.execute(f"SELECT count(*) FROM {_SIGNALS}").fetchone()[0]
     if total == 0:
         return "x_signals にシグナルなし(取込は runbook §10 / intel x-signals)"
     weights = (
