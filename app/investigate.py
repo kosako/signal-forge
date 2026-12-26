@@ -119,9 +119,6 @@ UNKNOWNS_MAX = 3
 # 主張の番号。`[1]`・`[1, 3]`・`[1、3]` を読み、材料にある番号だけを `[1][3]` の形で残す
 _CITATION = re.compile(r"\[(\d{1,3}(?:\s*[,、]\s*\d{1,3})*)\]")
 _CITATION_SPLIT = re.compile(r"\s*[,、]\s*")
-# 事実の文の終わりの候補と、その後に続く番号(直前の文に含める)
-_SENTENCE_END = re.compile(r"[。！？]+")
-_CITATIONS = re.compile(rf"(?:[ \t]*{_CITATION.pattern})+")
 # 閉じ括弧と、対になる開き括弧。丸括弧は全角と半角の混在を許す。番号の [] は含めない
 _BRACKETS = {
     "」": "「",
@@ -134,6 +131,9 @@ _BRACKETS = {
     "”": "“",
 }
 _OPENERS = frozenset("".join(_BRACKETS.values()))
+# 事実の文の終わりの候補(直後の閉じ括弧を含む)と、その後に続く番号(直前の文に含める)
+_SENTENCE_END = re.compile(rf"[。！？]+(?P<closing>[{re.escape(''.join(_BRACKETS))}]*)")
+_CITATIONS = re.compile(rf"(?:[ \t]*{_CITATION.pattern})+[。！？]*")
 
 
 class NoMaterialError(Exception):
@@ -1023,9 +1023,13 @@ def _fact_sentences(line: str) -> list[str]:
     sentences = []
     start = 0
     for end in _SENTENCE_END.finditer(line):
-        if end.start() in inside or not _ends_sentence(line, end):
+        if end.end() - 1 in inside:
             continue
         citations = _CITATIONS.match(line, end.end())
+        # 引用の終わりは、直後に番号があるとき(「復旧した。」[1])だけ文の終わりにする。地の文が続く
+        # 「復旧した。」と公表した[1]。は 1 文のまま残す
+        if not (citations if end["closing"] else _ends_sentence(line, end)):
+            continue
         stop = citations.end() if citations else end.end()
         sentences.append(line[start:stop])
         start = stop
@@ -1051,8 +1055,6 @@ def _bracketed(line: str) -> set[int]:
 
 def _ends_sentence(line: str, end: re.Match[str]) -> bool:
     before, after = line[: end.start()], line[end.end() :]
-    if after[:1] in _BRACKETS:  # 開き括弧が前の行にある引用の終わり
-        return False
     if "。" in end.group() or not after or after[0].isspace() or _CITATION.match(after):
         return True
     # 「！」「？」に文字が続くときは、名前の一部(Yahoo！ニュース)もある。番号の後と、文の結びに多い
