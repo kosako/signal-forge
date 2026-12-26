@@ -1776,10 +1776,13 @@ def test_digest_stage_keeps_one_date_when_jst_day_changes(conn, tmp_path, monkey
     from tests.test_ranking import add_analyzed
 
     first_day, next_day = "2026-07-06", "2026-07-07"
+    # manual の記事は分析した時刻で期限を見るので、公開の時刻で見る RSS にする
+    rss = conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'day-feed')").lastrowid
     old_items = [
-        add_analyzed(conn, f"https://old.example/{i}", source_id=1, relevance=95) for i in range(5)
+        add_analyzed(conn, f"https://old.example/{i}", source_id=rss, relevance=95)
+        for i in range(5)
     ]
-    next_item = add_analyzed(conn, "https://next.example/1", source_id=1, relevance=95)
+    next_item = add_analyzed(conn, "https://next.example/1", source_id=rss, relevance=95)
     conn.executemany(
         "UPDATE analyses SET analyzed_at = ? WHERE item_id = ?",
         [("2026-07-06T00:00:00Z", item_id) for item_id in old_items],
@@ -1788,6 +1791,8 @@ def test_digest_stage_keeps_one_date_when_jst_day_changes(conn, tmp_path, monkey
         "UPDATE analyses SET analyzed_at = ? WHERE item_id = ?",
         ("2026-07-07T00:00:00Z", next_item),
     )
+    # first_day の候補の期限ちょうど。翌日の期限で選ぶと落ちる(GH#777)
+    conn.execute("UPDATE items SET published_at = '2026-07-02T15:00:00Z'")
     topic_id = conn.execute("INSERT INTO focus_topics (name) VALUES ('重点')").lastrowid
     monkeypatch.setattr(
         "app.focus.active_focus", lambda db, config: [FocusEntry(topic_id, "重点", 1)]
@@ -1803,6 +1808,7 @@ def test_digest_stage_keeps_one_date_when_jst_day_changes(conn, tmp_path, monkey
     monkeypatch.setattr(run_module, "today_jst", today)
     monkeypatch.setattr("app.analysis.trend.today_jst", today)
     monkeypatch.setattr("app.digest.builder.today_jst", today)
+    monkeypatch.setattr("app.ranking.ranker.today_jst", today)
 
     class AdvancingEngine:
         name = "codex-cli"
@@ -1827,9 +1833,10 @@ def test_digest_stage_keeps_one_date_when_jst_day_changes(conn, tmp_path, monkey
     )
 
     digest = conn.execute(
-        "SELECT digest_date, trend_json FROM digests WHERE id = ?", (digest_id,)
+        "SELECT digest_date, trend_json, item_ids FROM digests WHERE id = ?", (digest_id,)
     ).fetchone()
     assert digest["digest_date"] == first_day
+    assert old_items[0] in json.loads(digest["item_ids"])
     assert json.loads(digest["trend_json"])["events"][0]["item_ids"] == [old_items[0]]
     assert [
         tuple(row)
@@ -2333,8 +2340,8 @@ def test_digest_stage_selects_focus_items_with_the_replaced_digest(
     entries = [FocusEntry(1, "話題", 2)]
     monkeypatch.setattr("app.focus.active_focus", lambda db, config: entries)
 
-    def pool(db, config, *, include_item_ids):
-        pools.append(list(include_item_ids))
+    def pool(db, config, *, include_item_ids, digest_date):
+        pools.append((digest_date, list(include_item_ids)))
         return ["row"]
 
     monkeypatch.setattr("app.ranking.focus_pool", pool)
@@ -2373,7 +2380,8 @@ def test_digest_stage_selects_focus_items_with_the_replaced_digest(
         (run_module.today_jst(),),
     )
     run_module.digest_stage(conn, enabled, {}, logger, primary=Engine, force=True)
-    assert pools == [[], [7, 8]]
+    today = run_module.today_jst()
+    assert pools == [(today, []), (today, [7, 8])]
     assert calls == [("medium", [1], ["row"])] * 2
     assert budgets == [budget, None]
     assert passed == [{5: 1}, {5: 1}]

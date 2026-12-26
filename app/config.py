@@ -368,7 +368,7 @@ class RankingConfig:
     negative_penalty: float = 15.0  # negative ラベル1個につき
     freshness_penalty_24_48: float = 5.0
     freshness_penalty_48_72: float = 10.0
-    topic_dup_penalty: float = 20.0  # 当日バッチ内 topic 一致の2件目以降
+    topic_dup_penalty: float = 20.0  # digest の候補の中で topic 一致の2件目以降
     max_per_source: int = 4  # 上位内の同一ソース上限(超過は次点繰上げ)
 
 
@@ -376,7 +376,8 @@ class RankingConfig:
 class AnalysisConfig:
     block_domains: tuple[str, ...] = ()  # 静的 NG(設計 03 §2 規則1)
     block_keywords: tuple[str, ...] = ()  # タイトル部分一致
-    freshness_hours: int = 72  # 規則2(manual は適用外)
+    # 規則2(manual は適用外)。digest の候補に残す期間も同じ(その日の JST 0 時から数える。GH#777)
+    freshness_hours: int = 72
     daily_llm_limit: int = 150  # 規則4(JST の暦日の上限。同じ日の実行で共有する。GH#178)
     batch_size: int = 15  # Stage 2 の1呼び出し件数(設計 03 §2)
     body_max_chars: int = 2000  # Stage 2 の本文切り詰め

@@ -16,9 +16,10 @@ import json
 import sqlite3
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from app.config import Config
+from app.jst import jst_day_bounds_utc, today_jst
 
 # 重点に当たるかを LLM に聞く候補の上限(点の高い順。GH#433)
 FOCUS_POOL_MAX = 60
@@ -49,16 +50,23 @@ class RankedItem:
 
 
 def rank_for_digest(
-    conn: sqlite3.Connection, config: Config, *, focus_items: Mapping[int, int] | None = None
+    conn: sqlite3.Connection,
+    config: Config,
+    *,
+    focus_items: Mapping[int, int] | None = None,
+    include_item_ids: Collection[int] = (),
+    digest_date: str | None = None,
 ) -> list[RankedItem]:
-    """status='analyzed' の items をスコアリングし、配信候補(選抜済み)を返す。
+    """候補(digest_candidates)をスコアリングし、配信候補(選抜済み)を返す。
 
     total_score の書き戻しは候補全件に対して行う(選抜外too。週次レビューの分析材料)。
     focus_items は今の重点に当たる記事(item_id → 話題の id。GH#433)。点の高い順に
     `[focus].bonus_items` 件の点に `[focus].score_bonus` を足す(total_score も足した点)。
+    include_item_ids と digest_date は digest_candidates に渡す。
     """
     focus_items = dict(focus_items or {})
-    scored = _apply_focus_bonus(_scored(conn, config), config, focus_items)
+    scored = _scored(conn, config, include_item_ids, digest_date)
+    scored = _apply_focus_bonus(scored, config, focus_items)
 
     for row, _base, score in scored:
         conn.execute(
@@ -70,7 +78,11 @@ def rank_for_digest(
 
 
 def focus_pool(
-    conn: sqlite3.Connection, config: Config, *, include_item_ids: Collection[int] = ()
+    conn: sqlite3.Connection,
+    config: Config,
+    *,
+    include_item_ids: Collection[int] = (),
+    digest_date: str | None = None,
 ) -> list[sqlite3.Row]:
     """今の重点に当たるかを LLM に聞く候補(GH#433)。点の高い順に FOCUS_POOL_MAX 件まで。
 
@@ -79,7 +91,7 @@ def focus_pool(
     `bonus_items` は点の高い重点の記事から使うため)。degraded は聞かない。include_item_ids は
     候補に戻してから順位を付け直す記事(`--force` で置き換える digest の記事。GH#433)。
     """
-    scored = _scored(conn, config, include_item_ids)
+    scored = _scored(conn, config, include_item_ids, digest_date)
     selected = _select([(row, score, score) for row, score in scored], config, {})
     floor = config.ranking.min_score
     if len(selected) >= config.digest.max_items:
@@ -90,10 +102,15 @@ def focus_pool(
 
 
 def _scored(
-    conn: sqlite3.Connection, config: Config, include_item_ids: Collection[int] = ()
+    conn: sqlite3.Connection,
+    config: Config,
+    include_item_ids: Collection[int],
+    digest_date: str | None,
 ) -> list[tuple[sqlite3.Row, float]]:
     """候補と、足す前の生の点(新しさ・否定・鮮度・重複を当てた後。clamp 前)。"""
-    rows = digest_candidates(conn, include_item_ids=include_item_ids)
+    rows = digest_candidates(
+        conn, config, include_item_ids=include_item_ids, digest_date=digest_date
+    )
     # 生スコアで合成し、clamp は全ペナルティ適用後に1回だけ(設計 03 §6 の式どおり。
     # 途中 clamp すると novelty 係数 >1.0 等の許容設定で結果がズレる)
     scored = [(row, _base_score(row, config)) for row in rows]
@@ -101,17 +118,30 @@ def _scored(
 
 
 def digest_candidates(
-    conn: sqlite3.Connection, *, include_item_ids: Collection[int] = ()
+    conn: sqlite3.Connection,
+    config: Config,
+    *,
+    include_item_ids: Collection[int] = (),
+    digest_date: str | None = None,
 ) -> list[sqlite3.Row]:
-    """digest の候補(status='analyzed' の items)を最新の分析と一緒に item_id 順で返す。
+    """digest の候補(status='analyzed' で新しい items)を最新の分析と一緒に item_id 順で返す。
+
+    新しい = digest_date(省略時は今日。JST)の 0 時までの `[analysis].freshness_hours` 時間より後に
+    公開された(GH#777)。選外の記事は analyzed のまま残るので、期限が無いと、何日も前の記事が今日の
+    記事を重複の減点で落とす。「今」でなく 0 時から数えるので、同じ日の再走で候補が減らず、事前選別
+    (stage1 の鮮度)を同じ日に通った記事も落ちない。公開の時刻が無い記事と、本人が入れた URL
+    (manual)は、事前選別が鮮度で落とさないので、分析した時刻で見る。
 
     通常のランキングと LLM 全滅(degraded)の判定は同じ集合を見る必要があるので、候補の条件は
     ここにだけ置く(GH#112)。全滅の判定はこのうち当日に分析されたものだけを見る
-    (analyzed_at で絞るのは builder 側。GH#175)。include_item_ids は status を問わず候補に
-    入れる記事(`--force` で analyzed に戻す前の、置き換える digest の記事。GH#433 の focus_pool)。
+    (analyzed_at で絞るのは builder 側。GH#175)。include_item_ids は期限によらず候補に入れる記事
+    (`--force` で置き換える digest の記事。analyzed に戻す前に読む focus_pool(GH#433)のため、
+    digested でも入れる)。
     """
+    day_start = datetime.fromisoformat(jst_day_bounds_utc(digest_date or today_jst())[0])
+    oldest = day_start - timedelta(hours=config.analysis.freshness_hours)
     include = [int(item_id) for item_id in include_item_ids]
-    include_sql = f"OR items.id IN ({','.join('?' * len(include))})" if include else ""
+    include_marks = ",".join("?" * len(include))
     return conn.execute(
         f"""
         SELECT items.id AS item_id, items.source_id, items.title, items.canonical_url,
@@ -128,7 +158,13 @@ def digest_candidates(
             SELECT id FROM analyses WHERE item_id = items.id
             ORDER BY analyzed_at DESC, id DESC LIMIT 1
         )
-        WHERE (items.status = 'analyzed' {include_sql})
+        WHERE (
+            items.status = 'analyzed'
+            AND COALESCE(
+                CASE WHEN sources.type <> 'manual' THEN items.published_at END, analyses.analyzed_at
+            ) >= ?
+            OR items.status IN ('analyzed', 'digested') AND items.id IN ({include_marks})
+          )
           -- ブックマーク紐付けのある item は候補に入れない(ランキングにも全滅の判定にも。
           -- must-include の別枠。判定は x_signals の紐付け = 既存 item への合流(RSS 等と
           -- canonical 重複)でも属性が失われない。GH#99)
@@ -138,7 +174,7 @@ def digest_candidates(
           )
         ORDER BY items.id
         """,
-        include,
+        [oldest.strftime("%Y-%m-%dT%H:%M:%SZ"), *include],
     ).fetchall()
 
 
@@ -176,7 +212,7 @@ def _freshness_penalty(row: sqlite3.Row, config: Config) -> float:
 def _apply_topic_dup_penalty(
     scored: list[tuple[sqlite3.Row, float]], config: Config
 ) -> list[tuple[sqlite3.Row, float]]:
-    """当日バッチ内で topic 一致(完全一致・前後空白除去)の2件目以降に −penalty。
+    """候補の中で topic 一致(完全一致・前後空白除去)の2件目以降に −penalty。
 
     最高 score の1件を残す(除外はしない)。同点は item_id 昇順で先勝ち(決定性)。
     """

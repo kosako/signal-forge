@@ -1,11 +1,12 @@
 import json
 import logging
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from app.config import Config, DigestConfig
+from app.config import AnalysisConfig, Config, DigestConfig
 from app.db import apply_migrations, connect
 from app.digest import generate_digest
 from app.digest.builder import _pending_bookmark_items
@@ -94,6 +95,22 @@ def test_second_run_skips_force_replaces(conn, tmp_path) -> None:
     assert new_item in ids  # 新 item を含む
     # 旧 digest 採用 item も候補に復帰して残る(--force で黙って消えない)
     assert len(ids) == 2
+
+
+@pytest.mark.parametrize("degraded", [0, 1])
+def test_force_keeps_items_that_left_the_candidate_window(
+    conn, tmp_path, fixed_today, degraded
+) -> None:
+    # 期限を縮めてから作り直しても、前の digest に載せた記事は候補に残る(GH#777)
+    item = add_analyzed(conn, "https://a/1", relevance=90, degraded=degraded)
+    set_analyzed_at(conn, TODAY_AT, item)
+    conn.execute("UPDATE items SET published_at = '2026-07-04T00:00:00Z' WHERE id = ?", (item,))
+    config = make_config(tmp_path)
+    assert generate_digest(conn, config, logger) is not None
+    shorter = replace(config, analysis=AnalysisConfig(freshness_hours=1))
+    assert generate_digest(conn, shorter, logger, force=True) is not None
+    row = conn.execute("SELECT status, item_ids FROM digests").fetchone()
+    assert tuple(row) == ("degraded" if degraded else "ok", json.dumps([item]))
 
 
 def test_force_replace_preserves_digest_notes_and_resets_delivery(conn, tmp_path) -> None:
