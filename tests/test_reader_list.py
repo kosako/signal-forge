@@ -102,6 +102,23 @@ def entries(conn, config, **kwargs) -> dict[str, dict]:
     return {entry["id"]: entry for entry in reader_list(conn, config, now=NOW, **kwargs)["entries"]}
 
 
+def missing_refs(found: dict[str, dict]) -> set[str]:
+    """ほかの項目を指す id のうち、一覧に無いもの。"""
+    refs: set[str] = set()
+    for entry in found.values():
+        if entry["type"] == "digest":
+            refs.update(entry["articles"], entry["bookmarks"], entry["news"])
+        elif entry["type"] == "news":
+            refs.add(entry["digest"])
+            if entry["investigation"] is not None:
+                refs.add(entry["investigation"]["id"])
+        elif entry["type"] == "dig":
+            refs.add(entry["article"])
+        elif entry["type"] == "investigation" and entry["news"] is not None:
+            refs.add(entry["news"])
+    return refs - set(found)
+
+
 def without_rev(entry: dict) -> dict:
     return {key: value for key, value in entry.items() if key != "rev"}
 
@@ -308,6 +325,35 @@ CHANGES = [
     ("UPDATE digests SET item_ids = '[1]'", {"digest:1"}),
     ("UPDATE digests SET trend_json = NULL", {"digest:1", "investigation:1", "investigation:2"}),
 ]
+# 取り下げの記録と、間違えたときの取り消し。もとの記事から作ったものも一緒に消え、一緒に戻る
+WITHDRAWALS = [
+    (
+        "INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 1)",
+        {"digest:1"},
+        {"article:1", "news:1:1", "dig:1", "investigation:1"},
+    ),
+    (
+        "DELETE FROM withdrawals",
+        {"digest:1", "article:1", "news:1:1", "dig:1", "investigation:1"},
+        set(),
+    ),
+    (
+        "INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 2)",
+        {"digest:1"},
+        {"article:2", "news:1:2"},
+    ),
+    (
+        "INSERT INTO withdrawals (kind, ref_id) VALUES ('investigation', 1)",
+        {"news:1:1"},
+        {"investigation:1"},
+    ),
+    # 3 件の記録が、同時に効く
+    (
+        "INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 1)",
+        {"digest:1"},
+        {"article:1", "news:1:1", "dig:1"},
+    ),
+]
 REMOVED = {
     "UPDATE digests SET item_ids = '[1]'": {"article:3"},
     "UPDATE digests SET trend_json = NULL": {"news:1:1", "news:1:2"},
@@ -333,6 +379,100 @@ def test_every_change_comes_out_of_the_difference(conn, config) -> None:
         # 差分を当て続けた相手の控えが、全部を取り直したものと同じになる
         assert copy == entries(conn, config), sql
         assert len(copy) == result["total"], sql
+        assert missing_refs(copy) == set(), sql
+
+
+def test_withdrawal_removes_everything_made_from_it(conn, config) -> None:
+    seed(conn)
+    copy = entries(conn, config)
+    for sql, changed, removed in WITHDRAWALS:
+        assert conn.execute(sql).rowcount == 1, sql
+        known = {key: entry["rev"] for key, entry in copy.items()}
+
+        result = reader_list(conn, config, known, now=NOW)
+
+        assert {entry["id"] for entry in result["entries"]} == changed, sql
+        assert {entry["id"] for entry in result["removed"]} == removed, sql
+        assert {entry["reason"] for entry in result["removed"]} <= {"withdrawn"}, sql
+        copy.update({entry["id"]: entry for entry in result["entries"]})
+        for entry in result["removed"]:
+            del copy[entry["id"]]
+        assert copy == entries(conn, config), sql
+        assert len(copy) == result["total"], sql
+        assert missing_refs(copy) == set(), sql
+
+
+def test_withdrawn_article_leaves_no_trace(conn, config) -> None:
+    # 3 は、配信した記事ではなく、出来事のリンクか材料にだけ出る
+    seed(conn)
+    events = [
+        {"label": "消える出来事", "summary": "文", "item_ids": [2, 3]},
+        {"label": "これも消える", "summary": "文", "item_ids": [2], "source_ids": [2, 3]},
+        {"label": "残る出来事", "summary": "別の文", "item_ids": [2]},
+    ]
+    conn.execute("UPDATE digests SET trend_json = ?", (json.dumps({"events": events}),))
+    conn.execute("DELETE FROM news_investigations")
+    for generation, index, label, items in [
+        ("header:1", 1, "消える出来事", [2, 3]),
+        ("header:0", 1, "前の版", [3]),
+        ("header:0", 2, "残る調査", [2]),
+    ]:
+        conn.execute(
+            "INSERT INTO news_investigations (digest_id, generation_key, event_index, label,"
+            " summary, item_ids) VALUES (1, ?, ?, ?, '文', ?)",
+            (generation, index, label, json.dumps(items)),
+        )
+    # 記事 3 の深掘りは dig:2 で、記事の id と違う
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text) VALUES (3, 'm', 'カード')"
+    )
+    before = entries(conn, config)
+    assert before["investigation:1"]["news"] == "news:1:1"
+    conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 3)")
+
+    found = entries(conn, config)
+
+    # 残る出来事の番号は変えない
+    assert set(before) - set(found) == {
+        "article:3",
+        "dig:2",
+        "news:1:1",
+        "news:1:2",
+        "investigation:1",
+        "investigation:2",
+    }
+    assert found["digest:1"]["news"] == ["news:1:3"]
+    # 配信を作り直して、調査が出来事と結び付かなくなっても、出てこない
+    conn.execute("UPDATE digests SET trend_json = NULL")
+    assert entries(conn, config).keys() == before.keys() - {
+        *(set(before) - set(found)),
+        "news:1:3",
+    }
+    dump = json.dumps(found, ensure_ascii=False)
+    for text in ("https://a.example/3", "Raw three", "記事その三", "消える", "前の版"):
+        assert text in json.dumps(before, ensure_ascii=False), text
+        assert text not in dump, text
+
+
+def test_withdrawal_is_kept_without_the_row(conn, config) -> None:
+    seed(conn)
+    known = {key: entry["rev"] for key, entry in entries(conn, config).items()}
+    # 99 は、items に行が無い
+    conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 1), ('item', 99)")
+    conn.execute("UPDATE digests SET item_ids = '[]', trend_json = NULL")
+    conn.execute("DELETE FROM dig_results")
+    removed = reader_list(conn, config, known | {"article:99": "0" * 16}, now=NOW)["removed"]
+    reasons = {entry["id"]: entry["reason"] for entry in removed}
+    assert reasons.keys() == {
+        "article:1",
+        "article:99",
+        "news:1:1",
+        "news:1:2",
+        "dig:1",
+        "investigation:1",
+    }
+    assert reasons["article:1"] == reasons["article:99"] == "withdrawn"
+    assert reasons["news:1:2"] == "gone"  # 取り下げと関係なく無くなったもの
 
 
 def test_older_analysis_does_not_replace_the_latest(conn, config) -> None:
@@ -471,23 +611,26 @@ def test_post_text_never_comes_out(conn, config, url) -> None:
 
 
 @pytest.mark.parametrize(
-    ("url", "title", "original"),
+    ("url", "title", "summary", "original"),
     [
-        ("https://x.com/i/web/status/1", "原題", None),
-        ("https://mobile.x.com/u/status/1", "原題", None),
-        ("https://x.com/i/web/status/1", "見出し", None),  # 短い投稿では、同じ文になることがある
-        ("https://a.example/post", "原題", "原題"),
+        ("https://x.com/i/web/status/1", "原題", "要約", None),
+        ("https://mobile.x.com/u/status/1", "原題", "要約", None),
+        # 短い投稿では、同じ文になることがある
+        ("https://x.com/i/web/status/1", "見出し", "見出し", None),
+        ("https://a.example/post", "原題", "要約", "原題"),
     ],
 )
-def test_headline_and_summary_are_listed_for_posts_too(conn, config, url, title, original) -> None:
+def test_headline_and_summary_are_listed_for_posts_too(
+    conn, config, url, title, summary, original
+) -> None:
     # LLM が書いた見出しと要約は、投稿でも渡す(ADR 0008)。渡さないのは投稿の原題
-    item_id = add_item(conn, url, title=title, title_ja="見出し", summary=title)
+    item_id = add_item(conn, url, title=title, title_ja="見出し", summary=summary)
     add_digest(conn, [item_id])
 
     article = entries(conn, config)[f"article:{item_id}"]
 
     shown = (article["title"], article["original_title"], article["summary"])
-    assert shown == ("見出し", original, title)
+    assert shown == ("見出し", original, summary)
 
 
 def test_source_text_of_unpublished_dig_is_not_listed(conn, config) -> None:
@@ -750,3 +893,13 @@ def test_command_never_creates_or_migrates_db(config, db_path) -> None:
     old = run(config)
     assert (old.exit_code, old.stdout, db_path.read_bytes()) == (1, "", before)
     assert "DB が読めない" in old.stderr
+
+
+def test_command_stops_without_the_withdrawals_table(conn, config) -> None:
+    # 取り下げを読めないまま、消したはずのものを渡さない
+    seed(conn)
+    conn.execute("DROP TABLE withdrawals")
+    conn.commit()
+    result = run(config)
+    assert (result.exit_code, result.stdout) == (1, "")
+    assert "DB が読めない" in result.stderr

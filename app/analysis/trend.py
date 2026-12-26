@@ -18,6 +18,7 @@ import json
 import logging
 import secrets
 import sqlite3
+from collections.abc import Iterable
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -197,7 +198,11 @@ def _section(result: TrendSummary, rows_by_id: dict[int, sqlite3.Row]) -> NewsSe
     for theme in result.themes:
         label = theme.label.strip()
         summary = theme.summary.strip()
-        links = _pick_links(theme.item_ids, rows_by_id)
+        # 出来事を報じた記事は、リンクにしない分も材料として残す(出来事の調査。GH#415)。リンクも
+        # 残した材料から選ぶ(どの記事をもとにした出来事か、材料だけで分かるように。GH#763)
+        sources = tuple(i for i in dict.fromkeys(theme.item_ids) if i in rows_by_id)
+        sources = sources[:NEWS_MAX_SOURCES]
+        links = _pick_links(sources, rows_by_id)
         if not label or not summary or not links:  # 幻の id だけの出来事を排除
             continue
         if len(summary) > MAX_SUMMARY:
@@ -212,17 +217,15 @@ def _section(result: TrendSummary, rows_by_id: dict[int, sqlite3.Row]) -> NewsSe
                 if sentence_end >= MIN_SUMMARY_SENTENCE_LENGTH
                 else summary[: MAX_SUMMARY - 1].rstrip() + "…"
             )
-        # 出来事を報じた記事は、リンクにしない分も材料として残す(出来事の調査。GH#415)
-        sources = tuple(i for i in dict.fromkeys(theme.item_ids) if i in rows_by_id)
-        events.append(
-            NewsEvent(label=label, summary=summary, links=links, sources=sources[:NEWS_MAX_SOURCES])
-        )
+        events.append(NewsEvent(label=label, summary=summary, links=links, sources=sources))
         if len(events) >= MAX_EVENTS:
             break
     return NewsSection(events=tuple(events)) if events else None
 
 
-def _pick_links(item_ids: list[int], rows_by_id: dict[int, sqlite3.Row]) -> tuple[NewsLink, ...]:
+def _pick_links(
+    item_ids: Iterable[int], rows_by_id: dict[int, sqlite3.Row]
+) -> tuple[NewsLink, ...]:
     """出来事のリンクにする記事を、一覧にある id から最大 MAX_LINKS 本選ぶ。
 
     LLM の並べた順(報道・公式を先に)を保ったまま、X の投稿を後ろに回す。同じ host は 1 本にする
