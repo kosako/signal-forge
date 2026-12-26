@@ -13,7 +13,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from app.normalize import UrlError, content_hash, is_x_url, normalize_url
+from app.normalize import content_hash, is_x_url, normalize_url
 from app.note_body import MATERIALS_HEADING, md_url
 from app.withdrawals import POST_URL, stored_urls
 
@@ -83,7 +83,7 @@ class Targets:
     items: list[int]
     posts: list[str]
     investigations: list[int]
-    urls: set[str]  # 調査の材料と比べる URL(_link_url)
+    urls: set[str]  # 調査の材料と比べる URL(ノートのリンクに書く形)
     missing: list[str]  # 引数のうち、記事の行もシグナルの行も無いもの
 
     def params(self) -> dict[str, str]:
@@ -145,6 +145,7 @@ def find_targets(
         found = set(ids).union(*(_same_url(conn, row["canonical_url"]) for row in items))
         if len(found) == len(ids):
             break
+    # 正規化するのは引数だけ。記事と材料の URL は、保存した形のまま比べる
     urls = asked | {row[column] for row in items for column in ("url", "canonical_url")}
     investigations = conn.execute(
         "SELECT id FROM news_investigations WHERE id IN (SELECT value FROM json_each(?))"
@@ -156,7 +157,7 @@ def find_targets(
         items=ids,
         posts=sorted({_post_id(url) for url in urls} - {None}),
         investigations=[row["id"] for row in investigations],
-        urls={_link_url(url) for url in urls},
+        urls={md_url(form) for url in urls for form in stored_urls(url)},
         missing=missing,
     )
 
@@ -164,7 +165,7 @@ def find_targets(
 def _same_url(conn: sqlite3.Connection, url: str) -> set[int]:
     """同じ URL の記事か投稿の行。保存した形が違う行(path の無い古い形、X の host の別名)も入る。"""
     rows = conn.execute(
-        "SELECT id FROM items WHERE canonical_url IN (?, ?)", stored_urls(_normalized(url) or url)
+        "SELECT id FROM items WHERE canonical_url IN (?, ?)", stored_urls(url)
     ).fetchall()
     if post := _post_id(url):
         like = conn.execute(
@@ -195,29 +196,18 @@ def text_rows(conn: sqlite3.Connection, targets: Targets) -> dict[str, int]:
     return counts
 
 
-def _normalized(url: str) -> str | None:
-    try:
-        return normalize_url(url)
-    except UrlError:
-        return None
-
-
-def _link_url(url: str) -> str:
-    """調査のノートの材料と比べる形。どちらの URL も、今の規則で正規化してから比べる。"""
-    return md_url(_normalized(url) or url)
-
-
 def _post_id(url: str) -> str | None:
     """X の投稿の URL なら、その ID。normalize_url がそろえない host(mobile.x.com など)も読む。
 
-    既定でないポートの URL は、normalize_url と同じく投稿とみなさない。
+    ポートのある URL は、normalize_url と同じく投稿とみなさない。
     """
-    url = _normalized(url)
-    if url is None:
+    try:
+        split = urlsplit(url)
+        port = split.port
+    except ValueError:
         return None
-    split = urlsplit(url)
     path = _POST_PATH.fullmatch(split.path)
-    return path[1] if path and split.port is None and is_x_url(url) else None
+    return path[1] if path and port is None and is_x_url(url) else None
 
 
 def _report(conn: sqlite3.Connection, targets: Targets) -> list[str]:
@@ -304,7 +294,7 @@ def _candidates(conn: sqlite3.Connection, targets: Targets) -> list[tuple[str, l
                 row["id"]
                 for row in investigations
                 if any(
-                    _link_url(url) in targets.urls or _post_id(url) in targets.posts
+                    url in targets.urls or _post_id(url) in targets.posts
                     for url in materials[row["id"]] or ()
                 )
             ],

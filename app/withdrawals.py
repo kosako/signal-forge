@@ -82,9 +82,16 @@ def withdrawn_item_at(conn: sqlite3.Connection, url: str) -> int | None:
 
 
 def stored_urls(url: str) -> tuple[str, str]:
-    """正規化した URL の記事が、items.canonical_url に持ちうる形。
+    """items.canonical_url で、url と同じ記事とみなす 2 つの形。違いが無ければ、同じ値を 2 つ返す。
 
     path の無い URL は、今は root の / を付けるが、GH#682 より前の行は付けないまま残る(設計 01 §4)。
+    どちらの形を渡しても、両方を返す。ほかの差は同じとみなさない(保存した URL をもう一度正規化すると
+    別の記事の URL になることがある)。
     """
-    split = urlsplit(url)
-    return url, urlunsplit(split._replace(path="")) if split.path == "/" else url
+    try:
+        split = urlsplit(url)
+    except ValueError:  # URL を読めなかった行(status は error)は、元の値のまま残る
+        return url, url
+    if split.path not in ("", "/"):
+        return url, url
+    return urlunsplit(split._replace(path="/")), urlunsplit(split._replace(path=""))

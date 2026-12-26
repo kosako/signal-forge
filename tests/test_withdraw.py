@@ -346,6 +346,26 @@ def test_rows_with_the_same_url_are_targets(conn) -> None:
     assert find_targets(conn, ["https://a.example?id=7"]).items == rows
 
 
+def test_a_saved_url_is_not_normalized_again(conn) -> None:
+    # 1 回目の正規化は末尾の `/` だけを除き、2 回目は残った空白も除く
+    saved = [normalize_url(f"https://a.example{path}") for path in ("/p /", "/p")]
+    assert saved == ["https://a.example/p ", normalize_url("https://a.example/p ")]
+    items = [add_item(conn, url) for url in saved]
+    notes = [add_investigation(conn, [], note=note_with(url)) for url in saved]
+    refs = ("https://a.example/p /", "https://a.example/p")
+    for ref, item, note in zip(refs, items, notes, strict=True):
+        assert find_targets(conn, [ref]).items == [item]
+        assert find_targets(conn, [], [item]).items == [item]
+        for report in (render_withdraw(conn, [ref]), render_withdraw(conn, [], [item])):
+            assert candidate(report, "材料に同じ URL がある調査") == str(note)
+
+
+def test_a_row_whose_url_cannot_be_read_is_still_a_target(conn) -> None:
+    broken = add_item(conn, "https://example.com]/bad")  # status が error の行は、元の値を持つ
+    add_item(conn, "https://a.example/p")
+    assert find_targets(conn, [], [broken]).items == [broken]
+
+
 def test_the_article_a_post_links_to_is_only_a_candidate(conn) -> None:
     linked = add_item(conn, "https://a.example/p", source="x:bookmark", external_id="1234")
     add_item(conn, "https://a.example/q", source="x:bookmark", external_id="12345")
