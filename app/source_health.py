@@ -3,6 +3,7 @@
 - source_failure_alerts: 連続で失敗しているソース(doctor #14・watchdog・週次の健康診断が使う)
 - zero_yield_alerts: 取得が成功しても新着 0 件が続くソース(watchdog が使う)
 - source_health_report: 週 1 回の健康診断の本文(poller の内蔵タイマーが日曜の夜に送る)。
+  collect 段の外の取り込み(今の重点の HN の検索・X の興味シグナル)の続く失敗も載せる(GH#781)。
   週次レビュー(plan §6)の「ソースの棚卸し」を、人が思い出さなくても始められるようにする。
   collect・extract の段の上限で打ち切った日(budget_cuts。GH#340)もここで知らせる
 
@@ -11,11 +12,14 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 
 from app.config import Config
 from app.delivery.telegram import escape_text
+from app.focus import KIND_LABELS
+from app.focus_collect import SOURCE_NAME as HN_FOCUS_SOURCE
 from app.jst import JST
 
 # consecutive_failures がこの回数に達したら人に知らせる(設計 02 §2・§3)。
@@ -34,6 +38,8 @@ ZERO_YIELD_LOOKBACK_DAYS = 60  # 長期の停止を追い、無制限の履歴�
 RATE_DAYS = 28  # 👍・🔖 の率を見る配信の期間(直近 4 週)
 RATE_MIN_DELIVERED = 10  # 率を出す最低の配信件数(少ないと率がぶれる)
 RATE_SHOW = 3  # 率の低い方から並べるソースの数
+# collect 段の外の取り込みは、この日数の間に試したものだけを見る(止めた後の古い失敗を知らせない)
+OUTSIDE_COLLECT_DAYS = 7
 CUT_DAYS = 7  # 段の上限で打ち切った日を数える期間(今日を含む直近 7 日。前の週の報告と重ねない)
 # 送信側の安全網と同じ上限。HTML エスケープ後の UTF-16 文字数で数える。
 SOURCE_REPORT_MAX_CHARS = 4000
@@ -50,17 +56,20 @@ def source_failure_alerts(conn: sqlite3.Connection, source_type: str, threshold:
         "WHERE enabled = 1 AND type = ? AND consecutive_failures >= ? ORDER BY id",
         (source_type, threshold),
     ).fetchall()
-    alerts = []
-    for row in rows:
-        # 改行は空白に寄せて 1 件 1 行を保つ(例外の文言は複数行になりうる)
-        error = " ".join((row["last_error"] or "不明").split())
-        if len(error) > ALERT_ERROR_MAX_CHARS:
-            error = error[: ALERT_ERROR_MAX_CHARS - 1] + "…"
-        alerts.append(
-            f"「{_one_line(row['name'])}」が {row['consecutive_failures']} 回連続で失敗"
-            f"(直近: {error})"
+    return [
+        _failure_line(
+            f"「{_one_line(row['name'])}」", row["consecutive_failures"], row["last_error"]
         )
-    return alerts
+        for row in rows
+    ]
+
+
+def _failure_line(name: str, count: int, error: str | None) -> str:
+    # 改行は空白に寄せて 1 件 1 行を保つ(例外の文言は複数行になりうる)
+    error = " ".join((error or "不明").split())
+    if len(error) > ALERT_ERROR_MAX_CHARS:
+        error = error[: ALERT_ERROR_MAX_CHARS - 1] + "…"
+    return f"{name}が {count} 回連続で失敗(直近: {error})"
 
 
 def zero_yield_alerts(conn: sqlite3.Connection, types: list[str], today: str) -> list[str]:
@@ -146,6 +155,7 @@ def source_health_report(conn: sqlite3.Connection, config: Config, today: str) -
     findings: list[str] = []
     for source_type in types:
         findings += [f"⚠️ {alert}" for alert in source_failure_alerts(conn, source_type, 1)]
+    findings += [f"⚠️ {alert}" for alert in _outside_collect_failures(conn, config, today)]
     findings += [
         f"↪️ 「{_one_line(row['name'])}」のフィードが移転している(移転先: {row['moved_url']})"
         for row in _moved(conn, types)
@@ -174,6 +184,47 @@ def source_health_report(conn: sqlite3.Connection, config: Config, today: str) -
     if _escaped_len(report) <= SOURCE_REPORT_MAX_CHARS:
         return report
     return _fit_report(findings, rates, title, rate_title, guidance)
+
+
+def _outside_collect_failures(conn: sqlite3.Connection, config: Config, today: str) -> list[str]:
+    """collect 段の外の取り込みで、続いている失敗(GH#781)。設定で止めた取り込みは見ない。
+
+    今の重点の Hacker News 検索は enabled=0 の行に記録し、興味シグナルは一部の種類が失敗しても
+    実行を ok にするので、上の source_failure_alerts と段の失敗の知らせには出ない。
+    """
+    since = _utc_since(today, OUTSIDE_COLLECT_DAYS - 1)
+    alerts = []
+    if config.focus.enabled and config.focus.hn_items > 0:
+        row = conn.execute(
+            "SELECT consecutive_failures, last_error FROM sources "
+            "WHERE name = ? AND consecutive_failures > 0 AND last_error_at >= ?",
+            (HN_FOCUS_SOURCE, since),
+        ).fetchone()
+        if row is not None:
+            alerts.append(_failure_line("今の重点の Hacker News 検索", row[0], row["last_error"]))
+    if config.x_signals.daily_read_cap > 0:
+        failures: dict[str, int] = {}  # 種類 → 新しい側から続く失敗の回数
+        errors: dict[str, str | None] = {}
+        recovered: set[str] = set()  # 数え終えた種類
+        for run in conn.execute(
+            "SELECT started_at, outcomes, error FROM x_signal_runs "
+            "WHERE backfill = 0 AND outcomes IS NOT NULL ORDER BY id DESC LIMIT 100"
+        ):
+            for kind, outcome in json.loads(run["outcomes"]).items():
+                if kind not in failures and run["started_at"] < since:
+                    recovered.add(kind)
+                if kind in recovered:
+                    continue
+                if outcome != "failed":
+                    recovered.add(kind)
+                    continue
+                failures[kind] = failures.get(kind, 0) + 1
+                errors.setdefault(kind, run["error"])
+        alerts += [
+            _failure_line(f"{KIND_LABELS.get(f'x_{kind}', kind)}の取り込み", count, errors[kind])
+            for kind, count in failures.items()
+        ]
+    return alerts
 
 
 def _escaped_len(text: str) -> int:

@@ -94,7 +94,7 @@ NO_TEXT = {
     "weekly_questions": "kind run_id prompt_version",
     "withdrawals": "kind",
     "x_signal_cursors": "kind",
-    "x_signal_runs": "status run_id",
+    "x_signal_runs": "status run_id outcomes",
     "x_signals": "kind run_id",
 }
 

@@ -851,6 +851,7 @@ def test_kind_isolation_on_auth_failure(conn, tmp_path) -> None:
     run = conn.execute("SELECT * FROM x_signal_runs").fetchone()
     assert run["status"] == "ok"
     assert "bookmark" in run["error"]
+    assert json.loads(run["outcomes"]) == {"bookmark": "failed", "like": "ok", "self_rt": "ok"}
 
 
 def test_empty_result_is_success_not_failure(conn, tmp_path) -> None:
@@ -923,6 +924,7 @@ def test_storage_failure_still_records_reads_in_ledger(conn, tmp_path, action) -
     assert run["new_signals"] == 5  # 保存できた bookmark だけ(like のページはロールバック)
     assert run["run_id"] == "r1"
     assert run["error"] == "like: IntegrityError: boom"
+    assert json.loads(run["outcomes"]) == {"bookmark": "ok", "like": "failed"}
     assert signal_reads_on(conn, today_jst()) == 10  # 同じ日の再実行の残りは 5
     assert calls_to(session, "42/tweets") == []  # 後続の kind には進まない(段の失敗)
     assert rows(conn, "like") == []  # like のページは残らない
