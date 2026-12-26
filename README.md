@@ -255,7 +255,7 @@ launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.intel.polle
 PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
 ```
 
-更新の後の doctor は、ジョブ用の codex で動かす。普段使いの codex で動かすと、ジョブの codex が新しいコードの起動引数を受け付けるかが分からない。
+更新の後の doctor は、ジョブ用の codex で動かす。普段使いの codex で動かすと、ジョブの codex が新しいコードの起動引数を受け付けるかが分からない。`~/.local/share/intel-codex` がまだ無い Mac では、`ops/launchd/` に差分が無くても、先に [runbook §1](ops/runbook.md) でジョブ用の codex を入れて plist を作り直し、2 つのジョブを入れ直す(§11 の 2)。無いまま上の doctor を動かすと、普段使いの codex で確かめることになる。
 
 - `migrations/` に差分があれば、未適用の migration は poller の起動時(または次の朝バッチ)に当たり、最初の適用前に DB の `.bak`(DB と同じディレクトリの `intel.db.bak`)が自動で取られる。doctor の #3 が PASS であることを確かめる。途中で失敗したときは [runbook §7 の手順](ops/runbook.md#migration-が途中で失敗したとき)を参照する。
 - doctor の #6 が `LLMUnavailableError` で FAIL したら、ジョブ用の codex を [runbook §1](ops/runbook.md) の手順で更新する。新しいコードが無効化する codex の機能名を増やすことがあり、古い codex はその起動引数を受け付けない(原因の見分け方は「はじめかた」の手順 7)。

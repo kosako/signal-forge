@@ -41,8 +41,6 @@ npm install -g --prefix "${HOME}/.local/share/intel-codex" @openai/codex@0.177.4
 ```
 
 「ジョブ用の codex を入れた」と出なければ、先へ進まない。前に入れた版が残っていると、次の手順はその版で通ってしまう。
-Node.js の要らない単体の実行ファイルを使うときは、`npm install` の代わりに、その版の実行ファイルを
-`~/.local/share/intel-codex/bin/codex` に置き、同じように版を見る。
 
 `ops/launchd/*.plist` の `__PLACEHOLDER__` を実環境の値に置換し、一時ディレクトリで
 lint を通してから `~/Library/LaunchAgents/` へ**コピー**する(symlink は macOS が
@@ -108,8 +106,8 @@ rm -rf "${TMP_DIR}"
 **Codex CLI の配布の形と版**(GH#221・GH#222):
 
 - 対応する配布の形は 2 つ。npm の `@openai/codex`(`codex` は node で動く script なので Node.js が要る)と、
-  Node.js の要らない単体の実行ファイル。上の手順は `codex` の先頭行で見分け、npm 版のときだけ node の dir も
-  PATH に入れる。
+  Node.js の要らない単体の実行ファイル。plist を作る手順は `codex` の先頭行で見分け、npm 版のときだけ node の dir も
+  PATH に入れる。ジョブ用の codex の入れ方と版の上げ方は、npm 版だけを書く(単体の実行ファイルでは試していない)。
 - 動作と隔離(`intel doctor` #6)を確かめた版は `codex-cli 0.177.4`(`codex --version` の表示。
   2026-12-18 に、launchd に入れた plist の PATH の下で #6 が PASS)。
 - 対応の範囲: 実装は `--strict-config`・permission profile のキー・`--disable` で外す feature 名に頼る
@@ -127,14 +125,15 @@ rm -rf "${TMP_DIR}"
 **Codex CLI を更新するとき**(無人運用へ反映する前に doctor #6 を通す):
 
 1. モデルから見える道具の名前を、今の版で控える。続けて新しい版を一時的な場所に入れ、PATH の先頭に置いて doctor を
-   走らせる(npm 版の例。単体の実行ファイルも、一時的な dir に置いて同じように PATH の先頭に置く):
+   走らせる:
    ```sh
    PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run python -m scripts.codex_tools_probe
-   CODEX_TRY="$(mktemp -d)"
-   npm install -g --prefix "${CODEX_TRY}" @openai/codex@<新しい版> || exit 1
-   "${CODEX_TRY}/bin/codex" --version
-   PATH="${CODEX_TRY}/bin:${PATH}" uv run intel doctor
+   CODEX_TRY="$(mktemp -d)" \
+     && npm install -g --prefix "${CODEX_TRY}" @openai/codex@<新しい版> \
+     && [ "$("${CODEX_TRY}/bin/codex" --version)" = "codex-cli <新しい版>" ] \
+     && PATH="${CODEX_TRY}/bin:${PATH}" uv run intel doctor
    ```
+   doctor が動かなければ、新しい版を入れるところで失敗している。直してからやり直す。
    #6 が PASS になることを見る。FAIL なら更新しない(launchd のジョブは今の版のまま動き続ける)。#8 は、
    launchd の codex と版が違うので WARN になる。手順 3 の後に消える。
    #6 が機能の名前を挙げて WARN になったら、更新の前に `app/analysis/llm.py` を直す。版や機能の一覧を取得できない
@@ -162,8 +161,6 @@ rm -rf "${TMP_DIR}"
      && [ "$("${HOME}/.local/share/intel-codex/bin/codex" --version)" = "codex-cli <新しい版>" ] \
      && PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
    ```
-   単体の実行ファイルなら、今の実行ファイルを別の名前で控えてから、手順 1 で確かめたものと入れ替える。戻すときは控えを
-   元の名前に戻す。
 3. doctor が動き、#6 が PASS になり、#8 に「codex が違う」も「codex を起動できない」も出ないことを見る。doctor が
    動かなかったら、入れるところで失敗している。どれかを満たさなければ、この節の最初の手順で、
    確かめた版に戻す。手順 2 で code も反映していたら、code も反映の前の commit に戻し、前の版と前の code で #6 が PASS に
