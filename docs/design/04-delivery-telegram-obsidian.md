@@ -197,7 +197,10 @@ reaction: null          # フェーズ2で 👍/🔖/✅/👎 を書き戻す予
 - **保証の範囲**: 比べてから rename までの短い窓に保存された変更は検出できず、ファイル全体の置換で失われうる(OS の rename に「内容が変わっていなければ置き換える」という条件は付けられないため)。手書きを確実に守るには生成部分と手書き部分を別ファイルに分ける必要があるが、今のノートの形(同居)を保ち、検出と退避で窓を短くするにとどめた(GH#189 の判断)。export は朝バッチで 1 日 1 回、書くのは本人 1 人の Vault なので、この窓に保存が重なる頻度は低いと見ている。
 - **感想の投影(GH#92 / GH#96)**: 感想の正本は `item_notes` / `digest_notes`(01)で、GENERATED 領域の「## 感想」節は **DB の純関数**(全感想を毎回描画 = 再生成・再 export で消えない)。記事感想は Items ノート、日次感想は Daily ノートに投影。既 export のノートに感想が付いた場合は export 段の追加パス(`export_pending_notes`)が該当ノートだけ再描画し(item は `digest_messages`→`digests` で digest_date を解決し(`--force` で置き換えた前の世代の行も含む。GH#190)、その名前のノートが無ければ上のファイル名規則のとおり item の既存のノートを使う(GH#242)・digest は digests.digest_date で直接)、`exported_at` で差分管理する。感想を GENERATED 領域内で直接編集した場合は次回再描画で DB 側の内容に戻る(編集は手書き領域で)。
 - **反応の書き戻し**: MVP では実施しない(signals は SQLite のみ、PROPOSAL のスコープ)。frontmatter `reaction` と GENERATED 領域の分離が済んでいるため、フェーズ2では「frontmatter の1キー更新」だけで実現できる — これが本設計で仕込む唯一の拡張点。
-- **保持ポリシー**: Obsidian に置くのは自作要約+メタデータ+URL+(RSS/manual のみ)抜粋。X 由来は本文・抜粋を置かない — **確定(Day 0 の Developer Agreement 確認 2026-07-06、Issue #2)**。規約上は自分専用・非公開への抜粋表示自体は許諾範囲だが、Obsidian は恒久保存層であり「X 側の削除・変更との同期」義務(Policy: Content compliance)を構造的に満たせないため緩和しない。恒久保存してよいのは Post ID / URL / 自作要約(analyses.summary)+メタまで。位置情報は本文と切り離して保存しない(Agreement III.E。現設計は geo フィールドを取得自体しないので追加対応なし)。
+- **保持ポリシー**: Obsidian に置くのは自作要約+メタデータ+URL+(RSS/manual のみ)抜粋。X 由来は本文・抜粋を置かない — **確定(Day 0 の Developer Agreement 確認 2026-07-06、Issue #2)**。規約上は自分専用・非公開への抜粋表示自体は許諾範囲だが、Obsidian は恒久保存層であり「X 側の削除・変更との同期」義務(Policy: Content compliance)を構造的に満たせないため緩和しない。恒久保存してよいのは Post ID / URL / 自作要約(analyses.summary)+メタと、次の例外まで。位置情報は本文と切り離して保存しない(Agreement III.E。現設計は geo フィールドを取得自体しないので追加対応なし)。
+  - 例外は、深掘りの引用だけである(GH#779。2026-12-26 のユーザーの判断)。X の投稿を深掘りしたときの解説には、投稿の文を 1 個、投稿の半分まで引用してよい(設計 06 §4)。日本語以外の投稿では、和訳だけを載せる。
+  - 引用が期限なしで残る場所は、vault の解説ノート、Telegram に送ったカード、DB の `dig_results.card_text` の 3 つ。別の AI のレビューの指摘も原文を引くことがあり、解説ノートと `dig_results.review_findings` に残る。外のアプリへ渡す解説とカードの中身(`kept_note_markdown`・`card_json`)には入れない(設計 01 §7)。
+  - 引用には期限が無いので、元の投稿が X で消されても自動では消えない。削除を求められたら、設計 01 §6 の手順で消す。
 
 ## 8. 他コンポーネントとの境界
 
