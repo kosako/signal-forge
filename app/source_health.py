@@ -19,6 +19,7 @@ from datetime import UTC, date, datetime, timedelta
 from app.config import Config
 from app.delivery.telegram import escape_text
 from app.focus import KIND_LABELS
+from app.focus_collect import SOURCE_MODE as HN_FOCUS_MODE
 from app.focus_collect import SOURCE_NAME as HN_FOCUS_SOURCE
 from app.jst import JST
 
@@ -43,7 +44,7 @@ OUTSIDE_COLLECT_DAYS = 7
 CUT_DAYS = 7  # 段の上限で打ち切った日を数える期間(今日を含む直近 7 日。前の週の報告と重ねない)
 # 送信側の安全網と同じ上限。HTML エスケープ後の UTF-16 文字数で数える。
 SOURCE_REPORT_MAX_CHARS = 4000
-_OMITTED_NOTE = "(省いた。DB の sources と collect_runs で確かめる)"
+_OMITTED_NOTE = "(省いた。DB の sources・collect_runs・x_signal_runs で確かめる)"
 
 
 def source_failure_alerts(conn: sqlite3.Connection, source_type: str, threshold: int) -> list[str]:
@@ -197,8 +198,10 @@ def _outside_collect_failures(conn: sqlite3.Connection, config: Config, today: s
     if config.focus.enabled and config.focus.hn_items > 0:
         row = conn.execute(
             "SELECT consecutive_failures, last_error FROM sources "
-            "WHERE name = ? AND consecutive_failures > 0 AND last_error_at >= ?",
-            (HN_FOCUS_SOURCE, since),
+            "WHERE name = ? AND consecutive_failures > 0 AND last_error_at >= ? "
+            # 同じ名前の別の RSS の失敗を、検索の失敗としない(focus_collect.ensure_source と同じ形)
+            "AND type = 'rss' AND enabled = 0 AND json_extract(config, '$.mode') = ?",
+            (HN_FOCUS_SOURCE, since, HN_FOCUS_MODE),
         ).fetchone()
         if row is not None:
             alerts.append(_failure_line("今の重点の Hacker News 検索", row[0], row["last_error"]))
@@ -208,12 +211,13 @@ def _outside_collect_failures(conn: sqlite3.Connection, config: Config, today: s
         recovered: set[str] = set()  # 数え終えた種類
         for run in conn.execute(
             "SELECT started_at, outcomes, error FROM x_signal_runs "
-            "WHERE backfill = 0 AND outcomes IS NOT NULL ORDER BY id DESC LIMIT 100"
+            "WHERE backfill = 0 AND outcomes IS NOT NULL ORDER BY id DESC"
         ):
+            old = run["started_at"] < since
+            if old and failures.keys() <= recovered:
+                break
             for kind, outcome in json.loads(run["outcomes"]).items():
-                if kind not in failures and run["started_at"] < since:
-                    recovered.add(kind)
-                if kind in recovered:
+                if kind in recovered or (old and kind not in failures):
                     continue
                 if outcome != "failed":
                     recovered.add(kind)

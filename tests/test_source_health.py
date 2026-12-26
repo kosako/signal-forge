@@ -260,6 +260,14 @@ def test_report_lists_failing_moved_and_quiet_sources(conn, tmp_path) -> None:
     assert "✅" not in report
 
 
+def _hn_source(conn, at: str) -> None:
+    source = add_source(conn, "hn:focus", enabled=0, failures=4, error="検索を読めない")
+    conn.execute(
+        "UPDATE sources SET last_error_at = ?, config = ? WHERE id = ?",
+        (at, json.dumps({"mode": "hn_focus"}), source),
+    )
+
+
 def _signal_run(conn, at: str, outcomes: dict | None, error=None, *, backfill=0) -> None:
     conn.execute(
         "INSERT INTO x_signal_runs (started_at, status, outcomes, error, backfill) "
@@ -270,8 +278,7 @@ def _signal_run(conn, at: str, outcomes: dict | None, error=None, *, backfill=0)
 
 def test_report_lists_failing_intake_outside_the_collect_stage(conn, tmp_path) -> None:
     # HN の検索は enabled=0 の行、興味シグナルは一部の種類の失敗なので、ほかの知らせに出ない(GH#781)
-    hn = add_source(conn, "hn:focus", enabled=0, failures=4, error="検索を読めない")
-    conn.execute("UPDATE sources SET last_error_at = '2026-10-23T21:30:00Z' WHERE id = ?", (hn,))
+    _hn_source(conn, "2026-10-23T21:30:00Z")
     _signal_run(conn, "2026-10-17T21:30:00Z", {"self_rt": "failed"})  # 続きは 7 日より前も数える
     _signal_run(conn, "2026-10-19T21:30:00Z", None, "前の形の行")
     _signal_run(
@@ -306,11 +313,31 @@ def test_report_lists_failing_intake_outside_the_collect_stage(conn, tmp_path) -
     assert lines(hn_items=0) == [bookmark, repost]
     assert lines(enabled=False) == [bookmark, repost]
     assert lines(cap=0) == [search]
+    # 試していない実行がどれだけ挟まっても、続きを数える
+    for _ in range(150):
+        _signal_run(conn, "2026-10-24T23:00:00Z", {"like": "ok"})
+    assert lines() == [search, bookmark, repost]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "mode"), [(1, "hn_focus"), (0, None)], ids=["enabled", "別の RSS"]
+)
+def test_report_ignores_a_different_source_with_the_search_name(
+    conn, tmp_path, enabled, mode
+) -> None:
+    # 検索はこの行を断って何も取りに行かない(focus_collect.ensure_source)
+    _hn_source(conn, "2026-10-23T21:30:00Z")
+    conn.execute(
+        "UPDATE sources SET enabled = ?, config = ?", (enabled, json.dumps({"mode": mode}))
+    )
+    report = source_health_report(
+        conn, Config(config_dir=tmp_path, focus=FocusConfig(enabled=True)), TODAY
+    )
+    assert "Hacker News 検索" not in report
 
 
 def test_report_ignores_old_failures_of_intake_no_longer_tried(conn, tmp_path) -> None:
-    hn = add_source(conn, "hn:focus", enabled=0, failures=4, error="検索を読めない")
-    conn.execute("UPDATE sources SET last_error_at = '2026-10-18T14:59:59Z' WHERE id = ?", (hn,))
+    _hn_source(conn, "2026-10-18T14:59:59Z")
     _signal_run(conn, "2026-10-18T14:59:59Z", {"bookmark": "failed"})
     report = source_health_report(
         conn,
@@ -383,11 +410,9 @@ def test_long_report_keeps_headings_guidance_and_omission_counts(conn, tmp_path)
         "止める・URL を直すかはあなたが決めます(自動では変えません。手順は runbook §12)"
     )
     assert shown_findings < 100 and shown_rates < 3
-    assert (
-        f"…ほか {100 - shown_findings} 件(省いた。DB の sources と collect_runs で確かめる)"
-        in report
-    )
-    assert f"…ほか {3 - shown_rates} 件(省いた。DB の sources と collect_runs で確かめる)" in report
+    note = "(省いた。DB の sources・collect_runs・x_signal_runs で確かめる)"
+    assert f"…ほか {100 - shown_findings} 件{note}" in report
+    assert f"…ほか {3 - shown_rates} 件{note}" in report
     assert report.count("…ほか ") == 2
     assert "feed-000" in report
     assert "feed-099" not in report

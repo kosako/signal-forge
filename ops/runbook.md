@@ -731,6 +731,8 @@ sqlite3 -readonly -header -column "$db" \
 - **「取り込み」「Hacker News 検索」の失敗が続く(⚠️。GH#781)**: `sources` の `enabled` では止まらない。
   X のブックマーク・いいね・リポストは、直近のエラーが権限や認証なら §9 の「再認可」を行う。使わないなら
   `config.toml` の `[x_signals].daily_read_cap` を 0 にする。検索を使わないなら `[focus].hn_items` を 0 にする。
+  poller は設定を起動のときに読むので、変えたら §2 の手順で入れ直す。興味シグナルの前の失敗は、
+  `x_signal_runs` の `outcomes`(種類ごとの成否)と `error` で見る。
 - **watchdog が新着 0 件の連続を知らせたとき(GH#574)**: フィードを開いて新しい記事があるか調べる。
   `collect_runs` の該当ソースの `status` と `items_fetched` の件数、`items` の `fetched_at` を JST の日付で比べ、取得は成功しても保存が 0 件になった原因を調べる。
   直せない場合は上の `sources.enabled=0` で止める。X で `api_reads=0` の日は、`requested=1` なら読みに行って 0 件だった日なので数える。`requested=0` なら、枠が無くて要求しなかった読み取りがあるか、migration 065 より前の行なので、数えない。
