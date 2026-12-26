@@ -30,6 +30,18 @@
 
 ## 1. plist の生成(プレースホルダ置換)
 
+先に、launchd のジョブが使う codex を、普段使いの codex と別の場所に、確かめた版で入れる(GH#796)。同じ場所にすると、
+普段使いの codex を更新したときに、隔離を確かめていない版が無人のジョブで動く。認証は `codex login` の結果を共用する。
+すでに plist を入れてある Mac を切り替えるときも、この節を最初から行い、最後に morning と poller を入れ直す(§11 の 2)。
+
+```sh
+npm install -g --prefix "${HOME}/.local/share/intel-codex" @openai/codex@0.177.4 \
+  && [ "$("${HOME}/.local/share/intel-codex/bin/codex" --version)" = "codex-cli 0.177.4" ] \
+  && echo "ジョブ用の codex を入れた"
+```
+
+「ジョブ用の codex を入れた」と出なければ、先へ進まない。前に入れた版が残っていると、次の手順はその版で通ってしまう。
+
 `ops/launchd/*.plist` の `__PLACEHOLDER__` を実環境の値に置換し、一時ディレクトリで
 lint を通してから `~/Library/LaunchAgents/` へ**コピー**する(symlink は macOS が
 無視することがあるため不可。lint 前に設置すると壊れた plist が残るため tmp を経由)。
@@ -39,7 +51,7 @@ lint を通してから `~/Library/LaunchAgents/` へ**コピー**する(symlink
 
 - 朝バッチの analyze と、poller が起動する `intel answer`(深掘りカードへの質問への返事。GH#126)は、codex を
   subprocess で起動する。launchd の PATH に codex の dir が無いと、全チャンクが「codex not found」で degraded になる(#72)。
-  そのため、codex の dir を求めて、両方の plist の `__CODEX_DIR__` に入れる。
+  そのため、上で入れた codex の dir を、両方の plist の `__CODEX_DIR__` に入れる。
 - npm 版の codex は先頭行が `#!/usr/bin/env node` の script で、起動に node が要る(配布の形はこの節の末尾)。node が
   codex と別の dir にあると launchd の PATH では起動できないので、そのときは node の dir も `:` でつないで入れる(GH#221)。
 - sed で置換するため、パスに sed か XML のメタ文字を含む環境は対象外。先に検知して止める。
@@ -55,8 +67,8 @@ lint を通してから `~/Library/LaunchAgents/` へ**コピー**する(symlink
 ```sh
 UV_BIN="$(command -v uv)"
 [ -n "$UV_BIN" ] || { echo "uv が見つからない(PATH を確認)"; exit 1; }
-CODEX_BIN="$(command -v codex)"
-[ -n "$CODEX_BIN" ] || { echo "codex が見つからない(PATH を確認 / codex login 済みか)"; exit 1; }
+CODEX_BIN="${HOME}/.local/share/intel-codex/bin/codex"
+[ -x "$CODEX_BIN" ] || { echo "ジョブ用の codex が無い(この節の最初の手順で入れる)"; exit 1; }
 CODEX_PATH_DIRS="$(dirname "${CODEX_BIN}")"
 NODE_BIN=""
 if head -n 1 "${CODEX_BIN}" | grep -q '^#!.*node'; then
@@ -94,11 +106,10 @@ rm -rf "${TMP_DIR}"
 **Codex CLI の配布の形と版**(GH#221・GH#222):
 
 - 対応する配布の形は 2 つ。npm の `@openai/codex`(`codex` は node で動く script なので Node.js が要る)と、
-  Node.js の要らない単体の実行ファイル(Homebrew で入れたものなど)。上の手順は `codex` の先頭行で見分け、
-  npm 版のときだけ node の dir も PATH に入れる。
+  Node.js の要らない単体の実行ファイル。plist を作る手順は `codex` の先頭行で見分け、npm 版のときだけ node の dir も
+  PATH に入れる。ジョブ用の codex の入れ方と版の上げ方は、npm 版だけを書く(単体の実行ファイルでは試していない)。
 - 動作と隔離(`intel doctor` #6)を確かめた版は `codex-cli 0.177.4`(`codex --version` の表示。
-  2026-12-18 に、launchd に入れた plist の PATH の下で #6 が PASS)。npm 版で、入れ直すときは
-  `npm install -g @openai/codex@0.177.4` を使う。
+  2026-12-18 に、launchd に入れた plist の PATH の下で #6 が PASS)。
 - 対応の範囲: 実装は `--strict-config`・permission profile のキー・`--disable` で外す feature 名に頼る
   (設計 00 §5)。これを受け付けない版(古い版や、feature 名を変えた新しい版)では codex が起動の時点で
   エラーで止まり、doctor #6 が FAIL する(起動引数が黙って無視されることはない)。例外の型は codex の stderr の
@@ -106,30 +117,34 @@ rm -rf "${TMP_DIR}"
   それ以外は `LLMError` になる。例外とログには stderr の中身を載せず、当たった書き出しか終了コードだけが出る
   (`codex の起動設定エラー(Error: Unknown feature flag)`・`codex 非0終了(1)`。GH#202)。
   確かめたのは上の版だけなので、ほかの版は下の手順で doctor #6 を通してから使う。
-- npm 版は node の版ごとの global に入る。node を別の版に替えると、PATH の上の `codex` が無くなるか
-  別の版になる。新しい node の側にも上の版を入れ、この節の手順をやり直す(plist の PATH が変わったら
-  morning と poller の両方を入れ直す。§11 の 2)。
+- npm 版の codex は、plist の PATH に入れた dir の node で動く。node の置き場が変わったら、上の手順で plist を
+  作り直し、morning と poller の両方を入れ直す(§11 の 2)。
+- 手で動かす `intel run` や `intel doctor` は、その shell の PATH の codex(普段使いのもの)を使う。ジョブと同じ codex を
+  使うときは、`PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor` のように、PATH の先頭に置く。
 
 **Codex CLI を更新するとき**(無人運用へ反映する前に doctor #6 を通す):
 
 1. モデルから見える道具の名前を、今の版で控える。続けて新しい版を一時的な場所に入れ、PATH の先頭に置いて doctor を
-   走らせる(npm 版の例。単体の実行ファイルも、
-   一時的な dir に置いて同じように PATH の先頭に置く):
+   走らせる:
    ```sh
-   uv run python -m scripts.codex_tools_probe
-   CODEX_TRY="$(mktemp -d)"
-   npm install -g --prefix "${CODEX_TRY}" @openai/codex@<新しい版> || exit 1
-   "${CODEX_TRY}/bin/codex" --version
-   PATH="${CODEX_TRY}/bin:${PATH}" uv run intel doctor
+   PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run python -m scripts.codex_tools_probe
+   CODEX_TRY="$(mktemp -d)" \
+     && npm install -g --prefix "${CODEX_TRY}" @openai/codex@<新しい版> \
+     && [ "$("${CODEX_TRY}/bin/codex" --version)" = "codex-cli <新しい版>" ] \
+     && PATH="${CODEX_TRY}/bin:${PATH}" uv run intel doctor
    ```
+   doctor が動かなければ、新しい版を入れるところで失敗している。直してからやり直す。
    #6 が PASS になることを見る。FAIL なら更新しない(launchd のジョブは今の版のまま動き続ける)。#8 は、
    launchd の codex と版が違うので WARN になる。手順 3 の後に消える。
    #6 が機能の名前を挙げて WARN になったら、更新の前に `app/analysis/llm.py` を直す。版や機能の一覧を取得できない
    WARN なら、更新せずに原因を調べ、もう一度 doctor を走らせる。
    - 「外すかを決めていない機能」は、要らない道具を足すものを `_DISABLED_FEATURES` に、ほかを `_KEPT_FEATURES` に加える。
    - 「外す指定が効かなくなった機能」は、`_DISABLED_FEATURES` から名前を消す。同じ道具を足す別の名前の機能が
-     新しい版の一覧に無いかを見て、あればその名前を `_DISABLED_FEATURES` に加える。一覧は
-     `CODEX_HOME="$(mktemp -d)" "${CODEX_TRY}/bin/codex" features list` で出す(自分の設定の影響を受けない)。
+     新しい版の一覧に無いかを見て、あればその名前を `_DISABLED_FEATURES` に加える。一覧は、
+     自分の設定を読ませずに次で出す:
+     ```sh
+     mkdir -p "${CODEX_TRY}/home" && HOME="${CODEX_TRY}/home" CODEX_HOME="${CODEX_TRY}/home" "${CODEX_TRY}/bin/codex" features list
+     ```
 
    最後に、新しい版でもう一度確かめ、道具の名前を上の控えと比べてから、一時的な場所を消す:
    ```sh
@@ -138,28 +153,34 @@ rm -rf "${TMP_DIR}"
    rm -rf "${CODEX_TRY}"
    ```
    #6 が PASS にならないときと、外へ届く道具や実行する道具が増えているときは、更新しない。
-2. PASS したら、いつもの場所に入れる(`npm install -g @openai/codex@<新しい版>`)。手順 1 で `_DISABLED_FEATURES` を
-   直したときは、その code の反映と続けて行う(今の版は、知らない名前を外す指定で起動できない)。launchd のジョブは
-   PATH の上の `codex` をそのまま使うので、入れた時点から新しい版で動く。朝バッチ(06:30 から終わるまで)の
-   間は避ける。
-3. もう一度 `uv run intel doctor` を流し、#6 が PASS になることを確かめる。FAIL なら上の確かめた版に戻す
-   (`npm install -g @openai/codex@0.177.4`)。手順 2 で code も反映していたら、code も反映の前の commit に戻し、
-   前の版と前の code で #6 が PASS になることを見る(片方だけを戻すと、起動できないことがある)。
-   codex か node の dir が変わったときは、この節の手順で plist を作り直し、morning と poller の両方を入れ直す
-   (§11 の 2)。
-4. 上の「確かめた版」の行と、`app/analysis/llm.py` の `_KEPT_FEATURES` のコメントの版を、新しい版に書き換える。
+2. PASS したら、ジョブ用の場所に入れる。launchd のジョブは、入れた時点から新しい版で動く。朝バッチ(06:30 から
+   終わるまで)の間は避ける。手順 1 で `_DISABLED_FEATURES` を直したときは、その code の反映と続けて行う(今の版は、
+   知らない名前を外す指定で起動できない):
+   ```sh
+   npm install -g --prefix "${HOME}/.local/share/intel-codex" @openai/codex@<新しい版> \
+     && [ "$("${HOME}/.local/share/intel-codex/bin/codex" --version)" = "codex-cli <新しい版>" ] \
+     && PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
+   ```
+3. doctor が動き、#6 が PASS になり、#8 に「codex が違う」も「codex を起動できない」も出ないことを見る。doctor が
+   動かなかったら、入れるところで失敗している。どれかを満たさなければ、この節の最初の手順で、
+   確かめた版に戻す。手順 2 で code も反映していたら、code も反映の前の commit に戻し、前の版と前の code で #6 が PASS に
+   なることを見る(片方だけを戻すと、起動できないことがある)。
+4. この節の「確かめた版」と最初の手順の版、README の「必要なもの」の版、`app/analysis/llm.py` の `_KEPT_FEATURES` の
+   コメントの版を、新しい版に書き換える。
 
 **doctor #8 が「codex が違う」か「codex を起動できない」を出したら**(GH#794):
 
 launchd のジョブが使う codex は、doctor の #6 が確かめた codex と版が違うか、起動できない。#6 は、doctor を動かした
-shell の PATH の codex を確かめる。`command -v codex` と、次の PATH で見つかる codex を見比べる。
+shell の PATH の codex を確かめるので、普段使いの codex だけを更新したときにも出る。ジョブ用の codex で確かめ直す。
 
 ```sh
-plutil -extract EnvironmentVariables.PATH raw -o - "${HOME}/Library/LaunchAgents/com.intel.morning.plist"
-plutil -extract EnvironmentVariables.PATH raw -o - "${HOME}/Library/LaunchAgents/com.intel.poller.plist"
+PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
 ```
 
-node や codex の置き場が変わっていたら、この節の手順で plist を作り直し、morning と poller の両方を入れ直す(§11 の 2)。
+- #6 が PASS になり、「codex が違う」も「codex を起動できない」も出なければ、ジョブの codex は確かめた版のまま。
+  直すものは無い。
+- まだ出るときは、plist の PATH がジョブ用の codex か node を指していない。この節の手順で plist を作り直し、morning と
+  poller の両方を入れ直す(§11 の 2)。
 
 ## 2. bootstrap(ロード)
 
@@ -202,7 +223,7 @@ FDA を付与する:
 
 ## 5. セットアップ後の確認
 
-1. `uv run intel doctor` — #8(launchd 2ジョブ)が PASS になる。FAIL/WARN が残る項目を解消する。
+1. `PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor` — #8(launchd 2ジョブ)が PASS になる。FAIL/WARN が残る項目を解消する。
 2. 受信デーモン: Telegram でボタン付きメッセージに反応し、`✓` が付くこと。
 3. **翌朝の無人配信**: 朝バッチ後にダイジェストが Telegram に届き、
    `~/.local/state/intel/logs/morning.log` に当日 run の JSON 行があること
@@ -936,8 +957,9 @@ config を読むので、poller の入れ直しは要らない。
 
 1. 失敗の種類を見る。`morning.log` の「主のエンジンが失敗したため予備(…)で代行(主: …)」の WARNING に、
    Codex の失敗の種類(`codex 非0終了(1)`・`タイムアウト`・`codex 起動失敗` など)が出る(本文は書かない)。
-2. Codex の状態を確かめる。`codex login status`(ログイン切れなら `codex login`)。`uv run intel doctor` の
-   #6 で、Codex が答えられるかを確かめる。上限なら `codex` を対話で起動して残りを見る。回復を待つ間も予備が動く。
+2. Codex の状態を確かめる。`codex login status`(ログイン切れなら `codex login`)。続けて、ジョブ用の
+   codex で doctor を動かし、#6 で、Codex が答えられるかを確かめる
+   (`PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor`)。上限なら `codex` を対話で起動して残りを見る。回復を待つ間も予備が動く。
    - 「うち予備も失敗した呼び出し」は呼び出しの回数で、段の中のやり直し(1 回)で答えられたものも含む。最終的に
      劣化・失敗したかは、朝バッチの失敗通知・ダイジェストの劣化の表示・深掘りのカードの有無と、`morning.log` の
      「主のエンジンも予備も失敗」の WARNING で見る。
@@ -1208,7 +1230,8 @@ rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
    失敗した処理の名前・例外の型・発生した file と行は、`poller.log` の「定時の処理 … 失敗」の ERROR で分かる。
 3. 原因を直し、`launchctl kickstart -k` で poller を起動し直す。1 が `Could not find service` で終わったとき(ジョブが外れている)は、
    `kickstart` では起動しないので、§2 の `launchctl bootstrap` を poller だけに行う。朝バッチのジョブは触らない。
-4. getUpdates が成功した後に `intel doctor` を再実行し、#8 が PASS になることを確かめる。
+4. getUpdates が成功した後に、下の最後の行で doctor を再実行し、#8 が PASS になることを確かめる(ジョブ用の codex で動かす。
+   普段使いの codex は、版が違うだけで #8 が WARN になる)。
    定時の処理の失敗による WARN は、最後の失敗から 24 時間で消える。直した後に同じ処理が失敗していないことは、
    WARN に出る日時が進まないことで分かる。
 
@@ -1221,7 +1244,7 @@ launchctl print "gui/$(id -u)/com.intel.poller"
 tail -n 100 ~/.local/state/intel/logs/poller-launchd.log
 tail -n 100 ~/.local/state/intel/logs/poller.log
 launchctl kickstart -k "gui/$(id -u)/com.intel.poller"
-uv run intel doctor
+PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
 ```
 
 ## 21. 記事の和訳(GH#719・設計 06 §10)

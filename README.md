@@ -77,7 +77,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 - macOS と launchd。システムのタイムゾーンが JST であること。
 - Python 3.12 と uv。uv は repo の `.python-version` を読み、.venv をその版で作る。`.python-version` は patch の版まで決めていて(今は 3.12.13)、CI も同じ版でテストする。版を上げるときは PR で `.python-version` を変える。
 - Telegram の bot(BotFather で作る)。
-- codex CLI。`codex login` を済ませておく。呼び出しごとの追加の支払いは無い(codex のサブスク枠を使う)が、LLM の呼び出しはその枠(クレジット)を消費する。動作と隔離(doctor #6)を確かめた版は `codex-cli 0.177.4`(npm の `@openai/codex`。npm 版は Node.js も要る)。配布の形と更新の手順は [ops/runbook.md](ops/runbook.md) の §1 の末尾にある。
+- codex CLI。`codex login` を済ませておく。呼び出しごとの追加の支払いは無い(codex のサブスク枠を使う)が、LLM の呼び出しはその枠(クレジット)を消費する。動作と隔離(doctor #6)を確かめた版は `codex-cli 0.177.4`(npm の `@openai/codex`。npm 版は Node.js も要る)。launchd のジョブが使う codex は、普段使いのものとは別に、この版を専用の場所へ入れる。入れ方と更新の手順は [ops/runbook.md](ops/runbook.md) の §1 にある。
 - Obsidian の vault(書き出し先のローカルフォルダ)。
 - X API は任意で、既定は無効(`[x].enabled = false`)。無効でも RSS と手動 URL だけで全段が動く。使うなら公式 API の従量課金がかかる。
 - 実行環境(とくに launchd)に `ANTHROPIC_API_KEY` を置かない。`intel doctor` の #12 は、doctor を実行した環境にこのキーがあると WARN を出す(launchd 側は plist の雛形が PATH と HOME だけを渡す)。
@@ -240,23 +240,31 @@ git pull --ff-only \
 途中で失敗したら、poller を起動せずに原因を直し、この block だけをやり直す。更新をやめるときは、次で前のコードと依存関係に戻す。
 
 ```sh
-git reset --keep "${before}" && uv sync && uv run intel doctor
+git reset --keep "${before}" && uv sync && PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
 ```
 
 doctor の #3 が PASS なら、poller を起動する。「台帳の不整合」なら、更新の途中で朝バッチなどが新しいコードで動き、migration を適用している。poller を起動せず、[runbook §7 の手順](ops/runbook.md#台帳がコードより先に進んだとき)で DB を戻す。
 
-更新が終わったら、`git diff` の出力で分かれる。
+更新が終わったら、`git diff` の出力と、配置した plist がジョブ用の codex を指しているかで分かれる。
 
-- `ops/launchd/` に差分があれば、plist の雛形が変わっている。runbook §2 で morning も bootout し、§1 で plist を作り直してから、§2 で 2 つとも bootstrap する。コピーして配置しているので、雛形の変更は自動では反映されない。そのあと `uv run intel doctor` で確かめる。
-- `ops/launchd/` に差分が無ければ、poller を起動する。
+```sh
+for name in com.intel.morning com.intel.poller; do
+  plutil -extract EnvironmentVariables.PATH raw -o - "${HOME}/Library/LaunchAgents/${name}.plist" | grep -c '/\.local/share/intel-codex/bin'
+done
+```
+
+- `ops/launchd/` に差分があるか、上の出力のどちらかが 0 なら、plist を作り直す。0 は、ジョブ用の codex を分ける前の plist である。runbook §2 で morning も bootout し、§1 で plist を作り直してから、§2 で 2 つとも bootstrap する。コピーして配置しているので、雛形の変更は自動では反映されない。そのあと、下の block の 2 行目の doctor で確かめる。
+- どちらでもなければ、poller を起動する。
 
 ```sh
 launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.intel.poller.plist"
-uv run intel doctor
+PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
 ```
 
+更新の後の doctor は、ジョブ用の codex で動かす。普段使いの codex で動かすと、ジョブの codex が新しいコードの起動引数を受け付けるかが分からない。
+
 - `migrations/` に差分があれば、未適用の migration は poller の起動時(または次の朝バッチ)に当たり、最初の適用前に DB の `.bak`(DB と同じディレクトリの `intel.db.bak`)が自動で取られる。doctor の #3 が PASS であることを確かめる。途中で失敗したときは [runbook §7 の手順](ops/runbook.md#migration-が途中で失敗したとき)を参照する。
-- doctor の #6 が `LLMUnavailableError` で FAIL したら、codex を更新する。新しいコードが無効化する codex の機能名を増やすことがあり、古い codex はその起動引数を受け付けない(原因の見分け方は「はじめかた」の手順 7)。
+- doctor の #6 が `LLMUnavailableError` で FAIL したら、ジョブ用の codex を [runbook §1](ops/runbook.md) の手順で更新する。新しいコードが無効化する codex の機能名を増やすことがあり、古い codex はその起動引数を受け付けない(原因の見分け方は「はじめかた」の手順 7)。
 - 朝バッチは次の起動で新しいコードを使う。
 - poller の起動を忘れていると、doctor の #8 が WARN になり、翌朝に Telegram でも知らせる([runbook §20](ops/runbook.md#20-受信デーモンの停止を知らされたときgh528))。
 
