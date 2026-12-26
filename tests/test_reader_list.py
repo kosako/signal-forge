@@ -77,8 +77,9 @@ def seed(conn) -> None:
     send_header(conn)
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text, card_json,"
-        " kept_note_markdown, source_note_markdown, angle, created_at, published_at)"
-        " VALUES (1, 'n', 's', 'カード', ?, '解説の全文', '対訳の全文', '観点', ?, ?)",
+        " kept_note_markdown, source_note_markdown, bilingual_language, angle, created_at,"
+        " published_at)"
+        " VALUES (1, 'n', 's', 'カード', ?, '解説の全文', '対訳の全文', 'en', '観点', ?, ?)",
         (json.dumps(DIG_CARD), MADE, MADE),
     )
     conn.execute(
@@ -575,12 +576,11 @@ def test_text_without_its_time_is_not_listed(conn, config) -> None:
 def test_expiry_matches_purge(conn, config) -> None:
     # 一覧が付ける消す時刻と、毎朝の purge が消す行が、同じ数え方か
     seed(conn)
-    conn.execute("UPDATE analyses SET source_language = 'en'")
     for days in (29, 31):
         conn.execute(
             "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text,"
-            " source_note_markdown, translation_ja, created_at, published_at)"
-            " VALUES (2, ?, 's', 'カード', '対訳', '和訳',"
+            " source_note_markdown, bilingual_language, translation_ja, created_at, published_at)"
+            " VALUES (2, ?, 's', 'カード', '対訳', 'en', '和訳',"
             " strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
             (f"d{days}", f"-{days} days"),
         )
@@ -600,9 +600,10 @@ def test_post_text_never_comes_out(conn, config, url) -> None:
     add_digest(conn, [item_id])
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text, note_markdown,"
-        " kept_note_markdown, source_note_markdown, translation_ja, review_findings, published_at)"
-        " VALUES (?, 'n', 's', '投稿の写し', '投稿の写し', '解説', '投稿の写し', '投稿の写し',"
-        " '投稿の写し', '2026-12-25T00:00:00Z')",
+        " kept_note_markdown, source_note_markdown, bilingual_language, translation_ja,"
+        " review_findings, published_at)"
+        " VALUES (?, 'n', 's', '投稿の写し', '投稿の写し', '解説', '投稿の写し', 'en',"
+        " '投稿の写し', '投稿の写し', '2026-12-25T00:00:00Z')",
         (item_id,),
     )
     found = entries(conn, config)

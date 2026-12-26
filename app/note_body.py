@@ -21,8 +21,6 @@ EXPLAINER_TAIL = "\n---\n\n(この下は手書きメモ・take 領域)\n"
 BILINGUAL_LEAD = "> [!info] 全訳(私的利用)。"
 # 許していないリンクを見分けきれず、`[` を全部崩した対訳(neutralize_untrusted_links)での形
 _BILINGUAL_LEADS = (BILINGUAL_LEAD, BILINGUAL_LEAD.replace("[", "&#91;"))
-# 対訳のノートの名前(deepdive._dig_one)。日本語の記事では、同じ位置が「原文」になる
-_BILINGUAL_NOTE_NAME = re.compile(r"\d+-\d+-対訳-")
 # 調査のノートの材料の節。題は投稿の文でありうるので、ここから後ろは外へ渡さない
 MATERIALS_HEADING = "## 材料"
 _MATERIALS = re.compile(rf"^{re.escape(MATERIALS_HEADING)}$", re.M)
@@ -31,11 +29,6 @@ _MATERIALS = re.compile(rf"^{re.escape(MATERIALS_HEADING)}$", re.M)
 DISCUSSION_FOOTER = (
     "\n\n💬 続けるときはこの返事にリプライ、終えるときは「まとめて」と送ってください"
 )
-
-
-def is_bilingual_note(name: str | None) -> bool:
-    """深掘りの source_note_name が対訳のノートか。False は、日本語の記事の原文か、ノート無し。"""
-    return _BILINGUAL_NOTE_NAME.match(name or "") is not None
 
 
 def split_frontmatter(content: str) -> tuple[str, str]:

@@ -289,7 +289,7 @@ def test_select_excludes_item_already_dug_today(conn, config) -> None:
 
 
 def test_dig_happy_path_en_article(conn, config) -> None:
-    item = add_item(conn, "https://blog.example/post", language="en")
+    item = add_item(conn, "https://blog.example/post", body=EN_ARTICLE)
     enqueue(conn, item, angle="承認フローの観点で")
     engines: dict[str, ScriptedEngine] = {}
     api = FakeApi()
@@ -321,6 +321,7 @@ def test_dig_happy_path_en_article(conn, config) -> None:
     # 解説と対訳は、公開した後も台帳に残す(外のアプリへ渡すため。ADR 0008)
     assert (result["note_markdown"], result["kept_note_markdown"]) == (None, content)
     assert result["source_note_markdown"] == source_content
+    assert result["bilingual_language"] == "en"
     # 🇯🇵 和訳で送る日本語の文は、原文の折りたたみを除いて公開の後も残す(GH#708)
     assert "訳文" in result["translation_ja"]
     assert "原文(英語)" not in result["translation_ja"]
@@ -624,8 +625,8 @@ def test_unpublished_note_published_from_ledger_without_llm(conn, config) -> Non
     item = add_item(conn, "https://blog.example/post")
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text,"
-        " note_markdown, source_note_markdown)"
-        " VALUES (?, 'n-深掘り', '20260722-1-対訳-n', 'カード', '解説本文', '対訳本文')",
+        " note_markdown, source_note_markdown, bilingual_language)"
+        " VALUES (?, 'n-深掘り', '20260722-1-対訳-n', 'カード', '解説本文', '対訳本文', 'en')",
         (item,),
     )
     conn.commit()
@@ -807,7 +808,7 @@ def test_second_note_failure_resumes_after_reconnect_without_llm(
 
     # 公開のロックが残っていたら、上限の時間を待たずに分かるようにする(GH#234)
     monkeypatch.setattr(dig_publish, "_PUBLISH_LOCK_WAIT_S", 0.05)
-    item = add_item(conn, "https://blog.example/post", language="en")
+    item = add_item(conn, "https://blog.example/post", body=EN_ARTICLE)
     enqueue(conn, item)
     original = dig_publish.atomic_write
     failed: list[str] = []
@@ -4666,8 +4667,8 @@ def test_pending_post_translation_from_an_older_version_is_not_kept(conn, config
     item = add_item(conn, "https://mobile.x.com/u/status/1")
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text, note_markdown,"
-        " source_note_markdown)"
-        " VALUES (?, 'n-深掘り', '20260722-1-対訳-n', 'カード', '解説', '対訳')",
+        " source_note_markdown, bilingual_language)"
+        " VALUES (?, 'n-深掘り', '20260722-1-対訳-n', 'カード', '解説', '対訳', 'en')",
         (item,),
     )
     conn.commit()
@@ -4679,13 +4680,46 @@ def test_pending_post_translation_from_an_older_version_is_not_kept(conn, config
     assert (deepdive_dir(config) / "20260722-1-対訳-n.md").read_text() == "対訳"
 
 
+@pytest.mark.parametrize(
+    ("body", "declared"),
+    [
+        # コードが本文より多い日本語の記事(言語を決めきれない)
+        (
+            "監視の基盤を新しい構成へ移した手順です。\n\n" + "kubectl apply -f deploy.yaml\n" * 40,
+            None,
+        ),
+        (BODY, "en"),  # 日本語以外と宣言した日本語の記事
+    ],
+)
+def test_bilingual_with_a_japanese_original_is_not_kept(conn, config, body, declared) -> None:
+    # 対訳のノートには日本語の原文が入る。vault には書くが、外のアプリへ渡すために残さない(GH#765)
+    item = add_item(conn, "https://blog.example/post", body=body, language=declared)
+    enqueue(conn, item)
+    # 題だけで分析した記事では、分析の言語が英語になる。本文の言語だけで決める
+    conn.execute(
+        "INSERT INTO analyses (item_id, summary, category, relevance_score, novelty,"
+        " recommendation_reason, implication, engine, model, prompt_version, input_hash,"
+        " source_language) VALUES (?, '要約', '課題直結', 80, 'new', '理由', '示唆', 'codex-cli',"
+        " 'm', 'v', 'sha256:x', 'en')",
+        (item,),
+    )
+
+    run_dig_stage(conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22")
+
+    row = conn.execute("SELECT * FROM dig_results").fetchone()
+    assert "-対訳-" in row["source_note_name"]
+    assert body[:20] in (deepdive_dir(config) / f"{row['source_note_name']}.md").read_text()
+    assert row["published_at"] is not None and row["translation_ja"] is not None
+    assert (row["bilingual_language"], row["source_note_markdown"]) == (None, None)
+
+
 def test_text_removed_during_publish_is_not_written_back(conn, config, monkeypatch) -> None:
     # 書き出しの間に台帳から消した本文は、公開の記帳で戻さない(削除リクエスト。設計 01 §6)
     item = add_item(conn, "https://blog.example/post")
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text, note_markdown,"
-        " kept_note_markdown, source_note_markdown)"
-        " VALUES (?, 'n-深掘り', '20260722-1-対訳-n', 'カード', '解説', '解説', '対訳')",
+        " kept_note_markdown, source_note_markdown, bilingual_language)"
+        " VALUES (?, 'n-深掘り', '20260722-1-対訳-n', 'カード', '解説', '解説', '対訳', 'en')",
         (item,),
     )
     conn.commit()

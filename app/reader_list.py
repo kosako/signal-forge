@@ -28,7 +28,6 @@ from app.note_body import (
     bilingual_body,
     explainer_body,
     investigation_body,
-    is_bilingual_note,
 )
 
 VERSION = 1
@@ -126,7 +125,6 @@ class _Reader:
         self._full_texts: dict[str, str] = {}  # rev → 全文
         self._notes = self._load_notes()
         self._questions = self._load_questions()
-        self._foreign = self._load_foreign()
         self._expired = self._load_expired()
         self.entries, self._withdrawn_ids = self._load_entries()
 
@@ -404,16 +402,14 @@ class _Reader:
         texts: dict[int, list[dict]] = {}
         for row in self._conn.execute(
             """
-            SELECT item_id, translation_ja, translated_at AS made_at, 0 AS dig
-            FROM item_translations WHERE translation_ja IS NOT NULL
-            UNION ALL
-            SELECT item_id, translation_ja, created_at, 1 FROM dig_results
+            SELECT item_id, translation_ja, translated_at AS made_at FROM item_translations
             WHERE translation_ja IS NOT NULL
+            UNION ALL
+            SELECT item_id, translation_ja, created_at FROM dig_results
+            WHERE translation_ja IS NOT NULL AND bilingual_language IS NOT NULL
             ORDER BY made_at, translation_ja
             """
         ):
-            if row["dig"] and row["item_id"] not in self._foreign:
-                continue
             text = self._expiring_text("translation", row["translation_ja"], row["made_at"])
             if text is not None:
                 texts[row["item_id"]] = [text]
@@ -433,51 +429,29 @@ class _Reader:
     def _expires_at(self, made_at: str) -> str:
         return (datetime.strptime(made_at, _TIME) + self._ttl).strftime(_TIME)
 
-    def _load_foreign(self) -> set[int]:
-        """深掘りの対訳と、それから作った和訳を渡してよい記事(日本語以外と決まった Web の記事)。
-
-        深掘りは、言語を決めきれない記事(コードが本文より多い日本語の記事など)にも対訳を作る。
-        その対訳には日本語の原文が入るので渡さない。🇯🇵 和訳のボタンを付ける記事と同じ決め方
-        (item_translation_ledger.translation_source)で、判定は分析の行に残っている。
-        """
-        return {
-            row["id"]
-            for row in self._conn.execute(
-                """
-                SELECT items.id, items.canonical_url FROM items
-                WHERE items.id IN (SELECT item_id FROM dig_results) AND (
-                    SELECT source_language FROM analyses WHERE item_id = items.id
-                    ORDER BY analyzed_at DESC, id DESC LIMIT 1
-                ) <> 'ja'
-                """
-            )
-            if not is_x_url(row["canonical_url"])
-        }
-
     def _load_expired(self) -> set[tuple[str, str]]:
         """期限を過ぎた対訳・和訳を持っていた(項目の id, kind)。
 
-        文が残っているかでなく時刻で決め、purge の前と後で理由が変わらないようにする。
+        文が残っているかでなく時刻で決め、purge の前と後で理由が変わらないようにする。深掘りは、
+        対訳を渡せたもの(本文の言語が日本語以外と決まったもの)だけを見る。
         """
         expired: set[tuple[str, str]] = set()
         for row in self._conn.execute(
             """
-            SELECT t.item_id, t.translated_at AS made_at, items.canonical_url,
-                   NULL AS dig_id, NULL AS note_name
+            SELECT t.item_id, NULL AS dig_id, t.translated_at AS made_at, items.canonical_url
             FROM item_translations AS t JOIN items ON items.id = t.item_id
             WHERE t.translated_at IS NOT NULL
             UNION ALL
-            SELECT r.item_id, r.created_at, items.canonical_url, r.id, r.source_note_name
+            SELECT r.item_id, r.id, r.created_at, items.canonical_url
             FROM dig_results AS r JOIN items ON items.id = r.item_id
+            WHERE r.bilingual_language IS NOT NULL
             """
         ):
             if is_x_url(row["canonical_url"]) or self._expires_at(row["made_at"]) > self.now:
                 continue
-            if row["dig_id"] is not None:
-                if row["item_id"] not in self._foreign or not is_bilingual_note(row["note_name"]):
-                    continue
-                expired.add((f"dig:{row['dig_id']}", "bilingual"))
             expired.add((f"article:{row['item_id']}", "translation"))
+            if row["dig_id"] is not None:
+                expired.add((f"dig:{row['dig_id']}", "bilingual"))
         return expired
 
     def _text(self, kind: str, body: str | None, expires_at: str | None = None) -> dict | None:
@@ -593,17 +567,19 @@ class _Reader:
                 "texts": _present(
                     self._text("explainer", row["kept_note_markdown"]),
                     self._expiring_text("bilingual", row["bilingual"], row["created_at"])
-                    if row["item_id"] in self._foreign
+                    if row["bilingual_language"] and not is_x_url(row["canonical_url"])
                     else None,
                 ),
             }
             for row in self._conn.execute(
                 # 書き出す前の行の source_note_markdown には、日本語の記事の原文もありうる。
-                # 書き出しの記帳で残るのは対訳だけ(app/dig_publish.py)なので、その後の行だけを使う
+                # 渡すのは、日本語以外と決まった本文の対訳を、書き出し終えた後(app/dig_publish.py)
                 """
-                SELECT id, item_id, created_at, angle, review_status, card_json, kept_note_markdown,
-                       CASE WHEN published_at IS NOT NULL THEN source_note_markdown END AS bilingual
-                FROM dig_results ORDER BY id
+                SELECT r.id, r.item_id, r.created_at, r.angle, r.review_status, r.card_json,
+                       r.kept_note_markdown, r.bilingual_language, items.canonical_url,
+                       CASE WHEN r.published_at IS NOT NULL THEN r.source_note_markdown END
+                         AS bilingual
+                FROM dig_results AS r JOIN items ON items.id = r.item_id ORDER BY r.id
                 """
             )
         ]

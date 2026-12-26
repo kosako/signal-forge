@@ -16,7 +16,6 @@ from app.cli import app
 from app.dig import DigCandidate
 from app.dig_prompt import DigDraft
 from app.investigate import InvestigationRequest, Material, render_note
-from app.language import detect_language, looks_japanese
 from app.note_body import EXPLAINER_TAIL
 from app.purge import purge_expired
 from app.reader_list import reader_get, reader_list
@@ -206,13 +205,14 @@ def save_notes(
     bilingual: str | None = None,
     language: str | None = "en",
 ) -> None:
-    item_id = add_item(conn, url, title=title, title_ja="見出し", source_language=language)
+    """公開し終えた深掘り。language は、対訳にした本文の言語(日本語か、決めきれなければ None)。"""
+    item_id = add_item(conn, url, title=title, title_ja="見出し")
     add_digest(conn, [item_id])
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text,"
-        " kept_note_markdown, source_note_markdown, created_at, published_at)"
-        " VALUES (?, 'n', 's', 'カード', ?, ?, ?, ?)",
-        (item_id, explainer, bilingual, MADE, MADE),
+        " kept_note_markdown, source_note_markdown, bilingual_language, created_at, published_at)"
+        " VALUES (?, 'n', 's', 'カード', ?, ?, ?, ?, ?)",
+        (item_id, explainer, bilingual, language, MADE, MADE),
     )
 
 
@@ -271,39 +271,21 @@ def test_saved_bilingual_has_no_frame(conn, config, bracket) -> None:
     assert bilingual["markdown"] == "## 節\n\n訳文。"
 
 
-@pytest.mark.parametrize(("language", "shown"), [("en", True), ("ja", False), (None, False)])
-def test_original_of_a_japanese_article_is_not_shown(conn, config, language, shown) -> None:
-    # コードが本文より多い日本語の記事には対訳を作り、日本語の原文が折りたたみに入る。分析の言語は
-    # 決まらない(None)
-    code = "kubectl apply -f deploy.yaml --namespace monitoring --server-side\n" * 20
-    body = f"この記事では、監視の基盤を新しい構成へ移した手順をまとめます。\n\n{code}"
-    assert detect_language(body) is None and not looks_japanese(body)
-    save_notes(conn, "https://a.example/1", "Raw", "解説", body, language)
-    conn.execute(
-        "UPDATE dig_results SET source_note_name = '20261220-1-対訳-Raw', translation_ja = ?",
-        (body,),
-    )
+def test_bilingual_of_undecided_language_is_not_shown(conn, config) -> None:
+    # 日本語の原文が入りうる対訳と、それから作った和訳。題だけの分析で、記事の言語は英語でもありうる
+    save_texts(conn, "https://a.example/1", None, MADE)
+    conn.execute("UPDATE analyses SET source_language = 'en'")
     for moment in (NOW, EXPIRES):
-        found = reasons(conn, config, moment)
-        state = ("shown" if moment is NOW else "expired") if shown else "absent"
-        assert found == {
-            "article:1": {"translation": state},
-            "dig:1": {"explainer": "shown", "bilingual": state},
+        assert reasons(conn, config, moment) == {
+            "article:1": {"translation": "absent"},
+            "dig:1": {"explainer": "shown", "bilingual": "absent"},
         }
-    # ボタンで頼んだ和訳は、訳すときに言語を決めている
-    conn.execute(
-        "INSERT INTO item_translations (item_id, reply_to_message_id, status, translated_at,"
-        " translation_ja) VALUES (1, 5, 'done', ?, '頼んだ和訳')",
-        ("2026-12-21T00:00:00Z",),
-    )
-    assert reasons(conn, config, NOW)["article:1"] == {"translation": "shown"}
-    assert reasons(conn, config, EXPIRES)["article:1"] == {"translation": "shown"}
 
 
 @pytest.mark.parametrize("moment", [NOW, EXPIRES])
 def test_translations_of_a_post_are_never_shown(conn, config, moment) -> None:
     # 前の版は、ホストの別名の投稿を Web の記事として訳した
-    save_texts(conn, "https://mobile.x.com/u/status/1", "20261220-1-対訳-Raw", MADE)
+    save_texts(conn, "https://mobile.x.com/u/status/1", "en", MADE)
     conn.execute(
         "INSERT INTO item_translations (item_id, reply_to_message_id, status, translated_at,"
         " translation_ja) VALUES (1, 5, 'done', ?, '和訳')",
@@ -367,17 +349,14 @@ def reasons(conn, config, now: datetime | None) -> dict[str, dict[str, str]]:
     }
 
 
-def save_texts(conn, url: str, name: str, made: str) -> None:
-    """対訳か原文のノートを持つ深掘り。和訳は、対訳を作ったときだけ残る。"""
-    save_notes(conn, url, "Raw", "解説", "原文か対訳")
-    conn.execute(
-        "UPDATE dig_results SET source_note_name = ?, translation_ja = ?, created_at = ?",
-        (name, "和訳" if "-1-対訳-Raw" in name else None, made),
-    )
+def save_texts(conn, url: str, language: str | None, made: str) -> None:
+    """対訳と、それから作った和訳を持つ深掘り。"""
+    save_notes(conn, url, "Raw", "解説", "対訳", language)
+    conn.execute("UPDATE dig_results SET translation_ja = '和訳', created_at = ?", (made,))
 
 
 def test_expired_text_has_its_own_reason(conn, config) -> None:
-    save_texts(conn, "https://a.example/1", "20261220-1-対訳-Raw", MADE)
+    save_texts(conn, "https://a.example/1", "en", MADE)
     before = datetime(2027, 1, 18, 23, 59, 59, tzinfo=UTC)
     assert reasons(conn, config, before) == {
         "article:1": {"translation": "shown"},
@@ -398,15 +377,16 @@ def test_expired_text_has_its_own_reason(conn, config) -> None:
 
 
 @pytest.mark.parametrize(
-    ("url", "name", "reason"),
+    ("url", "language", "reason"),
     [
-        ("https://a.example/1", "20200101-1-対訳-Raw", "expired"),
-        ("https://a.example/1", "20200101-1-原文-1-対訳-", "absent"),  # 日本語の記事に対訳は無い
-        ("https://x.com/i/web/status/1", "20200101-1-対訳-Raw", "absent"),  # もともと渡さない
+        ("https://a.example/1", "en", "expired"),
+        # 日本語の記事、言語を決めきれない記事、migration 064 より前の深掘り
+        ("https://a.example/1", None, "absent"),
+        ("https://x.com/i/web/status/1", "en", "absent"),  # もともと渡さない
     ],
 )
-def test_reason_does_not_change_when_purge_runs(conn, config, url, name, reason) -> None:
-    save_texts(conn, url, name, "2020-01-01T00:00:00Z")
+def test_reason_does_not_change_when_purge_runs(conn, config, url, language, reason) -> None:
+    save_texts(conn, url, language, "2020-01-01T00:00:00Z")
     before = reasons(conn, config, None)
     assert before == {
         "article:1": {"translation": reason},
@@ -434,22 +414,19 @@ def test_translation_alone_expires_before_and_after_purge(conn, config) -> None:
 
 def test_each_entry_gets_its_own_contents(conn, config) -> None:
     # 記事・配信・深掘りの番号をずらして置き、1 つずつにだけ中身を持たせる
-    items = [
-        add_item(conn, f"https://a.example/{n}", title_ja="見出し", source_language="en")
-        for n in range(1, 4)
-    ]
+    items = [add_item(conn, f"https://a.example/{n}", title_ja="見出し") for n in range(1, 4)]
     add_digest(conn, items[:1])
     conn.execute("UPDATE digests SET digest_date = '2026-12-19'")
     add_digest(conn, items[1:])
-    for item_id, name, made in [
-        (3, "20200101-3-対訳-a", "2020-01-01T00:00:00Z"),
-        (1, "20261220-1-対訳-b", MADE),
+    for item_id, language, made in [
+        (3, "en", "2020-01-01T00:00:00Z"),
+        (1, "en", MADE),
         (2, None, MADE),
     ]:
         conn.execute(
-            "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text, created_at,"
-            " published_at) VALUES (?, 'n', ?, 'カード', ?, ?)",
-            (item_id, name, made, made),
+            "INSERT INTO dig_results (item_id, note_name, card_text, bilingual_language,"
+            " created_at, published_at) VALUES (?, 'n', 'カード', ?, ?, ?)",
+            (item_id, language, made, made),
         )
     conn.execute("INSERT INTO item_notes (item_id, note) VALUES (2, '記事 2 の感想')")
     conn.execute("INSERT INTO digest_notes (digest_id, note) VALUES (2, '配信 2 の感想')")
