@@ -139,6 +139,7 @@ def _generate_digest(
             (digest_date,),
         ).fetchone()
         skipped = bool(existing and not force)
+        old_ids: list[int] = []
         if skipped:
             conn.execute("COMMIT")  # 変更なしで閉じる
         else:
@@ -171,7 +172,7 @@ def _generate_digest(
 
             # 当日候補の最新分析がすべて degraded なら通常ランキングを使わない(min_score=0 等の
             # 許容設定でも degraded 配信の契約を守る)
-            ranked = _all_degraded_candidates(conn, config, digest_date)
+            ranked = _all_degraded_candidates(conn, config, digest_date, old_ids)
             degraded_digest = bool(ranked)
             if not degraded_digest:
                 # 今の重点に当たる記事の点を足す(GH#433)。digest に出す重点の話題のものだけ
@@ -184,6 +185,8 @@ def _generate_digest(
                         for item_id, topic_id in (focus_items or {}).items()
                         if topic_id in focus_ids
                     },
+                    include_item_ids=old_ids,
+                    digest_date=digest_date,
                 )
             if hold_if_empty and not ranked:
                 # 分析の障害の空を「該当なし」として確定しない(GH#191)。下の except が
@@ -333,7 +336,7 @@ def _pending_bookmark_items(
 
 
 def _all_degraded_candidates(
-    conn: sqlite3.Connection, config: Config, digest_date: str
+    conn: sqlite3.Connection, config: Config, digest_date: str, replaced_ids: list[int]
 ) -> list[RankedItem]:
     """LLM 全滅判定: 当日候補全件の最新分析が degraded なら、当日候補をタイトルのみで返す。
 
@@ -343,7 +346,10 @@ def _all_degraded_candidates(
     当日候補が無い(当日の分析が無い)ときは全滅としない(通常のランキングに任せる)。
     """
     start, end = jst_day_bounds_utc(digest_date)
-    rows = [row for row in digest_candidates(conn, config) if start <= row["analyzed_at"] < end]
+    candidates = digest_candidates(
+        conn, config, include_item_ids=replaced_ids, digest_date=digest_date
+    )
+    rows = [row for row in candidates if start <= row["analyzed_at"] < end]
     if not rows or any(row["degraded"] == 0 for row in rows):
         return []
     return [

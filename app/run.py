@@ -412,7 +412,10 @@ def _focus_items(
             "SELECT item_ids FROM digests WHERE digest_date = ?", (digest_date,)
         ).fetchone()
         pool = focus_pool(
-            conn, config, include_item_ids=json.loads(replaced["item_ids"]) if replaced else []
+            conn,
+            config,
+            include_item_ids=json.loads(replaced["item_ids"]) if replaced else [],
+            digest_date=digest_date,
         )
         return select_focus_items(
             conn,

@@ -1788,6 +1788,8 @@ def test_digest_stage_keeps_one_date_when_jst_day_changes(conn, tmp_path, monkey
         "UPDATE analyses SET analyzed_at = ? WHERE item_id = ?",
         ("2026-07-07T00:00:00Z", next_item),
     )
+    # first_day の候補の期限ちょうど。翌日の期限で選ぶと落ちる(GH#777)
+    conn.execute("UPDATE items SET published_at = '2026-07-02T15:00:00Z'")
     topic_id = conn.execute("INSERT INTO focus_topics (name) VALUES ('重点')").lastrowid
     monkeypatch.setattr(
         "app.focus.active_focus", lambda db, config: [FocusEntry(topic_id, "重点", 1)]
@@ -1803,6 +1805,7 @@ def test_digest_stage_keeps_one_date_when_jst_day_changes(conn, tmp_path, monkey
     monkeypatch.setattr(run_module, "today_jst", today)
     monkeypatch.setattr("app.analysis.trend.today_jst", today)
     monkeypatch.setattr("app.digest.builder.today_jst", today)
+    monkeypatch.setattr("app.ranking.ranker.today_jst", today)
 
     class AdvancingEngine:
         name = "codex-cli"
@@ -1827,9 +1830,10 @@ def test_digest_stage_keeps_one_date_when_jst_day_changes(conn, tmp_path, monkey
     )
 
     digest = conn.execute(
-        "SELECT digest_date, trend_json FROM digests WHERE id = ?", (digest_id,)
+        "SELECT digest_date, trend_json, item_ids FROM digests WHERE id = ?", (digest_id,)
     ).fetchone()
     assert digest["digest_date"] == first_day
+    assert old_items[0] in json.loads(digest["item_ids"])
     assert json.loads(digest["trend_json"])["events"][0]["item_ids"] == [old_items[0]]
     assert [
         tuple(row)
