@@ -64,13 +64,13 @@ signal-forge は、相手がどこまで受け取ったかを覚えない。そ�
 
 | 項目 | 中身 |
 |---|---|
-| `title`・`original_title` | 日本語の題と、それと違うときの原題。日本語の題は、分析が付けた見出しのうち、見出しも要約も X の投稿の文のコピーでないと確かめたもの(設計 01 §3 の `analyses.copies_post` が 0)だけを使う。無ければ、Web の記事では原題(それも無ければ null)、X の投稿では null にする。X の投稿の原題は出さない |
+| `title`・`original_title` | 日本語の題と、それと違うときの原題。日本語の題は、分析が付けた見出し。無ければ、Web の記事では原題(それも無ければ null)、X の投稿では null にする。X の投稿の原題は出さない |
 | `url`・`is_post`・`source`・`published_at` | 元の記事の URL、X の投稿か、取得元の名前、公開の時刻(分からなければ null) |
 | `language` | 元の記事の言語(`ja`・`en`・`zh`・`ko`・`other`)。決められなければ null |
 | `analyzed` | 分析できたか。false なら、下の分野・話題・要約・示唆・理由は null |
 | `body_missing` | 本文を取れず、題などから作った要約か |
 | `category`・`topic` | 分野(設計 01 §3 の `analyses.category` と同じ値)と話題(無ければ null) |
-| `summary`・`implication`・`reason` | 要約、自分への示唆、届いた理由。`summary` も、コピーでないと確かめたときだけ出し、ほかは null にする |
+| `summary`・`implication`・`reason` | 要約、自分への示唆、届いた理由 |
 | `reaction` | 最新の反応(`useful`・`dig`・`known`・`noise`)。無ければ null |
 | `read`・`dismissed` | 読んだにしてあるか、不要にしてあるか(true か false) |
 | `kept_at` | 保存版にした時刻。保存版でなければ null |
@@ -89,13 +89,13 @@ signal-forge は、相手がどこまで受け取ったかを覚えない。そ�
 |---|---|
 | `article`・`created_at`・`angle` | 記事の `id`、作った時刻、頼んだときの観点(無ければ null) |
 | `review` | 別の AI のレビューの結果。設計 01 §7 の `review_status` と同じ値 |
-| `card` | カードの中身(設計 01 §7 の `dig_results.card_json`)。migration 063 を当てる前に作ったものは null。中の `title` は、X の投稿の文のコピーでありうるときは null |
+| `card` | カードの中身(設計 01 §7 の `dig_results.card_json`)。migration 062 を当てる前に作ったものは null |
 | `questions` | 質問の数を、`waiting`(返事待ち)・`answered`・`failed` に分けたもの |
 | `texts` | 読める長い文(§6)。`explainer` = 解説、`bilingual` = 対訳 |
 
 ### investigation(出来事の調査)
 
-`news`(出来事の `id`。頼んだ後に配信を作り直したら、中身が同じでも null。配信を届ける前に CLI で頼んだ調査も、作り直しを見分けられないので null)、`date`、`title`、`summary`、`state`(§5)、`requested_at`、`finished_at`、`card`(設計 01 §7 の `news_investigations.card_json`。できていないときと、migration 063 を当てる前に作ったものは null)、`texts`(`note` = 調査のノート)を持つ。`title` と `summary` は、頼んだときの出来事のもの。
+`news`(出来事の `id`。頼んだ後に配信を作り直したら、中身が同じでも null。配信を届ける前に CLI で頼んだ調査も、作り直しを見分けられないので null)、`date`、`title`、`summary`、`state`(§5)、`requested_at`、`finished_at`、`card`(設計 01 §7 の `news_investigations.card_json`。できていないときと、migration 062 を当てる前に作ったものは null)、`texts`(`note` = 調査のノート)を持つ。`title` と `summary` は、頼んだときの出来事のもの。
 
 ## 5. 依頼の状態
 
@@ -122,22 +122,9 @@ X や投稿者から削除を求められた記事を取り下げとして出す
 
 ## 8. 出さないもの
 
-- 記事の抽出本文と、X の投稿の本文。X の投稿の原題、カードの引用、対訳、和訳も出さない。短い投稿では LLM が投稿の文をそのまま見出しや要約にすることがあるので、下の表のとおり除く。
+- 記事の抽出本文と、X の投稿の本文。X の投稿の原題、カードの引用、対訳、和訳も出さない。
 - Telegram に送った文(`card_text`)、vault の path、費用、内部のエラーの内容。
-- 要約や解説は LLM の文で、もとの文の語句を短く含むことがある(設計 01 §7)。
-
-X の投稿の文が欄へ届く経路と、除き方は次のとおり。コピーかどうかは、文字の種類・空白・記号・URL を除いた文の一方が、もう一方を含むかで決める(`app/normalize.py` の copies_text)。言い換えは対象にしない。語を省いて縮めた見出しも、続けて一致しなければ対象にしない。ごく短い投稿では、たまたま同じ語を含む見出しも除かれる。
-
-| 欄 | 投稿の文が届く経路 | 除き方 |
-|---|---|---|
-| `article` の `title`・`summary` | 投稿の分析と、リンク先を読めなかったブックマークの分析。同じプロンプトに入った、ほかの記事の投稿と配信済みの見出し | `analyses.copies_post` が 0 のものだけを出す(決め方は設計 03 §3.3) |
-| `article` の `original_title` | 投稿の原題 | 投稿では出さない。リンク付きのブックマークは原題を持たない |
-| `dig` の `card` の `title` | 投稿の題と本文、材料に渡した分析の要約 | 生成のときに題と本文と比べて除く。分析の `copies_post` が 0 でなければ、比べずに除く |
-| `dig` の `card` の `quotes` | 投稿からの引用 | 投稿では空にする |
-| `texts` | 解説、対訳、和訳、調査のノート | 一覧には、文の有無と長さと `rev` だけを出す。投稿の対訳と和訳は、あることも出さない。文を渡すときの除き方は GH#765 で決める |
-| `investigation` の `card` の `materials` の `title` | 手元の記事の見出しと原題、検索で足した投稿 | 設計 01 §7 の `news_investigations.card_json` の条件で除く |
-| 上のほかの LLM の文(`implication`・`reason`・`topic`、`news` と `investigation` の文、カードのほかの欄) | 分析と生成の材料 | 除かない。自分に向けた説明か、複数の材料のまとめで、投稿をそのままコピーする欄ではない |
-| `dig` の `angle` | 自分が書いた観点 | 除かない |
+- LLM が書いた文(見出し、要約、解説、カードの各欄)は、X の投稿でも出す。もとの文の語句を含むことがあり、短い投稿の見出しと要約は、投稿とほぼ同じ文になることもある(ADR 0008 の決定 3)。
 
 ## 9. 受け取る側の守ること
 

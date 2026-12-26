@@ -143,7 +143,7 @@ from app.investigate import (
 from app.investigate import close_failed as close_investigation_failed
 from app.investigate_ledger import has_unsent_investigations
 from app.jst import today_jst
-from app.normalize import copies_text, is_x_url
+from app.normalize import is_x_url
 from app.prompting import fill_template, sanitize, sanitize_body
 from app.vault_guard import VaultGuard
 
@@ -1036,7 +1036,7 @@ def _select_from_digest(
                i.title, i.author, i.published_at, i.canonical_url,
                d.extracted_text, d.language,
                date(d.extracted_at, '+9 hours') AS fetched_date,
-               a.title_ja, a.summary, a.copies_post
+               a.title_ja, a.summary
         FROM digests g
         JOIN json_each(g.item_ids) AS listed
         JOIN items i ON i.id = listed.value
@@ -1073,7 +1073,6 @@ def _select_from_digest(
                 language=row["language"],
                 title_ja=row["title_ja"],
                 summary=row["summary"],
-                copies_post=row["copies_post"],
                 fetched_date=row["fetched_date"],
                 from_digest=True,
             )
@@ -1206,7 +1205,7 @@ def _dig_one(
         else note_body
     )
     card_text = _card_text(config, candidate, draft, note_name, source_note_name, review)
-    card_json = _card_json(candidate, draft)
+    card_json = _card_json(draft, excerpts=not is_tweet_body)
     review_findings = None
     if review is not None and review.status in ("clean", "revised", "revise_failed"):
         review_findings = json.dumps(
@@ -2219,22 +2218,16 @@ def _card_text(
     )
 
 
-def _card_json(candidate: DigCandidate, draft: DigDraft) -> str:
+def _card_json(draft: DigDraft, *, excerpts: bool) -> str:
     """外のアプリへ渡すカードの中身(ADR 0008。欄の形は設計 01 §7)。
 
-    Telegram のカードと同じ材料を、escape も長さの打ち切りもせずに欄へ分ける。投稿の文の
-    コピーでありうる題と、X の投稿からの引用は入れない。引用への一言は、引用が無いと意味を成さない
-    ので、一緒に外す。
+    Telegram のカードと同じ材料を、escape も長さの打ち切りもせずに欄へ分ける。excerpts=False
+    (X の投稿)なら引用を入れない。引用への一言は引用が無いと意味を成さないので、一緒に外す。
     """
-    is_post = is_x_url(candidate.canonical_url)
-    # 分析の要約も材料に渡すので、投稿の文でありうる要約なら、比べずに外す
-    copied = candidate.summary is not None and candidate.copies_post != 0
-    if is_post and not copied:
-        copied = any(copies_text(draft.title_ja, t) for t in (candidate.title, candidate.body))
-    quotes = [] if is_post else draft.quotes
+    quotes = draft.quotes if excerpts else []
     return json.dumps(
         {
-            "title": None if copied else draft.title_ja.strip(),
+            "title": draft.title_ja.strip(),
             "writer_stance": draft.writer_stance.strip(),
             "for_you": draft.for_you.strip(),
             "for_world": draft.for_world.strip(),

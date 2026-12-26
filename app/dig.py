@@ -243,7 +243,6 @@ class DigCandidate:
     language: str | None
     title_ja: str | None  # 既存分析(あれば)
     summary: str | None
-    copies_post: int | None  # 既存分析の見出しか要約が、X の投稿の文のコピーか(analyses の列)
     # 同じ item の前回の解説ノート(調べ直し = done からの再指定。GH#137)。新しいノートからリンクする
     previous_note_name: str | None = None
     # 本文を取得・抽出した JST の日付(documents.extracted_at)。原文・対訳ノートの fetched に
@@ -264,7 +263,7 @@ _QUEUE_CANDIDATE_SELECT = """
            i.title, i.author, i.published_at, i.canonical_url,
            d.extracted_text, d.language,
            date(d.extracted_at, '+9 hours') AS fetched_date,
-           a.title_ja, a.summary, a.copies_post,
+           a.title_ja, a.summary,
            (SELECT r.note_name FROM dig_results r
             WHERE r.item_id = q.item_id AND r.published_at IS NOT NULL
             ORDER BY r.id DESC LIMIT 1) AS previous_note_name
@@ -303,7 +302,6 @@ def _queue_candidate(row: sqlite3.Row, *, now_started_at: str | None = None) -> 
         language=row["language"],
         title_ja=row["title_ja"],
         summary=row["summary"],
-        copies_post=row["copies_post"],
         previous_note_name=row["previous_note_name"],
         fetched_date=row["fetched_date"],
         on_demand=now_started_at is not None,

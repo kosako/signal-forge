@@ -35,10 +35,8 @@ from pydantic import BaseModel, Field
 from app.analysis.analyzer import (
     MAX_TITLE,
     ItemAnalysis,
-    _copies_post,
     _item_block,
     _load_rows,
-    _prompt_posts,
     _recent_titles,
 )
 from app.analysis.llm import (
@@ -354,10 +352,6 @@ def _review_batch(
     """1 束を確かめ、欠けた分析と重複 ID の件数を返す。失敗は台帳に残して送出する。"""
     item_rows = {row["id"]: row for row in _load_rows(conn, [a["item_id"] for a in batch])}
     prompt = build_review_prompt(config, profile_body, recent_titles, batch, item_rows)
-    prompt_posts = _prompt_posts(conn, item_rows.values())
-    for analysis_row in batch:  # 最初の分析もプロンプトに入る
-        if analysis_row["copies_post"] != 0:
-            prompt_posts += [analysis_row["title_ja"] or "", analysis_row["summary"]]
     try:
         result = engine.complete_structured(
             prompt, ReviewBatch, timeout_s=config.analysis_review.timeout_s
@@ -397,16 +391,7 @@ def _review_batch(
                 fixed = reviewed.analysis  # 行は確かめた分析の item に足す(中の item_id は使わない)
                 changed = changed_fields(analysis_row, fixed)
             if fixed is not None and changed:
-                fixed_id = _insert_fixed(
-                    conn,
-                    analysis_row,
-                    item_rows[item_id],
-                    fixed,
-                    engine,
-                    prompt_hash,
-                    run_id,
-                    prompt_posts,
-                )
+                fixed_id = _insert_fixed(conn, analysis_row, fixed, engine, prompt_hash, run_id)
                 _insert_review(conn, analysis_row, call_id, "fixed", fixed_id, changed, reviewed)
                 counts.fixed += 1
                 for name in changed:
@@ -506,12 +491,10 @@ def _still_latest(conn: sqlite3.Connection, analysis_row: sqlite3.Row) -> bool:
 def _insert_fixed(
     conn: sqlite3.Connection,
     analysis_row: sqlite3.Row,
-    item_row: sqlite3.Row,
     fixed: ItemAnalysis,
     engine: AnthropicApiEngine,
     prompt_hash: str,
     run_id: str | None,
-    prompt_posts: list[str],
 ) -> int:
     """直した分析を analyses に足す。費用は台帳(analysis_review_calls)に数えるので、ここは 0。"""
     cursor = conn.execute(
@@ -519,8 +502,8 @@ def _insert_fixed(
         INSERT INTO analyses
           (item_id, run_id, title_ja, summary, category, topic, relevance_score, novelty,
            negative_labels, recommendation_reason, implication, degraded, engine, model,
-           prompt_version, input_hash, extraction_failed, source_language, copies_post)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+           prompt_version, input_hash, extraction_failed, source_language)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
         """,
         (
             analysis_row["item_id"],
@@ -541,11 +524,6 @@ def _insert_fixed(
             analysis_row["extraction_failed"],
             # 元の記事の言語は入力から決めた値で、直した中身に依らない(GH#439)
             analysis_row["source_language"],
-            # 直す前がコピーか未確認なら引き継ぐ。投稿の文は消えていることがあり、比べ直しても
-            # コピーでないとは言えない
-            _copies_post(item_row, fixed.title_ja, fixed.summary, prompt_posts)
-            if analysis_row["copies_post"] == 0
-            else analysis_row["copies_post"],
         ),
     )
     return int(cursor.lastrowid)

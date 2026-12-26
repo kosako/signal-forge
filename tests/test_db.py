@@ -225,7 +225,6 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (60, "060_item_keeps.sql"),
         (61, "061_dig_results_kept_note.sql"),
         (62, "062_card_json.sql"),
-        (63, "063_analyses_copies_post.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -258,7 +257,6 @@ def test_processed_callbacks_migration_preserves_existing_rows(tmp_path: Path) -
         "060_item_keeps.sql",
         "061_dig_results_kept_note.sql",
         "062_card_json.sql",
-        "063_analyses_copies_post.sql",
     ]
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
     assert conn.execute("PRAGMA table_list('processed_callbacks')").fetchone()["strict"] == 1
@@ -295,7 +293,6 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
         "060_item_keeps.sql",
         "061_dig_results_kept_note.sql",
         "062_card_json.sql",
-        "063_analyses_copies_post.sql",
     ]
     rows = conn.execute("SELECT kind, value, signal_date, callback_id FROM signals").fetchall()
     assert [tuple(row) for row in rows] == [("survey_patrol", "yes", "2026-11-20", None)]
@@ -342,7 +339,6 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
         "060_item_keeps.sql",
         "061_dig_results_kept_note.sql",
         "062_card_json.sql",
-        "063_analyses_copies_post.sql",
     ]
     assert [
         tuple(row)
@@ -396,7 +392,6 @@ def test_investigation_generation_migration_preserves_children(tmp_path: Path) -
         "060_item_keeps.sql",
         "061_dig_results_kept_note.sql",
         "062_card_json.sql",
-        "063_analyses_copies_post.sql",
     ]
     rows = conn.execute(
         "SELECT id, generation_key, event_index, request_callback_id "
@@ -443,10 +438,7 @@ def test_card_json_migration_leaves_existing_rows_null(tmp_path: Path) -> None:
     conn.execute(add_dig, ("前",))
     conn.execute(add_investigation, (1,))
 
-    assert apply_migrations(conn, db_path) == [
-        "062_card_json.sql",
-        "063_analyses_copies_post.sql",
-    ]
+    assert apply_migrations(conn, db_path) == ["062_card_json.sql"]
     conn.execute(add_dig, ("後",))
     conn.execute(add_investigation, (2,))
 
@@ -454,69 +446,6 @@ def test_card_json_migration_leaves_existing_rows_null(tmp_path: Path) -> None:
         assert [row[0] for row in conn.execute(f"SELECT card_json FROM {table}")] == [None, None]
         with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
             conn.execute(f"UPDATE {table} SET card_json = '壊れた JSON'")
-    conn.close()
-
-
-def test_copies_post_migration_marks_only_safe_rows(tmp_path: Path) -> None:
-    # 投稿の文を渡していないと分かる過去の分析だけを 0 にし、残りは NULL(確かめていない)のままにする
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in MIGRATIONS_DIR.glob("*.sql"):
-        if int(path.name[:3]) <= 62:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-    db_path = tmp_path / "intel.db"
-    conn = connect(db_path)
-    apply_migrations(conn, db_path, migrations_dir=before)
-    conn.execute(
-        "INSERT INTO sources (id, type, name) VALUES (8, 'rss', 'f'), (9, 'x', 'x:bookmark')"
-    )
-    old, new = "2026-12-22T22:57:18Z", "2026-12-22T22:57:19Z"
-    cases = [
-        (8, "https://a.example/1", new, 0),
-        (8, "https://linux.com/1", new, 0),
-        (8, "https://x.company/1", new, 0),
-        (8, "https://a.example/mobile.twitter.com/1", new, 0),
-        (8, "https://x.com", old, None),
-        (8, "https://x.com/u/status/1", old, None),
-        (8, "https://mobile.twitter.com/u/status/2", old, None),
-        (9, "https://x.com/i/web/status/3", old, None),
-        (9, "https://a.example/2", old, 0),  # 投稿の文を渡すようになる前
-        (9, "https://a.example/3", new, None),
-    ]
-    for number, (source, url, analyzed_at, _) in enumerate(cases, start=1):
-        conn.execute(
-            "INSERT INTO items (id, source_id, url, canonical_url, content_hash)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (number, source, url, url, f"sha256:{number}"),
-        )
-        conn.execute(
-            "INSERT INTO analyses (item_id, summary, category, relevance_score, novelty,"
-            " recommendation_reason, implication, engine, model, prompt_version, input_hash,"
-            " analyzed_at) VALUES (?, '要約', 'その他', 0, 'new', 'r', 'i', 'codex-cli', 'm', 'v',"
-            " 'h', ?)",
-            (number, analyzed_at),
-        )
-    # 062 の版が記帳したカードは、題を確かめていないので残さない
-    conn.execute(
-        "INSERT INTO dig_results (item_id, note_name, card_text, card_json)"
-        " VALUES (1, 'n', 'カード', '{}')"
-    )
-    conn.execute(
-        "INSERT INTO digests (id, digest_date, markdown, item_ids, item_count)"
-        " VALUES (1, '2026-12-25', '# md', '[1]', 1)"
-    )
-    conn.execute(
-        "INSERT INTO news_investigations"
-        " (digest_id, generation_key, event_index, label, summary, item_ids, card_json)"
-        " VALUES (1, 'k', 1, '出来事', '要約', '[1]', '{}')"
-    )
-
-    assert apply_migrations(conn, db_path) == ["063_analyses_copies_post.sql"]
-
-    rows = conn.execute("SELECT copies_post FROM analyses ORDER BY item_id").fetchall()
-    assert [row[0] for row in rows] == [expected for *_, expected in cases]
-    for table in ("dig_results", "news_investigations"):
-        assert conn.execute(f"SELECT card_json FROM {table}").fetchone()[0] is None
     conn.close()
 
 
@@ -1474,7 +1403,6 @@ def test_weekly_evidence_migration_clears_x_titles_only(tmp_path: Path) -> None:
         "060_item_keeps.sql",
         "061_dig_results_kept_note.sql",
         "062_card_json.sql",
-        "063_analyses_copies_post.sql",
     ]
 
     after = [

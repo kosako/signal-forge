@@ -14,8 +14,7 @@ from app.cli import app
 from app.config import Config
 from app.db import apply_migrations, connect
 from app.reader_list import reader_list
-from tests.test_delivery import add_digest
-from tests.test_delivery import add_item as add_analyzed_item
+from tests.test_delivery import add_digest, add_item
 
 NOW = datetime(2026, 12, 26, 3, 0, tzinfo=UTC)
 MADE = "2026-12-20T00:00:00Z"  # 期限(30 日)は 2027-01-19
@@ -47,13 +46,6 @@ def conn(db_path: Path) -> sqlite3.Connection:
 def config(tmp_path: Path, db_path: Path) -> Config:
     (tmp_path / "config.toml").write_text(f'[storage]\ndb_path = "{db_path}"\n')
     return Config(config_dir=tmp_path)
-
-
-def add_item(conn, url: str, **kwargs) -> int:
-    """分析の時に、投稿の文のコピーでないと確かめた記事。"""
-    item_id = add_analyzed_item(conn, url, **kwargs)
-    conn.execute("UPDATE analyses SET copies_post = 0 WHERE item_id = ?", (item_id,))
-    return item_id
 
 
 def seed(conn) -> None:
@@ -303,9 +295,9 @@ CHANGES = [
     (
         "INSERT INTO analyses (item_id, title_ja, summary, category, relevance_score, novelty,"
         " recommendation_reason, implication, engine, model, prompt_version, input_hash,"
-        " analyzed_at, copies_post) SELECT item_id, '付け直した題', summary, category,"
+        " analyzed_at) SELECT item_id, '付け直した題', summary, category,"
         " relevance_score, novelty, recommendation_reason, implication, engine, model,"
-        " prompt_version, 'sha256:n', '2099-01-01T00:00:00Z', 0 FROM analyses WHERE item_id = 2",
+        " prompt_version, 'sha256:n', '2099-01-01T00:00:00Z' FROM analyses WHERE item_id = 2",
         {"article:2"},
     ),
     # --force の作り直し。同じ行の中身だけが変わる
@@ -480,29 +472,22 @@ def test_post_text_never_comes_out(conn, config, url) -> None:
 
 
 @pytest.mark.parametrize(
-    ("url", "copies_post", "shown"),
+    ("url", "original"),
     [
-        ("https://x.com/i/web/status/1", 0, True),
-        ("https://x.com/i/web/status/1", 1, False),
-        ("https://x.com/i/web/status/1", None, False),  # 確かめていない(migration 063 より前)
-        # リンク付きのブックマークは、リンク先を読めないと、投稿の文から分析する
-        ("https://a.example/post", 0, True),
-        ("https://a.example/post", 1, False),
-        ("https://a.example/post", None, False),
+        ("https://x.com/i/web/status/1", None),
+        ("https://mobile.x.com/u/status/1", None),
+        ("https://a.example/post", "原題"),
     ],
 )
-def test_copy_of_post_in_analysis_is_not_listed(conn, config, url, copies_post, shown) -> None:
-    item_id = add_item(conn, url, title="原題", title_ja="見出し")
-    conn.execute("UPDATE analyses SET copies_post = ?", (copies_post,))
-    summary = conn.execute("SELECT summary FROM analyses").fetchone()[0]
+def test_headline_and_summary_are_listed_for_posts_too(conn, config, url, original) -> None:
+    # LLM が書いた見出しと要約は、投稿でも渡す(ADR 0008)。渡さないのは投稿の原題
+    item_id = add_item(conn, url, title="原題", title_ja="見出し", summary="要約の文")
     add_digest(conn, [item_id])
 
     article = entries(conn, config)[f"article:{item_id}"]
 
-    web = None if article["is_post"] else "原題"  # Web の記事は、見出しの代わりに原題を出せる
-    expected = ("見出し", web, summary) if shown else (web, None, None)
-    assert (article["title"], article["original_title"], article["summary"]) == expected
-    assert article["reason"] is not None  # 自分に向けて書いた欄は残す
+    shown = (article["title"], article["original_title"], article["summary"])
+    assert shown == ("見出し", original, "要約の文")
 
 
 def test_source_text_of_unpublished_dig_is_not_listed(conn, config) -> None:
@@ -522,14 +507,18 @@ def test_article_without_analysis_shows_only_web_title(conn, config, url, shown)
     assert entries(conn, config)[f"article:{item_id}"]["title"] == shown
 
 
-def test_failed_analysis_has_no_summary(conn, config) -> None:
+@pytest.mark.parametrize(
+    ("url", "title"), [("https://a.example/d", "Raw"), ("https://x.com/u/status/1", None)]
+)
+def test_failed_analysis_has_no_summary(conn, config, url, title) -> None:
+    # 分析に失敗した行の要約は、LLM の文ではなく原題
     item_id = add_item(
-        conn, "https://a.example/d", title="Raw", summary="Raw", degraded=1, extraction_failed=1
+        conn, url, title="Raw", title_ja=None, summary="Raw", degraded=1, extraction_failed=1
     )
     add_digest(conn, [item_id], status="degraded")
     found = entries(conn, config)
     article = found[f"article:{item_id}"]
-    assert (article["title"], article["analyzed"], article["body_missing"]) == ("Raw", False, False)
+    assert (article["title"], article["analyzed"], article["body_missing"]) == (title, False, False)
     assert {article[key] for key in ("summary", "implication", "reason", "category", "topic")} == {
         None
     }

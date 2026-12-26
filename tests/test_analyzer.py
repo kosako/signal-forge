@@ -732,8 +732,7 @@ def test_unread_bookmark_post_text_is_not_kept_in_degraded_row(conn, tmp_path) -
     engine = FakeEngine([LLMError("落ちた")] * 2)
     with pytest.raises(FullDegradationError):
         analyze_selected(conn, make_config(tmp_path), engine, "p", [item_id], logger)
-    row = conn.execute("SELECT summary, copies_post FROM analyses").fetchone()
-    assert tuple(row) == ("(タイトルなし)", 0)
+    assert conn.execute("SELECT summary FROM analyses").fetchone()[0] == "(タイトルなし)"
 
 
 def test_post_text_is_not_added_when_body_is_enough(conn, tmp_path) -> None:
@@ -850,133 +849,6 @@ EN_BODY = (
     "The team released a new version of the tool. It is faster and uses less memory than "
     "the previous release, and the changes are described in the notes."
 )
-
-
-@pytest.mark.parametrize(
-    ("url", "title", "body", "headline", "summary", "expected"),
-    [
-        ("https://x.com/u/status/1", None, "短い投稿です。続きの文", "短い投稿です", "要約", 1),
-        # 投稿の URL は、除いた形でも比べる。空白なしで続く文は残す
-        ("https://x.com/u/status/1", None, "https://t.co/a。次の文", "次の文という指摘", "要約", 1),
-        ("https://x.com/u/status/1", None, "https://t.co/a", "https://t.co/a", "要約", 1),
-        # 括弧で囲んだ URL の後ろの英字と、空白なしで続く文字も残す
-        ("https://x.com/u/status/1", None, "新版（https://t.co/a）APIを", "新版APIを", "要約", 1),
-        ("https://x.com/u/status/1", None, "新版(https://t.co/a)APIを", "新版APIを", "要約", 1),
-        (
-            "https://x.com/u/status/1",
-            None,
-            "速報 新版 https://t.co/aを公開",
-            "新版を公開",
-            "要約",
-            1,
-        ),
-        ("https://x.com/u/status/1", None, "投稿 https://t.co/a", "投稿という指摘", "要約", 1),
-        ("https://mobile.x.com/u/status/1", None, "前の文。\n次", "見出し", "前の文。次", 1),
-        ("https://x.com/u/status/1", None, "短い投稿です", "別の見出し", "別の要約", 0),
-        ("https://x.com/u/status/1", "投稿の\n文", "", "投稿の 文", "要約", 1),
-        ("https://x.com/u/status/1", "投稿の文", "", "", "要約", 1),  # 空の見出しは題に戻る
-        ("https://x.com/u/status/1", None, "", "見出し", "要約", 0),
-        ("https://a.example/1", "記事の題", "記事の本文", "記事の題", "記事の本文", 0),
-    ],
-)
-def test_copy_of_post_is_recorded(
-    conn, tmp_path, url, title, body, headline, summary, expected
-) -> None:
-    # 投稿の文は TTL で消えるので、コピーかどうかは分析の時に決めて残す(GH#763)
-    item_id = add_item(conn, url, title=title, body=body)
-    answer = analysis_for(item_id, title_ja=headline, summary=summary)
-
-    analyze_selected(
-        conn,
-        make_config(tmp_path),
-        FakeEngine([AnalysisBatch(results=[answer])]),
-        "p",
-        [item_id],
-        logger,
-    )
-
-    assert conn.execute("SELECT copies_post FROM analyses").fetchone()[0] == expected
-
-
-OTHER_POST = "公開後に取り消せない判断の見極め方"  # 記号を除いて 16 字
-
-
-@pytest.mark.parametrize(
-    ("post", "output", "expected"),
-    [
-        (OTHER_POST, f"{OTHER_POST}という記事", 1),
-        (f"24 日目。{OTHER_POST}です", OTHER_POST, 1),
-        (f"24 日目。{OTHER_POST}です", OTHER_POST[:15], 1),
-        (f"24 日目。{OTHER_POST}です", OTHER_POST[:14], 0),  # 短い一致は偶然でありうる
-        ("短い投稿", "短い投稿という見出し", 0),
-    ],
-)
-@pytest.mark.parametrize("field", ["title_ja", "summary"])
-@pytest.mark.parametrize("answered", ["together", "alone"])
-def test_copy_of_another_post_in_the_prompt_is_recorded(
-    conn, tmp_path, answered, field, post, output, expected
-) -> None:
-    # 同じ投稿の英語版と日本語版が並ぶと、片方の文がもう片方の見出しに使われる
-    source = add_item(conn, "https://x.com/u/status/1", title=None, body=post)
-    other = add_item(conn, "https://a.example/1")
-    copied = analysis_for(other, **{field: output})
-    if answered == "together":
-        batches = [AnalysisBatch(results=[analysis_for(source), copied])]
-    else:  # 応答に無かった記事だけを、単独で分析し直す
-        batches = [
-            AnalysisBatch(results=[analysis_for(source)]),
-            AnalysisBatch(results=[copied]),
-        ]
-
-    analyze_selected(conn, make_config(tmp_path), FakeEngine(batches), "p", [source, other], logger)
-
-    rows = dict(conn.execute("SELECT item_id, copies_post FROM analyses").fetchall())
-    assert rows == {source: 0, other: expected}
-
-
-@pytest.mark.parametrize(("confirmed", "expected"), [(0, 0), (1, 1), (None, 1)])
-def test_copy_of_delivered_headline_is_recorded_unless_confirmed(
-    conn, tmp_path, pinned_today, confirmed, expected
-) -> None:
-    # 配信済みの見出しもプロンプトに入る。その見出しが投稿の文のコピーでありうるときだけ比べる
-    delivered = add_analyzed(conn, "https://a.example/1", title="Old", title_ja=OTHER_POST)
-    conn.execute("UPDATE analyses SET copies_post = ?", (confirmed,))
-    add_sent_digest(conn, pinned_today, 1, [delivered], sent_item_ids=[delivered])
-    item = add_item(conn, "https://a.example/2")
-    answer = AnalysisBatch(results=[analysis_for(item, title_ja=OTHER_POST)])
-
-    analyze_selected(conn, make_config(tmp_path), FakeEngine([answer]), "p", [item], logger)
-
-    row = conn.execute("SELECT copies_post FROM analyses WHERE item_id = ?", (item,)).fetchone()
-    assert row[0] == expected
-
-
-@pytest.mark.parametrize(
-    ("response", "headline", "expected"),
-    [
-        (httpx.Response(404), "別の見出し", 0),
-        (httpx.Response(404), None, 1),
-        # リンク先を読めたら投稿の文は渡さないので、同じ語があってもコピーではない
-        (httpx.Response(200, html=ARTICLE_HTML), None, 0),
-    ],
-)
-def test_copy_of_bookmarked_post_is_recorded_on_linked_page(
-    conn, tmp_path, response, headline, expected
-) -> None:
-    tweet = x.linked_tw("b1", "https://a.example/post", text=POST)
-    item_id = bookmarked_item(conn, tmp_path, tweet, response)
-    answer = analysis_for(item_id, title_ja=headline or POST[:40])
-
-    analyze_selected(
-        conn,
-        make_config(tmp_path),
-        FakeEngine([AnalysisBatch(results=[answer])]),
-        "p",
-        [item_id],
-        logger,
-    )
-
-    assert conn.execute("SELECT copies_post FROM analyses").fetchone()[0] == expected
 
 
 def test_source_language_recorded_from_body_then_title(conn, tmp_path) -> None:

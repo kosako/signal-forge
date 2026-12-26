@@ -7,7 +7,7 @@
   無くなった項目だけを返す。時刻で続きを取らないのは、時刻を残さずに変わるものがあるため
   (⭐ を外す、期限で消える、--force で作り直す)
 - 長い文は載せず、有るかどうかと rev・消す時刻だけを載せる
-- 期限なしで渡す中身に、X の投稿の文を入れない
+- X の投稿の本文・原題・引用は渡さない。LLM が書いた見出しと要約は、投稿でも渡す
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.config import Config
 from app.models import link_host, parse_focus_json, parse_news_json
-from app.normalize import is_x_url, shareable_title
+from app.normalize import is_x_url
 
 VERSION = 1
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
@@ -137,7 +137,6 @@ class _Reader:
                    analyses.summary, analyses.implication, analyses.recommendation_reason,
                    analyses.category, analyses.topic,
                    analyses.degraded, analyses.extraction_failed, analyses.source_language,
-                   analyses.copies_post,
                    item_keeps.kept_at, dig_dismissals.item_id IS NOT NULL AS dismissed
             FROM items
             JOIN sources ON sources.id = items.source_id
@@ -182,9 +181,7 @@ class _Reader:
         analyzed = row["analysis_id"] is not None and not row["degraded"]
         is_post = is_x_url(row["canonical_url"])
         original = None if is_post else row["title"]  # 投稿の原題は、投稿の文でありうる
-        title = shareable_title(
-            row["canonical_url"], row["title"], row["title_ja"], row["copies_post"]
-        )
+        title = row["title_ja"] or original or None
         return {
             "id": f"article:{row['id']}",
             "type": "article",
@@ -200,7 +197,7 @@ class _Reader:
             "body_missing": analyzed and bool(row["extraction_failed"]),
             "category": row["category"] if analyzed else None,
             "topic": row["topic"] if analyzed else None,
-            "summary": row["summary"] if analyzed and row["copies_post"] == 0 else None,
+            "summary": row["summary"] if analyzed else None,
             "implication": row["implication"] if analyzed else None,
             "reason": row["recommendation_reason"] if analyzed else None,
         }

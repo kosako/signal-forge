@@ -24,7 +24,7 @@ import os
 import secrets
 import sqlite3
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -43,7 +43,6 @@ from app.config import Config
 from app.db import record_budget_cut
 from app.language import detect_language, has_language_text
 from app.models import body_unread
-from app.normalize import copies_text, is_x_url
 from app.prompting import fill_template, sanitize, sanitize_body
 
 PROMPT_VERSION = "analyze-v004"
@@ -58,7 +57,6 @@ ANALYZE_LOCK_SUFFIX = ".analyze.lock"
 
 # サニタイズの長さ上限(設計 03 §3.2)
 MAX_TITLE = 300
-OTHER_POST_MIN = 15  # ほかの記事の投稿の文と、この字数以上重なればコピーとみなす(_copies_post)
 MAX_AUTHOR = 100
 MAX_SOURCE = 100
 
@@ -203,7 +201,6 @@ def _analyze_chunk(
 ) -> dict[str, int]:
     rows = _load_rows(conn, chunk_ids)
     prompt = build_prompt(config, profile_body, recent_titles, rows)
-    prompt_posts = _prompt_posts(conn, rows)
     chunk_hash = _prompt_hash(prompt)
 
     results: dict[int, ItemAnalysis] = {}
@@ -320,7 +317,6 @@ def _analyze_chunk(
                     answered_by[row["id"]],
                     hashes[row["id"]],
                     run_id,
-                    prompt_posts,
                     degraded=False,
                 )
                 counts["analyzed"] += 1
@@ -464,12 +460,7 @@ def _extraction_status(row: sqlite3.Row) -> str:
 
 
 def _recent_titles(conn: sqlite3.Connection) -> list[str]:
-    """直近 RECENT_DAYS 日に配信した記事の見出し(既知判定の参照データ。設計 03 §3.2)。"""
-    return [title for title, _ in _recent_headlines(conn)]
-
-
-def _recent_headlines(conn: sqlite3.Connection) -> list[tuple[str, bool]]:
-    """(配信した記事の見出し, X の投稿の文のコピーでないと確かめたものか)。
+    """直近 RECENT_DAYS 日に配信した記事の見出し(既知判定の参照データ。設計 03 §3.2)。
 
     「配信済み」は記事単位の送信台帳(digest_messages の記事の行)で決める。digests.item_ids
     だけで作ると、配信に失敗して届いていない記事まで既知になる。見出しは配信に使ったもの
@@ -485,20 +476,18 @@ def _recent_headlines(conn: sqlite3.Connection) -> list[tuple[str, bool]]:
             AND digests.digest_date >= date('now', '+9 hours', ?)  -- digest_date は JST 暦日
         ),
         headlines AS (
-          SELECT coalesce(nullif(a.title_ja, ''), nullif(items.title, '')) AS title,
-                 a.copies_post IS 0 AS confirmed
+          SELECT coalesce(
+                   nullif((SELECT a.title_ja FROM analyses AS a WHERE a.item_id = items.id
+                           ORDER BY a.analyzed_at DESC, a.id DESC LIMIT 1), ''),
+                   nullif(items.title, '')
+                 ) AS title
           FROM delivered JOIN items ON items.id = delivered.item_id
-          LEFT JOIN analyses AS a ON a.id = (
-            SELECT id FROM analyses WHERE item_id = items.id
-            ORDER BY analyzed_at DESC, id DESC LIMIT 1
-          )
         )
-        SELECT title, min(confirmed) FROM headlines
-        WHERE title IS NOT NULL GROUP BY title ORDER BY title
+        SELECT DISTINCT title FROM headlines WHERE title IS NOT NULL ORDER BY title
         """,
         (f"-{RECENT_DAYS} days",),
     ).fetchall()
-    return [(title, bool(confirmed)) for title, confirmed in rows]
+    return [row["title"] for row in rows]
 
 
 def _load_rows(conn: sqlite3.Connection, ids: list[int]) -> list[sqlite3.Row]:
@@ -534,7 +523,6 @@ def _insert_analysis(
     answered_by: tuple[str, str],  # (engine, model)。_engine_identity で呼び出しの直後に控えた値
     input_hash: str,
     run_id: str | None,
-    prompt_posts: list[str],
     *,
     degraded: bool,
 ) -> None:
@@ -543,8 +531,8 @@ def _insert_analysis(
         INSERT OR IGNORE INTO analyses
           (item_id, run_id, title_ja, summary, category, topic, relevance_score, novelty,
            negative_labels, recommendation_reason, implication, degraded, engine, model,
-           prompt_version, input_hash, extraction_failed, source_language, copies_post)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           prompt_version, input_hash, extraction_failed, source_language)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             row["id"],
@@ -564,7 +552,6 @@ def _insert_analysis(
             input_hash,
             _extraction_failed(row),
             _source_language(row),
-            _copies_post(row, analysis.title_ja, analysis.summary, prompt_posts),
         ),
     )
 
@@ -582,8 +569,8 @@ def _insert_degraded(
         INSERT OR IGNORE INTO analyses
           (item_id, run_id, summary, category, topic, relevance_score, novelty,
            negative_labels, recommendation_reason, implication, degraded, engine, model,
-           prompt_version, input_hash, extraction_failed, source_language, copies_post)
-        VALUES (?, ?, ?, 'その他', NULL, 0, 'new', '[]', ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+           prompt_version, input_hash, extraction_failed, source_language)
+        VALUES (?, ?, ?, 'その他', NULL, 0, 'new', '[]', ?, ?, 1, ?, ?, ?, ?, ?, ?)
         """,
         (
             row["id"],
@@ -597,44 +584,7 @@ def _insert_degraded(
             input_hash,
             _extraction_failed(row),
             _source_language(row),
-            _copies_post(row, None, row["title"] or ""),
         ),
-    )
-
-
-def _post_texts(row: sqlite3.Row) -> list[str]:
-    """記事の材料として LLM に渡す X の投稿の文(_item_block)。
-
-    投稿そのものの記事では題と本文、リンク先を読めなかったブックマークでは足した投稿の文(_material)。
-    """
-    texts = [] if _extraction_status(row) == "ok" else [row["bookmark_text"]]
-    if is_x_url(row["canonical_url"]):
-        texts += [row["title"], row["extracted_text"]]
-    return [text for text in texts if text]
-
-
-def _prompt_posts(conn: sqlite3.Connection, rows: Iterable[sqlite3.Row]) -> list[str]:
-    """1 つのプロンプトに入る X の投稿の文。投稿の文でありうる配信済みの見出しも数える。"""
-    recent = [title for title, confirmed in _recent_headlines(conn) if not confirmed]
-    return [text for row in rows for text in _post_texts(row)] + recent
-
-
-def _copies_post(
-    row: sqlite3.Row, title_ja: str | None, summary: str, prompt_posts: Iterable[str] = ()
-) -> int:
-    """見出しか要約が、LLM に渡した X の投稿の文のコピーか(analyses.copies_post。GH#763)。
-
-    同じ投稿の英語版と日本語版が並ぶと、片方の文がもう片方の見出しに使われることがあるので、同じ
-    プロンプトに入れた投稿の文(prompt_posts)とも比べる。ほかの記事とは同じ語が偶然重なるので、
-    長い一致だけを数える。見出しが無ければ、表示する側は題に戻るので、題を見出しとみなす。
-    """
-    own = _post_texts(row)
-    return int(
-        any(
-            any(copies_text(output, post) for post in own)
-            or any(copies_text(output, post, min_chars=OTHER_POST_MIN) for post in prompt_posts)
-            for output in (title_ja or row["title"], summary)
-        )
     )
 
 

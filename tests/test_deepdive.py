@@ -4660,57 +4660,6 @@ def test_post_excerpts_stay_in_the_vault_only(conn, config, url, is_post) -> Non
     }
 
 
-@pytest.mark.parametrize(
-    ("url", "title", "shown"),
-    [
-        ("https://x.com/u/status/1", "日本語\n見出し。続きの文", None),  # RSS が投稿を指す形
-        ("https://x.com/u/status/1", "Another text", "日本語見出し"),
-        ("https://x.com/u/status/1", None, "日本語見出し"),
-        ("https://x.com/u/status/2", None, None),  # 本文(EN_BODY の後ろに足す文)のコピー
-        ("https://blog.example/q", "日本語見出し", "日本語見出し"),
-    ],
-)
-def test_card_json_has_no_title_copied_from_post(conn, config, url, title, shown) -> None:
-    # 日本語の原題はそのまま見出しに使わせるので、投稿では原題(投稿の文)のコピーになりうる
-    body = EN_BODY + ("\n\n日本語見出し!" if url.endswith("/2") else "")
-    enqueue(conn, add_item(conn, url, title=title, body=body))
-
-    run_dig_stage(conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22")
-
-    row = conn.execute("SELECT card_json, card_text FROM dig_results").fetchone()
-    assert json.loads(row["card_json"])["title"] == shown
-    assert "日本語見出し" in row["card_text"]
-
-
-@pytest.mark.parametrize("url", ["https://blog.example/q", "https://x.com/u/status/1"])
-@pytest.mark.parametrize("from_digest", [False, True])
-@pytest.mark.parametrize(
-    ("copies_post", "shown"),
-    [(1, None), (None, None), (0, "日本語見出し")],  # None は、確かめていない分析
-)
-def test_card_json_has_no_title_copied_through_analysis(
-    conn, config, copies_post, shown, from_digest, url
-) -> None:
-    # 分析の要約も材料に渡す。リンク付きのブックマークや、同じ束のほかの投稿の文でありうる
-    item = add_item(conn, url, title=None, body=EN_BODY)
-    conn.execute(
-        "INSERT INTO analyses (item_id, title_ja, summary, category, relevance_score, novelty,"
-        " recommendation_reason, implication, engine, model, prompt_version, input_hash,"
-        " copies_post) VALUES (?, '見出し', '要約', '課題直結', 80, 'new', '理由', '示唆',"
-        " 'codex-cli', 'm', 'analyze-v001', 'sha256:a', ?)",
-        (item, copies_post),
-    )
-    if from_digest:  # 朝の配信の上位から選ぶ
-        add_digest(conn, "2026-07-22", [item])
-    else:
-        enqueue(conn, item)
-
-    run_dig_stage(conn, config, make_factory({}), FakeApi(), logger, today="2026-07-22")
-
-    row = conn.execute("SELECT card_json FROM dig_results").fetchone()
-    assert json.loads(row["card_json"])["title"] == shown
-
-
 def test_pending_post_translation_from_an_older_version_is_not_kept(conn, config) -> None:
     # 前の版は mobile.x.com の投稿を Web の記事として訳していた。公開待ちで残っていても、原文を含む
     # 対訳は台帳に残さない
