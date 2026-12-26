@@ -26,8 +26,10 @@ from app.note_body import EXPLAINER_TAIL, split_frontmatter
 from app.vault_dir import VaultDir, folder_dir, open_regular
 from app.vault_guard import VaultGuard, VaultStalled
 
-# 手書き欄の始まりの案内の行
-_TAIL_LINE = EXPLAINER_TAIL.strip("\n").splitlines()[-1]
+# 手書き欄の始まり(EXPLAINER_TAIL)の片割れと、足した take の見出し(dig_take)。本文に残っていれば、
+# 最初の始まりが崩れていて、手書き欄の中の同じ文で分けたことになる。区切り線から始まる本文も通さない
+# ので、取り込んだ行は、frontmatter から始まる今の解説と見分けられる
+_HAND_AREA = re.compile(r"^[ \t]*---|手書き\s*メモ|\*\*take\*\*", re.MULTILINE)
 # 引用の節(deepdive._with_quotes_section)。引用も一言も 1 行で、組ごとに空行で区切る
 _QUOTES = re.compile(r"^## 原文から\n\n(?:> [^\n]+\n\n→ [^\n]+(?:\n\n|\n?\Z))+", re.MULTILINE)
 # 引用の節を除いた後に残ってはいけない行(節の見出し、引用、一言)
@@ -103,13 +105,13 @@ def _original_body(text: str, row: sqlite3.Row) -> str:
     if not {"kind: deepdive", f"id: {row['item_id']}"} <= set(head.splitlines()):
         raise _Unusable("この深掘りのノートではない(frontmatter の id と kind が違う)")
     body, tail, _ = rest.partition(EXPLAINER_TAIL)
-    if not tail or _TAIL_LINE in body:  # 始まりが崩れていれば、手書き欄の中の同じ文を拾いうる
-        raise _Unusable("手書き欄の始まりが見つからない")
+    if not tail or _HAND_AREA.search(body):
+        raise _Unusable("手書き欄の始まりが見つからないか、本文に区切り線がある")
     if is_x_url(row["canonical_url"]):
         body = _without_excerpts(body, len(json.loads(row["review_findings"] or "[]")))
     body = neutralize_markdown(body).strip("\n")
-    if not body or body.startswith("---"):  # 戻すときに、今の生成の文と見分けられない
-        raise _Unusable("本文が無いか、`---` で始まる")
+    if not body:
+        raise _Unusable("本文が無い")
     return body
 
 

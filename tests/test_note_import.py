@@ -27,7 +27,12 @@ db_path, conn = listed.db_path, listed.conn
 WEB, POST = "https://a.example/1", "https://x.com/u/status/1"
 QUOTES = [quote("Raw one.", ja="投稿の文その一"), quote("Raw two.", ja="投稿の文その二")]
 FINDINGS = (finding(problem="投稿の文を引いた指摘"), finding(problem="投稿の文を引いた別の指摘"))
-TAKE = "\n### take(Telegram のリプライ・#1)\n\n本人の感想\n" + EXPLAINER_TAIL + "本人のメモ\n"
+MEMO = "\n本人のメモ\n" + EXPLAINER_TAIL + "本人のメモ\n"
+TAKE = (
+    "\n**take**(2026-10-02 09:00・Telegram のリプライ・記録番号 1)\n\n本人の感想\n"
+    + EXPLAINER_TAIL
+    + "本人のメモ\n"
+)
 
 
 @pytest.fixture
@@ -107,7 +112,7 @@ def run(conn, config, *, write: bool = True):
 @pytest.mark.parametrize("url", [WEB, POST])
 @pytest.mark.parametrize("quotes", [QUOTES, []])
 @pytest.mark.parametrize(
-    "note", [FULL_NOTE, "## 概要\n\n原文から分かること", "## 概要\n\n---\n\n本文"]
+    "note", [FULL_NOTE, "## 概要\n\n原文から分かること", "## 概要\n\n| a |\n| --- |"]
 )
 @pytest.mark.parametrize(
     "review",
@@ -175,15 +180,20 @@ def test_imported_rows_can_be_told_apart(conn, config) -> None:
         ),
         (WEB, lambda t: "", "この深掘りのノートではない"),
         (WEB, lambda t: t[: t.index("\n---\n") + 5] + EXPLAINER_TAIL, "本文が無い"),
-        # 戻すときに、今の生成の文と見分けられない(frontmatter の形でも、水平線だけでも)
-        (WEB, lambda t: t.replace("\n---\n", "\n---\n---\nx: 1\n---\n", 1), "`---` で始まる"),
-        (WEB, lambda t: t.replace("\n---\n", "\n---\n\n---\n\n", 1), "`---` で始まる"),
+        # 本文に区切り線があると、戻すときに今の生成の文と見分けられないか、手書き欄の始まりと紛れる
+        (WEB, lambda t: t.replace("\n---\n", "\n---\n---\nx: 1\n---\n", 1), "区切り線がある"),
+        (WEB, lambda t: t.replace("\n---\n", "\n---\n\n---\n\n", 1), "区切り線がある"),
         # 最初の手書き欄の始まりが崩れ、手書き欄の中に同じ文がある
+        (WEB, lambda t: t.replace("---\n\n(この下", "---\n(この下") + MEMO, "手書き欄の始まり"),
+        (WEB, lambda t: t.replace("---\n\n(この下", "(この下") + MEMO, "手書き欄の始まり"),
+        (WEB, lambda t: t.replace("---\n\n(この下は手書き", "手書き ") + MEMO, "手書き欄の始まり"),
+        (WEB, lambda t: t.replace("take 領域", "take領域") + MEMO, "手書き欄の始まり"),
         (
             WEB,
-            lambda t: t.replace("\n---\n\n(この下", "\n---\n(この下", 1) + TAKE,
+            lambda t: t.replace("(この下は手書きメモ・take 領域)", "") + MEMO,
             "手書き欄の始まり",
         ),
+        (WEB, lambda t: t.replace(EXPLAINER_TAIL, "\n") + TAKE, "手書き欄の始まり"),
         # 投稿を写した所を、形で見分けられない
         (POST, lambda t: t.replace("→ 一言", "一言"), "引用の節の形"),
         (POST, lambda t: "一言".join(t.rsplit("→ 一言", 1)), "引用の節の形"),
