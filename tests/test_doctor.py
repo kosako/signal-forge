@@ -939,10 +939,11 @@ printf '{"content": "%s"}' "$(cat "${CODEX_HOME}/canary.txt")" > "${out}"
         ),
         ("new_tool  stable  true\nshell_tool  stable  true\n", "既定で有効: new_tool"),
         ("shell_tool  removed  true\n", "効かなくなった機能: shell_tool"),
-        ("", "一覧を読めない"),
+        ("", "読めない行がある"),
+        ("shell_tool  stable  true\nnew_tool  stable  true (default)\n", "読めない行がある"),
         (LLMUnavailableError("codex 非0終了(2)"), "確かめられない(codex 非0終了(2))"),
     ],
-    ids=["same", "new", "gone", "empty", "error"],
+    ids=["same", "new", "gone", "empty", "partial", "error"],
 )
 def test_llm_warns_when_codex_features_changed(config_dir, tmp_path, listing, expected) -> None:
     # GH#782: 新しい版が別の名前の道具を既定で有効にしても、起動引数と隔離検査は通る
@@ -958,6 +959,27 @@ def test_llm_warns_when_codex_features_changed(config_dir, tmp_path, listing, ex
     assert "隔離検査 OK" in result.detail
     assert result.status == ("PASS" if expected is None else "WARN")
     assert expected is None or expected in result.detail
+
+
+def test_llm_shows_the_codex_even_when_isolation_fails(config_dir, tmp_path) -> None:
+    def failing(settings):
+        raise LLMUnavailableError("codex の起動設定エラー")
+
+    result = by_number(doctor(config_dir, tmp_path, engine_factory=failing), 6)
+    assert result.status == "FAIL"
+    assert result.detail.startswith("codex-cli 1.0.0(")
+    assert "エンジン生成失敗" in result.detail
+
+
+def test_llm_warns_when_codex_version_is_unknown(config_dir, tmp_path) -> None:
+    def output(args, path):
+        if args == ["--version"]:
+            raise LLMUnavailableError("codex 非0終了(1)")
+        return fake_codex_output(args, path)
+
+    result = by_number(doctor(config_dir, tmp_path, codex_output=output), 6)
+    assert result.status == "WARN"
+    assert result.detail.startswith("codex の版が不明(")
 
 
 def test_llm_codex_home_probe_skipped_for_non_codex_engine(config_dir, tmp_path) -> None:
@@ -1057,17 +1079,18 @@ def test_launchd_warns_when_jobs_use_another_codex(config_dir, tmp_path, monkeyp
     assert "com.intel.morning の codex" not in result.detail
 
 
-def test_launchd_warns_when_jobs_cannot_start_codex(config_dir, tmp_path) -> None:
+@pytest.mark.parametrize("shell_has_codex", [True, False])
+def test_launchd_warns_when_jobs_cannot_start_codex(config_dir, tmp_path, shell_has_codex) -> None:
     install_plists({"com.intel.morning": "/usr/bin"})
 
     def output(args, path):
-        if path == "/usr/bin":
+        if path == "/usr/bin" or not shell_has_codex:
             raise LLMUnavailableError("codex 起動失敗: FileNotFoundError")
         return fake_codex_output(args, path)
 
     result = by_number(doctor(config_dir, tmp_path, codex_output=output), 8)
     assert result.status == "WARN"
-    assert "com.intel.morning の codex が違う(codex を起動できない。" in result.detail
+    assert "com.intel.morning の codex を起動できない" in result.detail
 
 
 def test_launchd_not_loaded_is_warn(config_dir, tmp_path) -> None:

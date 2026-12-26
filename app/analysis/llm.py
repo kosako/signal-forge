@@ -503,7 +503,8 @@ def codex_output(args: list[str], path: str) -> str:
                 cwd=tmp,
             )
         except (OSError, subprocess.TimeoutExpired) as e:
-            raise LLMUnavailableError(f"codex 起動失敗: {type(e).__name__}") from e
+            # 時間切れの例外は途中までの出力を持つので、原因としてつながない
+            raise LLMUnavailableError(f"codex 起動失敗: {type(e).__name__}") from None
     if result.returncode != 0:
         raise LLMUnavailableError(f"codex 非0終了({result.returncode})")
     return result.stdout
@@ -512,12 +513,12 @@ def codex_output(args: list[str], path: str) -> str:
 def codex_feature_changes(listing: str) -> list[str]:
     """`codex features list` の出力から、推論専用の設定を見直す必要のある変化を返す(GH#782)。"""
     # 行の形は「名前 段階(語の数は不定) true/false」
-    rows = [line.split() for line in listing.splitlines()]
-    rows = [r for r in rows if len(r) >= 3 and r[-1] in ("true", "false")]
-    if not rows:
-        return ["codex の機能の一覧を読めない"]
+    lines = [line.split() for line in listing.splitlines() if line.strip()]
+    rows = [r for r in lines if len(r) >= 3 and r[-1] in ("true", "false")]
     known = _KEPT_FEATURES.union(_DISABLED_FEATURES)
     changes = []
+    if not rows or len(rows) < len(lines):  # 形の変わった行の機能を見落とさない
+        changes.append("codex の機能の一覧に読めない行がある")
     if new := [r[0] for r in rows if r[-1] == "true" and r[0] not in known]:
         changes.append(f"外すかを決めていない機能が既定で有効: {', '.join(new)}")
     # 廃止された名前は、外す指定をしても効かない

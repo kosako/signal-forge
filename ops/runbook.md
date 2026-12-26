@@ -112,9 +112,11 @@ rm -rf "${TMP_DIR}"
 
 **Codex CLI を更新するとき**(無人運用へ反映する前に doctor #6 を通す):
 
-1. 新しい版を一時的な場所に入れ、PATH の先頭に置いて doctor を走らせる(npm 版の例。単体の実行ファイルも、
+1. モデルから見える道具の名前を、今の版で控える。続けて新しい版を一時的な場所に入れ、PATH の先頭に置いて doctor を
+   走らせる(npm 版の例。単体の実行ファイルも、
    一時的な dir に置いて同じように PATH の先頭に置く):
    ```sh
+   uv run python -m scripts.codex_tools_probe
    CODEX_TRY="$(mktemp -d)"
    npm install -g --prefix "${CODEX_TRY}" @openai/codex@<新しい版> || exit 1
    "${CODEX_TRY}/bin/codex" --version
@@ -124,14 +126,15 @@ rm -rf "${TMP_DIR}"
    launchd の codex と版が違うので WARN になる。手順 3 の後に消える。
    #6 が「外すかを決めていない機能」か「外す指定が効かなくなった機能」を挙げて WARN になったら、更新の前に
    `app/analysis/llm.py` を直す。要らない道具を足す機能は `_DISABLED_FEATURES` に、ほかは `_KEPT_FEATURES` に加える。
-   続けて、モデルから見える道具の名前を、今の版、新しい版の順に出して比べ、一時的な場所を消す:
+   最後に、新しい版でもう一度確かめ、道具の名前を上の控えと比べてから、一時的な場所を消す:
    ```sh
-   uv run python -m scripts.codex_tools_probe
+   PATH="${CODEX_TRY}/bin:${PATH}" uv run intel doctor
    PATH="${CODEX_TRY}/bin:${PATH}" uv run python -m scripts.codex_tools_probe
    rm -rf "${CODEX_TRY}"
    ```
-   外へ届く道具や実行する道具が増えていたら、更新しない。
-2. PASS したら、いつもの場所に入れる(`npm install -g @openai/codex@<新しい版>`)。launchd のジョブは
+   #6 が PASS にならないときと、外へ届く道具や実行する道具が増えているときは、更新しない。
+2. PASS したら、いつもの場所に入れる(`npm install -g @openai/codex@<新しい版>`)。手順 1 で `_DISABLED_FEATURES` を
+   直したときは、その code の反映と続けて行う(今の版は、知らない名前を外す指定で起動できない)。launchd のジョブは
    PATH の上の `codex` をそのまま使うので、入れた時点から新しい版で動く。朝バッチ(06:30 から終わるまで)の
    間は避ける。
 3. もう一度 `uv run intel doctor` を流し、#6 が PASS になることを確かめる。FAIL なら上の確かめた版に戻す
@@ -139,7 +142,7 @@ rm -rf "${TMP_DIR}"
    作り直し、morning と poller の両方を入れ直す(§11 の 2)。
 4. 上の「確かめた版」の行と、`app/analysis/llm.py` の `_KEPT_FEATURES` のコメントの版を、新しい版に書き換える。
 
-**doctor #8 が「codex が違う」を出したら**(GH#794):
+**doctor #8 が「codex が違う」か「codex を起動できない」を出したら**(GH#794):
 
 launchd のジョブが使う codex は、doctor の #6 が確かめた codex と版が違うか、起動できない。#6 は、doctor を動かした
 shell の PATH の codex を確かめる。`command -v codex` と、次の PATH で見つかる codex を見比べる。

@@ -7,7 +7,7 @@
 from pydantic import BaseModel
 
 from app.analysis.llm import create_engine
-from app.config import LLMConfig
+from app.config import DEFAULT_CONFIG_DIR, load_config
 
 PROMPT = """\
 今この場で渡されている道具(関数と、名前空間の中の関数)の名前を、1 つ残らず names に並べてください。
@@ -20,5 +20,6 @@ class ToolNames(BaseModel):
 
 
 if __name__ == "__main__":
-    answer = create_engine(LLMConfig()).complete_structured(PROMPT, ToolNames)
+    engine = create_engine(load_config(DEFAULT_CONFIG_DIR).llm)
+    answer = engine.complete_structured(PROMPT, ToolNames)
     print("\n".join(sorted(set(answer.names))))

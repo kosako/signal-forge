@@ -694,6 +694,15 @@ def test_codex_output_failure_is_unavailable(tmp_path: Path, script: str | None)
     assert "secret" not in str(error.value)
 
 
+def test_codex_output_timeout_does_not_carry_the_output(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "codex").write_text("#!/bin/sh\necho secret\nexec sleep 30\n", encoding="utf-8")
+    (tmp_path / "codex").chmod(0o755)
+    monkeypatch.setattr("app.analysis.llm._CODEX_INFO_TIMEOUT_S", 0.5)
+    with pytest.raises(LLMUnavailableError, match="TimeoutExpired") as error:
+        codex_output(["--version"], f"{tmp_path}:/bin")
+    assert error.value.__cause__ is None and error.value.__suppress_context__
+
+
 # --- anthropic-api(GH#153) ---
 
 FAKE_KEY = "test-key"

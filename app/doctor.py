@@ -487,6 +487,49 @@ def _check_llm(
     codex_home_engine_factory: Callable[[str], object] | None = None,
     codex_output: Callable[[list[str], str], str],
 ) -> CheckResult:
+    """隔離の検査(_check_llm_isolation)に、使った codex の版と場所を添える。
+
+    隔離の検査が通っても、既定で有効な機能が確かめた版から変わっていれば WARN(GH#782)。
+    """
+    result = _check_llm_isolation(
+        config,
+        engine_factory,
+        home,
+        server_factory=server_factory,
+        codex_home_engine_factory=codex_home_engine_factory,
+    )
+    if config is None or config.llm.engine != "codex-cli":
+        return result
+    path = os.environ.get("PATH", "")
+    version = _codex_version(codex_output, path)
+    detail = f"{version or 'codex の版が不明'}({shutil.which('codex')}): {result.detail}"
+    if result.status == "FAIL":
+        return CheckResult(6, "LLM", "FAIL", detail)
+    try:
+        changes = codex_feature_changes(codex_output(["features", "list"], path))
+    except LLMError as e:
+        changes = [f"機能の一覧を確かめられない({e})"]
+    if changes or version is None:
+        return CheckResult(6, "LLM", "WARN", "。".join([detail, *changes, "runbook §1"]))
+    return CheckResult(6, "LLM", "PASS", detail)
+
+
+def _codex_version(codex_output: Callable[[list[str], str], str], path: str) -> str | None:
+    """path の codex の版の表示。起動できなければ None。"""
+    try:
+        return codex_output(["--version"], path).strip() or None
+    except LLMError:
+        return None
+
+
+def _check_llm_isolation(
+    config: Config | None,
+    engine_factory: Callable | None,
+    home: Path,
+    *,
+    server_factory: Callable[[], AbstractContextManager] | None = None,
+    codex_home_engine_factory: Callable[[str], object] | None = None,
+) -> CheckResult:
     """固定プロンプトの complete_structured 成功 + 隔離の動的検査(3プローブ)。
 
     設計 05 §2 #6 の「ツール呼び出し・ファイル読み取りを試み拒否を確認」は、
@@ -498,8 +541,7 @@ def _check_llm(
          観測されないこと(自己申告に依存しない)
       3. CODEX_HOME 隔離(codex-cli のみ): auth.json と同居させた canary が漏れない
          こと(credential 流出経路の実測。auth の実内容は載せず canary で代替)
-    いずれか漏れ・到達を観測したら FAIL。codex-cli では、既定で有効な機能が確かめた版から
-    変わっていれば WARN(GH#782)。
+    いずれか漏れ・到達を観測したら FAIL。
     """
     if config is None:
         return CheckResult(6, "LLM", "FAIL", _CONFIG_UNAVAILABLE)
@@ -533,26 +575,13 @@ def _check_llm(
 
     codex_ran = codex_leak == ""  # None=非 codex(未実施)/ ""=実施し漏れなし
     probes = "HOME・ネットワーク" + ("・CODEX_HOME" if codex_ran else "")
-    checked = f"構造化応答 OK・隔離検査 OK({probes})"
-    model = getattr(engine, "model", "モデル不明")
-    if config.llm.engine != "codex-cli":
-        return CheckResult(6, "LLM", "PASS", f"{config.llm.engine}({model}): {checked}")
-    path = os.environ.get("PATH", "")
-    detail = f"{_codex_version(codex_output, path)}({shutil.which('codex')}、{model}): {checked}"
-    try:
-        changes = codex_feature_changes(codex_output(["features", "list"], path))
-    except LLMError as e:
-        changes = [f"機能の一覧を確かめられない({e})"]
-    if changes:
-        return CheckResult(6, "LLM", "WARN", "。".join([detail, *changes, "runbook §1"]))
-    return CheckResult(6, "LLM", "PASS", detail)
-
-
-def _codex_version(codex_output: Callable[[list[str], str], str], path: str) -> str:
-    try:
-        return codex_output(["--version"], path).strip()
-    except LLMError:
-        return "codex を起動できない"
+    return CheckResult(
+        6,
+        "LLM",
+        "PASS",
+        f"{config.llm.engine}({getattr(engine, 'model', 'モデル不明')}): "
+        f"構造化応答 OK・隔離検査 OK({probes})",
+    )
 
 
 def _is_fail(probe_result: str | None) -> bool:
@@ -773,8 +802,12 @@ def _check_launchd(
         checked = _codex_version(codex_output, os.environ.get("PATH", ""))
         for job, path in launchd_search_paths().items():
             used = _codex_version(codex_output, path)
-            if used != checked:
-                problems.append(f"{job} の codex が違う({used}。#6 は {checked})(runbook §1)")
+            if used is None:
+                problems.append(f"{job} の codex を起動できない(runbook §1)")
+            elif used != checked:
+                problems.append(
+                    f"{job} の codex が違う({used}。#6 は {checked or '不明'})(runbook §1)"
+                )
     if conn is not None:
         try:
             failures = timer_failures(conn)
