@@ -1234,3 +1234,33 @@ rm "$bad.broken"
 
 `config.toml` か `.env` を読めない朝と、依存関係が壊れて `intel` が始まらない朝は、この知らせを送れない。
 動いている poller が、watchdog の「未生成」で知らせる。
+
+## 23. これまでの深掘りの解説を DB に取り込む(GH#764)
+
+外のアプリへ渡す解説の全文(設計 07 §10)は、GH#762 より前の深掘りでは vault にしか無い。1 回だけ取り込む。
+ノートは読むだけで、書き換えない。
+
+1. 件数を見る。DB には書かない。
+
+   ```sh
+   uv run intel import-explainers
+   ```
+
+2. 「飛ばした」の理由を見る。ノートを動かしたか消したもの、手書き欄の始まりを崩したもの、本文に区切り線 (`---`) が
+   あるもの、X の投稿の解説で、投稿を写した所を見分けられないものは取り込まない。飛ばした解説は、今までどおり vault で読める。
+3. 書き込む。
+
+   ```sh
+   uv run intel import-explainers --write
+   ```
+
+何度動かしても、解説の全文がもうある行は変わらない。途中で止まったときも、もう一度動かせば残りから続く。
+
+手書き欄より上を自分で直したノートでは、直した後の文が入る。対訳は、期限で消すものなので取り込まない。
+
+取り込む前に戻すときは、次を動かす。`[storage].db_path` を設定していれば、`db=` の値をその path に替える。戻した件数が
+出る。今の生成が残した解説は frontmatter の `---` から始まるので、消えない。「database is locked」と出たら、もう一度動かす。
+
+```sh
+db=~/.local/share/intel/intel.db && [ -f "$db" ] && sqlite3 -init /dev/null "$db" "UPDATE dig_results SET kept_note_markdown = NULL WHERE kept_note_markdown NOT LIKE '---%'; SELECT changes();"
+```

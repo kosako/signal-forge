@@ -697,6 +697,37 @@ def _echo_reader_json(
     typer.echo(json.dumps(result))
 
 
+@app.command(name="import-explainers")
+def import_explainers_command(
+    config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
+    write: bool = typer.Option(False, "--write", help="DB に書き込む(既定は件数を出すだけ)"),
+) -> None:
+    """これまでの深掘りの解説を vault から DB へ取り込む(1 回だけ。GH#764・runbook §23)。"""
+    from app.config import load_config
+    from app.db import apply_migrations, connect
+    from app.note_import import import_explainers
+    from app.vault_guard import VaultGuard
+
+    config = load_config(config_dir)
+    if config.obsidian.vault_path is None:
+        typer.echo("[obsidian].vault_path が未設定", err=True)
+        raise typer.Exit(code=1)
+    if write:
+        conn = connect(config.db_path)
+        apply_migrations(conn, config.db_path)
+    else:
+        conn = _open_readonly(config.db_path)
+    try:
+        report = import_explainers(conn, config, VaultGuard(), write=write)
+    finally:
+        conn.close()
+    typer.echo(f"{'取り込んだ' if write else '取り込める'}解説: {len(report.imported)} 件")
+    for reason, ids in report.skipped.items():
+        typer.echo(f"飛ばした: {reason} {len(ids)} 件(dig_results.id: {', '.join(map(str, ids))})")
+    if not write:
+        typer.echo("DB には書いていない。書き込むには --write を付ける")
+
+
 @app.command()
 def focus(
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
