@@ -152,7 +152,8 @@ def find_targets(
         (json.dumps(sorted(found)),),
     ).fetchall()
     urls = asked | {row["canonical_url"] for row in items}
-    urls |= {_normalized(row["url"]) for row in items} - {None}
+    # 短縮 URL と、GH#682 より前の形の行は、材料には今の正規化の形で載る
+    urls |= {_normalized(row[c]) for row in items for c in ("url", "canonical_url")} - {None}
     ids = [row["id"] for row in items]
     investigations = conn.execute(
         "SELECT id FROM news_investigations WHERE id IN (SELECT value FROM json_each(?))"

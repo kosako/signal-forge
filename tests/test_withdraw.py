@@ -395,7 +395,7 @@ def test_investigations_with_the_url_in_materials_are_candidates(conn, ref, same
 
 
 def test_materials_are_compared_with_the_url_before_and_after_it_was_resolved(conn) -> None:
-    urls = ("https://short.example/1", "https://a.example/p")
+    urls = ("https://short.example/1", "https://a.example?id=7", "https://a.example/?id=7")
     item = add_item(conn, urls[1], url=urls[0])
     found = [add_investigation(conn, [], note=note_with(url)) for url in urls]
     report = render_withdraw(conn, [], [item])
