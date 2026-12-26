@@ -1649,7 +1649,10 @@ def test_bookmark_of_a_withdrawn_article_does_not_revive_it(
     ).lastrowid
     conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', ?)", (item_id,))
     if known:  # 記事とまだ結び付いていない行(設計 02 の「既知だが item 未紐付け」)
-        conn.execute("INSERT INTO x_signals (kind, tweet_id) VALUES ('bookmark', '950')")
+        conn.execute(
+            "INSERT INTO x_signals (kind, tweet_id, text_excerpt) "
+            "VALUES ('bookmark', '950', '前からある文')"
+        )
     urls = [{"expanded_url": "https://a.example/gone?utm_source=x"}]
     link = tw("950", text="記事の題の入った文") | {"entities": {"urls": urls}}
     # 同じ投稿のいいねとリポストは、応答にリンクが無くても、ブックマークの行の結び付きで見分ける
@@ -1658,10 +1661,28 @@ def test_bookmark_of_a_withdrawn_article_does_not_revive_it(
     collect_x_signals(conn, make_config(tmp_path), session, logger, **options)
     assert rows(conn, "like") == rows(conn, "self_rt") == []
     saved = [(r["item_id"], r["text_excerpt"]) for r in rows(conn, "bookmark")]
-    assert saved == [(item_id, None)]
+    assert saved == [(item_id, "前からある文" if known else None)]
     assert conn.execute("SELECT status FROM items WHERE id = ?", (item_id,)).fetchone()[0] == (
         "skipped"
     )
+    assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
+
+
+def test_bookmark_of_a_copy_is_tied_to_the_withdrawn_parent(conn, tmp_path) -> None:
+    """同じ文の記事に重ねた行の URL でも、取り下げた親に結び付ける(後のいいねを見分けるため)。"""
+    withdraw_post(conn, "900")
+    parent = conn.execute("SELECT ref_id FROM withdrawals").fetchone()[0]
+    conn.execute(
+        "INSERT INTO items (source_id, url, canonical_url, content_hash, status, dup_of_item_id) "
+        "SELECT source_id, 'u', 'https://a.example/copy', 'sha256:x', 'duplicate', id "
+        "FROM items WHERE id = ?",
+        (parent,),
+    )
+    link = tw("950") | {"entities": {"urls": [{"expanded_url": "https://a.example/copy"}]}}
+    session = session_with([page(link)], [page(tw("950"))], [page(rt("1000", "950"))])
+    collect_x_signals(conn, make_config(tmp_path), session, logger)
+    saved = conn.execute("SELECT kind, item_id, text_excerpt FROM x_signals").fetchall()
+    assert [tuple(row) for row in saved] == [("bookmark", parent, None)]
     assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
 
 

@@ -435,7 +435,12 @@ def _collect_kind(
                     # 深掘りキューへの自動投入は新規取込のみ(backfill = 過去分は
                     # リプライ指定時だけ。GH#104 / 設計 06 §3)
                     _link_bookmark_item(
-                        conn, bookmark_source_id, tweet, users, enqueue=not backfill
+                        conn,
+                        bookmark_source_id,
+                        tweet,
+                        users,
+                        enqueue=not backfill,
+                        is_new=bool(inserted),
                     )
                 if inserted:
                     page_new += 1
@@ -577,7 +582,8 @@ def _link_bookmark_item(
     tweet: dict,
     users: dict[str, str],
     *,
-    enqueue: bool = False,
+    enqueue: bool,
+    is_new: bool,
 ) -> None:
     """シグナル行に item を紐付ける(未紐付けのときだけ item 化する = 冪等)。
 
@@ -594,11 +600,12 @@ def _link_bookmark_item(
     withdrawn_id = withdrawn_item_at(conn, _bookmark_target(tweet)[1])
     if withdrawn_id is not None:
         # 取り下げた記事を指す。記事を new に戻さず、キューにも入れない。行は記事に結び付けて残し、
-        # 同じ投稿のいいね・リポストを、この結び付きで見分ける(withdrawn_signal)。抜粋は残さない
+        # 同じ投稿のいいね・リポストを、この結び付きで見分ける(withdrawn_signal)。今入れた行
+        # (is_new)の抜粋は空にする。前からある行の文は、ここでは消さない(設計 07 §7)
         conn.execute(
-            "UPDATE x_signals SET item_id = ?, text_excerpt = NULL "
+            "UPDATE x_signals SET item_id = ?, text_excerpt = iif(?, NULL, text_excerpt) "
             "WHERE kind = 'bookmark' AND tweet_id = ?",
-            (withdrawn_id, str(tweet["id"])),
+            (withdrawn_id, is_new, str(tweet["id"])),
         )
         return
     item_id, raw_payload = _itemize_bookmark(conn, source_id, tweet, users)
