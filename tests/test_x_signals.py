@@ -130,7 +130,9 @@ class FakeSession:
                     return httpx.Response(item)
                 if "max_results" in params and "data" in item:
                     item = {**item, "data": item["data"][: params["max_results"]]}
-                return httpx.Response(200, json=item)
+                return httpx.Response(
+                    200, content=json.dumps(item)
+                )  # 実際の API と同じ ASCII の JSON
         raise AssertionError(f"経路未定義の URL: {url}")
 
 
@@ -1652,16 +1654,30 @@ def test_bookmark_of_a_withdrawn_article_does_not_revive_it(
         conn.execute("INSERT INTO x_signals (kind, tweet_id) VALUES ('bookmark', '950')")
     urls = [{"expanded_url": "https://a.example/gone?utm_source=x"}]
     link = tw("950", text="記事の題の入った文") | {"entities": {"urls": urls}}
+    # 同じ投稿が、いいねとリポストでも届く
+    repost = page(rt("1000", "950"), ref_tweets=[link])
+    session = session_with([page(link)], [page(link)], [repost])
     options = {} if backfill is None else {"backfill_limit": backfill}
-    collect_x_signals(
-        conn, make_config(tmp_path), session_with([page(link)], []), logger, **options
-    )
+    collect_x_signals(conn, make_config(tmp_path), session, logger, **options)
+    assert rows(conn, "like") == rows(conn, "self_rt") == []
     saved = [(r["item_id"], r["text_excerpt"]) for r in rows(conn, "bookmark")]
     assert saved == ([(None, None)] if known else [])
     assert conn.execute("SELECT status FROM items WHERE id = ?", (item_id,)).fetchone()[0] == (
         "skipped"
     )
     assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
+
+
+def test_link_with_lone_surrogate_does_not_stop_the_page(conn, tmp_path) -> None:
+    """DB に渡せない URL のリンクは候補から外す(例外になると、同じページの行も失う)。"""
+    broken = {"urls": [{"expanded_url": "https://a.example/" + chr(0xD800)}]}
+    odd = tw("950") | {"entities": broken}
+    session = session_with([page(odd, tw("951"))], [page(odd, tw("952"))])
+    collect_x_signals(conn, make_config(tmp_path), session, logger)
+    assert [row["tweet_id"] for row in rows(conn, "bookmark")] == ["950", "951"]
+    assert [row["tweet_id"] for row in rows(conn, "like")] == ["950", "952"]
+    saved = conn.execute("SELECT canonical_url FROM items WHERE external_id = '950'").fetchone()
+    assert saved[0] == "https://x.com/i/web/status/950"
 
 
 def test_skipped_withdrawn_post_does_not_stop_paging(conn, tmp_path) -> None:

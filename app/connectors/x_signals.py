@@ -420,7 +420,8 @@ def _collect_kind(
                     continue  # self_rt の通常投稿・引用(読取は消費済み)
                 # 取り下げた投稿の文を、新しい行で戻さない(設計 07 §7)。既にある行は下へ進め、
                 # 既知到達の打ち切りを変えない
-                withdrawn = _is_withdrawn(conn, kind, row[0], tweet)
+                post = ref_tweets.get(row[0], {}) if kind == "self_rt" else tweet
+                withdrawn = _is_withdrawn(conn, row[0], post)
                 if withdrawn and not _is_recorded(conn, kind, row[0]):
                     continue
                 inserted = conn.execute(
@@ -473,14 +474,14 @@ def _collect_kind(
         )
 
 
-def _is_withdrawn(conn: sqlite3.Connection, kind: str, tweet_id: str, tweet: dict) -> bool:
-    """投稿か、ブックマークを記事として保存する先が、取り下げ済みか。
+def _is_withdrawn(conn: sqlite3.Connection, tweet_id: str, post: dict) -> bool:
+    """投稿か、投稿がリンクする記事(ブックマークを保存する先)が、取り下げ済みか。
 
-    初めて見るブックマークは、どの記事を指すかが DB にまだ無いので、保存する先の URL で見る。
+    初めて見る投稿は、どの記事を指すかが DB にまだ無いので、リンク先の URL で見る。同じ投稿が別の
+    操作(いいね・リポスト)で届いても同じ答えになるように、どの kind でも同じに見る。
     """
-    return is_withdrawn_post(conn, tweet_id) or (
-        kind == "bookmark" and is_withdrawn_url(conn, _bookmark_target(tweet)[1])
-    )
+    target = _bookmark_target({**post, "id": tweet_id})[1]
+    return is_withdrawn_post(conn, tweet_id) or is_withdrawn_url(conn, target)
 
 
 def _is_recorded(conn: sqlite3.Connection, kind: str, tweet_id: str) -> bool:
@@ -724,6 +725,7 @@ def _first_external_link(tweet: dict) -> str | None:
         if not expanded:
             continue
         try:
+            expanded.encode()  # 単独のサロゲートを含む URL は、DB に渡すと例外になる
             host = (urlsplit(expanded).hostname or "").lower()
         except ValueError:
             # 括弧の不整合な netloc などで分解できないリンクは候補から外す(外部リンクが
