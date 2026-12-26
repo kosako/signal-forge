@@ -143,7 +143,9 @@ from app.investigate import (
 from app.investigate import close_failed as close_investigation_failed
 from app.investigate_ledger import has_unsent_investigations
 from app.jst import today_jst
+from app.language import detect_language, has_kana
 from app.normalize import is_x_url
+from app.note_body import BILINGUAL_LEAD, EXPLAINER_TAIL
 from app.prompting import fill_template, sanitize, sanitize_body
 from app.vault_guard import VaultGuard
 
@@ -1168,6 +1170,8 @@ def _dig_one(
     source_note_name: str | None = None
     source_note_body: str | None = None
     translation_ja: str | None = None  # カードの 🇯🇵 和訳で送る日本語(GH#708)
+    # 対訳にした本文の言語。かなが混じるか、決めきれなければ None(外のアプリへ渡さない。GH#765)
+    bilingual_language: str | None = None
     if not is_tweet_body:
         if _is_japanese_source(candidate):
             source_note_name = f"{date_prefix}-{candidate.item_id}-原文-{slug}"
@@ -1177,6 +1181,8 @@ def _dig_one(
             source_note_body, translation_ja = _source_note_translated(
                 config, engine_factory, candidate, note_name
             )
+            if not has_kana(candidate.body):  # 原文を含むので、引用の中の日本語も渡さない
+                bilingual_language = detect_language(candidate.body)
 
     draft, draft_engine = _generate_draft(config, engine_factory, candidate, source_note_name)
     # 引用は本文と照合してから査読に渡す(外す引用を査読させない。GH#394)
@@ -1221,9 +1227,9 @@ def _dig_one(
             INSERT INTO dig_results
               (item_id, run_id, note_name, source_note_name, angle, card_text,
                card_json, note_markdown, kept_note_markdown, source_note_markdown,
-               translation_ja, review_status, review_findings, review_cost_usd, on_demand,
-               dig_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               translation_ja, bilingual_language, review_status, review_findings,
+               review_cost_usd, on_demand, dig_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 candidate.item_id,
@@ -1237,6 +1243,7 @@ def _dig_one(
                 kept_note_body,
                 source_note_body,
                 translation_ja,
+                bilingual_language,
                 review.status if review is not None else None,
                 review_findings,
                 review.cost_usd if review is not None else 0.0,
@@ -2074,9 +2081,7 @@ def _explainer_note(
     # 部分は直す対象の形を含まないので変わらない)
     allowed = source_urls(candidate.body or "") | {candidate.canonical_url}
     return render_frontmatter(frontmatter) + neutralize_untrusted_links(
-        neutralize_markdown(
-            "\n" + body + review_block + "\n---\n\n(この下は手書きメモ・take 領域)\n"
-        ),
+        neutralize_markdown("\n" + body + review_block + EXPLAINER_TAIL),
         allowed,
     )
 
@@ -2156,7 +2161,7 @@ def _source_note_translated(
     allowed = source_urls(candidate.body or "") | {candidate.canonical_url}
     note = render_frontmatter(frontmatter) + neutralize_untrusted_links(
         neutralize_markdown(
-            f"\n> [!info] 全訳(私的利用)。解説と検証は [[{explainer_note_name}]] へ。"
+            f"\n{BILINGUAL_LEAD}解説と検証は [[{explainer_note_name}]] へ。"
             "原文は各節の折りたたみを開くと読めます。\n\n" + translation + "\n"
         ),
         allowed,

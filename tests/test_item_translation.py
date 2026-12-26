@@ -152,11 +152,24 @@ def test_unavailable_items_are_not_accepted(conn, config, url, body) -> None:
 def test_stored_translation_does_not_bypass_the_conditions(conn, config, url, body) -> None:
     item = add_item(conn, url, body)
     conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text, translation_ja,"
+        " bilingual_language) VALUES (?, 'n', 'カード', '和訳', 'en')",
+        (item,),
+    )
+    assert request(conn, config, item) == "unavailable"
+
+
+def test_deepdive_translation_of_undecided_language_is_not_reused(conn, config) -> None:
+    # 本文が消えた後に使い回すと、言語の条件を通らずに記事の和訳になり、外のアプリへも出る(GH#765)
+    item = add_item(conn, body=None)
+    conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, translation_ja) "
         "VALUES (?, 'n', 'カード', '和訳')",
         (item,),
     )
     assert request(conn, config, item) == "unavailable"
+    conn.execute("UPDATE dig_results SET bilingual_language = 'en'")
+    assert request(conn, config, item) == "accepted"
 
 
 # --- 受け付けから送信まで ---
@@ -203,8 +216,9 @@ def test_another_message_of_same_item_reuses_the_translation(conn, config) -> No
 def test_deepdive_translation_is_reused_without_llm(conn, config) -> None:
     item = add_item(conn, body=None)  # 本文が消えていても、残っている和訳は送れる
     conn.execute(
-        "INSERT INTO dig_results (item_id, note_name, card_text, translation_ja, created_at) "
-        "VALUES (?, 'n', 'カード', '深掘りの和訳', '2026-12-20T00:00:00Z')",
+        "INSERT INTO dig_results (item_id, note_name, card_text, translation_ja, created_at,"
+        " bilingual_language)"
+        " VALUES (?, 'n', 'カード', '深掘りの和訳', '2026-12-20T00:00:00Z', 'en')",
         (item,),
     )
     engine, replies = Engine(), Replies()
@@ -441,8 +455,9 @@ def test_stored_translation_is_copied_before_purge_can_remove_it(conn, config, m
     # 使い回す和訳を読んでから写すまでの間に、別の接続の purge が割り込めない
     item = add_item(conn, body=None)
     conn.execute(
-        "INSERT INTO dig_results (item_id, note_name, card_text, translation_ja, created_at) "
-        "VALUES (?, 'n', 'カード', '深掘りの和訳', '2026-01-01T00:00:00Z')",
+        "INSERT INTO dig_results (item_id, note_name, card_text, translation_ja, created_at,"
+        " bilingual_language)"
+        " VALUES (?, 'n', 'カード', '深掘りの和訳', '2026-01-01T00:00:00Z', 'en')",
         (item,),
     )
     assert request(conn, config, item) == "accepted"

@@ -5,7 +5,6 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
-import re
 import sqlite3
 import stat
 import threading
@@ -33,9 +32,6 @@ DEEPDIVE_FOLDER = "DeepDive"  # vault の folder 配下(書込先はここに限
 _PUBLISH_LOCK_NAME = "dig-publish.lock"
 _PUBLISH_LOCK_WAIT_S = VAULT_TIMEOUT_S
 
-# 対訳のノートの名前(deepdive._dig_one)。日本語の記事では、同じ位置が「原文」になる
-_TRANSLATION_NOTE_NAME = re.compile(r"\d+-\d+-対訳-")
-
 
 class DigError(Exception):
     """調査段の失敗(材料不足の明示指定・全件失敗など)。
@@ -60,8 +56,9 @@ def _publish_pending_notes(
     """未公開ノート(過去の中断分を含む)を台帳の本文から vault へ書き出す。
 
     公開後は、解説と、日本語の記事の原文のノートの本文を NULL にする。外のアプリへ渡す解説は、生成の
-    ときに別の列(kept_note_markdown)へ記帳してある(ADR 0008)。対訳(purge が期限で消す)と調査の本文は
-    その列のまま残す。知見の置き場はノート側のまま(ADR 0004)で、公開した行は書き出し直さない。
+    ときに別の列(kept_note_markdown)へ記帳してある(ADR 0008)。本文の言語が日本語以外と決まった対訳
+    (purge が期限で消す)と調査の本文は、その列のまま残す。知見の置き場はノート側のまま(ADR 0004)で、
+    公開した行は書き出し直さない。
 
     vault へのアクセスは 1 件ごとに時間の上限を付ける(GH#234。仕組みは GH#145 と同じ)。
     macOS のプライバシーの確認待ちなどで止まると、カードの送信と朝バッチの後続の段・失敗通知
@@ -73,7 +70,7 @@ def _publish_pending_notes(
     failures: list[str] = []
     rows = conn.execute(
         "SELECT r.id, r.item_id, r.note_name, r.source_note_name, r.note_markdown,"
-        " r.source_note_markdown, i.canonical_url FROM dig_results r"
+        " r.source_note_markdown, r.bilingual_language, i.canonical_url FROM dig_results r"
         " JOIN items i ON i.id = r.item_id WHERE r.published_at IS NULL ORDER BY r.id"
     ).fetchall()
     # 出来事の調査(GH#415)の未公開のノートも、同じロック・同じ時間の上限で書き出す
@@ -153,10 +150,9 @@ def _dig_note_unit(
     logger: logging.Logger,
     run_id: str | None,
 ) -> _PendingNote:
-    # X の投稿の対訳は作らない(deepdive._dig_one)。前の版がホストの別名で作った未公開の行は残さない
-    keep_translation = _TRANSLATION_NOTE_NAME.match(
-        row["source_note_name"] or ""
-    ) is not None and not is_x_url(row["canonical_url"])
+    # 残すのは、日本語以外と決まった本文の対訳だけ(日本語の原文を残さない。GH#765)。X の投稿の対訳は
+    # 作らないが(deepdive._dig_one)、ホストの別名を見落として作っていても残さない
+    keep_translation = row["bilingual_language"] is not None and not is_x_url(row["canonical_url"])
 
     def mark() -> None:
         conn.execute(

@@ -33,6 +33,8 @@ from urllib.parse import urlsplit
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
+from app.note_body import split_frontmatter
+
 _ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
 # `<` の後ろがこれなら、HTML のタグ・閉じタグ・コメント・宣言・処理命令の始まり
@@ -70,11 +72,6 @@ _BACKTICK_RUN = re.compile(r"`+")
 _SPAN_AMBIGUOUS = re.compile(r"\]\(|\]:|\[\[|\[\^|\^\[|\||\$|%%")
 
 
-# ノートの先頭の frontmatter(render_frontmatter の出力。値の中の改行の後ろは字下げされるので、
-# 最初の `\n---\n` が終わり)
-_FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
-
-
 def neutralize_note(content: str) -> str:
     """ノート全体のうち、先頭の frontmatter を除いた本文を neutralize_markdown で直す。
 
@@ -82,9 +79,8 @@ def neutralize_note(content: str) -> str:
     無ければ全体を直す。neutralize_markdown は 2 回かけても変わらないので、組み立てのときに
     直した本文にもう一度かけてよい。
     """
-    m = _FRONT_MATTER.match(content)
-    head = m[0] if m else ""
-    return head + neutralize_markdown(content[len(head) :])
+    head, body = split_frontmatter(content)
+    return head + neutralize_markdown(body)
 
 
 def neutralize_markdown(text: str) -> str:

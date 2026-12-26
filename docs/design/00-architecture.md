@@ -53,7 +53,7 @@ app/
   cli.py          # Typer。intel collect/extract/analyze/digest/deliver/dig/answer/poll/run/doctor
                   #   と x-auth(X OAuth 2.0 の認可)/ x-signals(興味シグナルの取込)/ x-insights(週次インサイト)
                   #   と kept(⭐ 保存版の一覧。GH#757)
-                  #   と reader list(外のアプリへ渡す一覧。GH#763)
+                  #   と reader list / get(外のアプリへ渡す一覧と全文。GH#763・GH#765)
                   #   poll = 受信デーモン(long polling 常駐+内蔵タイマー)
                   #   answer = 深掘りカードへの質問に答える(通常は poller が起動。GH#126)
                   #   doctor は --purge(期限切れ削除の単独実行)/ --cost(コスト集計の単発表示)を持つ
@@ -118,7 +118,8 @@ app/
   item_translation_ledger.py  # 記事の和訳の依頼の台帳の受け付けと、和訳する記事かの判定
   item_keep.py    # ⭐ 保存版の台帳(GH#757。設計 06 §11)
   keep_list.py    # ⭐ 保存版の一覧(intel kept。読み取りだけ)
-  reader_list.py  # 外のアプリへ渡す一覧の JSON(intel reader list。読み取りだけ。設計 07)
+  reader_list.py  # 外のアプリへ渡す一覧と全文の JSON(intel reader。読み取りだけ。設計 07)
+  note_body.py    # ノートの前後に付ける決まった文と、それを除いた本文(作る側と渡す側が共用)
   dig_answer.py   # カードへの質問への返事(GH#126。操作面に依存しない。ADR 0005)
   dig_take.py     # カードへのリプライのうち take を解説ノートと followup_dig に記録する(GH#106)
   export/obsidian.py    # Items/ + Daily/ への Markdown 書き出し(DeepDive/ への書き出しも

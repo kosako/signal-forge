@@ -77,16 +77,17 @@ def seed(conn) -> None:
     send_header(conn)
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text, card_json,"
-        " kept_note_markdown, source_note_markdown, angle, created_at, published_at)"
-        " VALUES (1, 'n', 's', 'カード', ?, '解説の全文', '対訳の全文', '観点', ?, ?)",
+        " kept_note_markdown, source_note_markdown, bilingual_language, angle, created_at,"
+        " published_at)"
+        " VALUES (1, 'n', 's', 'カード', ?, '解説の全文', '対訳の全文', 'en', '観点', ?, ?)",
         (json.dumps(DIG_CARD), MADE, MADE),
     )
     conn.execute(
         "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, summary,"
         " item_ids, status, requested_at, finished_at, note_name, note_markdown, card_text,"
         " card_json) VALUES (1, 'header:1', 1, '出来事', '起きたこと', '[1, 3]', 'done', ?, ?, 'i',"
-        " '調査の全文', 'カード', '{\"title\": \"調査の題\"}')",
-        (MADE, MADE),
+        " ?, 'カード', '{\"title\": \"調査の題\"}')",
+        (MADE, MADE, "調査の全文\n\n## 材料\n1. [材料の題](https://a.example/1)"),
     )
 
 
@@ -167,6 +168,7 @@ def test_format_is_fixed(conn, config) -> None:
         "bookmarks": ["article:2"],
         "news": ["news:1:1", "news:1:2"],
         "focus": ["重点の名前"],
+        "notes": 0,
     }
     assert found["article:1"] == {
         "id": "article:1",
@@ -268,6 +270,7 @@ CHANGES = [
     ("INSERT INTO dig_dismissals (item_id) VALUES (2)", {"article:2"}),
     ("DELETE FROM dig_dismissals", {"article:2"}),
     ("INSERT INTO item_notes (item_id, note) VALUES (1, 'ひとこと')", {"article:1"}),
+    ("INSERT INTO digest_notes (digest_id, note) VALUES (1, 'ひとこと')", {"digest:1"}),
     # 🔖 で並んだだけの記事は、依頼に数えない
     ("INSERT INTO dig_queue (item_id, source) VALUES (2, 'digest')", set()),
     ("UPDATE dig_queue SET now_requested_at = '2026-12-26T01:00:00Z'", {"article:2"}),
@@ -524,15 +527,15 @@ def test_all_tables_are_read_at_one_moment(conn, config, db_path) -> None:
     seed(conn)
     before = entries(conn, config)
     writer = connect(db_path)
+    selects = []
     wrote = []
 
     def write_in_the_middle(sql: str) -> None:
         # 最初の SELECT の後、次の SELECT の前に、別のプロセスの書き込みを挟む
-        if (
-            sql.lstrip().startswith("SELECT")
-            and "FROM digests ORDER BY id" not in sql
-            and not wrote
-        ):
+        if not sql.lstrip().startswith("SELECT"):
+            return
+        selects.append(sql)
+        if len(selects) == 2:
             wrote.append(writer.execute("INSERT INTO item_keeps (item_id) VALUES (1)").rowcount)
 
     conn.set_trace_callback(write_in_the_middle)
@@ -576,8 +579,8 @@ def test_expiry_matches_purge(conn, config) -> None:
     for days in (29, 31):
         conn.execute(
             "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text,"
-            " source_note_markdown, translation_ja, created_at, published_at)"
-            " VALUES (2, ?, 's', 'カード', '対訳', '和訳',"
+            " source_note_markdown, bilingual_language, translation_ja, created_at, published_at)"
+            " VALUES (2, ?, 's', 'カード', '対訳', 'en', '和訳',"
             " strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
             (f"d{days}", f"-{days} days"),
         )
@@ -597,9 +600,10 @@ def test_post_text_never_comes_out(conn, config, url) -> None:
     add_digest(conn, [item_id])
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text, note_markdown,"
-        " kept_note_markdown, source_note_markdown, translation_ja, review_findings, published_at)"
-        " VALUES (?, 'n', 's', '投稿の写し', '投稿の写し', '解説', '投稿の写し', '投稿の写し',"
-        " '投稿の写し', '2026-12-25T00:00:00Z')",
+        " kept_note_markdown, source_note_markdown, bilingual_language, translation_ja,"
+        " review_findings, published_at)"
+        " VALUES (?, 'n', 's', '投稿の写し', '投稿の写し', '解説', '投稿の写し', 'en',"
+        " '投稿の写し', '投稿の写し', '2026-12-25T00:00:00Z')",
         (item_id,),
     )
     found = entries(conn, config)

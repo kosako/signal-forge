@@ -8,11 +8,12 @@ from app.delivery.poller_version import current_start
 _START = current_start()
 
 import sqlite3  # noqa: E402
+from collections.abc import Callable  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import typer  # noqa: E402
 
-from app.config import DEFAULT_CONFIG_DIR  # noqa: E402
+from app.config import DEFAULT_CONFIG_DIR, Config  # noqa: E402
 
 app = typer.Typer(
     name="intel",
@@ -655,9 +656,6 @@ def reader_list_command(
     ),
 ) -> None:
     """記事・ニュース・深掘り・調査の一覧を JSON で出す(読取専用。GH#763・設計 07)。"""
-    import json
-
-    from app.config import load_config
     from app.reader_list import parse_known, reader_list
 
     try:
@@ -665,10 +663,31 @@ def reader_list_command(
     except ValueError as e:
         typer.echo(f"--known を読めない({e})", err=True)
         raise typer.Exit(code=2) from None
+    _echo_reader_json(config_dir, lambda conn, config: reader_list(conn, config, revs))
+
+
+@reader_app.command(name="get")
+def reader_get_command(
+    ids: list[str] = typer.Argument(metavar="ID...", help="reader list の id(いくつでも)"),
+    config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
+) -> None:
+    """解説・対訳・和訳・調査の全文と、感想・質問を JSON で出す(読取専用。GH#765・設計 07 §10)。"""
+    from app.reader_list import reader_get
+
+    _echo_reader_json(config_dir, lambda conn, config: reader_get(conn, config, ids))
+
+
+def _echo_reader_json(
+    config_dir: Path, build: Callable[[sqlite3.Connection, Config], dict]
+) -> None:
+    import json
+
+    from app.config import load_config
+
     config = load_config(config_dir)
     conn = _open_readonly(config.db_path)
     try:
-        result = reader_list(conn, config, revs)
+        result = build(conn, config)
     except sqlite3.OperationalError as e:
         typer.echo(f"DB が読めない({e})。migration 未適用なら intel run で適用", err=True)
         raise typer.Exit(code=1) from None

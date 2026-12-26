@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 # 判定の結果(analyses.source_language の CHECK と同じ)。other = 上のどれでもない言語
@@ -35,6 +36,8 @@ _ZH_MIN_HAN_CHARS = 20
 _BINARY_PREFIXES = ("%PDF-",)
 # URL は文の言語の根拠にしない(au・es・di のような短い部分が、ほかの言語の機能語と重なる)
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+# かなの文字名(拡張かな・変体仮名・囲み文字を含む。範囲を並べると抜けが出るので、名前で見る)
+_KANA_NAME_RE = re.compile("HIRAGANA|KATAKANA|HENTAIGANA")
 
 
 def _words(text: str) -> frozenset[str]:
@@ -89,17 +92,20 @@ def detect_language(text: str | None) -> str | None:
        以上のとき zh(短いものは None)。ローマ字なら、漢字が混じらないときだけ、機能語で英語(en)か
        ほかの言語(other)かを決める(ほかの言語は、その機能語が 2 個以上で、英語の機能語より多い
        ときだけ)。それ以外の文字(キリル文字・アラビア文字など)なら other。種類が拮抗すれば None
-    2 と 3 では URL を除いて数える。材料にならない文(has_language_text が False。空・文字が無い・
-    PDF のバイト列)と、URL を除くと文字が無い文は None。
+    3 では URL を除いて数える。2 で除かないのは、URL の直後に続く日本語を見落とさないため。材料に
+    ならない文(has_language_text が False。空・文字が無い・PDF のバイト列)と、URL を除くと文字が
+    無い文は None。
     """
     if not has_language_text(text):
         return None
     if looks_japanese(text):
         return "ja"
-    plain = _URL_RE.sub(" ", strip_quotes(text))
-    counts = _count_scripts(plain)
-    if counts.kana_chars > 0:
+    plain = strip_quotes(text)
+    # かなは URL を除く前に見る。URL の直後に空白なしで続く日本語が、URL と一緒に消えるため(GH#765)
+    if _count_scripts(plain).kana_chars > 0:
         return None
+    plain = _URL_RE.sub(" ", plain)
+    counts = _count_scripts(plain)
     by_script = {
         "ko": counts.hangul_words,
         "zh": counts.han_words,
@@ -127,6 +133,18 @@ def has_language_text(text: str | None) -> bool:
     if not text or text.lstrip().startswith(_BINARY_PREFIXES):
         return False
     return any(ch.isalpha() for ch in text)
+
+
+def has_kana(text: str | None) -> bool:
+    """かなが 1 字でもあるか。引用や URL の中も、合成された文字(㌔ など)も見る。記号の中黒は除く
+    (文字名に KATAKANA を持つが、外国語の文にも使われる)。
+
+    日本語の文が混じりうる本文を外へ渡さないための条件で、言語の判定より狭い(GH#765)。
+    """
+    return any(
+        not ch.isascii() and ch.isalpha() and _KANA_NAME_RE.search(unicodedata.name(ch, ""))
+        for ch in unicodedata.normalize("NFKC", text or "")
+    )
 
 
 def strip_quotes(text: str) -> str:
