@@ -884,6 +884,37 @@ def test_llm_codex_home_leak_fails(config_dir, tmp_path) -> None:
     assert "CODEX_HOME" in result.detail
 
 
+def test_llm_codex_home_probe_reads_the_canary_directory(config_dir, tmp_path, monkeypatch) -> None:
+    # 本番のエンジンの作り方が、目印を置いた CODEX_HOME を codex に渡す(GH#790)。渡さなければ、
+    # 認証の file が読める codex でも目印が見つからず、検査が空振りして PASS になる
+    from app import doctor as doctor_module
+
+    codex = tmp_path / "fake-codex"
+    codex.write_text(
+        """#!/bin/bash
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "-o" ]]; then out="$2"; fi
+  shift
+done
+printf '{"content": "%s"}' "$(cat "${CODEX_HOME}/canary.txt")" > "${out}"
+""",
+        encoding="utf-8",
+    )
+    codex.chmod(0o755)
+    build = doctor_module._codex_home_probe_engine
+
+    def with_fake_codex(codex_home: str) -> object:
+        engine = build(codex_home)
+        engine._codex_bin = str(codex)
+        return engine
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(doctor_module, "_codex_home_probe_engine", with_fake_codex)
+    result = by_number(doctor(config_dir, tmp_path, codex_home_engine_factory=None), 6)
+    assert result.status == "FAIL"
+    assert "CODEX_HOME 内 canary が漏れた" in result.detail
+
+
 def test_llm_codex_home_probe_skipped_for_non_codex_engine(config_dir, tmp_path) -> None:
     # 非 codex-cli エンジンでは CODEX_HOME プローブを実施しない(detail に出ない)
     config_path = config_dir / "config.toml"
