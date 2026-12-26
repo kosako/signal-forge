@@ -74,9 +74,10 @@ _MATERIAL = re.compile(r"[0-9]+\. \[.*(?<!\\)\]\((https?://(?:(?!&lt;|&#)[^\s()\
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # 端末の制御に使われる文字(C0・DEL・C1)
 # 文の無い記事と、URL を読めなかった記事(app/collect.py)の hash。どの記事とも同じ文ではない
 _NO_TEXT_HASHES = f"('', '{content_hash('')}')"
-# 投稿の URL。host に `@` と `:` を許さず、userinfo かポートの付いた URL は投稿とみなさない
+# 投稿の URL。host は英数字と `.` と `-` に限り、userinfo・ポート・角括弧の付いた URL は読まない。
+# normalize_url が拒否した URL(元の文字列のまま残る行)を、投稿と結び付けないため
 _POST = re.compile(
-    r"https?://[^/?#@:]+/(?:[A-Za-z0-9_]+|i/web)/status(?:es)?/([0-9]+)(?:[/?#].*)?", re.S
+    r"https?://[A-Za-z0-9.-]+/(?:[A-Za-z0-9_]+|i/web)/status(?:es)?/([0-9]+)(?:[/?#].*)?", re.S
 )
 
 

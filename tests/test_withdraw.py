@@ -374,10 +374,13 @@ def test_rows_that_kept_the_original_url_match_only_by_the_root_slash(conn) -> N
         ["ftp://x.com/someone/status/1234"],
         ["https://user@x.com/someone/status/1234"],
         ["https://x.com:99999/someone/status/1234"],
+        ["https://[v1.x.com]/someone/status/1234"],
     ):
         rows = [add_item(conn, url) for url in group]
         for row in rows:
-            assert find_targets(conn, [], [row]).items == rows, group
+            targets = find_targets(conn, [], [row])
+            assert targets.items == rows, group
+            assert targets.posts == (["1234"] if group[0].startswith(POST) else []), group
 
 
 def test_the_article_a_post_links_to_is_only_a_candidate(conn) -> None:
