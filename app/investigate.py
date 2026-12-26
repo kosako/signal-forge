@@ -119,8 +119,23 @@ UNKNOWNS_MAX = 3
 # 主張の番号。`[1]`・`[1, 3]`・`[1、3]` を読み、材料にある番号だけを `[1][3]` の形で残す
 _CITATION = re.compile(r"\[(\d{1,3}(?:\s*[,、]\s*\d{1,3})*)\]")
 _CITATION_SPLIT = re.compile(r"\s*[,、]\s*")
-# 句点の後の番号も直前の文に含める。改行は文を分ける
-_FACT_SENTENCE = re.compile(rf"[^。！？\n]+[。！？](?:[ \t]*{_CITATION.pattern})*|[^。！？\n]+")
+# 閉じ括弧と、対になる開き括弧。丸括弧は全角と半角の混在を許す。番号の [] は含めない
+_BRACKETS = {
+    "」": "「",
+    "』": "『",
+    "）": "（(",
+    ")": "（(",
+    "】": "【",
+    "〉": "〈",
+    "》": "《",
+    "”": "“",
+}
+_OPENERS = frozenset("".join(_BRACKETS.values()))
+# 事実の文の終わりの候補と、その後に続く番号(直前の文に含める)。閉じ括弧の直前では切らない。引用と
+# 番号の後の地の文は、同じ文の続きか新しい文かを決められない(「漏えいはない。」[1]という説明を撤回
+# した。)。切ると引用だけが残って、意味が逆になりうる
+_SENTENCE_END = re.compile(rf"[。！？]++(?![{re.escape(''.join(_BRACKETS))}])")
+_CITATIONS = re.compile(rf"(?:[ \t\u3000]*{_CITATION.pattern})+")
 
 
 class NoMaterialError(Exception):
@@ -1004,13 +1019,54 @@ def _clean_citations(text: str, valid: set[int]) -> str:
     return _CITATION.sub(keep, text).strip()
 
 
+def _fact_sentences(line: str) -> list[str]:
+    """1 行を文に分ける。引用や名前の中の「。！？」では切らない(GH#786)。"""
+    inside = _bracketed(line)
+    sentences = []
+    start = 0
+    for end in _SENTENCE_END.finditer(line):
+        if end.end() - 1 in inside or not _ends_sentence(line, end):
+            continue
+        citations = _CITATIONS.match(line, end.end())
+        stop = citations.end() if citations else end.end()
+        sentences.append(line[start:stop])
+        start = stop
+    sentences.append(line[start:])
+    return [sentence for sentence in sentences if sentence.strip("。！？ \t\u3000")]
+
+
+def _bracketed(line: str) -> set[int]:
+    """対になった括弧の内側の位置。閉じていない括弧は数えない(行の残りを 1 文にしない)。"""
+    inside: set[int] = set()
+    opened: list[int] = []
+    for i, char in enumerate(line):
+        if char in _OPENERS:
+            opened.append(i)
+        elif char in _BRACKETS:
+            for depth in range(len(opened) - 1, -1, -1):
+                if line[opened[depth]] in _BRACKETS[char]:
+                    inside.update(range(opened[depth], i))
+                    del opened[depth:]
+                    break
+    return inside
+
+
+def _ends_sentence(line: str, end: re.Match[str]) -> bool:
+    before, after = line[: end.start()], line[end.end() :]
+    if "。" in end.group() or not after or after[0].isspace() or _CITATION.match(after):
+        return True
+    # 「！」「？」に文字が続くときは、名前の一部(Yahoo！ニュース)もある。番号の後と、文の結びに多い
+    # ひらがなの後(〜だ！・〜か？)だけを文の終わりにし、番号の無い文を次の文と一緒に残さない
+    return before.endswith("]") or "ぁ" <= before[-1:] <= "ゖ"
+
+
 def _clean_fact_field(text: str, valid: set[int]) -> tuple[str, int]:
     lines = []
     removed = 0
     for line in text.splitlines():
         sentences = []
-        for match in _FACT_SENTENCE.finditer(line):
-            sentence = _clean_citations(match.group(), valid)
+        for raw in _fact_sentences(line):
+            sentence = _clean_citations(raw, valid)
             if _CITATION.search(sentence):
                 sentences.append(sentence)
             else:
