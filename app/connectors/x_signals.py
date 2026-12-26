@@ -68,6 +68,7 @@ from app.normalize import (
     normalize_text_for_hash,
     normalize_url,
 )
+from app.withdrawals import is_withdrawn_post, withdrawn_item_at
 
 API_BASE = "https://api.x.com/2"
 PAGE_MAX = 100  # 各エンドポイントの 1 ページ上限
@@ -417,19 +418,29 @@ def _collect_kind(
                 row = _to_signal_row(kind, tweet, users, ref_tweets)
                 if row is None:
                     continue  # self_rt の通常投稿・引用(読取は消費済み)
+                # 取り下げた投稿の文を、新しい行で戻さない(設計 07 §7)。既にある行は下へ進め、
+                # 既知到達の打ち切りを変えない
+                withdrawn = is_withdrawn_post(conn, row[0])
+                if withdrawn and not _is_recorded(conn, kind, row[0]):
+                    continue
                 inserted = conn.execute(
                     "INSERT OR IGNORE INTO x_signals (kind, tweet_id, author_id, "
                     "author_username, text_excerpt, tweet_created_at, run_id) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (kind, *row, run_id),
                 ).rowcount
-                if kind == "bookmark":
+                if kind == "bookmark" and not withdrawn:
                     # 新規シグナルに加え、既知だが item 未紐付けの行(item 化導入前の
                     # 既存シグナルを backfill 再読取した場合)も遡って item 化する。
                     # 深掘りキューへの自動投入は新規取込のみ(backfill = 過去分は
                     # リプライ指定時だけ。GH#104 / 設計 06 §3)
                     _link_bookmark_item(
-                        conn, bookmark_source_id, tweet, users, enqueue=not backfill
+                        conn,
+                        bookmark_source_id,
+                        tweet,
+                        users,
+                        enqueue=not backfill,
+                        is_new=bool(inserted),
                     )
                 if inserted:
                     page_new += 1
@@ -465,6 +476,15 @@ def _collect_kind(
             "> CAST(x_signal_cursors.since_id AS INTEGER)",
             (str(max_wrapper_id),),
         )
+
+
+def _is_recorded(conn: sqlite3.Connection, kind: str, tweet_id: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM x_signals WHERE kind = ? AND tweet_id = ?", (kind, tweet_id)
+        ).fetchone()
+        is not None
+    )
 
 
 def _rollback_page(conn: sqlite3.Connection) -> None:
@@ -562,7 +582,8 @@ def _link_bookmark_item(
     tweet: dict,
     users: dict[str, str],
     *,
-    enqueue: bool = False,
+    enqueue: bool,
+    is_new: bool,
 ) -> None:
     """シグナル行に item を紐付ける(未紐付けのときだけ item 化する = 冪等)。
 
@@ -576,6 +597,17 @@ def _link_bookmark_item(
     ).fetchone()
     if row is None or row["item_id"] is not None:
         return  # 行が無い(INSERT 直後なので想定外)/ 紐付け済み
+    withdrawn_id = withdrawn_item_at(conn, _bookmark_target(tweet)[1])
+    if withdrawn_id is not None:
+        # 取り下げた記事を指す。記事を new に戻さず、キューにも入れない。行は記事に結び付けて残し、
+        # 同じ投稿のいいね・リポストを、この結び付きで見分ける(withdrawn_signal)。今入れた行
+        # (is_new)の抜粋は空にする。前からある行の文は、ここでは消さない(設計 07 §7)
+        conn.execute(
+            "UPDATE x_signals SET item_id = ?, text_excerpt = iif(?, NULL, text_excerpt) "
+            "WHERE kind = 'bookmark' AND tweet_id = ?",
+            (withdrawn_id, is_new, str(tweet["id"])),
+        )
+        return
     item_id, raw_payload = _itemize_bookmark(conn, source_id, tweet, users)
     conn.execute(
         "UPDATE x_signals SET item_id = ? WHERE kind = 'bookmark' AND tweet_id = ?",
@@ -624,6 +656,18 @@ def _reactivate_skipped_item(
     )
 
 
+def _bookmark_target(tweet: dict) -> tuple[str, str, str | None]:
+    """ブックマークを記事として保存する (url, canonical_url, raw_content) を返す。"""
+    link = _first_external_link(tweet)
+    if link:
+        try:
+            return link, normalize_url(link), None
+        except UrlError:
+            pass  # expanded_url が不正形でも保存は成立させる(ツイート URL にフォールバック)
+    tweet_url = f"https://x.com/i/web/status/{tweet['id']}"  # normalize_url が status id で統一
+    return tweet_url, normalize_url(tweet_url), tweet_full_text(tweet)
+
+
 def _itemize_bookmark(
     conn: sqlite3.Connection, source_id: int, tweet: dict, users: dict[str, str]
 ) -> tuple[int, str | None]:
@@ -637,18 +681,7 @@ def _itemize_bookmark(
     - 全文の payload は raw_content を持つとき(リンクなし)だけ返す(合流先の skip を
       戻すときの本文の書き戻しに使う。GH#332)。リンク付きは None
     """
-    tweet_url = f"https://x.com/i/web/status/{tweet['id']}"  # normalize_url が status id で統一
-    link = _first_external_link(tweet)
-    url = link or tweet_url
-    raw_content = None if link else tweet_full_text(tweet)
-    try:
-        canonical = normalize_url(url)
-    except UrlError:
-        # expanded_url が不正形でも保存は成立させる(ツイート URL にフォールバック)
-        url = tweet_url
-        raw_content = tweet_full_text(tweet)
-        canonical = normalize_url(url)
-
+    url, canonical, raw_content = _bookmark_target(tweet)
     normalized_text = normalize_text_for_hash(None, raw_content)
     payload: dict[str, object] = {"meta": {"bookmark": True}}
     if raw_content:

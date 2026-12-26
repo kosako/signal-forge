@@ -1429,6 +1429,59 @@ def gdelt_http(status: int = 200, google_status: int = 200):
     return make_http(handler)
 
 
+def withdraw_url(conn, url: str) -> None:
+    item_id = add_item(conn, url, title="")
+    conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', ?)", (item_id,))
+
+
+def test_dig_now_investigation_leaves_out_withdrawn_reports(conn, config) -> None:
+    """取り下げた記事と同じ URL の報道は、本文を取りに行かず、材料にもしない(GH#768)。"""
+    seed_event(conn)
+    request(conn)
+    withdraw_url(conn, "https://wire.example/m365")
+    on = Config(
+        config_dir=config.config_dir,
+        obsidian=config.obsidian,
+        telegram=config.telegram,
+        dig=config.dig,
+        investigate=InvestigateConfig(news_articles=5),
+    )
+    engine = DraftEngine()
+    run_dig_now(conn, on, factory(engine), FakeApi(), logger, http=gdelt_http())
+    [prompt] = engine.prompts
+    assert "wire.example" not in prompt
+    assert "[4] 種別: 報道(検索) | 媒体: tech.example" in prompt
+
+
+def test_withdrawn_report_does_not_use_up_the_search(conn, config) -> None:
+    """外した報道は、本文を取らず、同じ host の別の報道を妨げず、上限にも数えない。"""
+    on, claimed, materials = search_inputs(conn, config, news_articles=1)
+    fetched: list[str] = []
+    found, _ = search_news(
+        on,
+        object(),
+        claimed,
+        materials,
+        PLAN,
+        search=lambda *a, **k: [
+            gdelt("https://a.example/gone", "取り下げた報道"),
+            gdelt("https://a.example/kept", "残る報道"),
+        ],
+        fetch=lambda http, url: fetched.append(url),
+        is_withdrawn=lambda url: url.endswith("/gone"),
+    )
+    assert [m.url for m in found] == fetched == ["https://a.example/kept"]
+
+
+def test_withdrawn_posts_are_not_added_from_x_search(conn, config) -> None:
+    on, claimed, materials = search_inputs(conn, config)
+    withdraw_url(conn, "https://x.com/i/web/status/7")
+    posts = [x_post(7, "取り下げた文"), x_post(8, "残る文")]
+    found, outcome = search_x(conn, on, x_reader(posts), claimed, materials, PLAN)
+    assert [m.body for m in found] == ["残る文"] and outcome.found == 1
+    assert x_ledger(conn)[0][3] == 2  # 読んだ件数は変えない(費用の記録)
+
+
 def test_dig_now_investigation_uses_gdelt_reports(conn, config) -> None:
     seed_event(conn)
     request(conn)
