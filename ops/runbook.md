@@ -124,10 +124,12 @@ rm -rf "${TMP_DIR}"
    ```
    #6 が PASS になることを見る。FAIL なら更新しない(launchd のジョブは今の版のまま動き続ける)。#8 は、
    launchd の codex と版が違うので WARN になる。手順 3 の後に消える。
-   #6 が WARN になったら、更新の前に `app/analysis/llm.py` を直す。
+   #6 が機能の名前を挙げて WARN になったら、更新の前に `app/analysis/llm.py` を直す。版や機能の一覧を取得できない
+   WARN なら、更新せずに原因を調べ、もう一度 doctor を走らせる。
    - 「外すかを決めていない機能」は、要らない道具を足すものを `_DISABLED_FEATURES` に、ほかを `_KEPT_FEATURES` に加える。
    - 「外す指定が効かなくなった機能」は、`_DISABLED_FEATURES` から名前を消す。同じ道具を足す別の名前の機能が
-     `codex features list` に無いかを見て、あればその名前を `_DISABLED_FEATURES` に加える。
+     新しい版の一覧に無いかを見て、あればその名前を `_DISABLED_FEATURES` に加える。一覧は
+     `CODEX_HOME="$(mktemp -d)" "${CODEX_TRY}/bin/codex" features list` で出す(自分の設定の影響を受けない)。
 
    最後に、新しい版でもう一度確かめ、道具の名前を上の控えと比べてから、一時的な場所を消す:
    ```sh
