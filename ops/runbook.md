@@ -957,8 +957,9 @@ config を読むので、poller の入れ直しは要らない。
 
 1. 失敗の種類を見る。`morning.log` の「主のエンジンが失敗したため予備(…)で代行(主: …)」の WARNING に、
    Codex の失敗の種類(`codex 非0終了(1)`・`タイムアウト`・`codex 起動失敗` など)が出る(本文は書かない)。
-2. Codex の状態を確かめる。`codex login status`(ログイン切れなら `codex login`)。`uv run intel doctor` の
-   #6 で、Codex が答えられるかを確かめる。上限なら `codex` を対話で起動して残りを見る。回復を待つ間も予備が動く。
+2. Codex の状態を確かめる。`codex login status`(ログイン切れなら `codex login`)。続けて、ジョブ用の
+   codex で doctor を動かし、#6 で、Codex が答えられるかを確かめる
+   (`PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor`)。上限なら `codex` を対話で起動して残りを見る。回復を待つ間も予備が動く。
    - 「うち予備も失敗した呼び出し」は呼び出しの回数で、段の中のやり直し(1 回)で答えられたものも含む。最終的に
      劣化・失敗したかは、朝バッチの失敗通知・ダイジェストの劣化の表示・深掘りのカードの有無と、`morning.log` の
      「主のエンジンも予備も失敗」の WARNING で見る。
