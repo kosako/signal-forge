@@ -494,7 +494,8 @@ saved_restores() {
   done
   for saved in "${DB_PATH}.pre-restore."*; do
     case "${saved#"${DB_PATH}.pre-restore."}" in
-      copying.??????|[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].??????)
+      copying.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]|\
+      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9])
         if [ -d "${saved}" ]; then "$@" "${saved}"; fi
         ;;
     esac

@@ -279,15 +279,22 @@ mktemp() {
     others = [
         "intel.db.pre-restore-notes.md",
         "intel.db.pre-restore.20261226-070000.ABCDEF.md",
+        "intel.db.pre-restore.20261226-070000.bak.01",
+        "intel.db.pre-restore.copying.01.bak",
         "intel.db.pre-restore.notes",
         "intel.db.test.pre-restore.20261226-070000.ABCDEF",
     ]
     for name in others:
         (db_path.parent / name).mkdir()
-    others.insert(2, "intel.db.pre-restore.20261226-080000.ABCDEF")  # directory でないもの
-    (db_path.parent / others[2]).touch()
+    not_dir = "intel.db.pre-restore.20261226-080000.ABCDEF"
+    (db_path.parent / not_dir).touch()
     run(cleanup)
-    assert sorted(path.name for path in db_path.parent.iterdir()) == ["intel.db", *others]
+    assert sorted(path.name for path in db_path.parent.iterdir()) == sorted(
+        ["intel.db", not_dir, *others]
+    )
+    (db_path.parent / "intel.db.pre-restore").mkdir()  # ファイルでないもの
+    run(cleanup)
+    assert (db_path.parent / "intel.db.pre-restore").is_dir()
 
 
 @pytest.mark.parametrize("failing", ["cp", "rm"])
