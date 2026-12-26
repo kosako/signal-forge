@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.config import Config, XConfig
+from app.config import Config, FocusConfig, XConfig, XSignalsConfig
 from app.db import apply_migrations, connect
 from app.delivery.surveys import SOURCE_REPORT_MAX_CHARS
 from app.delivery.telegram import escape_and_truncate, escape_text
@@ -260,6 +260,104 @@ def test_report_lists_failing_moved_and_quiet_sources(conn, tmp_path) -> None:
     assert "✅" not in report
 
 
+def _hn_source(conn, at: str) -> None:
+    source = add_source(conn, "hn:focus", enabled=0, failures=4, error="検索を読めない")
+    conn.execute(
+        "UPDATE sources SET last_error_at = ?, config = ? WHERE id = ?",
+        (at, json.dumps({"mode": "hn_focus"}), source),
+    )
+
+
+def _signal_run(conn, at: str, outcomes: dict | None, error=None, *, backfill=0) -> None:
+    conn.execute(
+        "INSERT INTO x_signal_runs (started_at, status, outcomes, error, backfill) "
+        "VALUES (?, 'ok', ?, ?, ?)",
+        (at, None if outcomes is None else json.dumps(outcomes), error, backfill),
+    )
+
+
+def test_report_lists_failing_intake_outside_the_collect_stage(conn, tmp_path) -> None:
+    # HN の検索は enabled=0 の行、興味シグナルは一部の種類の失敗なので、ほかの知らせに出ない(GH#781)
+    _hn_source(conn, "2026-10-23T21:30:00Z")
+    _signal_run(conn, "2026-10-17T21:30:00Z", {"self_rt": "failed"})  # 続きは 7 日より前も数える
+    _signal_run(conn, "2026-10-19T21:30:00Z", None, "前の形の行")
+    _signal_run(
+        conn,
+        "2026-10-20T21:30:00Z",
+        {"bookmark": "failed", "like": "failed", "self_rt": "failed"},
+        "読めない",
+    )
+    _signal_run(conn, "2026-10-21T21:30:00Z", {"bookmark": "ok", "like": "failed"})
+    _signal_run(conn, "2026-10-22T21:30:00Z", {"bookmark": "failed", "like": "failed"})
+    _signal_run(conn, "2026-10-23T21:30:00Z", {"like": "ok"})  # 枠が無く bookmark は試していない
+    _signal_run(conn, "2026-10-24T21:30:00Z", {"bookmark": "failed", "like": "ok"}, "権限なし")
+    _signal_run(conn, "2026-10-24T22:30:00Z", {"bookmark": "ok"}, backfill=1)
+
+    def lines(*, hn_items: int = 5, cap: int = 50, enabled: bool = True) -> list[str]:
+        report = source_health_report(
+            conn,
+            Config(
+                config_dir=tmp_path,
+                focus=FocusConfig(enabled=enabled, hn_items=hn_items),
+                x_signals=XSignalsConfig(daily_read_cap=cap),
+            ),
+            TODAY,
+        )
+        return [line for line in report.splitlines() if "連続で失敗" in line]
+
+    search = "⚠️ 今の重点の Hacker News 検索が 4 回連続で失敗(直近: 検索を読めない)"
+    bookmark = "⚠️ X のブックマークの取り込みが 2 回連続で失敗(直近: 権限なし)"
+    repost = "⚠️ X のリポストの取り込みが 2 回連続で失敗(直近: 読めない)"
+    assert lines() == [search, bookmark, repost]
+    # 設定で止めた取り込みの、止める前の失敗は知らせない
+    assert lines(hn_items=0) == [bookmark, repost]
+    assert lines(enabled=False) == [bookmark, repost]
+    assert lines(cap=0) == [search]
+    # 試していない実行がどれだけ挟まっても、続きを数える
+    for _ in range(150):
+        _signal_run(conn, "2026-10-24T23:00:00Z", {"like": "ok"})
+    assert lines() == [search, bookmark, repost]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "mode"), [(1, "hn_focus"), (0, None)], ids=["enabled", "別の RSS"]
+)
+def test_report_ignores_a_different_source_with_the_search_name(
+    conn, tmp_path, enabled, mode
+) -> None:
+    # 検索はこの行を断って何も取りに行かない(focus_collect.ensure_source)
+    _hn_source(conn, "2026-10-23T21:30:00Z")
+    conn.execute(
+        "UPDATE sources SET enabled = ?, config = ?", (enabled, json.dumps({"mode": mode}))
+    )
+    report = source_health_report(
+        conn, Config(config_dir=tmp_path, focus=FocusConfig(enabled=True)), TODAY
+    )
+    assert "Hacker News 検索" not in report
+
+
+def test_report_ignores_old_failures_of_intake_no_longer_tried(conn, tmp_path) -> None:
+    _hn_source(conn, "2026-10-18T14:59:59Z")
+    _signal_run(conn, "2026-10-18T14:59:59Z", {"bookmark": "failed", "like": "failed"})
+
+    def report() -> str:
+        return source_health_report(
+            conn,
+            Config(
+                config_dir=tmp_path,
+                focus=FocusConfig(enabled=True),
+                x_signals=XSignalsConfig(daily_read_cap=50),
+            ),
+            TODAY,
+        )
+
+    assert "✅ 失敗・移転・新着なしのソースはありません" in report()
+    # 別の種類の続きを 7 日より前へさかのぼっても、試していない種類は知らせない
+    _signal_run(conn, "2026-10-24T21:30:00Z", {"like": "failed"})
+    assert "いいねの取り込みが 2 回連続で失敗" in report()
+    assert "ブックマーク" not in report()
+
+
 def test_report_skips_x_while_x_is_stopped(conn, tmp_path) -> None:
     # X を止めている間は回数も新着も進まないので、止める前の状態で知らせ続けない
     add_source(conn, "x:home", type_="x", failures=4, error="HTTP 429")
@@ -319,11 +417,9 @@ def test_long_report_keeps_headings_guidance_and_omission_counts(conn, tmp_path)
         "止める・URL を直すかはあなたが決めます(自動では変えません。手順は runbook §12)"
     )
     assert shown_findings < 100 and shown_rates < 3
-    assert (
-        f"…ほか {100 - shown_findings} 件(省いた。DB の sources と collect_runs で確かめる)"
-        in report
-    )
-    assert f"…ほか {3 - shown_rates} 件(省いた。DB の sources と collect_runs で確かめる)" in report
+    note = "(省いた。DB の sources・collect_runs・x_signal_runs で確かめる)"
+    assert f"…ほか {100 - shown_findings} 件{note}" in report
+    assert f"…ほか {3 - shown_rates} 件{note}" in report
     assert report.count("…ほか ") == 2
     assert "feed-000" in report
     assert "feed-099" not in report

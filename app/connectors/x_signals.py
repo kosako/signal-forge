@@ -207,6 +207,7 @@ def _collect_x_signals_locked(
         # 漏れると同じ日の再実行が日次 cap を超えて読む。GH#330)。totals は kind の finally で
         # 加算済み。台帳を書けなくても元の例外を送出する
         errors.append(f"{kind}: {_error_text(e)}")
+        outcomes[kind] = "failed"
         try:
             _record_run(
                 conn,
@@ -214,6 +215,7 @@ def _collect_x_signals_locked(
                 totals,
                 includes,
                 errors,
+                outcomes,
                 failed=True,
                 run_id=run_id,
                 backfill=backfill,
@@ -232,6 +234,7 @@ def _collect_x_signals_locked(
         totals,
         includes,
         errors,
+        outcomes,
         failed=all_failed,
         run_id=run_id,
         backfill=backfill,
@@ -256,6 +259,7 @@ def _record_run(
     totals: dict[str, int],
     includes: dict[str, int],
     errors: list[str],
+    outcomes: dict[str, str],
     *,
     failed: bool,
     run_id: str | None,
@@ -270,7 +274,7 @@ def _record_run(
     cost = totals["api_reads"] * config.x.unit_price_usd + includes_cost_usd(includes, config.x)
     conn.execute(
         "INSERT INTO x_signal_runs (started_at, status, api_reads, estimated_cost_usd, "
-        "new_signals, error, run_id, backfill) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "new_signals, error, run_id, backfill, outcomes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             started_at,
             "failed" if failed else "ok",
@@ -280,6 +284,7 @@ def _record_run(
             " / ".join(errors) or None,
             run_id,
             1 if backfill else 0,  # backfill は日次 cap の別枠(GH#178。migration 023)
+            json.dumps(outcomes),  # 種類ごとの失敗の続きを健康診断が数える(GH#781)
         ),
     )
     return cost

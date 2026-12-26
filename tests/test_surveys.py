@@ -1308,7 +1308,7 @@ def test_source_report_stays_within_telegram_limit(conn, tmp_path, monkeypatch) 
     assert len(text.encode("utf-16-le")) // 2 <= 4000
     assert text.startswith("🩺 ソースの健康診断(週 1 回)")
     assert re.search(
-        r"^…ほか \d+ 件\(省いた。DB の sources と collect_runs で確かめる\)$",
+        r"^…ほか \d+ 件\(省いた。DB の sources・collect_runs・x_signal_runs で確かめる\)$",
         text,
         re.MULTILINE,
     )

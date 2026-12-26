@@ -199,7 +199,7 @@ class LLMEngine(Protocol):
 
 | 障害 | 挙動 |
 |---|---|
-| 単一ソースの collect 失敗 | sources に失敗時刻を記録し他ソースは続行。連続失敗は doctor #14 が警告し、X は watchdog も通知(設計 02 §2・§3) |
+| 単一ソースの collect 失敗 | sources に失敗時刻を記録し他ソースは続行。連続失敗は doctor #14 が警告し、X は watchdog も通知(設計 02 §2・§3)。collect 段の外の取り込み(今の重点の Hacker News 検索・X の興味シグナルの一部の種類)は、週 1 回の健康診断が知らせる(GH#781) |
 | 取得は成功するが新着 0 件が続く | 普段ほぼ毎日新着がある RSS・X ソースは 3 日連続で watchdog が毎朝通知する(設計 02 §2・§3。GH#574) |
 | 本文抽出失敗 | extraction_status=failed のまま本文なしでタイトル+メタだけの分析に回す(黙って脱落させない)。抽出の段そのものが落ちて documents を作れなかった記事は、本文なしで分析せず次の実行の抽出を待つ(manual を除く。設計 03 §2・GH#340)。LLM が答えた分析は degraded にせず、`analyses.extraction_failed` を記録して配信・ノートに「本文を読めていない」と出す(設計 03 §2。GH#240)。フィードの説明文だけで済ませた partial も、ページを読めなかったときは同じ(GH#729) |
 | LLM 失敗(transient: 検証失敗・タイムアウト) | §5 のリトライ→degraded ダイジェスト |

@@ -635,7 +635,8 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
    (§10 で再配分した枠は `[x].daily_read_cap` へ戻してよい。内訳合計は
    `combined_daily_read_cap` 以下のまま)。そのうえで X の設定 → アプリ連携から revoke し、
    token ファイルを削除する。cap が正のまま token を消すと、朝の x_signals 段が毎回失敗し、
-   doctor #13 も FAIL になる(cap = 0 なら段ごと省かれ、#13 は SKIP。GH#346)
+   doctor #13 も FAIL になる(cap = 0 なら段ごと省かれ、#13 は SKIP。GH#346)。
+   poller は §2 の手順で入れ直す。入れ直すまで、週 1 回の健康診断が前の設定で失敗を知らせる(GH#781)
 
 ## 10. X 興味シグナル取込の有効化(S1b = GH#58・設計 02 §2)
 
@@ -648,7 +649,8 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
    [x_signals]
    daily_read_cap = 15
    ```
-   (内訳合計 > combined_daily_read_cap は起動時 ConfigError)
+   (内訳合計 > combined_daily_read_cap は起動時 ConfigError)。
+   poller は §2 の手順で入れ直す。入れ直すまで、週 1 回の健康診断が取り込みの失敗を知らせない(GH#781)
 2. **cold start(任意・初回のみ)**: kind ごと直近 N 件(既定 100、指定範囲 5〜200)を種にする:
    ```sh
    uv run intel x-signals --backfill --limit 100
@@ -788,6 +790,11 @@ sqlite3 -readonly -header -column "$db" \
   ```sh
   sqlite3 "$db" "UPDATE sources SET enabled = 0 WHERE id = <id>;"
   ```
+- **「取り込み」「Hacker News 検索」の失敗が続く(⚠️。GH#781)**: `sources` の `enabled` では止まらない。
+  X のブックマーク・いいね・リポストは、直近のエラーが権限や認証なら §9 の「再認可」を行う。使わないなら
+  `config.toml` の `[x_signals].daily_read_cap` を 0 にする。検索を使わないなら `[focus].hn_items` を 0 にする。
+  poller は設定を起動のときに読むので、変えたら §2 の手順で入れ直す。興味シグナルの前の失敗は、
+  `x_signal_runs` の `outcomes`(種類ごとの成否)と `error` で見る。
 - **watchdog が新着 0 件の連続を知らせたとき(GH#574)**: フィードを開いて新しい記事があるか調べる。
   `collect_runs` の該当ソースの `status` と `items_fetched` の件数、`items` の `fetched_at` を JST の日付で比べ、取得は成功しても保存が 0 件になった原因を調べる。
   直せない場合は上の `sources.enabled=0` で止める。X で `api_reads=0` の日は、`requested=1` なら読みに行って 0 件だった日なので数える。`requested=0` なら、枠が無くて要求しなかった読み取りがあるか、migration 065 より前の行なので、数えない。
