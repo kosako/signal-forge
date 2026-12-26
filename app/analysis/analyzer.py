@@ -579,7 +579,7 @@ def _insert_degraded(
             "LLM 分析失敗のため degraded 記録",
             "分析なし(タイトルのみ)",
             engine.name,
-            getattr(engine, "model", "engine-default"),
+            "none",  # 答えたモデルは無い(GH#784)
             PROMPT_VERSION,
             input_hash,
             _extraction_failed(row),

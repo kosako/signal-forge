@@ -331,6 +331,7 @@ def test_still_missing_after_retry_becomes_degraded(conn, tmp_path) -> None:
     row = conn.execute("SELECT * FROM analyses WHERE item_id=?", (a,)).fetchone()
     assert row["degraded"] == 1
     assert row["summary"] == "タイトルX"
+    assert row["model"] == "none"  # 答えたモデルは無い(GH#784)
     assert row["relevance_score"] == 0
 
 

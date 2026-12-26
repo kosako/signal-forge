@@ -292,7 +292,7 @@ def fallback_engine_factory(
     if primary is None:
 
         def primary(effort: str) -> LLMEngine:
-            return create_engine(config.llm.engine, model_reasoning_effort=effort)
+            return create_engine(config.llm, model_reasoning_effort=effort)
 
     if settings.engine == "":
         return primary

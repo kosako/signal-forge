@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.config import LLMConfig
 from app.connectors.base import FatalError, RetryableError
 from app.connectors.x import XApiSession, XCredentials
 from app.costs import month_cost_alert, month_cost_summary, x_cost_text
@@ -902,13 +903,16 @@ printf '{"content": "%s"}' "$(cat "${CODEX_HOME}/canary.txt")" > "${out}"
     codex.chmod(0o755)
     build = doctor_module._codex_home_probe_engine
 
-    def with_fake_codex(codex_home: str) -> object:
-        engine = build(codex_home)
+    def with_fake_codex(settings: LLMConfig, codex_home: str) -> object:
+        engine = build(settings, codex_home)
+        assert engine.model == "gpt-test"  # 本番と同じモデルで検査する(GH#784)
         engine._codex_bin = str(codex)
         return engine
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(doctor_module, "_codex_home_probe_engine", with_fake_codex)
+    with (config_dir / "config.toml").open("a", encoding="utf-8") as f:
+        f.write('\n[llm]\ncodex_model = "gpt-test"\n')
     result = by_number(doctor(config_dir, tmp_path, codex_home_engine_factory=None), 6)
     assert result.status == "FAIL"
     assert "CODEX_HOME 内 canary が漏れた" in result.detail

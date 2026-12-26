@@ -190,6 +190,7 @@ class InvestigateConfig:
 @dataclass(frozen=True)
 class LLMConfig:
     engine: str = "codex-cli"  # 仮決定(Issue #3)。値は _LLM_ENGINES のいずれか
+    codex_model: str | None = None  # codex-cli に使わせるモデル。None = Codex の既定(GH#784)
 
 
 # Claude の Messages API の effort の語彙(output_config.effort。モデルにより使えない
@@ -546,6 +547,9 @@ def _validate(path: Path, config: Config) -> None:
         raise ConfigError(
             f"{path}: [llm].engine は {'/'.join(_LLM_ENGINES)} のいずれか: {config.llm.engine!r}"
         )
+    codex_model = config.llm.codex_model
+    if codex_model is not None and not re.fullmatch(r"[A-Za-z0-9][\w.:/-]*", codex_model):
+        raise ConfigError(f"{path}: [llm].codex_model がモデル名の形でない: {codex_model!r}")
     _validate_x_search(path, config)
     # nan/inf は TOML として合法だがスコア計算・順位を壊すため有限値のみ受ける
     if not (math.isfinite(config.x_signals.half_life_days) and config.x_signals.half_life_days > 0):

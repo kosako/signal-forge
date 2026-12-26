@@ -405,7 +405,7 @@ def _focus_items(
     if primary is None:
 
         def primary(effort: str) -> LLMEngine:
-            return create_engine(config.llm.engine, model_reasoning_effort=effort)
+            return create_engine(config.llm, model_reasoning_effort=effort)
 
     try:
         replaced = conn.execute(
@@ -490,7 +490,7 @@ def focus_stage(
     if primary is None:
 
         def primary(effort: str) -> LLMEngine:
-            return create_engine(config.llm.engine, model_reasoning_effort=effort)
+            return create_engine(config.llm, model_reasoning_effort=effort)
 
     engine = primary("low")
     now = datetime.now(UTC)
@@ -545,7 +545,7 @@ def weekly_stage(
     if primary is None:
 
         def primary(effort: str) -> LLMEngine:
-            return create_engine(config.llm.engine, model_reasoning_effort=effort)
+            return create_engine(config.llm, model_reasoning_effort=effort)
 
     return run_weekly(conn, config, primary("medium"), logger, run_id=run_id, store=store)
 

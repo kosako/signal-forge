@@ -279,6 +279,13 @@ def test_invalid_engine_fails(tmp_path: Path) -> None:
         load_config(tmp_path)
 
 
+@pytest.mark.parametrize("model", ["", " ", "--oss", "gpt 6"])
+def test_codex_model_must_look_like_a_model_name(tmp_path: Path, model: str) -> None:
+    write_config(tmp_path, f'[llm]\ncodex_model = "{model}"\n')
+    with pytest.raises(ConfigError, match="codex_model"):
+        load_config(tmp_path)
+
+
 def test_nonpositive_value_fails(tmp_path: Path) -> None:
     write_config(tmp_path, "[digest]\nmax_items = 0\n")
     with pytest.raises(ConfigError, match="正の整数"):

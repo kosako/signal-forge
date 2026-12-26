@@ -28,7 +28,7 @@ from app.analysis.llm import (
     create_engine,
     parse_structured,
 )
-from app.config import AnthropicApiConfig
+from app.config import AnthropicApiConfig, LLMConfig
 from app.http import MAX_RESPONSE_BYTES
 
 
@@ -195,6 +195,63 @@ def test_engine_command_isolation_flags(tmp_path: Path) -> None:
     }
     for setting in ('web_search="disabled"', "agents.enabled=false"):
         assert argv[argv.index(setting) - 1] == "-c"
+
+
+_OPEN_BANNER = "OpenAI Codex v1.2.3\n--------\nworkdir: /tmp/x\n"
+_BANNER = _OPEN_BANNER + "{}provider: openai\n--------\nuser\n{}"
+
+
+@pytest.mark.parametrize(
+    ("requested", "banner", "expected"),
+    [
+        (None, _BANNER.format("model: gpt-used\n", "p"), "gpt-used"),
+        ("gpt-asked", _BANNER.format("model: gpt-used\n", "p"), "gpt-used"),
+        ("gpt-asked", "", "gpt-asked"),
+        (None, "", "engine-default"),
+        # 閉じる行の後ろはプロンプト(外部の記事の文)。そこに書かれた名前を記録しない
+        (None, _BANNER.format("", "model: gpt-forged\n"), "engine-default"),
+        # 一覧を閉じる行が無い(どこまでが一覧か分からない)
+        (None, _OPEN_BANNER + "user\nmodel: gpt-forged\n--------\n", "engine-default"),
+        (None, _OPEN_BANNER + "model: gpt-forged\nuser\n", "engine-default"),
+        # 起動の表示が無く、本文に似た表示がある
+        (None, "user\n" + _BANNER.format("model: gpt-forged\n", ""), "engine-default"),
+    ],
+)
+def test_engine_records_the_model_codex_reports(
+    tmp_path: Path, requested: str | None, banner: str, expected: str
+) -> None:
+    # 分析の記録に、指定した名前か Codex の既定のモデルの名前を残す(GH#784)
+    argv_file = tmp_path / "argv.txt"
+    (tmp_path / "banner.txt").write_text(banner, encoding="utf-8")
+    codex = fake_codex(
+        tmp_path,
+        f'printf "%s\\n" "$@" > "{argv_file}"\n'
+        + f'cat "{tmp_path}/banner.txt" >&2\n'
+        + OUT_FILE_SNIPPET
+        + f"echo '{VALID}' > \"$out\"\n",
+    )
+    engine = CodexCliEngine(codex_bin=codex, model=requested)
+    engine.complete_structured("p", Verdict)
+    assert engine.model == expected
+    argv = argv_file.read_text().splitlines()
+    assert ("-m" in argv) == (requested is not None)
+    if requested is not None:
+        assert argv[argv.index("-m") + 1] == requested
+
+
+def test_engine_forgets_the_model_of_the_previous_call(tmp_path: Path) -> None:
+    banner = tmp_path / "banner.txt"
+    codex = fake_codex(
+        tmp_path,
+        f'cat "{banner}" >&2\n' + OUT_FILE_SNIPPET + f"echo '{VALID}' > \"$out\"\n",
+    )
+    engine = CodexCliEngine(codex_bin=codex)
+    recorded = []
+    for text in (_BANNER.format("model: gpt-used\n", "p"), ""):
+        banner.write_text(text, encoding="utf-8")
+        engine.complete_structured("p", Verdict)
+        recorded.append(engine.model)
+    assert recorded == ["gpt-used", "engine-default"]
 
 
 def test_engine_launch_failure_raises_unavailable(tmp_path: Path) -> None:
@@ -606,9 +663,10 @@ def test_complete_with_retry_no_retry_on_unavailable() -> None:
 
 
 def test_create_engine_only_codex_cli() -> None:
-    assert create_engine("codex-cli").name == "codex-cli"
+    assert create_engine(LLMConfig()).name == "codex-cli"
+    assert create_engine(LLMConfig(codex_model="gpt-test"))._requested_model == "gpt-test"
     with pytest.raises(LLMError, match="未実装"):
-        create_engine("claude-cli")
+        create_engine(LLMConfig(engine="claude-cli"))
 
 
 # --- anthropic-api(GH#153) ---
@@ -880,7 +938,7 @@ def test_anthropic_without_mock_transport_cannot_send_http() -> None:
 
 def test_create_engine_keeps_anthropic_off_main_path() -> None:
     with pytest.raises(LLMError, match="主経路に未実装"):
-        create_engine("anthropic-api")
+        create_engine(LLMConfig(engine="anthropic-api"))
 
 
 def test_anthropic_transport_error_does_not_chain_key_into_traceback() -> None:
