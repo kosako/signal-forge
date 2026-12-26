@@ -122,7 +122,7 @@ CREATE TABLE analyses (
   implication           TEXT    NOT NULL,   -- 「自分への示唆」(同上)
   degraded              INTEGER NOT NULL DEFAULT 0 CHECK (degraded IN (0,1)),  -- LLM の失敗でタイトルのみ記録
   engine                TEXT    NOT NULL CHECK (engine IN ('codex-cli','claude-cli','anthropic-api')),
-  model                 TEXT    NOT NULL,
+  model                 TEXT    NOT NULL,   -- 使ったモデル。分からなければ 'engine-default'(03 §5)
   prompt_version        TEXT    NOT NULL,   -- prompts/ のファイル名に対応(例 'analyze-v002')
   input_hash            TEXT    NOT NULL,   -- 実際にLLMへ渡した入力の sha256
   input_tokens          INTEGER,

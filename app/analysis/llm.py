@@ -42,7 +42,7 @@ from typing import Any, Protocol, TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from app.config import AnthropicApiConfig
+from app.config import AnthropicApiConfig, LLMConfig
 from app.http import FatalError, FetchDeadlineError, request_bounded
 
 DEFAULT_TIMEOUT_S = 120
@@ -155,10 +155,14 @@ class CodexCliEngine:
         self,
         *,
         codex_bin: str = "codex",
+        model: str | None = None,
         model_reasoning_effort: str = "low",
         codex_home: str | None = None,
     ) -> None:
         self._codex_bin = codex_bin
+        self._requested_model = model
+        # 最後の呼び出しで使ったモデル。codex が起動のときに表示した名前で置き換える(GH#784)
+        self.model = model or "engine-default"
         self._effort = model_reasoning_effort
         # None なら呼び出しごとに使い捨ての最小 CODEX_HOME(auth.json symlink のみ)を作る。
         # 恒久ディレクトリにしない理由: codex はランタイムで logs/memories/state を
@@ -199,6 +203,7 @@ class CodexCliEngine:
                 # exec では config override で承認を止める
                 "-c",
                 "approval_policy=never",
+                *(["-m", self._requested_model] if self._requested_model else []),
                 "-c",
                 f"model_reasoning_effort={self._effort}",
                 "-C",
@@ -234,15 +239,17 @@ class CodexCliEngine:
                     # 続ける。作業ディレクトリを消す前に止めて回収し、例外はそのまま返す
                     _kill_process_group(process)
                     raise
+                # モデル名と失敗の分類に必要なのは stderr の書き出しだけ。末尾にある外部本文では
+                # 分類を変えず、例外(= ログ・DB)にも載せない(GH#202)。
+                stderr_file.seek(0)
+                head = (
+                    stderr_file.read(_CODEX_STDERR_PREFIX_BYTES)
+                    .decode("utf-8", errors="replace")
+                    .lstrip()
+                )
+                if banner := _CODEX_BANNER_MODEL.match(head):
+                    self.model = banner.group(1)
                 if process.returncode != 0:
-                    # 分類に必要なのは stderr の書き出しだけ。末尾にある外部本文では
-                    # 分類を変えず、例外(= ログ・DB)にも載せない(GH#202)。
-                    stderr_file.seek(0)
-                    head = (
-                        stderr_file.read(_CODEX_STDERR_PREFIX_BYTES)
-                        .decode("utf-8", errors="replace")
-                        .lstrip()
-                    )
                     config_error = next(
                         (p for p in _CODEX_CONFIG_ERRORS if head.startswith(p)), None
                     )
@@ -383,6 +390,11 @@ _DISABLED_FEATURES = (
 # 先頭一致に限る: 起動設定の検査はプロンプトを読む前に終わるため、外部本文が混ざる
 # 余地のない位置で判定する
 _CODEX_CONFIG_ERRORS = ("Error: Unknown feature flag", "Error loading config")
+# codex が起動のときに stderr の先頭へ出す表示(`--------` の行で挟んだ設定の一覧)のモデル名。
+# 一覧の後ろにはプロンプト(外部の本文を含む)が続くので、先頭からたどり、閉じる行を越えて探さない
+_CODEX_BANNER_MODEL = re.compile(
+    r"OpenAI Codex [^\n]*\n-+\n(?:(?!-)[^\n]*\n)*?model: ([\w.:/-]{1,100})\n"
+)
 
 
 def _disabled_tool_args() -> list[str]:
@@ -410,17 +422,19 @@ def _ephemeral_codex_home(base: Path) -> str:
     return str(home)
 
 
-def create_engine(engine_name: str, *, model_reasoning_effort: str = "low") -> LLMEngine:
-    """config `llm.engine` からエンジンを生成する。
+def create_engine(settings: LLMConfig, *, model_reasoning_effort: str = "low") -> LLMEngine:
+    """config の `[llm]` から主のエンジンを生成する。
 
     config は語彙(enum)の検証のみ。未実装エンジンはここで fail fast する
     (doctor の未実装エンジン検査は #21)。effort の既定 low は analyze 段の
     現行契約(呼び出し側が用途に応じて上げる。調査段 = GH#105)。
     """
-    if engine_name == "codex-cli":
-        return CodexCliEngine(model_reasoning_effort=model_reasoning_effort)
+    if settings.engine == "codex-cli":
+        return CodexCliEngine(
+            model=settings.codex_model, model_reasoning_effort=model_reasoning_effort
+        )
     raise LLMError(
-        f"エンジン {engine_name!r} は主経路に未実装(主経路は codex-cli のみ。anthropic-api は"
+        f"エンジン {settings.engine!r} は主経路に未実装(主経路は codex-cli のみ。anthropic-api は"
         "深掘りのレビュー役だけ(GH#153)、claude-cli は拡張点。設計 00 §5)"
     )
 

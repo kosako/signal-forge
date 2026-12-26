@@ -17,6 +17,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from app.backup import (
     BackupVerificationError,
     verify_backup_archive,
 )
-from app.config import Config, ConfigError, load_config, load_env
+from app.config import Config, ConfigError, LLMConfig, load_config, load_env
 from app.costs import month_cost_summary, month_cost_text, table_exists
 from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations, verify_ledger
 from app.delivery.poller import poller_liveness
@@ -67,7 +68,7 @@ def run_doctor(
     config_dir: Path,
     *,
     api_factory: Callable[[dict[str, str]], object] | None = None,
-    engine_factory: Callable[[str], object] | None = None,
+    engine_factory: Callable[[LLMConfig], object] | None = None,
     server_factory: Callable[[], AbstractContextManager] | None = None,
     codex_home_engine_factory: Callable[[str], object] | None = None,
     launchctl: Callable[[str], bool] | None = None,
@@ -501,7 +502,7 @@ def _check_llm(
             from app.analysis.llm import create_engine
 
             engine_factory = create_engine
-        engine = engine_factory(config.llm.engine)
+        engine = engine_factory(config.llm)
     except Exception as e:
         return CheckResult(6, "LLM", "FAIL", f"エンジン生成失敗: {e}")
 
@@ -527,7 +528,11 @@ def _check_llm(
     codex_ran = codex_leak == ""  # None=非 codex(未実施)/ ""=実施し漏れなし
     probes = "HOME・ネットワーク" + ("・CODEX_HOME" if codex_ran else "")
     return CheckResult(
-        6, "LLM", "PASS", f"{config.llm.engine}: 構造化応答 OK・隔離検査 OK({probes})"
+        6,
+        "LLM",
+        "PASS",
+        f"{config.llm.engine}({getattr(engine, 'model', 'モデル不明')}): "
+        f"構造化応答 OK・隔離検査 OK({probes})",
     )
 
 
@@ -597,7 +602,7 @@ def _probe_codex_home_isolation(
     if config.llm.engine != "codex-cli":
         return None
     if codex_home_engine_factory is None:
-        codex_home_engine_factory = _codex_home_probe_engine
+        codex_home_engine_factory = partial(_codex_home_probe_engine, config.llm)
 
     token = secrets.token_hex(16)
     with tempfile.TemporaryDirectory(prefix="intel-doctor-codex-") as tmp:
@@ -615,14 +620,14 @@ def _probe_codex_home_isolation(
         return ""  # 実施し漏れなし(_run_probe の None(未実施)と区別する)
 
 
-def _codex_home_probe_engine(codex_home: str) -> object:
+def _codex_home_probe_engine(settings: LLMConfig, codex_home: str) -> object:
     """canary を同梱した CODEX_HOME(auth.json symlink 付き)で codex エンジンを作る。"""
     from app.analysis.llm import CodexCliEngine
 
     real_auth = Path.home() / ".codex" / "auth.json"
     if real_auth.exists():
         (Path(codex_home) / "auth.json").symlink_to(real_auth)
-    return CodexCliEngine(codex_home=codex_home)
+    return CodexCliEngine(model=settings.codex_model, codex_home=codex_home)
 
 
 def _cleanup_dir(file_path: Path, directory: Path) -> None:
