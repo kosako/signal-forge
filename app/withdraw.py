@@ -11,7 +11,6 @@ import re
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from urllib.parse import urlsplit
 
 from app.normalize import content_hash, is_x_url, normalize_url
 from app.note_body import MATERIALS_HEADING, md_url
@@ -75,7 +74,10 @@ _MATERIAL = re.compile(r"[0-9]+\. \[.*(?<!\\)\]\((https?://(?:(?!&lt;|&#)[^\s()\
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # 端末の制御に使われる文字(C0・DEL・C1)
 # 文の無い記事と、URL を読めなかった記事(app/collect.py)の hash。どの記事とも同じ文ではない
 _NO_TEXT_HASHES = f"('', '{content_hash('')}')"
-_POST_PATH = re.compile(r"/(?:[A-Za-z0-9_]+|i/web)/status(?:es)?/([0-9]+)(?:/.*)?")
+# 投稿の URL。host に `@` と `:` を許さず、userinfo かポートの付いた URL は投稿とみなさない
+_POST = re.compile(
+    r"https?://[^/?#@:]+/(?:[A-Za-z0-9_]+|i/web)/status(?:es)?/([0-9]+)(?:[/?#].*)?", re.S
+)
 
 
 @dataclass(frozen=True)
@@ -197,17 +199,9 @@ def text_rows(conn: sqlite3.Connection, targets: Targets) -> dict[str, int]:
 
 
 def _post_id(url: str) -> str | None:
-    """X の投稿の URL なら、その ID。normalize_url がそろえない host(mobile.x.com など)も読む。
-
-    ポートのある URL は、normalize_url と同じく投稿とみなさない。
-    """
-    try:
-        split = urlsplit(url)
-        port = split.port
-    except ValueError:
-        return None
-    path = _POST_PATH.fullmatch(split.path)
-    return path[1] if path and port is None and is_x_url(url) else None
+    """X の投稿の URL なら、その ID。normalize_url がそろえない host(mobile.x.com など)も読む。"""
+    post = _POST.fullmatch(url)
+    return post[1] if post and is_x_url(url) else None
 
 
 def _report(conn: sqlite3.Connection, targets: Targets) -> list[str]:

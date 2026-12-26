@@ -12,11 +12,13 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
-from urllib.parse import urlsplit, urlunsplit
 
 # normalize_url が X の投稿をそろえる形。そろえる前の www つきの行は、本番に残っていない(設計 01 §4)
 POST_URL = "https://x.com/i/web/status/"
+# path が無いか、root の / だけの URL
+_ROOT_URL = re.compile(r"([^/?#]+://[^/?#]+)/?((?:[?#].*)?)", re.S)
 
 
 def withdrawn_item(item_id: str) -> str:
@@ -86,12 +88,8 @@ def stored_urls(url: str) -> tuple[str, str]:
 
     path の無い URL は、今は root の / を付けるが、GH#682 より前の行は付けないまま残る(設計 01 §4)。
     どちらの形を渡しても、両方を返す。ほかの差は同じとみなさない(保存した URL をもう一度正規化すると
-    別の記事の URL になることがある)。
+    別の記事の URL になることがある)。URL を読めなかった行は元の文字列を持つので、分解して
+    組み立て直さず、/ だけを足すか除く。
     """
-    try:
-        split = urlsplit(url)
-    except ValueError:  # URL を読めなかった行(status は error)は、元の値のまま残る
-        return url, url
-    if split.path not in ("", "/"):
-        return url, url
-    return urlunsplit(split._replace(path="/")), urlunsplit(split._replace(path=""))
+    root = _ROOT_URL.fullmatch(url)
+    return (f"{root[1]}/{root[2]}", root[1] + root[2]) if root else (url, url)

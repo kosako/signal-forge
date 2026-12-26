@@ -360,10 +360,24 @@ def test_a_saved_url_is_not_normalized_again(conn) -> None:
             assert candidate(report, "材料に同じ URL がある調査") == str(note)
 
 
-def test_a_row_whose_url_cannot_be_read_is_still_a_target(conn) -> None:
-    broken = add_item(conn, "https://example.com]/bad")  # status が error の行は、元の値を持つ
-    add_item(conn, "https://a.example/p")
-    assert find_targets(conn, [], [broken]).items == [broken]
+def test_rows_that_kept_the_original_url_match_only_by_the_root_slash(conn) -> None:
+    # URL を読めなかった行と、短縮 URL を解決できなかった行は、元の文字列を canonical_url に持つ
+    for group in (
+        ["https://example.com]/bad"],
+        ["https://bit.ly?", "https://bit.ly/?"],
+        ["https://bit.ly/"],
+        ["https://bit.ly#top", "https://bit.ly/#top"],
+        ["https://bit.lyp"],
+        ["https://bit.ly/p/"],
+        ["https://bit.ly/p"],
+        [f"{POST}1234", "https://mobile.x.com/someone/status/1234?s=20"],
+        ["ftp://x.com/someone/status/1234"],
+        ["https://user@x.com/someone/status/1234"],
+        ["https://x.com:99999/someone/status/1234"],
+    ):
+        rows = [add_item(conn, url) for url in group]
+        for row in rows:
+            assert find_targets(conn, [], [row]).items == rows, group
 
 
 def test_the_article_a_post_links_to_is_only_a_candidate(conn) -> None:
