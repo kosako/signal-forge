@@ -292,7 +292,7 @@ updated: 2026-07-05
 
 - `prompts/analyze-vNNN.md`。**既存版は編集禁止・変更は新番号で追加**。理由: analyses.prompt_version と KPI の対応を後から比較可能に保つ。
 - 使用版は module の定数で固定する(本分析は `app/analysis/analyzer.py` の `PROMPT_VERSION`、トレンドは `app/analysis/trend.py` の同名定数、今の重点の振り分けと当たる記事の判定は `app/focus.py`・`app/focus_match.py` の同名定数)。版を上げるときは新番号の prompt file を追加して定数を更新する(config.toml では切り替えない。`[analysis]` に未定義のキーを書くと config 読込が ConfigError で止まる)。analyses には prompt_version・model・入力 hash・推定コストを必ず記録(共通規約のカラム)。
-- model は、codex が起動のときに表示するモデル名を記録する(GH#784)。表示を読めなければ、指定したモデル名を、指定も無ければ `engine-default` を記録する。GH#784 より前に codex が答えた分析も `engine-default` である。モデルは codex の既定に任せ、`[llm].codex_model` で指定もできる。指定したモデルを使えなくなると、名前を直すまで呼び出しが失敗する。予備(`[llm_fallback]`。既定は無効)を有効にしていれば、月の上限まで予備が答える(設計 00 §5)。
+- model は、codex が起動のときに表示するモデル名を記録する(GH#784)。表示を読めなければ、指定したモデル名を、指定も無ければ `engine-default` を記録する。GH#784 より前に codex が答えた分析も `engine-default` である。答えが得られずタイトルだけを残した行(degraded)は、比べる中身が無いので `none` とする。モデルは codex の既定に任せ、`[llm].codex_model` で指定もできる。指定したモデルを使えなくなると、名前を直すまで呼び出しが失敗する。予備(`[llm_fallback]`。既定は無効)を有効にしていれば、月の上限まで予備が答える(設計 00 §5)。
 - 関心プロファイルは版管理しない(updated 日付のみ)。プロンプト構造の変更と基準内容の変更を分離する。
 
 ## 6. ランキング式(app/ranking/)

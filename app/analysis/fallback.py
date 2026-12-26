@@ -159,10 +159,9 @@ class _Breaker:
 class FallbackEngine:
     """主が失敗した呼び出しを予備でやり直す LLMEngine。
 
-    `name` と `model` は、最後の呼び出しで使ったエンジンのもの(予備を呼ばなければ主)。
-    呼び出しの直後に読めば、その呼び出しに答えたか、答えようとしたエンジンになる(analyzer は
-    結果ごとに控えて analyses の engine / model に記録する。1 つのチャンクの中で主と予備が
-    混ざりうるため)。深掘りは解説のドラフトを書いたエンジンを
+    `name` と `model` は最後に答えたエンジンのもの。呼び出しの直後に読めば、その呼び出しに
+    答えたエンジンになる(analyzer は結果ごとに控えて analyses の engine / model に記録する。
+    1 つのチャンクの中で主と予備が混ざりうるため)。深掘りは解説のドラフトを書いたエンジンを
     控え、予備の Claude が書いた回は同じ系統のレビューを省く(GH#180)。
     """
 
@@ -198,7 +197,6 @@ class FallbackEngine:
         self, prompt: str, schema: type[M], timeout_s: int = DEFAULT_TIMEOUT_S
     ) -> M:
         primary_error: LLMError | None = None
-        self._last = self._primary
         if not self._breaker.open:
             try:
                 result = self._primary.complete_structured(prompt, schema, timeout_s)
@@ -207,6 +205,7 @@ class FallbackEngine:
                 self._breaker.failure(e)
             else:
                 self._breaker.success()
+                self._last = self._primary
                 return result
         reason = type(primary_error).__name__ if primary_error else PRIMARY_SKIPPED
         # ログに書く主の失敗: 例外の型と種類だけ(本文は書かない)
@@ -228,7 +227,6 @@ class FallbackEngine:
                 extra=self._extra,
             )
             raise self._error_like_primary(primary_error, f"予備を作れない: {e}") from e
-        self._last = fallback
         try:
             result = fallback.complete_structured(prompt, schema, timeout_s)
         except LLMError as e:
@@ -257,6 +255,7 @@ class FallbackEngine:
             f"主のエンジンが失敗したため予備({self._fallback_model})で代行(主: {primary})",
             extra=self._extra,
         )
+        self._last = fallback
         return result
 
     def _error_like_primary(self, primary_error: LLMError | None, note: str) -> LLMError:
