@@ -239,6 +239,15 @@ def test_engine_records_the_model_codex_reports(
         assert argv[argv.index("-m") + 1] == requested
 
 
+def test_engine_records_the_model_when_the_call_times_out(tmp_path: Path) -> None:
+    (tmp_path / "banner.txt").write_text(_BANNER.format("model: gpt-used\n", "p"), encoding="utf-8")
+    codex = fake_codex(tmp_path, f'cat "{tmp_path}/banner.txt" >&2\nexec sleep 30\n')
+    engine = CodexCliEngine(codex_bin=codex)
+    with pytest.raises(LLMError, match="タイムアウト"):
+        engine.complete_structured("p", Verdict, timeout_s=2)
+    assert engine.model == "gpt-used"
+
+
 def test_engine_forgets_the_model_of_the_previous_call(tmp_path: Path) -> None:
     banner = tmp_path / "banner.txt"
     codex = fake_codex(

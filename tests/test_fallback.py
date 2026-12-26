@@ -265,6 +265,29 @@ def test_fallback_not_used_over_monthly_cap(conn) -> None:
     assert fallback.calls == 1
 
 
+def test_failed_call_is_not_attributed_to_the_fallback_of_an_earlier_call(conn) -> None:
+    # 予備が答えて月の上限に達した後、主も予備も答えられない呼び出し(GH#784)
+    primary = Scripted("codex-cli", [LLMError("x")] * 2, model="gpt-used")
+    fallback = Scripted("anthropic-api", [Verdict(score=1)], model="claude-sonnet-5-5", cost=5.0)
+    engine = build(conn, primary, fallback, cap=5.0)
+    engine.complete_structured("p", Verdict)
+    assert engine.name == "anthropic-api"
+    for _ in range(2):  # 2 回目は主も飛ばす
+        with pytest.raises(LLMError, match="上限"):
+            engine.complete_structured("p", Verdict)
+        assert (engine.name, engine.model) == ("codex-cli", "gpt-used")
+    assert (primary.calls, fallback.calls) == (2, 1)
+
+
+def test_failed_fallback_is_recorded_as_the_engine_tried(conn) -> None:
+    primary = Scripted("codex-cli", [LLMError("x")], model="gpt-used")
+    fallback = Scripted("anthropic-api", [LLMError("y")], model="claude-sonnet-5-5")
+    engine = build(conn, primary, fallback)
+    with pytest.raises(LLMError, match="予備も失敗"):
+        engine.complete_structured("p", Verdict)
+    assert (engine.name, engine.model) == ("anthropic-api", "claude-sonnet-5-5")
+
+
 def test_unknown_cost_counts_toward_monthly_cap(conn) -> None:
     # 応答が来ずに費用が分からない呼び出しも、最大の額で上限の判定に効く(0 円で数えると、
     # 上限に達しても予備を使い続ける。GH#241)

@@ -263,7 +263,7 @@ def _analyze_chunk(
                 break
             finally:
                 single_budget.elapsed_s += clock() - started_at
-            # degraded になっても、単発プロンプト(実際に渡した入力)の hash と答えたエンジンを記録する
+            # degraded になっても、実際に渡した入力(単発プロンプト)の hash とエンジンを記録する
             hashes[row["id"]] = single_hash
             answered_by[row["id"]] = _engine_identity(engine)
             if analysis is not None:

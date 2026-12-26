@@ -37,7 +37,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, TypeVar
+from typing import IO, Any, Protocol, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -232,6 +232,7 @@ class CodexCliEngine:
                     process.communicate(input=prompt, timeout=timeout_s)
                 except subprocess.TimeoutExpired:
                     _kill_process_group(process)
+                    self._read_stderr_head(stderr_file)
                     # 原因の例外としてつながない(GH#202)
                     raise LLMError(f"タイムアウト({timeout_s}s)") from None
                 except BaseException:
@@ -240,16 +241,7 @@ class CodexCliEngine:
                     # 続ける。作業ディレクトリを消す前に止めて回収し、例外はそのまま返す
                     _kill_process_group(process)
                     raise
-                # モデル名と失敗の分類に必要なのは stderr の書き出しだけ。末尾にある外部本文では
-                # 分類を変えず、例外(= ログ・DB)にも載せない(GH#202)。
-                stderr_file.seek(0)
-                head = (
-                    stderr_file.read(_CODEX_STDERR_PREFIX_BYTES)
-                    .decode("utf-8", errors="replace")
-                    .lstrip()
-                )
-                if banner := _CODEX_BANNER_MODEL.match(head):
-                    self.model = banner.group(1)
+                head = self._read_stderr_head(stderr_file)
                 if process.returncode != 0:
                     config_error = next(
                         (p for p in _CODEX_CONFIG_ERRORS if head.startswith(p)), None
@@ -275,6 +267,20 @@ class CodexCliEngine:
                 # 種類と合わない場所だけにし、本文を持つ原因の例外もつながない(GH#202。
                 # Claude API 側と同じ)。書き出しは予備の側が主の失敗の種類として読む
                 raise LLMError(_content_free_parse_error(e, _CODEX_PARSE_LABELS)) from None
+
+    def _read_stderr_head(self, stderr_file: IO[bytes]) -> str:
+        """stderr の書き出しを返し、起動の表示にあるモデル名を控える。
+
+        モデル名と失敗の分類に必要なのは書き出しだけ。末尾にある外部本文では分類を変えず、
+        例外(= ログ・DB)にも載せない(GH#202)。
+        """
+        stderr_file.seek(0)
+        head = (
+            stderr_file.read(_CODEX_STDERR_PREFIX_BYTES).decode("utf-8", errors="replace").lstrip()
+        )
+        if banner := _CODEX_BANNER_MODEL.match(head):
+            self.model = banner.group(1)
+        return head
 
     def _isolated_env(self, workdir: str, codex_home: str) -> dict[str, str]:
         """PATH + 隔離 HOME + CODEX_HOME のみの環境。
