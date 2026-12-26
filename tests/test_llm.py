@@ -197,7 +197,8 @@ def test_engine_command_isolation_flags(tmp_path: Path) -> None:
         assert argv[argv.index(setting) - 1] == "-c"
 
 
-_BANNER = "OpenAI Codex v1.2.3\n--------\nworkdir: /tmp/x\n{}provider: openai\n--------\nuser\n{}"
+_OPEN_BANNER = "OpenAI Codex v1.2.3\n--------\nworkdir: /tmp/x\n"
+_BANNER = _OPEN_BANNER + "{}provider: openai\n--------\nuser\n{}"
 
 
 @pytest.mark.parametrize(
@@ -209,6 +210,9 @@ _BANNER = "OpenAI Codex v1.2.3\n--------\nworkdir: /tmp/x\n{}provider: openai\n-
         (None, "", "engine-default"),
         # 閉じる行の後ろはプロンプト(外部の記事の文)。そこに書かれた名前を記録しない
         (None, _BANNER.format("", "model: gpt-forged\n"), "engine-default"),
+        # 一覧を閉じる行が無い(どこまでが一覧か分からない)
+        (None, _OPEN_BANNER + "user\nmodel: gpt-forged\n--------\n", "engine-default"),
+        (None, _OPEN_BANNER + "model: gpt-forged\nuser\n", "engine-default"),
         # 起動の表示が無く、本文に似た表示がある
         (None, "user\n" + _BANNER.format("model: gpt-forged\n", ""), "engine-default"),
     ],
@@ -233,6 +237,21 @@ def test_engine_records_the_model_codex_reports(
     assert ("-m" in argv) == (requested is not None)
     if requested is not None:
         assert argv[argv.index("-m") + 1] == requested
+
+
+def test_engine_forgets_the_model_of_the_previous_call(tmp_path: Path) -> None:
+    banner = tmp_path / "banner.txt"
+    codex = fake_codex(
+        tmp_path,
+        f'cat "{banner}" >&2\n' + OUT_FILE_SNIPPET + f"echo '{VALID}' > \"$out\"\n",
+    )
+    engine = CodexCliEngine(codex_bin=codex)
+    recorded = []
+    for text in (_BANNER.format("model: gpt-used\n", "p"), ""):
+        banner.write_text(text, encoding="utf-8")
+        engine.complete_structured("p", Verdict)
+        recorded.append(engine.model)
+    assert recorded == ["gpt-used", "engine-default"]
 
 
 def test_engine_launch_failure_raises_unavailable(tmp_path: Path) -> None:

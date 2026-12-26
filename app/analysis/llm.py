@@ -162,7 +162,7 @@ class CodexCliEngine:
         self._codex_bin = codex_bin
         self._requested_model = model
         # 最後の呼び出しで使ったモデル。codex が起動のときに表示した名前で置き換える(GH#784)
-        self.model = model or "engine-default"
+        self.model = self._default_model = model or "engine-default"
         self._effort = model_reasoning_effort
         # None なら呼び出しごとに使い捨ての最小 CODEX_HOME(auth.json symlink のみ)を作る。
         # 恒久ディレクトリにしない理由: codex はランタイムで logs/memories/state を
@@ -173,6 +173,7 @@ class CodexCliEngine:
     def complete_structured(
         self, prompt: str, schema: type[M], timeout_s: int = DEFAULT_TIMEOUT_S
     ) -> M:
+        self.model = self._default_model  # 前の呼び出しのモデル名を残さない
         # 呼び出しごとに空の作業ディレクトリと使い捨て CODEX_HOME を作る(使い回さない)。
         # codex-home は workspace の外(sibling)に置き、エージェントの作業領域から
         # 相対パスで auth に触れない配置にする
@@ -391,9 +392,11 @@ _DISABLED_FEATURES = (
 # 余地のない位置で判定する
 _CODEX_CONFIG_ERRORS = ("Error: Unknown feature flag", "Error loading config")
 # codex が起動のときに stderr の先頭へ出す表示(`--------` の行で挟んだ設定の一覧)のモデル名。
-# 一覧の後ろにはプロンプト(外部の本文を含む)が続くので、先頭からたどり、閉じる行を越えて探さない
+# 一覧の後ろにはプロンプト(外部の本文を含む)が続くので、「名前: 値」の行だけが閉じる行まで
+# 続くときに限って読む
 _CODEX_BANNER_MODEL = re.compile(
-    r"OpenAI Codex [^\n]*\n-+\n(?:(?!-)[^\n]*\n)*?model: ([\w.:/-]{1,100})\n"
+    r"OpenAI Codex [^\n]*\n-+\n"
+    r"(?:[a-z ]+: [^\n]*\n)*?model: ([\w.:/-]{1,100})\n(?:[a-z ]+: [^\n]*\n)*-+\n"
 )
 
 

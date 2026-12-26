@@ -211,12 +211,10 @@ def _analyze_chunk(
     chunk_failed = False
     try:
         batch = complete_with_retry(engine, prompt, AnalysisBatch)
-        batch_engine = _engine_identity(engine)
         for result in batch.results:
             if result.item_id in chunk_ids:  # allowlist 外の item_id は破棄
                 results[result.item_id] = result
                 hashes[result.item_id] = chunk_hash
-                answered_by[result.item_id] = batch_engine
     except LLMUnavailableError:
         # 環境障害(codex 不在・認証不在)は degraded で握ると全件が黙って劣化する
         # (#72)。段の失敗として伝播させ失敗通知に載せる(GH#74)
@@ -229,6 +227,7 @@ def _analyze_chunk(
             f"チャンク分析失敗(チャンクごと degraded 直行): {e}",
             extra={"run_id": run_id, "stage": "analyze"},
         )
+    chunk_engine = _engine_identity(engine)
 
     # 単発再分析の途中で起きた環境障害。段の失敗として伝播させるが(GH#74)、
     # 先に取得した正常な結果を保存してから送出する(GH#243)
@@ -264,11 +263,11 @@ def _analyze_chunk(
                 break
             finally:
                 single_budget.elapsed_s += clock() - started_at
-            # degraded になっても「実際に渡した入力」= 単発プロンプトの hash を記録する
+            # degraded になっても、単発プロンプト(実際に渡した入力)の hash と答えたエンジンを記録する
             hashes[row["id"]] = single_hash
+            answered_by[row["id"]] = _engine_identity(engine)
             if analysis is not None:
                 results[row["id"]] = analysis
-                answered_by[row["id"]] = _engine_identity(engine)
     if skipped_single_ids:
         logger.warning(
             f"単発再分析の上限で {len(skipped_single_ids)} 件を省略し degraded 記録する",
@@ -309,19 +308,22 @@ def _analyze_chunk(
             if not claimed:
                 superseded.append(row["id"])
                 continue
+            engine_identity = answered_by.get(row["id"], chunk_engine)
             if analysis is not None:
                 _insert_analysis(
                     conn,
                     row,
                     analysis,
-                    answered_by[row["id"]],
+                    engine_identity,
                     hashes[row["id"]],
                     run_id,
                     degraded=False,
                 )
                 counts["analyzed"] += 1
             else:
-                _insert_degraded(conn, row, engine, hashes.get(row["id"], chunk_hash), run_id)
+                _insert_degraded(
+                    conn, row, engine_identity, hashes.get(row["id"], chunk_hash), run_id
+                )
                 counts["degraded"] += 1
         conn.execute("COMMIT")
     except BaseException:
@@ -559,7 +561,7 @@ def _insert_analysis(
 def _insert_degraded(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
-    engine: LLMEngine,
+    answered_by: tuple[str, str],
     input_hash: str,
     run_id: str | None,
 ) -> None:
@@ -578,8 +580,7 @@ def _insert_degraded(
             (row["title"] or "(タイトルなし)")[:300],
             "LLM 分析失敗のため degraded 記録",
             "分析なし(タイトルのみ)",
-            engine.name,
-            getattr(engine, "model", "engine-default"),
+            *answered_by,
             PROMPT_VERSION,
             input_hash,
             _extraction_failed(row),

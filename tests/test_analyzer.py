@@ -320,6 +320,29 @@ def test_engine_recorded_per_result_when_answers_mix(conn, tmp_path) -> None:
     ]
 
 
+def test_degraded_row_records_the_engine_of_its_own_call(conn, tmp_path) -> None:
+    # 後から別の記事に答えたモデルを、答えが得られなかった記事に記録しない(GH#784)
+    ids = [add_item(conn, f"https://a.example/{i}") for i in range(3)]
+
+    class Changing(FakeEngine):
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            result = super().complete_structured(prompt, schema, timeout_s)
+            self.model = f"model-{len(self.prompts)}"
+            return result
+
+    engine = Changing(
+        [
+            AnalysisBatch(results=[analysis_for(ids[0])]),
+            AnalysisBatch(results=[]),  # 2 件目の単発の再分析も空
+            AnalysisBatch(results=[analysis_for(ids[2])]),
+        ]
+    )
+    counts = analyze_selected(conn, make_config(tmp_path), engine, "p", ids, logger)
+    assert counts == {"analyzed": 2, "degraded": 1}
+    rows = conn.execute("SELECT model, degraded FROM analyses ORDER BY item_id").fetchall()
+    assert [tuple(row) for row in rows] == [("model-1", 0), ("model-2", 1), ("model-3", 0)]
+
+
 def test_still_missing_after_retry_becomes_degraded(conn, tmp_path) -> None:
     a = add_item(conn, "https://a.example/1", title="タイトルX")
     engine = FakeEngine(
