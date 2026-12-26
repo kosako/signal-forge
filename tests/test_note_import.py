@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -106,7 +107,7 @@ def run(conn, config, *, write: bool = True):
 @pytest.mark.parametrize("url", [WEB, POST])
 @pytest.mark.parametrize("quotes", [QUOTES, []])
 @pytest.mark.parametrize(
-    "note", [FULL_NOTE, "## 概要\n\n本文\n\n> 1. 本文の引用\n\n続き", "## 概要\n\n本文"]
+    "note", [FULL_NOTE, "## 概要\n\n原文から分かること", "## 概要\n\n---\n\n本文"]
 )
 @pytest.mark.parametrize(
     "review",
@@ -157,7 +158,7 @@ def test_imported_rows_can_be_told_apart(conn, config) -> None:
     )
     run(conn, config)
     runbook = Path("ops/runbook.md").read_text(encoding="utf-8")
-    [undo] = [line for line in runbook.splitlines() if line.startswith("UPDATE dig_results SET")]
+    [undo] = re.findall(r'"(UPDATE dig_results SET kept_note_markdown[^"]*;) SELECT', runbook)
     conn.execute(undo)
     assert kept(conn) == [None, "---\nid: 2\n---\n\n今の解説"]
 
@@ -174,11 +175,42 @@ def test_imported_rows_can_be_told_apart(conn, config) -> None:
         ),
         (WEB, lambda t: "", "この深掘りのノートではない"),
         (WEB, lambda t: t[: t.index("\n---\n") + 5] + EXPLAINER_TAIL, "本文が無い"),
-        (WEB, lambda t: t.replace("\n---\n", "\n---\n---\nx: 1\n---\n", 1), "frontmatter のように"),
+        # 戻すときに、今の生成の文と見分けられない(frontmatter の形でも、水平線だけでも)
+        (WEB, lambda t: t.replace("\n---\n", "\n---\n---\nx: 1\n---\n", 1), "`---` で始まる"),
+        (WEB, lambda t: t.replace("\n---\n", "\n---\n\n---\n\n", 1), "`---` で始まる"),
+        # 最初の手書き欄の始まりが崩れ、手書き欄の中に同じ文がある
+        (
+            WEB,
+            lambda t: t.replace("\n---\n\n(この下", "\n---\n(この下", 1) + TAKE,
+            "手書き欄の始まり",
+        ),
         # 投稿を写した所を、形で見分けられない
         (POST, lambda t: t.replace("→ 一言", "一言"), "引用の節の形"),
-        (POST, lambda t: t.replace("> 2. ", "> "), "指摘の数"),
-        (POST, lambda t: t.replace("\n> 2. ", "\n\n> 2. "), "指摘の数"),
+        (POST, lambda t: "一言".join(t.rsplit("→ 一言", 1)), "引用の節の形"),
+        (POST, lambda t: t.replace("## 原文から\n", "## 原文から \n"), "引用の節の形"),
+        (POST, lambda t: t.replace("## 原文から\n", "## 引用\n"), "引用の節の形"),
+        (POST, lambda t: t.replace("## 原文から\n", "\n"), "引用の節の形"),
+        (POST, lambda t: t.replace("## 概要", "> 投稿の文\n\n## 概要"), "引用の節の形"),
+        (POST, lambda t: t.replace("> 投稿の文", "投稿の文").replace("→ ", ""), "引用の節の形"),
+        (
+            POST,
+            lambda t: t.replace("> 投稿の文", "投稿の文").replace("## 原文から", "## 引用"),
+            "引用の節の形",
+        ),
+        (POST, lambda t: t.replace("> 2. ", "> "), "レビューの記録の形"),
+        (POST, lambda t: t.replace("\n> 2. ", "\n\n> 2. "), "レビューの記録の形"),
+        (
+            POST,
+            lambda t: t.replace("投稿の文を引いた", "\n> 投稿の文を引いた", 1),
+            "レビューの記録の形",
+        ),
+        (
+            POST,
+            lambda t: t.replace("投稿の文を引いた別", "\n投稿の文を引いた別"),
+            "レビューの記録の形",
+        ),
+        (POST, lambda t: t.replace("> 2. ", "> 3. "), "レビューの記録の形"),
+        (POST, lambda t: t.replace("> [!", "> "), "レビューの記録の形"),
     ],
 )
 def test_unexpected_note_is_skipped_with_a_reason(conn, config, url, edit, reason) -> None:

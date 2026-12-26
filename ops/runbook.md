@@ -1246,8 +1246,8 @@ rm "$bad.broken"
    uv run intel import-explainers
    ```
 
-2. 「飛ばした」の理由を見る。ノートを動かしたか消したもの、手書き欄の始まりの行を消したもの、X の投稿の解説で、
-   投稿を写した所を見分けられないものは取り込まない。飛ばした解説は、今までどおり vault で読める。
+2. 「飛ばした」の理由を見る。ノートを動かしたか消したもの、手書き欄の始まりを崩したもの、本文が `---` で始まるもの、
+   X の投稿の解説で、投稿を写した所を見分けられないものは取り込まない。飛ばした解説は、今までどおり vault で読める。
 3. 書き込む。
 
    ```sh
@@ -1258,12 +1258,9 @@ rm "$bad.broken"
 
 手書き欄より上を自分で直したノートでは、直した後の文が入る。対訳は、期限で消すものなので取り込まない。
 
-取り込む前に戻すときは、次の SQL を使う。今の生成が残した解説は frontmatter から始まるので、消えない。
+取り込む前に戻すときは、次を動かす。`[storage].db_path` を設定していれば、`db=` の値をその path に替える。戻した件数が
+出る。今の生成が残した解説は frontmatter の `---` から始まるので、消えない。「database is locked」と出たら、もう一度動かす。
 
 ```sh
-sqlite3 -init /dev/null ~/.local/share/intel/intel.db
-```
-
-```sql
-UPDATE dig_results SET kept_note_markdown = NULL WHERE kept_note_markdown NOT LIKE '---%';
+db=~/.local/share/intel/intel.db && [ -f "$db" ] && sqlite3 -init /dev/null "$db" "UPDATE dig_results SET kept_note_markdown = NULL WHERE kept_note_markdown NOT LIKE '---%'; SELECT changes();"
 ```
