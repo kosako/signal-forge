@@ -168,6 +168,7 @@ def test_language_mark(language, expected) -> None:
         (EN + " 5㌔", True),  # 1 字にまとめたカタカナ
         (EN + " ㋐", True),  # 丸で囲んだカタカナ
         (EN, False),
+        (EN + " Linux・Windows･macOS", False),  # 中黒(全角・半角)はかなではない
         (ZH, False),
         ("", False),
         (None, False),

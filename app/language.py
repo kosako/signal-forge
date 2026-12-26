@@ -136,12 +136,13 @@ def has_language_text(text: str | None) -> bool:
 
 
 def has_kana(text: str | None) -> bool:
-    """かなが 1 字でもあるか。引用や URL の中も、合成された文字(㌔ など)も見る。
+    """かなが 1 字でもあるか。引用や URL の中も、合成された文字(㌔ など)も見る。記号の中黒は除く
+    (文字名に KATAKANA を持つが、外国語の文にも使われる)。
 
     日本語の文が混じりうる本文を外へ渡さないための条件で、言語の判定より狭い(GH#765)。
     """
     return any(
-        not ch.isascii() and _KANA_NAME_RE.search(unicodedata.name(ch, ""))
+        not ch.isascii() and ch.isalpha() and _KANA_NAME_RE.search(unicodedata.name(ch, ""))
         for ch in unicodedata.normalize("NFKC", text or "")
     )
 
