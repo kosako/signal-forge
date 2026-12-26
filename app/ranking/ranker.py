@@ -16,9 +16,10 @@ import json
 import sqlite3
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from app.config import Config
+from app.jst import jst_day_bounds_utc, today_jst
 
 # 重点に当たるかを LLM に聞く候補の上限(点の高い順。GH#433)
 FOCUS_POOL_MAX = 60
@@ -51,7 +52,7 @@ class RankedItem:
 def rank_for_digest(
     conn: sqlite3.Connection, config: Config, *, focus_items: Mapping[int, int] | None = None
 ) -> list[RankedItem]:
-    """status='analyzed' の items をスコアリングし、配信候補(選抜済み)を返す。
+    """候補(digest_candidates)をスコアリングし、配信候補(選抜済み)を返す。
 
     total_score の書き戻しは候補全件に対して行う(選抜外too。週次レビューの分析材料)。
     focus_items は今の重点に当たる記事(item_id → 話題の id。GH#433)。点の高い順に
@@ -93,7 +94,7 @@ def _scored(
     conn: sqlite3.Connection, config: Config, include_item_ids: Collection[int] = ()
 ) -> list[tuple[sqlite3.Row, float]]:
     """候補と、足す前の生の点(新しさ・否定・鮮度・重複を当てた後。clamp 前)。"""
-    rows = digest_candidates(conn, include_item_ids=include_item_ids)
+    rows = digest_candidates(conn, config, include_item_ids=include_item_ids)
     # 生スコアで合成し、clamp は全ペナルティ適用後に1回だけ(設計 03 §6 の式どおり。
     # 途中 clamp すると novelty 係数 >1.0 等の許容設定で結果がズレる)
     scored = [(row, _base_score(row, config)) for row in rows]
@@ -101,15 +102,23 @@ def _scored(
 
 
 def digest_candidates(
-    conn: sqlite3.Connection, *, include_item_ids: Collection[int] = ()
+    conn: sqlite3.Connection, config: Config, *, include_item_ids: Collection[int] = ()
 ) -> list[sqlite3.Row]:
-    """digest の候補(status='analyzed' の items)を最新の分析と一緒に item_id 順で返す。
+    """digest の候補(status='analyzed' で新しい items)を最新の分析と一緒に item_id 順で返す。
+
+    新しい = 今日の JST 0 時までの `[analysis].freshness_hours` 時間より後に公開された(GH#777)。
+    選外の記事は analyzed のまま残るので、期限が無いと、何日も前の記事が今日の記事を重複の減点で
+    落とす。「今」でなく 0 時から数えるので、同じ日の再走で候補が減らず、事前選別(stage1 の鮮度)を
+    通ったその日の記事も落ちない。公開の時刻が無い記事と、本人が入れた URL (manual)は、取り込んだ
+    時刻で見る。
 
     通常のランキングと LLM 全滅(degraded)の判定は同じ集合を見る必要があるので、候補の条件は
     ここにだけ置く(GH#112)。全滅の判定はこのうち当日に分析されたものだけを見る
     (analyzed_at で絞るのは builder 側。GH#175)。include_item_ids は status を問わず候補に
     入れる記事(`--force` で analyzed に戻す前の、置き換える digest の記事。GH#433 の focus_pool)。
     """
+    day_start = datetime.fromisoformat(jst_day_bounds_utc(today_jst())[0])
+    oldest = day_start - timedelta(hours=config.analysis.freshness_hours)
     include = [int(item_id) for item_id in include_item_ids]
     include_sql = f"OR items.id IN ({','.join('?' * len(include))})" if include else ""
     return conn.execute(
@@ -128,7 +137,13 @@ def digest_candidates(
             SELECT id FROM analyses WHERE item_id = items.id
             ORDER BY analyzed_at DESC, id DESC LIMIT 1
         )
-        WHERE (items.status = 'analyzed' {include_sql})
+        WHERE (
+            items.status = 'analyzed'
+            AND COALESCE(
+                CASE WHEN sources.type <> 'manual' THEN items.published_at END, items.fetched_at
+            ) >= ?
+            {include_sql}
+          )
           -- ブックマーク紐付けのある item は候補に入れない(ランキングにも全滅の判定にも。
           -- must-include の別枠。判定は x_signals の紐付け = 既存 item への合流(RSS 等と
           -- canonical 重複)でも属性が失われない。GH#99)
@@ -138,7 +153,7 @@ def digest_candidates(
           )
         ORDER BY items.id
         """,
-        include,
+        [oldest.strftime("%Y-%m-%dT%H:%M:%SZ"), *include],
     ).fetchall()
 
 
@@ -176,7 +191,7 @@ def _freshness_penalty(row: sqlite3.Row, config: Config) -> float:
 def _apply_topic_dup_penalty(
     scored: list[tuple[sqlite3.Row, float]], config: Config
 ) -> list[tuple[sqlite3.Row, float]]:
-    """当日バッチ内で topic 一致(完全一致・前後空白除去)の2件目以降に −penalty。
+    """候補の中で topic 一致(完全一致・前後空白除去)の2件目以降に −penalty。
 
     最高 score の1件を残す(除外はしない)。同点は item_id 昇順で先勝ち(決定性)。
     """

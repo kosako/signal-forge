@@ -1,13 +1,14 @@
 import logging
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from app.config import Config, DigestConfig, FocusConfig, RankingConfig
+from app.config import AnalysisConfig, Config, DigestConfig, FocusConfig, RankingConfig
 from app.db import apply_migrations, connect
-from app.ranking import focus_pool, rank_for_digest
+from app.ranking import digest_candidates, focus_pool, rank_for_digest
 
 logger = logging.getLogger("test-ranking")
 
@@ -109,6 +110,68 @@ def test_topic_dup_penalizes_all_but_best(conn, tmp_path) -> None:
     assert score_of(conn, best) == 90
     assert score_of(conn, second) == 60  # 80 − 20
     assert score_of(conn, other) == 80
+
+
+def candidate_window(monkeypatch) -> tuple[str, str]:
+    """今日を固定し、候補に残る公開の時刻の下限と、その 1 秒前を返す。"""
+    monkeypatch.setattr("app.ranking.ranker.today_jst", lambda: "2026-07-06")
+    return "2026-07-02T15:00:00Z", "2026-07-02T14:59:59Z"  # JST 07-03 0:00 とその前
+
+
+def set_times(conn, item_id, *, published_at, fetched_at) -> None:
+    conn.execute(
+        "UPDATE items SET published_at = ?, fetched_at = ? WHERE id = ?",
+        (published_at, fetched_at, item_id),
+    )
+
+
+def test_old_unselected_item_does_not_drop_todays_item_on_same_topic(conn, tmp_path) -> None:
+    # 選外で残った古い記事が、同じ話題の今日の記事を重複の減点で落とさない(GH#777)
+    old = add_analyzed(conn, "https://a/old", relevance=70, topic="話題", published_hours_ago=480)
+    today = add_analyzed(conn, "https://a/today", relevance=55, topic="話題")
+    ranked = rank_for_digest(conn, make_config(tmp_path))
+    assert [(r.item_id, r.score) for r in ranked] == [(today, 55.0)]
+    status = conn.execute("SELECT status FROM items WHERE id = ?", (old,)).fetchone()[0]
+    assert status == "analyzed"
+
+
+@pytest.mark.parametrize("source", ["rss", "manual"])
+@pytest.mark.parametrize("published", ["none", "ancient", "fresh"])
+def test_candidate_window_uses_published_time_or_fetched_time(
+    conn, tmp_path, monkeypatch, source, published
+) -> None:
+    oldest, too_old = candidate_window(monkeypatch)
+    source_id = conn.execute("SELECT id FROM sources WHERE type = ?", (source,)).fetchone()[0]
+    published_at = {"none": None, "ancient": "2020-01-01T00:00:00Z", "fresh": oldest}[published]
+    kept = add_analyzed(conn, "https://a/kept", source_id=source_id)
+    set_times(conn, kept, published_at=published_at, fetched_at=oldest)
+    other = add_analyzed(conn, "https://a/other", source_id=source_id)
+    set_times(conn, other, published_at=published_at, fetched_at=too_old)
+
+    found = [row["item_id"] for row in digest_candidates(conn, make_config(tmp_path))]
+    if source == "rss" and published != "none":
+        assert found == ([kept, other] if published == "fresh" else [])
+    else:  # 公開の時刻が無い記事と、本人が入れた URL は、取り込んだ時刻で見る
+        assert found == [kept]
+
+
+def test_candidate_window_follows_freshness_hours_and_keeps_included_items(
+    conn, tmp_path, monkeypatch
+) -> None:
+    oldest, too_old = candidate_window(monkeypatch)
+    edge = add_analyzed(conn, "https://a/edge")
+    set_times(conn, edge, published_at=oldest, fetched_at=oldest)
+    past = add_analyzed(conn, "https://a/past")
+    set_times(conn, past, published_at=too_old, fetched_at=too_old)
+    config = make_config(tmp_path)
+
+    def found(config: Config, **kwargs) -> list[int]:
+        return [row["item_id"] for row in digest_candidates(conn, config, **kwargs)]
+
+    assert found(config) == [edge]
+    assert found(config, include_item_ids=[past]) == [edge, past]
+    assert found(replace(config, analysis=AnalysisConfig(freshness_hours=71))) == []
+    assert found(replace(config, analysis=AnalysisConfig(freshness_hours=73))) == [edge, past]
 
 
 def test_min_score_gate(conn, tmp_path) -> None:

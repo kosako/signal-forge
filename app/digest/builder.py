@@ -338,12 +338,12 @@ def _all_degraded_candidates(
     """LLM 全滅判定: 当日候補全件の最新分析が degraded なら、当日候補をタイトルのみで返す。
 
     候補はランキングと同じ集合(digest_candidates。ブックマーク紐付けの item を含まない。GH#99)。
-    当日候補 = そのうち最新の分析が digest_date(JST)に行われたもの。閾値に届かなかった過去の
-    記事は analyzed のまま候補に残るので、候補全体で見ると当日の全滅が隠れる(GH#175)。
+    当日候補 = そのうち最新の分析が digest_date(JST)に行われたもの。閾値に届かなかった前日までの
+    記事も、公開から 3 日ほどは候補に残るので、候補全体で見ると当日の全滅が隠れる(GH#175)。
     当日候補が無い(当日の分析が無い)ときは全滅としない(通常のランキングに任せる)。
     """
     start, end = jst_day_bounds_utc(digest_date)
-    rows = [row for row in digest_candidates(conn) if start <= row["analyzed_at"] < end]
+    rows = [row for row in digest_candidates(conn, config) if start <= row["analyzed_at"] < end]
     if not rows or any(row["degraded"] == 0 for row in rows):
         return []
     return [
