@@ -12,11 +12,13 @@ import pytest
 
 # 開発機は本番機でもある。既定の置き場(DB・ログ・設定・バックアップ・plist・codex の認証)が本物を
 # 指さないよう、HOME を空の directory に向ける(GH#785)。ログと設定の既定の置き場は import の時点で
-# 決まるので、app を import する前に向ける
+# 決まるので、app を import する前に向け、test が自分用の HOME に差し替える前に import しておく
 REAL_HOME = Path.home()
 _test_home = tempfile.TemporaryDirectory(prefix="signal-forge-test-home-")
 os.environ["HOME"] = _test_home.name
 
+import app.config  # noqa: E402
+import app.logs  # noqa: E402, F401
 from app.analysis import llm  # noqa: E402
 
 # 2 つ目の検査。上の差し替えが効かなくなったとき(app の import が先になった、HOME を見ずに置き場を

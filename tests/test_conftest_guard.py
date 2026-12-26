@@ -53,6 +53,25 @@ def test_default_places_are_outside_the_real_home(tmp_path: Path) -> None:
     assert [place for place in places if not place.is_relative_to(Path.home())] == []
 
 
+def test_default_places_do_not_follow_a_later_home(tmp_path: Path) -> None:
+    # 自分用の HOME に差し替える test が先に動いても、既定の置き場は共通の一時 HOME のまま
+    tests = Path(__file__).parent
+    script = """
+import os
+import conftest
+os.environ["HOME"] = "/elsewhere"
+from app.config import DEFAULT_CONFIG_DIR
+from app.logs import DEFAULT_LOG_DIR
+for place in (DEFAULT_CONFIG_DIR, DEFAULT_LOG_DIR):
+    assert place.is_relative_to(conftest._test_home.name), place
+"""
+    subprocess.run(
+        [sys.executable, "-c", script],
+        env={"HOME": str(tmp_path), "PYTHONPATH": f"{tests.parent}{os.pathsep}{tests}"},
+        check=True,
+    )
+
+
 @pytest.fixture
 def protected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """本物の置き場の代わり。守りが壊れていても、本物には触れない。"""
