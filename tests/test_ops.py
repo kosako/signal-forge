@@ -289,7 +289,7 @@ def test_restore_retry_keeps_existing_db_files_together(tmp_path: Path, failing:
     once = f'[ -e "{tmp_path}/failed" ] || {{ touch "{tmp_path}/failed"; %s exit 1; }}'
     write_tool(
         tmp_path / "bin" / failing,
-        f'case "$*" in *-wal*) {once % "/bin/rm -f -- $3;"} ;; esac\nexec /bin/rm "$@"'
+        f'case "$*" in *-wal*) {once % '/bin/rm -f -- "$3";'} ;; esac\nexec /bin/rm "$@"'
         if failing == "rm"
         else f'case "$2" in *-wal) {once % ""} ;; esac\nexec /bin/cp "$@"',
     )
@@ -310,6 +310,8 @@ def test_restore_retry_keeps_existing_db_files_together(tmp_path: Path, failing:
 
     assert "復旧を停止" in run()
     assert (restore_dir / "intel.db").exists()
+    assert db_path.exists() is (failing == "cp")
+    assert all((db_path.parent / name).exists() for name in originals if name != "intel.db")
     assert run() == ""
     assert db_path.read_text(encoding="utf-8") == "restored"
     finished = [path for path in db_path.parent.glob("*.pre-restore.2*")]

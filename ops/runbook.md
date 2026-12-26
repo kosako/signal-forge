@@ -303,7 +303,7 @@ fi
 if [ "${RESTORE_UNPACKED}" = 1 ]; then
   if [ ! -f "${RESTORE_DIR}/intel.db" ]; then
     echo "復旧を停止: 展開先に intel.db がありません"
-  elif integrity="$(sqlite3 -init /dev/null -noheader -list "file:${RESTORE_DIR}/intel.db?mode=ro&immutable=1" 'PRAGMA integrity_check;')"; then
+  elif integrity="$(cd "${RESTORE_DIR}" && sqlite3 -init /dev/null -noheader -list 'file:intel.db?mode=ro&immutable=1' 'PRAGMA integrity_check;')"; then
     if [ "${integrity}" = "ok" ]; then
       RESTORE_OK=1
     else
@@ -482,16 +482,16 @@ fi
 
 次の朝バッチまで通り、前の DB から取り出すものが無いと決めたら消す。退避した DB には、期限を過ぎた X の投稿の本文も
 残り、日次バックアップ後の掃除の対象にもならないので、長く置かない。`DB_PATH` は手順 2 と同じ値にする。
-先に、消すものを見る。GH#792 より前の手順で退避したものは、`<DB>.pre-restore`・`<DB>-wal.pre-restore` のように
-末尾が `.pre-restore` のファイルで残っている。あれば、それも消す。
+先に、消すものを見る。GH#792 より前の手順で退避した `<DB>.pre-restore`・`<DB>-wal.pre-restore` などのファイルも、
+下の指定に一致する。
 
 ```sh
 DB_PATH="${HOME}/.local/share/intel/intel.db"
-ls -ld "${DB_PATH}.pre-restore."*
+ls -ld "${DB_PATH}"*.pre-restore*
 ```
 
 ```sh
-rm -rf -- "${DB_PATH}.pre-restore."*
+rm -rf -- "${DB_PATH}"*.pre-restore*
 ```
 
 Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成部分は DB から書き出せる(ただし通常の `intel run` の export が書くのは当日分と、まだ反映していない感想のある分だけで、過去分を一括では書き直さない)。DeepDive ノートの本文は、解説と調査なら DB にも残る。対訳が残るのは、X の投稿を除き、本文が日本語以外と決まった記事の分だけで、`[retention].cache_ttl_days`(既定 30 日)で消える。どれも、公開した後のノートを DB から書き直すコマンドは無い。日本語の記事の原文ノート、GH#762 より前に公開した調査、GH#762 より前で取り込んでいない解説(§23)、ノートに足した手書きのメモ・take は vault にしか無い。vault は別に保全する(設計 05 §5)。
