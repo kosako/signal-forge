@@ -275,11 +275,17 @@ mktemp() {
     # 前の手順の退避も消し、名前が似ているだけのものは残す
     for suffix in ("", "-wal", "-shm", ".migrate.incomplete"):
         Path(f"{db_path}{suffix}.pre-restore").touch()
-    others = ["intel.db.pre-restore-notes.md", "intel.db.pre-restore.md"]
+    (db_path.parent / "intel.db.pre-restore.copying.ABCDEF").mkdir()
+    others = [
+        "intel.db.pre-restore-notes.md",
+        "intel.db.pre-restore.20261226-070000.ABCDEF.md",
+        "intel.db.pre-restore.notes",
+        "intel.db.test.pre-restore.20261226-070000.ABCDEF",
+    ]
     for name in others:
-        (db_path.parent / name).touch()
-    others.append("intel.db.test.pre-restore.20261226-070000.NOPQRS")
-    (db_path.parent / others[-1]).mkdir()
+        (db_path.parent / name).mkdir()
+    others.insert(2, "intel.db.pre-restore.20261226-080000.ABCDEF")  # directory でないもの
+    (db_path.parent / others[2]).touch()
     run(cleanup)
     assert sorted(path.name for path in db_path.parent.iterdir()) == ["intel.db", *others]
 

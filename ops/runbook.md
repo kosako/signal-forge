@@ -482,20 +482,31 @@ fi
 
 次の朝バッチまで通り、前の DB から取り出すものが無いと決めたら消す。退避した DB には、期限を過ぎた X の投稿の本文も
 残り、日次バックアップ後の掃除の対象にもならないので、長く置かない。`DB_PATH` は手順 2 と同じ値にする。
-先に、消すものを見る。1 行目は手順 4 の退避先、2 行目は GH#792 より前の手順で退避した 4 つのファイル。
-無ければ何も出ない。
+先に、消すものを見る。選ぶのは、手順 4 が作る名前の directory と、GH#792 より前の手順で退避した 4 つのファイルだけ。
+zsh の `no matches found` は、手順 4 の退避が無いことを示す。
 
 ```sh
 DB_PATH="${HOME}/.local/share/intel/intel.db"
-find "${DB_PATH%/*}" -maxdepth 1 -type d -name "${DB_PATH##*/}.pre-restore.*" -exec ls -ld {} +
-ls -ld "${DB_PATH}.pre-restore" "${DB_PATH}-wal.pre-restore" \
-  "${DB_PATH}-shm.pre-restore" "${DB_PATH}.migrate.incomplete.pre-restore" 2>/dev/null
+saved_restores() {
+  for saved in "${DB_PATH}.pre-restore" "${DB_PATH}-wal.pre-restore" \
+    "${DB_PATH}-shm.pre-restore" "${DB_PATH}.migrate.incomplete.pre-restore"; do
+    if [ -f "${saved}" ]; then "$@" "${saved}"; fi
+  done
+  for saved in "${DB_PATH}.pre-restore."*; do
+    case "${saved#"${DB_PATH}.pre-restore."}" in
+      copying.??????|[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].??????)
+        if [ -d "${saved}" ]; then "$@" "${saved}"; fi
+        ;;
+    esac
+  done
+}
+saved_restores ls -ld
 ```
 
+一覧のとおりでよければ、同じ端末で消す。
+
 ```sh
-find "${DB_PATH%/*}" -maxdepth 1 -type d -name "${DB_PATH##*/}.pre-restore.*" -exec rm -rf -- {} +
-rm -f -- "${DB_PATH}.pre-restore" "${DB_PATH}-wal.pre-restore" \
-  "${DB_PATH}-shm.pre-restore" "${DB_PATH}.migrate.incomplete.pre-restore"
+saved_restores rm -rf --
 ```
 
 Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成部分は DB から書き出せる(ただし通常の `intel run` の export が書くのは当日分と、まだ反映していない感想のある分だけで、過去分を一括では書き直さない)。DeepDive ノートの本文は、解説と調査なら DB にも残る。対訳が残るのは、X の投稿を除き、本文が日本語以外と決まった記事の分だけで、`[retention].cache_ttl_days`(既定 30 日)で消える。どれも、公開した後のノートを DB から書き直すコマンドは無い。日本語の記事の原文ノート、GH#762 より前に公開した調査、GH#762 より前で取り込んでいない解説(§23)、ノートに足した手書きのメモ・take は vault にしか無い。vault は別に保全する(設計 05 §5)。
