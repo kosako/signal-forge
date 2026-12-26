@@ -143,7 +143,7 @@ from app.investigate import (
 from app.investigate import close_failed as close_investigation_failed
 from app.investigate_ledger import has_unsent_investigations
 from app.jst import today_jst
-from app.language import detect_language
+from app.language import detect_language, has_kana
 from app.normalize import is_x_url
 from app.note_body import BILINGUAL_LEAD, EXPLAINER_TAIL
 from app.prompting import fill_template, sanitize, sanitize_body
@@ -1170,7 +1170,7 @@ def _dig_one(
     source_note_name: str | None = None
     source_note_body: str | None = None
     translation_ja: str | None = None  # カードの 🇯🇵 和訳で送る日本語(GH#708)
-    # 対訳にした本文の言語。日本語か、決めきれなければ None(外のアプリへ渡さない。GH#765)
+    # 対訳にした本文の言語。かなが混じるか、決めきれなければ None(外のアプリへ渡さない。GH#765)
     bilingual_language: str | None = None
     if not is_tweet_body:
         if _is_japanese_source(candidate):
@@ -1181,8 +1181,8 @@ def _dig_one(
             source_note_body, translation_ja = _source_note_translated(
                 config, engine_factory, candidate, note_name
             )
-            language = detect_language(candidate.body)
-            bilingual_language = language if language != "ja" else None
+            if not has_kana(candidate.body):  # 原文を含むので、引用の中の日本語も渡さない
+                bilingual_language = detect_language(candidate.body)
 
     draft, draft_engine = _generate_draft(config, engine_factory, candidate, source_note_name)
     # 引用は本文と照合してから査読に渡す(外す引用を査読させない。GH#394)

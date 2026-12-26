@@ -33,8 +33,9 @@ _ASCII_QUOTE_RE = re.compile(r'"[^"\n]*"')
 _ZH_MIN_HAN_CHARS = 20
 # 本文ではなく、取り出しに失敗したファイルの中身(PDF のバイト列)。言語を決めない
 _BINARY_PREFIXES = ("%PDF-",)
-# URL は文の言語の根拠にしない(au・es・di のような短い部分が、ほかの言語の機能語と重なる)
-_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+# URL は文の言語の根拠にしない(au・es・di のような短い部分が、ほかの言語の機能語と重なる)。URL の
+# 直後に空白なしで続く日本語まで除かないように、ASCII の文字だけを URL とみなす(GH#765)
+_URL_RE = re.compile(r"(?:https?://|www\.)[!-~]+", re.IGNORECASE)
 
 
 def _words(text: str) -> frozenset[str]:
@@ -127,6 +128,14 @@ def has_language_text(text: str | None) -> bool:
     if not text or text.lstrip().startswith(_BINARY_PREFIXES):
         return False
     return any(ch.isalpha() for ch in text)
+
+
+def has_kana(text: str | None) -> bool:
+    """かなが 1 字でもあるか。引用や URL の中も見る。
+
+    日本語の文が混じりうる本文を外へ渡さないための条件で、言語の判定より狭い(GH#765)。
+    """
+    return _count_scripts(text or "").kana_chars > 0
 
 
 def strip_quotes(text: str) -> str:

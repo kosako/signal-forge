@@ -484,19 +484,20 @@ JA_WITH_CODE = (
 
 
 @pytest.mark.parametrize(
-    ("article", "kind", "translated"),
+    # shown = 外のアプリへ渡す対訳の、本文の言語。かなが混じる本文の対訳は渡さない(GH#765)
+    ("article", "kind", "translated", "shown"),
     [
-        (JA_ARTICLE, "原文", False),
-        (EN_ARTICLE, "対訳", True),
-        (ZH_ARTICLE, "対訳", True),
-        (EN_QUOTING_JA, "対訳", True),
-        (EN_QUOTING_LONG_JA, "対訳", True),
-        (EN_DQUOTING_LONG_JA, "対訳", True),
+        (JA_ARTICLE, "原文", False, None),
+        (EN_ARTICLE, "対訳", True, "en"),
+        (ZH_ARTICLE, "対訳", True, "zh"),
+        (EN_QUOTING_JA, "対訳", True, None),
+        (EN_QUOTING_LONG_JA, "対訳", True, None),
+        (EN_DQUOTING_LONG_JA, "対訳", True, None),
     ],
     ids=["ja", "en", "zh", "en-quoting-ja", "en-quoting-long-ja", "en-dquoting-long-ja"],
 )
 def test_extracted_article_language_picks_source_note(
-    conn, config, article, kind, translated
+    conn, config, article, kind, translated, shown
 ) -> None:
     url = "https://blog.example/post"
     html = f"<html><body><article><p>{article}</p></article></body></html>"
@@ -528,6 +529,11 @@ def test_extracted_article_language_picks_source_note(
         [f"20260722-{item}-Article-深掘り.md", f"20260722-{item}-{kind}-Article.md"]
     )
     assert ("low" in engines) is translated  # 対訳の LLM は日本語以外のときだけ呼ぶ
+    row = conn.execute(
+        "SELECT bilingual_language, source_note_markdown FROM dig_results"
+    ).fetchone()
+    assert row["bilingual_language"] == shown
+    assert (row["source_note_markdown"] is not None) is (shown is not None)
     if not translated:  # 日本語は抽出テキストの保全コピー(設計 06 §5.2)
         source = deepdive_dir(config) / f"20260722-{item}-原文-Article.md"
         assert JA_ARTICLE[:40] in source.read_text(encoding="utf-8")
@@ -4680,15 +4686,18 @@ def test_pending_post_translation_from_an_older_version_is_not_kept(conn, config
     assert (deepdive_dir(config) / "20260722-1-対訳-n.md").read_text() == "対訳"
 
 
+_COMMANDS = "\n\n" + "kubectl apply -f deploy.yaml\n" * 40
+
+
 @pytest.mark.parametrize(
     ("body", "declared"),
     [
         # コードが本文より多い日本語の記事(言語を決めきれない)
-        (
-            "監視の基盤を新しい構成へ移した手順です。\n\n" + "kubectl apply -f deploy.yaml\n" * 40,
-            None,
-        ),
+        ("監視の基盤を新しい構成へ移した手順です。" + _COMMANDS, None),
         (BODY, "en"),  # 日本語以外と宣言した日本語の記事
+        # 日本語が、URL の直後や引用の中だけにある
+        ("https://example.org/で手順を公開しています。" + _COMMANDS, None),
+        ("「監視の基盤を新しい構成へ移しました」" + _COMMANDS, None),
     ],
 )
 def test_bilingual_with_a_japanese_original_is_not_kept(conn, config, body, declared) -> None:
