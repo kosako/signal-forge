@@ -1,0 +1,44 @@
+"""取り下げた記事と調査(withdrawals。migration 063)を見分ける SQL の条件(GH#763・GH#768)。
+
+取り下げた記事の行は、文を消した後も残す(id が別の記事に使われるため)。反応・感想・分析の行から毎回
+計算し直す一覧は、文を消しただけでは同じ記事をまた選ぶので、この条件で除く。記事やキューの status で
+仕事を選ぶ段には使わない(文を消すときに status を閉じる)。対象の一覧は設計 07 §7。
+
+引数は SQL の式かテーブルの別名で、値は渡さない。
+"""
+
+from __future__ import annotations
+
+_POST_URL = "https://x.com/i/web/status/"  # normalize_url が X の投稿をそろえる形
+
+
+def withdrawn_item(item_id: str) -> str:
+    """item_id(items.id を表す式)の記事が取り下げ済み。"""
+    return f"EXISTS (SELECT 1 FROM withdrawals AS w WHERE w.kind = 'item' AND w.ref_id = {item_id})"
+
+
+def withdrawn_investigation(table: str) -> str:
+    """news_investigations(別名 table)の調査が取り下げ済みか、取り下げた記事を材料にしている。"""
+    return (
+        "EXISTS (SELECT 1 FROM withdrawals AS w"
+        f" WHERE (w.kind = 'investigation' AND w.ref_id = {table}.id)"
+        " OR (w.kind = 'item' AND w.ref_id IN"
+        f" (SELECT material.value FROM json_each({table}.item_ids) AS material)))"
+    )
+
+
+def withdrawn_signal(table: str) -> str:
+    """x_signals(別名 table)の投稿か、その投稿のブックマークが指す記事が取り下げ済み。
+
+    取り下げた記事が X のソースの行なら、external_id も投稿の id として見る。リンク付きの投稿を
+    ブックマークした行は、リンク先の記事として取り下げても、その投稿のシグナルを除く。どちらの
+    求めで記録したかは残っていないので、材料から除く一覧では広い方に合わせる。
+    """
+    return (
+        "EXISTS (SELECT 1 FROM withdrawals AS w JOIN items AS wi ON wi.id = w.ref_id"
+        " JOIN sources AS ws ON ws.id = wi.source_id WHERE w.kind = 'item' AND ("
+        f"wi.canonical_url = '{_POST_URL}' || {table}.tweet_id"
+        f" OR (ws.type = 'x' AND wi.external_id = {table}.tweet_id)"
+        " OR wi.id IN (SELECT same.item_id FROM x_signals AS same"
+        f" WHERE same.tweet_id = {table}.tweet_id)))"
+    )

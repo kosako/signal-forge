@@ -25,6 +25,7 @@ from app.normalize import is_x_url
 from app.note_body import EXPLAINER_TAIL, split_frontmatter
 from app.vault_dir import VaultDir, folder_dir, open_regular
 from app.vault_guard import VaultGuard, VaultStalled
+from app.withdrawals import withdrawn_item
 
 # 手書き欄の始まり(EXPLAINER_TAIL)の部品と、足した take の見出し(dig_take)。本文に 1 つでも残って
 # いれば、最初の始まりが崩れていて、手書き欄の中の同じ文で分けたことになる。区切り線から始まる本文も
@@ -66,12 +67,12 @@ def import_explainers(
     1 件ずつ記帳するので、途中で止めても、もう一度動かせば残りから続く。
     """
     rows = conn.execute(
-        """
+        f"""
         SELECT r.id, r.item_id, r.note_name, r.review_findings, items.canonical_url
         FROM dig_results AS r JOIN items ON items.id = r.item_id
         WHERE r.kept_note_markdown IS NULL AND r.published_at IS NOT NULL
           -- 取り下げた記事の文を、消した後に戻さない(設計 01 §6)
-          AND r.item_id NOT IN (SELECT ref_id FROM withdrawals WHERE kind = 'item')
+          AND NOT {withdrawn_item("r.item_id")}
         ORDER BY r.id
         """
     ).fetchall()
