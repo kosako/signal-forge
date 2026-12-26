@@ -123,7 +123,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 
    中身を自分の関心に書き換える(形式は [設計 03 §4](docs/design/03-analysis-ranking.md))。
 
-5. DB を作る。migration は collect・run・poll などのコマンドが起動時に当てる。`doctor`(フラグなし)・`x-auth`・`x-insights`・`kept`・`focus`(`--update` なし)は当てない。フラグなしの doctor は DB も作らず、無ければ #3 が FAIL になる。副作用の少ない次のコマンドを 1 回走らせると、DB(既定 `~/.local/share/intel/intel.db`)と表ができる。migration を当て、当月コストを表示するだけのコマンド。
+5. DB を作る。migration は collect・run・poll などのコマンドが起動時に当てる。`doctor`(フラグなし)・`x-auth`・`x-insights`・`kept`・`withdraw`・`focus`(`--update` なし)は当てない。フラグなしの doctor は DB も作らず、無ければ #3 が FAIL になる。副作用の少ない次のコマンドを 1 回走らせると、DB(既定 `~/.local/share/intel/intel.db`)と表ができる。migration を当て、当月コストを表示するだけのコマンド。
 
    ```sh
    uv run intel doctor --cost
@@ -173,6 +173,7 @@ MVP(A-lite)は稼働中。フェーズ 2 として、気になった記事を AI
 | `kept` | 「⭐ 保存版」にした記事の一覧を表示する([設計 06 §11](docs/design/06-deepdive-experience.md)) | 読み取り専用(migration も当てない) |
 | `reader list` | 朝の記事・ニュース・深掘り・調査の一覧を、外のアプリへ渡す JSON で出す([設計 07](docs/design/07-outside-reader.md)) | `--known FILE` 前に受け取った id と rev を渡すと、変わった項目だけを出す(`-` なら標準入力)。読み取り専用(migration も当てない) |
 | `reader get ID...` | 一覧の id を指定して、解説・対訳・和訳・調査の全文と、感想・質問・返事を JSON で出す([設計 07 §10](docs/design/07-outside-reader.md)) | 読み取り専用(migration も当てない) |
+| `withdraw [URL\|投稿のID]...` | X や投稿者から削除を求められたときに、消す記事・投稿・調査と、残っている文と、人が決める候補を表示する([設計 01 §6](docs/design/01-data-model.md)) | `--item N`・`--investigation N` で対象を足す。読み取り専用で、文はまだ消さない(migration も当てない) |
 | `import-explainers` | GH#762 より前の深掘りの解説を、vault から DB へ取り込む([runbook §23](ops/runbook.md)) | 1 回だけ手で動かす。既定は件数を出すだけで、`--write` で書き込む |
 | `poll` | 受信デーモン(long polling で常駐、内蔵タイマー付き) | 通常は launchd が起動する |
 | `run` | 朝バッチの全段を順に実行する | `--force` 当日のダイジェストを作り直し、Telegram にも送り直す |

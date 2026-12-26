@@ -1,0 +1,506 @@
+"""取り下げの対象と候補(`intel withdraw`。GH#768・設計 01 §6)。"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from app.cli import app
+from app.db import apply_migrations, connect
+from app.investigate import (
+    InvestigationDraft,
+    InvestigationRequest,
+    Material,
+    render_note,
+)
+from app.normalize import UrlError, content_hash, normalize_text_for_hash
+from app.withdraw import TEXT_COLUMNS, find_targets, render_withdraw, text_rows
+
+AT = "2026-12-20T02:00:00Z"
+POST = "https://x.com/i/web/status/"
+CONTROL = "対照"
+
+# --- 列の分類 ---
+
+# 複数の記事の文が混ざる列。どの行を消すかは、記事の id だけでは決まらない(まだ数えていない)
+MIXED = {
+    "digests": "markdown trend_markdown trend_json focus_json",
+    "digest_messages": "news_json focus_json",
+    "weekly_questions": "question evidence_json profile_line",
+    "weekly_profile_proposals": "line",
+    "focus_topics": "name terms",
+    "focus_x_slots": "query replaced_query shown_slots",
+}
+# どの記事のことかが残っていない、本人の文。候補に出して人が決める
+HUMAN = {"digest_notes": "note", "weekly_question_notes": "note"}
+# URL・投稿の id・文の hash。同じ記事をもう一度集めないために残す
+KEYS = {
+    "items": "external_id url canonical_url content_hash",
+    "x_signals": "tweet_id",
+    "x_signal_cursors": "since_id",
+    "short_url_resolutions": "entry_key url canonical_url",
+    "focus_evidence": "subject",
+    "sources": "cursor last_error",
+    "collect_runs": "error",
+    "x_signal_runs": "error",
+    "documents": "extraction_error",
+}
+# 決まった語・id・件数・設定。記事の文は入らない
+NO_TEXT = {
+    "analyses": "run_id category novelty negative_labels engine model prompt_version input_hash "
+    "source_language",
+    "analysis_review_calls": "run_id model error_kind",
+    "analysis_reviews": "verdict changed_fields",
+    "budget_cuts": "run_id kind",
+    "collect_runs": "status",
+    "dig_backlog_messages": "old_item_ids",
+    "dig_questions": "request status kind",
+    "dig_queue": "status source now_callback_id",
+    "dig_results": "run_id review_status bilingual_language",
+    "dig_review_calls": "run_id model",
+    "digests": "run_id status item_ids delivery_status bookmark_item_ids",
+    "documents": "language extraction_status",
+    "failed_updates": "update_kind error_class failure_path",
+    "focus_evidence": "signal_kind run_id",
+    "focus_matches": "run_id prompt_version",
+    "focus_topics": "status",
+    "focus_x_slots": "status",
+    "investigation_x_reads": "status",
+    "item_translations": "status failure",
+    "items": "status skip_reason",
+    "llm_fallback_calls": "run_id stage model primary_error",
+    "news_investigations": "generation_key item_ids status failure request_callback_id",
+    "processed_callbacks": "callback_id kind",
+    "read_confirm_messages": "item_ids",
+    "schema_migrations": "filename",
+    "signals": "kind value callback_id",
+    "sources": "type name config moved_url",
+    "telegram_state": "key value",
+    "weekly_answers": "value",
+    "weekly_profile_proposals": "section status",
+    "weekly_questions": "kind run_id prompt_version",
+    "withdrawals": "kind",
+    "x_signal_cursors": "kind",
+    "x_signal_runs": "status run_id",
+    "x_signals": "kind run_id",
+}
+
+
+def test_every_column_that_can_hold_text_is_classified(conn) -> None:
+    """列を足したら、記事の文が入るかを決めて、どれか 1 つに入れる(時刻と日付の列は除く)。"""
+    tables = [row["name"] for row in conn.execute("SELECT name FROM pragma_table_list")]
+    columns = {
+        (table, row["name"])
+        for table in tables
+        if not table.startswith("sqlite_")
+        for row in conn.execute("SELECT name, type FROM pragma_table_info(?)", (table,))
+        if row["type"] not in ("INTEGER", "REAL") and not row["name"].endswith(("_at", "_date"))
+    }
+    classified = [
+        (table, column) for table, (_, names) in TEXT_COLUMNS.items() for column in names
+    ] + [
+        (table, column)
+        for group in (MIXED, HUMAN, KEYS, NO_TEXT)
+        for table, names in group.items()
+        for column in names.split()
+    ]
+    assert sorted(classified) == sorted(columns)
+
+
+# --- 対象と候補 ---
+
+
+@pytest.fixture
+def conn(tmp_path: Path) -> sqlite3.Connection:
+    db_path = tmp_path / "intel.db"
+    conn = connect(db_path)
+    apply_migrations(conn, db_path)
+    conn.execute(
+        "INSERT INTO sources (type, name) VALUES "
+        "('rss', 'feed'), ('x', 'x:bookmark'), ('x', 'x:home')"
+    )
+    yield conn
+    conn.close()
+
+
+def add_item(
+    conn,
+    canonical_url: str,
+    *,
+    url: str | None = None,
+    source: str = "feed",
+    external_id: str | None = None,
+    text: str | None = None,
+    dup_of: int | None = None,
+) -> int:
+    normalized = normalize_text_for_hash(None, canonical_url if text is None else text)
+    return conn.execute(
+        "INSERT INTO items (source_id, external_id, url, canonical_url, content_hash, "
+        "dup_of_item_id) SELECT id, ?, ?, ?, ?, ? FROM sources WHERE name = ?",
+        (
+            external_id,
+            url or canonical_url,
+            canonical_url,
+            # 既定では、記事ごとに違う hash にする
+            f"sha256:{canonical_url}" if text is None else content_hash(normalized),
+            dup_of,
+            source,
+        ),
+    ).lastrowid
+
+
+def add_signal(conn, kind: str, tweet_id: str, item_id: int | None = None) -> None:
+    conn.execute(
+        "INSERT INTO x_signals (kind, tweet_id, text_excerpt, observed_at, item_id) "
+        "VALUES (?, ?, '抜粋', ?, ?)",
+        (kind, tweet_id, AT, item_id),
+    )
+
+
+def add_investigation(
+    conn, item_ids: list[int], *, note: str | None = None, status: str = "done"
+) -> int:
+    conn.execute(
+        "INSERT OR IGNORE INTO digests (id, digest_date, markdown, item_ids, item_count) "
+        "VALUES (1, '2026-12-20', '', '[]', 0)"
+    )
+    return conn.execute(
+        "INSERT INTO news_investigations (digest_id, event_index, label, summary, item_ids, "
+        "note_markdown, status) "
+        "SELECT 1, count(*) + 1, '見出し', '要約', ?, ?, ? FROM news_investigations",
+        (json.dumps(item_ids), note, status),
+    ).lastrowid
+
+
+def note_with(*urls: str) -> str:
+    """材料に urls を持つ調査のノート(本番と同じ組み立てで作る)。"""
+    draft = InvestigationDraft(
+        title_ja="題", what_happened="本文", background="", impact="", coverage=""
+    )
+    materials = [
+        Material(n, None, "searched_post", "題", "a.example", url, None, "")
+        for n, url in enumerate(urls, start=1)
+    ]
+    request = InvestigationRequest(1, 1, "2026-12-20", 1, "見出し", "要約", (), None)
+    return render_note(request, draft, materials, AT)
+
+
+def candidate(report: str, label: str) -> str:
+    """報告の候補のうち、label で始まる行の値。"""
+    [line] = [line for line in report.splitlines() if line.startswith(f"  {label}")]
+    return line.rpartition(": ")[2]
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "1234",
+        f"{POST}1234",
+        "https://twitter.com/someone/status/1234?s=20",
+        "https://mobile.twitter.com/someone/status/1234/photo/1",
+    ],
+)
+def test_a_post_is_found_by_its_whole_id(conn, ref) -> None:
+    saved = add_item(conn, f"{POST}1234", source="x:home", external_id="1234")
+    add_item(conn, f"{POST}12345", source="x:home", external_id="12345")
+    add_item(conn, f"{POST}123", source="x:home", external_id="123")
+    for tweet_id in ("1234", "12345", "123"):
+        add_signal(conn, "like", tweet_id)
+    targets = find_targets(conn, [ref])
+    assert (targets.items, targets.posts, targets.missing) == ([saved], ["1234"], [])
+    assert text_rows(conn, targets)["x_signals"] == 1
+
+
+@pytest.mark.parametrize(
+    ("canonical", "url", "ref"),
+    [
+        ("https://a.example/p", None, "https://A.example/p/?utm_source=x#top"),
+        ("https://a.example", None, "https://a.example/"),  # GH#682 より前の行
+        ("https://a.example/p", "https://short.example/1", "https://short.example/1"),
+    ],
+)
+def test_an_article_is_found_by_its_url(conn, canonical, url, ref) -> None:
+    saved = add_item(conn, canonical, url=url)
+    add_item(conn, "https://a.example/other")
+    targets = find_targets(conn, [ref])
+    assert (targets.items, targets.missing) == ([saved], [])
+
+
+@pytest.mark.parametrize("asked", ["parent", "copy", "sibling"])
+def test_copies_of_the_same_text_are_targets(conn, asked) -> None:
+    parent = add_item(conn, f"{POST}1")
+    copy = add_item(conn, f"{POST}2", dup_of=parent)
+    sibling = add_item(conn, "https://a.example/3", dup_of=parent)
+    other = add_item(conn, "https://a.example/4")
+    add_item(conn, "https://a.example/5", dup_of=other)
+    ids = {"parent": parent, "copy": copy, "sibling": sibling}
+    targets = find_targets(conn, [], [ids[asked]])
+    assert targets.items == [parent, copy, sibling]
+    assert targets.posts == ["1", "2"]
+
+
+def test_the_article_a_post_links_to_is_only_a_candidate(conn) -> None:
+    linked = add_item(conn, "https://a.example/p", source="x:bookmark", external_id="1234")
+    add_item(conn, "https://a.example/q", source="x:bookmark", external_id="12345")
+    add_item(conn, "https://a.example/r", external_id="1234")  # RSS の guid は投稿の id ではない
+    add_signal(conn, "bookmark", "1234", linked)
+    add_signal(conn, "like", "1234")
+    add_signal(conn, "like", "12345")
+    targets = find_targets(conn, ["1234"])
+    assert (targets.items, targets.missing) == ([], [])
+    assert candidate(render_withdraw(conn, ["1234"]), "対象の投稿がリンクした") == str(linked)
+    # 記事を求められたときは、リンクした投稿を対象にしない。その投稿のシグナルの抜粋は数える
+    targets = find_targets(conn, ["https://a.example/p"])
+    assert (targets.items, targets.posts) == ([linked], [])
+    assert text_rows(conn, targets)["x_signals"] == 2
+    # 候補を足すと、候補から消える
+    report = render_withdraw(conn, ["1234"], [linked])
+    assert candidate(report, "対象の投稿がリンクした") == "なし"
+
+
+def test_the_same_text_is_a_candidate_unless_there_is_no_text(conn) -> None:
+    add_item(conn, "https://a.example/1", text="同じ文")
+    same = add_item(conn, "https://a.example/2", text="同じ文")
+    add_item(conn, "https://a.example/3", text="")
+    add_item(conn, "https://a.example/4", text="")
+    add_item(conn, "https://a.example/5", text="別の文")
+    assert candidate(render_withdraw(conn, ["https://a.example/1"]), "同じ文の") == str(same)
+    assert candidate(render_withdraw(conn, ["https://a.example/3"]), "同じ文の") == "なし"
+
+
+def test_investigations_that_used_the_article_are_targets(conn) -> None:
+    item = add_item(conn, "https://a.example/1")
+    used = add_investigation(conn, [item + 1, item])
+    asked = add_investigation(conn, [])
+    add_investigation(conn, [item + 1])
+    assert find_targets(conn, ["https://a.example/1"], [], [asked]).investigations == [used, asked]
+
+
+@pytest.mark.parametrize(
+    ("ref", "same", "other"),
+    [
+        ("1234", f"{POST}1234", f"{POST}12345"),
+        ("https://a.example/w/A_(b)", "https://a.example/w/A_(b)", "https://a.example/w/A_"),
+        ("https://a.example/?a=1&lt=2", "https://a.example/?a=1&lt=2", "https://a.example/?a=1"),
+    ],
+)
+def test_investigations_with_the_url_in_materials_are_candidates(conn, ref, same, other) -> None:
+    found = add_investigation(conn, [], note=note_with("https://b.example/", same))
+    add_investigation(conn, [], note=note_with(other))
+    # 材料の節より前は見ない(本文のリンクは、材料にしたことを示さない)
+    add_investigation(conn, [], note=f"[題]({same})\n{note_with(other)}")
+    label = "材料に同じ URL がある調査"
+    assert candidate(render_withdraw(conn, [ref]), label) == str(found)
+    assert candidate(render_withdraw(conn, [ref], [], [found]), label) == "なし"
+
+
+def test_materials_are_compared_with_the_url_before_it_was_resolved(conn) -> None:
+    add_item(conn, "https://a.example/p", url="https://short.example/1")
+    found = add_investigation(conn, [], note=note_with("https://short.example/1"))
+    report = render_withdraw(conn, ["https://a.example/p"])
+    assert candidate(report, "材料に同じ URL がある調査") == str(found)
+
+
+def test_materials_are_read_even_when_the_note_escapes_every_link(conn) -> None:
+    note = note_with("https://b.example/", "https://a.example/p").replace("://", "&#58;//")
+    found = add_investigation(conn, [], note=note.replace("[", "&#91;"))
+    report = render_withdraw(conn, ["https://a.example/p"])
+    assert candidate(report, "材料に同じ URL がある調査") == str(found)
+
+
+def test_investigations_that_cannot_be_checked_are_listed_apart(conn) -> None:
+    unknown = add_investigation(conn, [])
+    making = [add_investigation(conn, [], status=status) for status in ("requested", "running")]
+    add_investigation(conn, [], status="failed")
+    add_investigation(conn, [], note=note_with("https://b.example/"))
+    report = render_withdraw(conn, ["1234"])
+    assert candidate(report, "材料に同じ URL がある調査") == "なし"
+    assert candidate(report, "材料が DB に無い調査") == str(unknown)
+    assert candidate(report, "作っている途中の調査") == ", ".join(map(str, making))
+
+
+def seed_texts(conn, name: str, tweet_id: str) -> tuple[int, int]:
+    """TEXT_COLUMNS のすべての table に、name の文の行を入れる。(記事, 調査) の id を返す。"""
+    item = add_item(conn, f"{POST}{tweet_id}", source="x:home", external_id=tweet_id)
+    conn.execute("UPDATE items SET title = ? WHERE id = ?", (name, item))
+    conn.execute(
+        "INSERT INTO documents (item_id, extracted_text, extraction_status, expires_at) "
+        "VALUES (?, ?, 'ok', ?)",
+        (item, name, AT),
+    )
+    analysis = conn.execute(
+        "INSERT INTO analyses (item_id, summary, category, topic, relevance_score, novelty, "
+        "recommendation_reason, implication, degraded, engine, model, prompt_version, input_hash) "
+        "VALUES (?, ?, 'c', 't', 1, 'new', 'r', 'i', 0, 'codex-cli', 'm', 'v', ?)",
+        (item, name, name),
+    ).lastrowid
+    call = conn.execute(
+        "INSERT INTO analysis_review_calls (model, ok, item_count) VALUES ('m', 1, 1)"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO analysis_reviews (analysis_id, item_id, call_id, verdict, note) "
+        "VALUES (?, ?, ?, 'ok', ?)",
+        (analysis, item, call, name),
+    )
+    topic = conn.execute("INSERT INTO focus_topics (name) VALUES (?)", (name,)).lastrowid
+    conn.execute(
+        "INSERT INTO focus_matches (digest_date, item_id, topic_id, reason, prompt_version) "
+        "VALUES ('2026-12-20', ?, ?, ?, 'v')",
+        (item, topic, name),
+    )
+    conn.execute(
+        "INSERT INTO item_notes (item_id, chat_id, message_id, note, created_at) "
+        "VALUES (?, 1, ?, ?, ?)",
+        (item, item, f"{name} の感想\n2 行目\x1b[31m", AT),
+    )
+    conn.execute(
+        "INSERT INTO item_translations (item_id, reply_to_message_id, translation_ja) "
+        "VALUES (?, 1, ?)",
+        (item, name),
+    )
+    conn.execute(
+        "INSERT INTO dig_queue (item_id, status, source, angle) VALUES (?, 'done', 'request', ?)",
+        (item, f"{name} の観点"),
+    )
+    dig = conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text, angle) VALUES (?, ?, 'c', ?)",
+        (item, name, f"{name} の観点"),
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO dig_questions (dig_result_id, question, question_message_id, request) "
+        "VALUES (?, ?, ?, NULL), (?, '決まった依頼文', NULL, 'more')",
+        (dig, f"{name} の質問", item, dig),
+    )
+    add_signal(conn, "bookmark", tweet_id, item)
+    investigation = add_investigation(conn, [item])
+    conn.execute(
+        "INSERT INTO investigation_x_reads (investigation_id, searched_at, query, status, "
+        "api_reads, estimated_cost_usd) VALUES (?, ?, ?, 'ok', 0, 0)",
+        (investigation, AT, name),
+    )
+    return item, investigation
+
+
+def test_the_report_counts_only_the_rows_of_the_target(conn) -> None:
+    item, investigation = seed_texts(conn, "対象", "1234")
+    seed_texts(conn, CONTROL, "12345")
+    targets = find_targets(conn, ["1234"])
+    assert (targets.items, targets.investigations) == ([item], [investigation])
+    counts = text_rows(conn, targets)
+    assert counts == {table: 1 for table in TEXT_COLUMNS} | {"dig_questions": 2}
+
+    report = render_withdraw(conn, ["1234"])
+    assert CONTROL not in report
+    assert f"  調査(news_investigations.id): {investigation}\n" in report
+    assert "  dig_questions: 2\n" in report
+    assert "まだ数えていない" in report
+    # 自分で書いた文は、消す前にコピーできるように全文を出す。ボタンの依頼文は本人の文ではない
+    start = report.index("自分で書いた文")
+    own = report[start : report.index("候補", start)]
+    assert own.splitlines()[1:-1] == [
+        f"  記事 {item} の深掘りの観点",
+        "    対象 の観点",
+        f"  記事 {item} の感想 {AT}",
+        "    対象 の感想",
+        "    2 行目 [31m",
+        own.splitlines()[6],
+        "    対象 の質問",
+    ]
+    assert own.splitlines()[6].startswith(f"  記事 {item} の深掘りへの質問・感想 20")
+
+
+@pytest.mark.parametrize(
+    "column", [(t, c) for t, (_, names) in TEXT_COLUMNS.items() for c in names]
+)
+def test_a_row_counts_while_any_of_its_text_columns_is_filled(conn, column) -> None:
+    seed_texts(conn, "対象", "1234")
+    targets = find_targets(conn, ["1234"])
+    conn.execute("PRAGMA ignore_check_constraints = ON")
+    table, name = column
+    required = {
+        row["name"]
+        for row in conn.execute("SELECT * FROM pragma_table_info(?)", (table,))
+        if row["notnull"]
+    }
+    for other in TEXT_COLUMNS[table][1]:
+        empty = "''" if other in required else "NULL"
+        conn.execute(f"UPDATE {table} SET {other} = {empty}")
+    assert text_rows(conn, targets)[table] == 0
+    conn.execute(f"UPDATE {table} SET {name} = '\"文\"'")
+    assert text_rows(conn, targets)[table] > 0
+
+
+def test_notes_without_a_link_to_an_article_are_candidates(conn) -> None:
+    add_investigation(conn, [])  # 配信の行も入る
+    conn.execute(
+        "INSERT INTO digest_notes (id, digest_id, chat_id, message_id, note) "
+        "VALUES (7, 1, 1, 1, '感想'), (8, 1, 1, 2, '')"
+    )
+    question = conn.execute(
+        "INSERT INTO weekly_questions (week_date, position, kind, question, prompt_version) "
+        "VALUES ('2026-12-20', 1, 'other', 'q', 'v')"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO weekly_question_notes (id, question_id, chat_id, message_id, note) "
+        "VALUES (9, ?, 1, 1, '補足')",
+        (question,),
+    )
+    report = render_withdraw(conn, ["1234"])
+    assert candidate(report, "配信への感想") == "7"
+    assert candidate(report, "週の問いへの補足") == "9"
+
+
+def test_what_is_not_in_the_db_is_reported(conn) -> None:
+    add_signal(conn, "like", "1234")
+    targets = find_targets(conn, ["1234", "99", "https://t.co/abc"])
+    assert targets.missing == ["99", "https://t.co/abc"]
+    assert "DB に行が無い: 99, https://t.co/abc\n" in render_withdraw(
+        conn, ["1234", "99", "https://t.co/abc"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        ((["not a url"],), UrlError),
+        (([], [5]), ValueError),
+        (([], [], [5]), ValueError),
+    ],
+)
+def test_wrong_arguments_are_refused(conn, args, error) -> None:
+    with pytest.raises(error):
+        render_withdraw(conn, *args)
+    assert not conn.in_transaction
+
+
+# --- command ---
+
+
+def run(tmp_path: Path, *args: str):
+    conf = tmp_path / "conf"
+    conf.mkdir(exist_ok=True)
+    # db_path を書かないと、既定の本番の DB を読む
+    (conf / "config.toml").write_text(f'[storage]\ndb_path = "{tmp_path / "intel.db"}"\n')
+    return CliRunner().invoke(app, ["withdraw", *args, "--config-dir", str(conf)])
+
+
+def test_command_only_reads_the_db(conn, tmp_path) -> None:
+    item, investigation = seed_texts(conn, "対象", "1234")
+    conn.close()
+    before = (tmp_path / "intel.db").read_bytes()
+    result = run(tmp_path, "1234", "--item", str(item), "--investigation", str(investigation))
+    assert result.exit_code == 0, result.output
+    assert "取り下げの対象(DB には書いていない)" in result.output
+    assert (tmp_path / "intel.db").read_bytes() == before
+
+
+@pytest.mark.parametrize("args", [(), ("not a url",), ("--item", "5"), ("--investigation", "5")])
+def test_command_explains_wrong_arguments(conn, tmp_path, args) -> None:
+    result = run(tmp_path, *args)
+    assert result.exit_code == 2
+    assert "Traceback" not in result.output
+    assert "渡す" in result.output or "対象を決められない" in result.output
