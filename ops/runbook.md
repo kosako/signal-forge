@@ -1033,7 +1033,8 @@ Codex が書いた記事の分析(見出し・要約・点・分類など)を、
 3. 月の費用が増えるので、`[budget].monthly_cap_usd`(doctor #9 の上限)も見直す。1 日 200 件で月 $20 前後が増える。
 4. `uv run intel doctor` で #2 が PASS になること(キーが無いと FAIL)。
 
-朝バッチと `intel analyze` は毎回 config を読むので、poller の入れ直しは要らない。
+朝バッチと `intel analyze` は毎回 config を読む。poller は、月の費用の知らせ(§24)に起動のときの上限を使うので、
+上限のどちらかを変えたら §2 の手順で入れ直す。
 
 **「⚠️ 今日の分析のうち N 件は、Claude が確かめていません(Codex の値のまま)」が届いたら**:
 

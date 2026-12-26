@@ -643,9 +643,11 @@ def run_due_timers(
             _is_due(now, config.telegram.watchdog_time)
             and get_state(conn, STATE_COST_CHECKED) != today
         ):
-            # その日の watchdog の時刻で見る。送り直す間に UTC の月をまたいでも、同じ月を知らせる
+            # 送り直す間に UTC の月をまたいだら、またぐ前の月を見る
             hour, minute = map(int, config.telegram.watchdog_time.split(":"))
-            alert = month_cost_alert(conn, config, now.replace(hour=hour, minute=minute))
+            due = now.replace(hour=hour, minute=minute)
+            same_month = due.astimezone(UTC).month == now.astimezone(UTC).month
+            alert = month_cost_alert(conn, config, now if same_month else due)
             notified = (get_state(conn, STATE_COST_NOTIFIED) or "").split()
             if alert is not None and alert[0] not in notified:
                 key, text = alert

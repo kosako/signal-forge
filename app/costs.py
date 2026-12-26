@@ -158,4 +158,4 @@ def month_cost_alert(
         f"💰 {month.month} 月の費用が{title}\n{month_cost_text(summary, config)}\n"
         "自動では止まりません。減らし方は runbook §24"
     )
-    return f"{month:%Y-%m}:{stage}:{summary['cap_usd']:g}", text
+    return f"{month:%Y-%m}:{stage}:{float(summary['cap_usd'])!r}", text

@@ -631,6 +631,20 @@ def test_month_cost_alert_keeps_the_month_when_resent_late(conn, tmp_path) -> No
     assert text.startswith("💰 10 月の費用が上限を超えました")
 
 
+def test_month_cost_alert_counts_days_until_a_late_check(conn, tmp_path) -> None:
+    # 2 月 8 日の 10:00 は、UTC でも 8 日。7 日で割ると、見込みが $30.32 になって早く知らせてしまう
+    silence_watchdog(conn)
+    set_state(conn, STATE_WATCHDOG_NOTIFIED, "2026-02-08")
+    conn.execute(
+        "INSERT INTO collect_runs (source_id, status, estimated_cost_usd, started_at) "
+        "VALUES ((SELECT min(id) FROM sources), 'ok', 7.58, '2026-02-02T21:30:00Z')"
+    )
+    api = FakeApi()
+    now = datetime(2026, 2, 8, 10, 0, tzinfo=JST)
+    run_due_timers(conn, make_config(tmp_path), api, logger, now)
+    assert api.sent == []
+
+
 def test_watchdog_not_due_before_time(conn, tmp_path) -> None:
     api = FakeApi()
     run_due_timers(conn, make_config(tmp_path), api, logger, jst_now("07:14"))
@@ -1695,6 +1709,7 @@ def test_run_poller_retries_failed_notification_at_own_interval(conn, tmp_path) 
 TIMER_ENTRIES = [
     ("夜アンケート", "send_evening_survey", [0]),
     ("watchdog", "_watchdog_problems", [0, 2]),
+    ("費用の知らせ", "month_cost_alert", [0, 2]),
     ("処理できなかった操作の通知", "_notify_failed_updates", [0, 2]),
     ("ソースの健康診断", "source_health.source_health_report", [0, 2]),
     ("まとめ確認の記録", "record_unrecorded_read_confirms", [0, 2]),
