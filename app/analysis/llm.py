@@ -49,6 +49,7 @@ DEFAULT_TIMEOUT_S = 120
 MIN_OPTIONAL_TIMEOUT_S = 30
 _CODEX_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 _CODEX_STDERR_PREFIX_BYTES = 4096
+_CODEX_INFO_TIMEOUT_S = 30  # 版と機能の一覧の表示
 
 
 def worst_case_llm_wait_s(timeout_s: int, *, fallback_enabled: bool) -> int:
@@ -385,6 +386,85 @@ _DISABLED_FEATURES = (
     "goals",
     "sleep_tool",
 )
+# 確かめた版(codex-cli 0.177.4)が既定で有効にする機能のうち、外さないもの(GH#782)。版を上げて
+# 新しい名前が増えたら doctor #6 が知らせるので、上で外すか、ここに加えるかを決める(runbook §1)
+_KEPT_FEATURES = frozenset(
+    [
+        "api_key_cyber_access_programs",
+        "api_key_model_discovery",
+        "auth_elicitation",
+        "bedrock_setup_wizard",
+        "browser_annotation_api",
+        "browser_use_full_cdp_access",
+        "cli_daybreak",
+        "code_mode_host_output_truncation",
+        "code_mode_interrupt",
+        "collaboration_modes",
+        "command_sessions_world_state",
+        "compaction_image_budget",
+        "concurrent_reasoning_summaries",
+        "content_item_kinds",
+        "daemon_auto_start",
+        "daemon_updates",
+        "defer_async_user_messaging",
+        "defer_goal_tools",
+        "deferred_tool_world_state",
+        "enable_request_compression",
+        "fast_mode",
+        "gateway_setup_wizard",
+        "gcp_setup_wizard",
+        "guardian_approval",
+        "guardian_include_additional_context",
+        "guardian_reuse_parent_compaction",
+        "hide_model_catalog_in_context",
+        "hooks",
+        "in_app_chat",
+        "in_app_dictation",
+        "in_app_local_automation",
+        "in_app_updates",
+        "in_app_voice",
+        "incremental_tools",
+        "incremental_tools_legacy",
+        "incremental_tools_legacy_gcp",
+        "instant_interrupt",
+        "item_ids",
+        "mcp_connection_sharing",
+        "mcp_lazy_stdio_startup",
+        "mcp_oauth_refresh_coordination",
+        "mcp_shared_repl_cwd",
+        "mentions_v2",
+        "model_catalog_in_context",
+        "model_catalog_lookup",
+        "omit_skill_descriptions",
+        "pets",
+        "pets_creation",
+        "plugin_sharing",
+        "prediction_preserve_parent_tools",
+        "realtime_conversation",
+        "reasoning_effort_override",
+        "remote_plugin",
+        "resize_all_images",
+        "retain_client_tool_outputs",
+        "shell_snapshot",
+        "skill_mcp_dependency_install",
+        "sqlite",
+        "steer",
+        "system_proxy_fallback",
+        "terminal_resize_reflow",
+        "tool_call_mcp_elicitation",
+        "tool_search_always_defer_mcp_tools",
+        "tui_app_server",
+        "tui_workspace",
+        "ultrafast_mode",
+        "unbounded_connection_retries",
+        "unified_exec_tty",
+        "unified_image_budget",
+        "untrusted_as_tool_output",
+        "workspace_dependencies",
+        "worktrees",
+        "write_stdin_approval",
+    ]
+)
 
 
 # --strict-config の下で codex が起動引数を拒否したときの stderr の書き出し(実測)。
@@ -407,6 +487,43 @@ def _disabled_tool_args() -> list[str]:
         args += ["--disable", feature]
     # 機能の名前は版で変わるので、子 agent は設定の側でも止める(GH#782)
     return [*args, "-c", "agents.enabled=false", "-c", 'web_search="disabled"']
+
+
+def codex_output(args: list[str], path: str) -> str:
+    """PATH が path のときに見つかる codex を動かし、標準出力を返す(版と機能の一覧を見る)。"""
+    with tempfile.TemporaryDirectory(prefix="intel-llm-") as tmp:
+        try:
+            result = subprocess.run(
+                ["codex", *args],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=_CODEX_INFO_TIMEOUT_S,
+                env={"PATH": path, "HOME": tmp, "CODEX_HOME": tmp},  # ユーザーの設定を読ませない
+                cwd=tmp,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise LLMUnavailableError(f"codex 起動失敗: {type(e).__name__}") from e
+    if result.returncode != 0:
+        raise LLMUnavailableError(f"codex 非0終了({result.returncode})")
+    return result.stdout
+
+
+def codex_feature_changes(listing: str) -> list[str]:
+    """`codex features list` の出力から、推論専用の設定を見直す必要のある変化を返す(GH#782)。"""
+    # 行の形は「名前 段階(語の数は不定) true/false」
+    rows = [line.split() for line in listing.splitlines()]
+    rows = [r for r in rows if len(r) >= 3 and r[-1] in ("true", "false")]
+    if not rows:
+        return ["codex の機能の一覧を読めない"]
+    known = _KEPT_FEATURES.union(_DISABLED_FEATURES)
+    changes = []
+    if new := [r[0] for r in rows if r[-1] == "true" and r[0] not in known]:
+        changes.append(f"外すかを決めていない機能が既定で有効: {', '.join(new)}")
+    # 廃止された名前は、外す指定をしても効かない
+    if gone := [r[0] for r in rows if r[1] == "removed" and r[0] in _DISABLED_FEATURES]:
+        changes.append(f"外す指定が効かなくなった機能: {', '.join(gone)}")
+    return changes
 
 
 def _ephemeral_codex_home(base: Path) -> str:

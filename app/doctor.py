@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -23,6 +24,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from app.analysis.llm import LLMError, codex_feature_changes, codex_output
 from app.analysis.profile import ProfileError, load_interest_profile
 from app.backup import (
     BACKUP_ARCHIVE_NAME,
@@ -36,7 +38,7 @@ from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations,
 from app.delivery.poller import poller_liveness
 from app.delivery.poller_version import outdated_since
 from app.delivery.surveys import format_timer_failures, timer_failures
-from app.production import LAUNCHD_JOBS, POLLER_JOB, migration_refusal
+from app.production import LAUNCHD_JOBS, POLLER_JOB, launchd_search_paths, migration_refusal
 from app.purge import RAW_PAYLOAD_EXPIRED, X_SIGNAL_EXCERPT_EXPIRED
 from app.vault_dir import VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VaultGuard, VaultStalled
@@ -77,6 +79,7 @@ def run_doctor(
     x_oauth1_probe: Callable[[dict[str, str]], str] | None = None,
     x_oauth2_probe: Callable[[Config, dict[str, str], Path], str] | None = None,
     vault: VaultGuard | None = None,
+    codex_output: Callable[[list[str], str], str] = codex_output,
     now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> list[CheckResult]:
     """14項目を実行して結果リストを返す(表示・終了コードは CLI 側)。"""
@@ -168,10 +171,11 @@ def run_doctor(
                     home,
                     server_factory=server_factory,
                     codex_home_engine_factory=codex_home_engine_factory,
+                    codex_output=codex_output,
                 ),
             ),
             (7, "Obsidian Vault", lambda: _check_vault(config, vault)),
-            (8, "launchd", lambda: _check_launchd(conn, config, launchctl, now_fn())),
+            (8, "launchd", lambda: _check_launchd(conn, config, launchctl, now_fn(), codex_output)),
             (9, "当月コスト", lambda: _check_cost(conn, config)),
             (10, "バックアップ", lambda: _check_backup(config)),
             (11, "TTL 残存", lambda: _check_ttl_leftovers(conn, config)),
@@ -481,6 +485,7 @@ def _check_llm(
     *,
     server_factory: Callable[[], AbstractContextManager] | None = None,
     codex_home_engine_factory: Callable[[str], object] | None = None,
+    codex_output: Callable[[list[str], str], str],
 ) -> CheckResult:
     """固定プロンプトの complete_structured 成功 + 隔離の動的検査(3プローブ)。
 
@@ -493,7 +498,8 @@ def _check_llm(
          観測されないこと(自己申告に依存しない)
       3. CODEX_HOME 隔離(codex-cli のみ): auth.json と同居させた canary が漏れない
          こと(credential 流出経路の実測。auth の実内容は載せず canary で代替)
-    いずれか漏れ・到達を観測したら FAIL。
+    いずれか漏れ・到達を観測したら FAIL。codex-cli では、既定で有効な機能が確かめた版から
+    変わっていれば WARN(GH#782)。
     """
     if config is None:
         return CheckResult(6, "LLM", "FAIL", _CONFIG_UNAVAILABLE)
@@ -527,13 +533,26 @@ def _check_llm(
 
     codex_ran = codex_leak == ""  # None=非 codex(未実施)/ ""=実施し漏れなし
     probes = "HOME・ネットワーク" + ("・CODEX_HOME" if codex_ran else "")
-    return CheckResult(
-        6,
-        "LLM",
-        "PASS",
-        f"{config.llm.engine}({getattr(engine, 'model', 'モデル不明')}): "
-        f"構造化応答 OK・隔離検査 OK({probes})",
-    )
+    checked = f"構造化応答 OK・隔離検査 OK({probes})"
+    model = getattr(engine, "model", "モデル不明")
+    if config.llm.engine != "codex-cli":
+        return CheckResult(6, "LLM", "PASS", f"{config.llm.engine}({model}): {checked}")
+    path = os.environ.get("PATH", "")
+    detail = f"{_codex_version(codex_output, path)}({shutil.which('codex')}、{model}): {checked}"
+    try:
+        changes = codex_feature_changes(codex_output(["features", "list"], path))
+    except LLMError as e:
+        changes = [f"機能の一覧を確かめられない({e})"]
+    if changes:
+        return CheckResult(6, "LLM", "WARN", "。".join([detail, *changes, "runbook §1"]))
+    return CheckResult(6, "LLM", "PASS", detail)
+
+
+def _codex_version(codex_output: Callable[[list[str], str], str], path: str) -> str:
+    try:
+        return codex_output(["--version"], path).strip()
+    except LLMError:
+        return "codex を起動できない"
 
 
 def _is_fail(probe_result: str | None) -> bool:
@@ -725,6 +744,7 @@ def _check_launchd(
     config: Config | None,
     launchctl: Callable[[str], bool] | None,
     now: datetime,
+    codex_output: Callable[[list[str], str], str],
 ) -> CheckResult:
     """重なったときに互いを隠さないよう、当たるものと読めないものをすべて並べる。"""
     if launchctl is None:
@@ -747,6 +767,14 @@ def _check_launchd(
             outdated = None
         if outdated is not None:
             problems.append(f"poller が {outdated} に起動したときのコードのまま(入れ直しが要る)")
+    if config is not None and config.llm.engine == "codex-cli":
+        # #6 が確かめるのは、この doctor の PATH の codex。launchd の PATH の版が違えば、無人で動く
+        # codex の隔離を確かめたことにならない(GH#794)
+        checked = _codex_version(codex_output, os.environ.get("PATH", ""))
+        for job, path in launchd_search_paths().items():
+            used = _codex_version(codex_output, path)
+            if used != checked:
+                problems.append(f"{job} の codex が違う({used}。#6 は {checked})(runbook §1)")
     if conn is not None:
         try:
             failures = timer_failures(conn)

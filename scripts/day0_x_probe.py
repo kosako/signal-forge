@@ -70,8 +70,9 @@ def make_auth(env: dict[str, str]) -> OAuth1:
     missing = [k for k in keys if not env.get(k)]
     if missing:
         sys.exit(f"ERROR: .env に {', '.join(missing)} がない")
-    return OAuth1(env["X_API_KEY"], env["X_API_SECRET"],
-                  env["X_ACCESS_TOKEN"], env["X_ACCESS_TOKEN_SECRET"])
+    return OAuth1(
+        env["X_API_KEY"], env["X_API_SECRET"], env["X_ACCESS_TOKEN"], env["X_ACCESS_TOKEN_SECRET"]
+    )
 
 
 def show_rate_limit(label: str, r: requests.Response) -> None:
@@ -81,7 +82,11 @@ def show_rate_limit(label: str, r: requests.Response) -> None:
     reset_str = reset
     if reset not in ("?", ""):
         try:
-            reset_str = datetime.fromtimestamp(int(reset), tz=timezone.utc).astimezone().strftime("%H:%M:%S")
+            reset_str = (
+                datetime.fromtimestamp(int(reset), tz=timezone.utc)
+                .astimezone()
+                .strftime("%H:%M:%S")
+            )
         except ValueError:
             pass
     print(f"  [{label}] HTTP {r.status_code}  rate-limit: {rem}/{lim} (reset {reset_str})")
@@ -104,7 +109,9 @@ def main() -> None:
     auth = make_auth(env)
 
     max_reads = args.pages * args.max_results + (args.max_results if args.list_id else 0)
-    print(f"最大読取 {max_reads} 件($0.005/件なら ~${max_reads * 0.005:.2f})。実行前に課金メーターを控えること。")
+    print(
+        f"最大読取 {max_reads} 件($0.005/件なら ~${max_reads * 0.005:.2f})。実行前に課金メーターを控えること。"
+    )
     if not args.yes:
         if input("続行する? [y/N] ").strip().lower() != "y":
             sys.exit("中止")
@@ -163,8 +170,11 @@ def main() -> None:
     print(f"単調性(新→旧): {'OK' if monotonic else 'NG(順序乱れあり)'}")
 
     # RT / リプライの内訳(設計 02 §2 の正規化対象の規模感)
-    n_rt = sum(1 for t in tweets
-               if any(ref.get("type") == "retweeted" for ref in t.get("referenced_tweets", [])))
+    n_rt = sum(
+        1
+        for t in tweets
+        if any(ref.get("type") == "retweeted" for ref in t.get("referenced_tweets", []))
+    )
     n_reply = sum(1 for t in tweets if t.get("in_reply_to_user_id"))
     print(f"内訳: RT {n_rt}件 / リプライ {n_reply}件 / その他 {len(tweets) - n_rt - n_reply}件")
 
@@ -175,11 +185,17 @@ def main() -> None:
         w.writerow(["tweet_id", "created_at", "author_id", "username", "is_rt", "is_reply", "text"])
         for t in tweets:
             is_rt = any(ref.get("type") == "retweeted" for ref in t.get("referenced_tweets", []))
-            w.writerow([spreadsheet_safe(t["id"]), spreadsheet_safe(t["created_at"]),
-                        spreadsheet_safe(t["author_id"]),
-                        spreadsheet_safe(users.get(t["author_id"], "?")), int(is_rt),
-                        int(bool(t.get("in_reply_to_user_id"))),
-                        spreadsheet_safe(t.get("text", "").replace("\n", " "))])
+            w.writerow(
+                [
+                    spreadsheet_safe(t["id"]),
+                    spreadsheet_safe(t["created_at"]),
+                    spreadsheet_safe(t["author_id"]),
+                    spreadsheet_safe(users.get(t["author_id"], "?")),
+                    int(is_rt),
+                    int(bool(t.get("in_reply_to_user_id"))),
+                    spreadsheet_safe(t.get("text", "").replace("\n", " ")),
+                ]
+            )
     counts: dict[str, int] = {}
     for t in tweets:
         name = users.get(t["author_id"], t["author_id"])
@@ -189,14 +205,19 @@ def main() -> None:
         w.writerow(["username", "count"])
         for name, c in sorted(counts.items(), key=lambda kv: -kv[1]):
             w.writerow([spreadsheet_safe(name), c])
-    print(f"CSV: {OUT_DIR / 'items.csv'} / {OUT_DIR / 'authors.csv'}(ノイズ率は authors.csv を目視分類)")
+    print(
+        f"CSV: {OUT_DIR / 'items.csv'} / {OUT_DIR / 'authors.csv'}(ノイズ率は authors.csv を目視分類)"
+    )
 
     # リスト方式の小確認(任意)
     if args.list_id:
         print()
         print(f"=== リスト {args.list_id} の1ページ小確認 ===")
-        r = get(auth, f"/lists/{args.list_id}/tweets",
-                {"max_results": args.max_results, "tweet.fields": "created_at,author_id"})
+        r = get(
+            auth,
+            f"/lists/{args.list_id}/tweets",
+            {"max_results": args.max_results, "tweet.fields": "created_at,author_id"},
+        )
         show_rate_limit("list page 1", r)
         if r.status_code == 200:
             n = len(r.json().get("data", []))
@@ -210,8 +231,10 @@ def main() -> None:
     print(f"=== コスト早見(総読取 {total_reads - 1}件・実効単価は課金メーター突合で確定)===")
     for unit in (0.001, 0.005):
         cap = int(20 / (unit * 30))
-        print(f"  単価 ${unit}/件: 今回 ~${(total_reads - 1) * unit:.2f} / "
-              f"月$20 に収まる daily_read_cap ≦ {cap}件")
+        print(
+            f"  単価 ${unit}/件: 今回 ~${(total_reads - 1) * unit:.2f} / "
+            f"月$20 に収まる daily_read_cap ≦ {cap}件"
+        )
     print("合否判定: 実効単価 × daily_read_cap × 30日 ≦ $20")
 
 

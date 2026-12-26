@@ -119,16 +119,37 @@ rm -rf "${TMP_DIR}"
    npm install -g --prefix "${CODEX_TRY}" @openai/codex@<新しい版> || exit 1
    "${CODEX_TRY}/bin/codex" --version
    PATH="${CODEX_TRY}/bin:${PATH}" uv run intel doctor
+   ```
+   #6 が PASS になることを見る。FAIL なら更新しない(launchd のジョブは今の版のまま動き続ける)。#8 は、
+   launchd の codex と版が違うので WARN になる。手順 3 の後に消える。
+   #6 が「外すかを決めていない機能」か「外す指定が効かなくなった機能」を挙げて WARN になったら、更新の前に
+   `app/analysis/llm.py` を直す。要らない道具を足す機能は `_DISABLED_FEATURES` に、ほかは `_KEPT_FEATURES` に加える。
+   続けて、モデルから見える道具の名前を、今の版、新しい版の順に出して比べ、一時的な場所を消す:
+   ```sh
+   uv run python -m scripts.codex_tools_probe
+   PATH="${CODEX_TRY}/bin:${PATH}" uv run python -m scripts.codex_tools_probe
    rm -rf "${CODEX_TRY}"
    ```
-   #6 が PASS になることを見る。FAIL なら更新しない(launchd のジョブは今の版のまま動き続ける)。
+   外へ届く道具や実行する道具が増えていたら、更新しない。
 2. PASS したら、いつもの場所に入れる(`npm install -g @openai/codex@<新しい版>`)。launchd のジョブは
    PATH の上の `codex` をそのまま使うので、入れた時点から新しい版で動く。朝バッチ(06:30 から終わるまで)の
    間は避ける。
 3. もう一度 `uv run intel doctor` を流し、#6 が PASS になることを確かめる。FAIL なら上の確かめた版に戻す
    (`npm install -g @openai/codex@0.177.4`)。codex か node の dir が変わったときは、この節の手順で plist を
    作り直し、morning と poller の両方を入れ直す(§11 の 2)。
-4. 上の「確かめた版」の行を新しい版に書き換える。
+4. 上の「確かめた版」の行と、`app/analysis/llm.py` の `_KEPT_FEATURES` のコメントの版を、新しい版に書き換える。
+
+**doctor #8 が「codex が違う」を出したら**(GH#794):
+
+launchd のジョブが使う codex は、doctor の #6 が確かめた codex と版が違うか、起動できない。#6 は、doctor を動かした
+shell の PATH の codex を確かめる。`command -v codex` と、次の PATH で見つかる codex を見比べる。
+
+```sh
+plutil -extract EnvironmentVariables.PATH raw -o - "${HOME}/Library/LaunchAgents/com.intel.morning.plist"
+plutil -extract EnvironmentVariables.PATH raw -o - "${HOME}/Library/LaunchAgents/com.intel.poller.plist"
+```
+
+node や codex の置き場が変わっていたら、この節の手順で plist を作り直し、morning と poller の両方を入れ直す(§11 の 2)。
 
 ## 2. bootstrap(ロード)
 

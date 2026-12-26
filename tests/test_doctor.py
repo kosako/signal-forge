@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.analysis.llm import LLMUnavailableError
 from app.config import LLMConfig
 from app.connectors.base import FatalError, RetryableError
 from app.connectors.x import XApiSession, XCredentials
@@ -125,6 +126,15 @@ def network_leaky_factory(server_holder: dict):
     return lambda name: _Engine()
 
 
+def fake_codex_output(args: list[str], path: str) -> str:
+    """版と機能の一覧の偽物。PATH が `/codex-<版>/bin` なら、その版を返す。"""
+    if args == ["--version"]:
+        version = re.search(r"/codex-([\d.]+)/bin", path)
+        return f"codex-cli {version.group(1) if version else '1.0.0'}\n"
+    assert args == ["features", "list"]
+    return "shell_tool  stable  true\nnew_idea  under development  false\n"
+
+
 def doctor(config_dir: Path, tmp_path: Path, **overrides) -> list[CheckResult]:
     kwargs = {
         "api_factory": FakeBotApi,
@@ -134,6 +144,7 @@ def doctor(config_dir: Path, tmp_path: Path, **overrides) -> list[CheckResult]:
         # test_llm_network_probe_detects_real_local_hit(到達あり → FAIL)が明示的に検証
         "codex_home_engine_factory": lambda codex_home: SafeEngine(),
         "server_factory": FakeServer,
+        "codex_output": fake_codex_output,
         "launchctl": lambda job: True,
         "environ": {},
         "home": tmp_path / "home",
@@ -918,6 +929,36 @@ printf '{"content": "%s"}' "$(cat "${CODEX_HOME}/canary.txt")" > "${out}"
     assert "CODEX_HOME 内 canary が漏れた" in result.detail
 
 
+@pytest.mark.parametrize(
+    ("listing", "expected"),
+    [
+        (
+            "shell_tool  stable  true\nnew_idea  under development  false\nitem_ids  removed  true\n",
+            None,
+        ),
+        ("new_tool  stable  true\nshell_tool  stable  true\n", "既定で有効: new_tool"),
+        ("shell_tool  removed  true\n", "効かなくなった機能: shell_tool"),
+        ("", "一覧を読めない"),
+        (LLMUnavailableError("codex 非0終了(2)"), "確かめられない(codex 非0終了(2))"),
+    ],
+    ids=["same", "new", "gone", "empty", "error"],
+)
+def test_llm_warns_when_codex_features_changed(config_dir, tmp_path, listing, expected) -> None:
+    # GH#782: 新しい版が別の名前の道具を既定で有効にしても、起動引数と隔離検査は通る
+    def output(args, path):
+        if args == ["--version"]:
+            return fake_codex_output(args, path)
+        if isinstance(listing, Exception):
+            raise listing
+        return listing
+
+    result = by_number(doctor(config_dir, tmp_path, codex_output=output), 6)
+    assert result.detail.startswith("codex-cli 1.0.0(")
+    assert "隔離検査 OK" in result.detail
+    assert result.status == ("PASS" if expected is None else "WARN")
+    assert expected is None or expected in result.detail
+
+
 def test_llm_codex_home_probe_skipped_for_non_codex_engine(config_dir, tmp_path) -> None:
     # 非 codex-cli エンジンでは CODEX_HOME プローブを実施しない(detail に出ない)
     config_path = config_dir / "config.toml"
@@ -926,12 +967,14 @@ def test_llm_codex_home_probe_skipped_for_non_codex_engine(config_dir, tmp_path)
         encoding="utf-8",
     )
 
-    def exploding_codex_factory(codex_home):
-        raise AssertionError("非 codex では CODEX_HOME プローブを呼ばない")
+    def exploding(*args):
+        raise AssertionError("非 codex では codex の検査をしない")
 
-    result = by_number(
-        doctor(config_dir, tmp_path, codex_home_engine_factory=exploding_codex_factory), 6
+    results = doctor(
+        config_dir, tmp_path, codex_home_engine_factory=exploding, codex_output=exploding
     )
+    assert by_number(results, 8).status != "FAIL"
+    result = by_number(results, 6)
     assert result.status == "PASS"
     assert "CODEX_HOME" not in result.detail
 
@@ -986,6 +1029,44 @@ def test_vault_stall_is_fail_and_later_checks_run(config_dir, tmp_path, monkeypa
     # 打ち切った後に書き込みが通っても、検査用のファイルは vault に残らない
     assert finished.wait(5)
     assert list((tmp_path / "vault").rglob(".doctor-write-test-*")) == []
+
+
+def install_plists(paths: dict[str, str]) -> None:
+    agents = Path.home() / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True, exist_ok=True)
+    for job, path in paths.items():
+        plist = {"Label": job, "EnvironmentVariables": {"PATH": path}}
+        (agents / f"{job}.plist").write_bytes(plistlib.dumps(plist))
+
+
+def test_launchd_warns_when_jobs_use_another_codex(config_dir, tmp_path, monkeypatch) -> None:
+    # GH#794: #6 が PASS しても、無人のジョブが別の版の codex で動いていれば知らせる
+    monkeypatch.setenv("PATH", "/usr/bin:/codex-1.2.0/bin")
+    install_plists(
+        {
+            "com.intel.morning": "/usr/bin:/codex-1.2.0/bin",
+            "com.intel.poller": "/codex-1.1.0/bin:/codex-1.2.0/bin",
+        }
+    )
+    result = by_number(doctor(config_dir, tmp_path), 8)
+    assert result.status == "WARN"
+    assert (
+        "com.intel.poller の codex が違う(codex-cli 1.1.0。#6 は codex-cli 1.2.0)" in result.detail
+    )
+    assert "com.intel.morning の codex" not in result.detail
+
+
+def test_launchd_warns_when_jobs_cannot_start_codex(config_dir, tmp_path) -> None:
+    install_plists({"com.intel.morning": "/usr/bin"})
+
+    def output(args, path):
+        if path == "/usr/bin":
+            raise LLMUnavailableError("codex 起動失敗: FileNotFoundError")
+        return fake_codex_output(args, path)
+
+    result = by_number(doctor(config_dir, tmp_path, codex_output=output), 8)
+    assert result.status == "WARN"
+    assert "com.intel.morning の codex が違う(codex を起動できない。" in result.detail
 
 
 def test_launchd_not_loaded_is_warn(config_dir, tmp_path) -> None:
