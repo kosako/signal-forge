@@ -259,7 +259,7 @@ def test_nothing_is_read_without_pending_migrations(
 
 
 def test_cli_from_other_checkout_does_not_touch_production_ledger(
-    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, home: Path
 ) -> None:
     # 本物の migration の置き場(この checkout)から、既定の設定の CLI を動かす
     install_plists(home, str(make_checkout(tmp_path / "prod")))

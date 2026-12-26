@@ -248,7 +248,7 @@ import app.cli
     assert result.stdout == loaded, result.stderr
 
 
-def test_dig_exits_quietly_while_another_digs(tmp_path, monkeypatch) -> None:
+def test_dig_exits_quietly_while_another_digs(tmp_path) -> None:
     # 朝バッチの dig 段が進めている間の intel dig は、同じ候補を 2 度掘らずに理由を出して終わる
     # (GH#196)
     import fcntl
@@ -432,7 +432,7 @@ def test_deliver_date_rejects_bad_or_missing_date(tmp_path, monkeypatch, value, 
     assert api.texts == []
 
 
-def _unsent_take(tmp_path, monkeypatch) -> Path:
+def _unsent_take(tmp_path) -> Path:
     """返事が未送信の take が 1 件ある DB と vault を用意し、vault の置き場を返す。"""
     from app.db import apply_migrations, connect
 
@@ -468,7 +468,7 @@ def test_answer_records_takes_after_replies(tmp_path, monkeypatch) -> None:
     import app.delivery.telegram as telegram
     from app.db import connect
 
-    vault = _unsent_take(tmp_path, monkeypatch)
+    vault = _unsent_take(tmp_path)
     recorded_at_send: list = []
 
     class Api:
@@ -500,7 +500,7 @@ def test_answer_keeps_lock_while_stalled_vault_thread_may_write(tmp_path, monkey
     import app.delivery.telegram as telegram
     from app import dig_take, vault_guard
 
-    _unsent_take(tmp_path, monkeypatch)
+    _unsent_take(tmp_path)
     release = threading.Event()
     monkeypatch.setattr(dig_take, "_append_to_note", lambda config, row: release.wait())
     real_guard = vault_guard.VaultGuard
@@ -530,7 +530,7 @@ def test_answer_keeps_lock_when_interrupted_while_vault_thread_lives(tmp_path, m
     import app.delivery.telegram as telegram
     from app import dig_take, vault_guard
 
-    _unsent_take(tmp_path, monkeypatch)
+    _unsent_take(tmp_path)
     release = threading.Event()
     monkeypatch.setattr(dig_take, "_append_to_note", lambda config, row: release.wait())
 
