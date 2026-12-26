@@ -1618,6 +1618,52 @@ def test_withdrawn_post_is_not_taken_in_again(conn, tmp_path) -> None:
     assert [row["text_excerpt"] for row in rows(conn, "like")] == ["取り下げた文", "本文"]
 
 
+def test_withdrawn_repost_keeps_reads_cost_and_cursor(conn, tmp_path) -> None:
+    """外した投稿も読んだ分として数え、カーソルも進める(進めないと毎日読み直す)。"""
+    withdraw_post(conn, "900")
+    source = {"id": "900", "author_id": "u9", "text": "取り下げた文"}
+    bob = {"id": "u9", "username": "bob"}
+    reposts = page(rt("1001", "900"), rt("1000", "903"), users=[bob], ref_tweets=[source])
+    session = session_with([page(tw("900"))], [page(tw("902"))], [reposts])
+    stats = collect_x_signals(conn, make_config(tmp_path), session, logger)
+    assert stats == {"api_reads": 4, "new_signals": 2}
+    assert self_rt_cursor(conn) == "1001"
+    run = conn.execute("SELECT * FROM x_signal_runs").fetchone()
+    assert run["api_reads"] == 4
+    x = make_config(tmp_path).x
+    assert run["estimated_cost_usd"] == pytest.approx(
+        4 * x.unit_price_usd + x.expansion_user_price_usd + x.expansion_post_price_usd
+    )
+
+
+@pytest.mark.parametrize("known", [False, True])
+@pytest.mark.parametrize("backfill", [None, 50])
+def test_bookmark_of_a_withdrawn_article_does_not_revive_it(
+    conn, tmp_path, known, backfill
+) -> None:
+    """取り下げた記事を指すブックマークが初めて来ても、記事を new に戻さず、キューにも入れない。"""
+    item_id = conn.execute(
+        "INSERT INTO items (source_id, url, canonical_url, content_hash, status, skip_reason) "
+        "SELECT id, 'u', 'https://a.example/gone', 'sha256:x', 'skipped', 'stale' "
+        "FROM sources WHERE name = 'manual'"
+    ).lastrowid
+    conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', ?)", (item_id,))
+    if known:  # 記事とまだ結び付いていない行(設計 02 の「既知だが item 未紐付け」)
+        conn.execute("INSERT INTO x_signals (kind, tweet_id) VALUES ('bookmark', '950')")
+    urls = [{"expanded_url": "https://a.example/gone?utm_source=x"}]
+    link = tw("950", text="記事の題の入った文") | {"entities": {"urls": urls}}
+    options = {} if backfill is None else {"backfill_limit": backfill}
+    collect_x_signals(
+        conn, make_config(tmp_path), session_with([page(link)], []), logger, **options
+    )
+    saved = [(r["item_id"], r["text_excerpt"]) for r in rows(conn, "bookmark")]
+    assert saved == ([(None, None)] if known else [])
+    assert conn.execute("SELECT status FROM items WHERE id = ?", (item_id,)).fetchone()[0] == (
+        "skipped"
+    )
+    assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
+
+
 def test_skipped_withdrawn_post_does_not_stop_paging(conn, tmp_path) -> None:
     """初めて見る取り下げた投稿は既知ではないので、続きのページも読む。"""
     withdraw_post(conn, "900")

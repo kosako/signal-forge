@@ -68,7 +68,7 @@ from app.normalize import (
     normalize_text_for_hash,
     normalize_url,
 )
-from app.withdrawals import is_withdrawn_post
+from app.withdrawals import is_withdrawn_post, is_withdrawn_url
 
 API_BASE = "https://api.x.com/2"
 PAGE_MAX = 100  # 各エンドポイントの 1 ページ上限
@@ -420,7 +420,7 @@ def _collect_kind(
                     continue  # self_rt の通常投稿・引用(読取は消費済み)
                 # 取り下げた投稿の文を、新しい行で戻さない(設計 07 §7)。既にある行は下へ進め、
                 # 既知到達の打ち切りを変えない
-                withdrawn = is_withdrawn_post(conn, row[0])
+                withdrawn = _is_withdrawn(conn, kind, row[0], tweet)
                 if withdrawn and not _is_recorded(conn, kind, row[0]):
                     continue
                 inserted = conn.execute(
@@ -471,6 +471,16 @@ def _collect_kind(
             "> CAST(x_signal_cursors.since_id AS INTEGER)",
             (str(max_wrapper_id),),
         )
+
+
+def _is_withdrawn(conn: sqlite3.Connection, kind: str, tweet_id: str, tweet: dict) -> bool:
+    """投稿か、ブックマークを記事として保存する先が、取り下げ済みか。
+
+    初めて見るブックマークは、どの記事を指すかが DB にまだ無いので、保存する先の URL で見る。
+    """
+    return is_withdrawn_post(conn, tweet_id) or (
+        kind == "bookmark" and is_withdrawn_url(conn, _bookmark_target(tweet)[1])
+    )
 
 
 def _is_recorded(conn: sqlite3.Connection, kind: str, tweet_id: str) -> bool:
@@ -639,6 +649,18 @@ def _reactivate_skipped_item(
     )
 
 
+def _bookmark_target(tweet: dict) -> tuple[str, str, str | None]:
+    """ブックマークを記事として保存する (url, canonical_url, raw_content) を返す。"""
+    link = _first_external_link(tweet)
+    if link:
+        try:
+            return link, normalize_url(link), None
+        except UrlError:
+            pass  # expanded_url が不正形でも保存は成立させる(ツイート URL にフォールバック)
+    tweet_url = f"https://x.com/i/web/status/{tweet['id']}"  # normalize_url が status id で統一
+    return tweet_url, normalize_url(tweet_url), tweet_full_text(tweet)
+
+
 def _itemize_bookmark(
     conn: sqlite3.Connection, source_id: int, tweet: dict, users: dict[str, str]
 ) -> tuple[int, str | None]:
@@ -652,18 +674,7 @@ def _itemize_bookmark(
     - 全文の payload は raw_content を持つとき(リンクなし)だけ返す(合流先の skip を
       戻すときの本文の書き戻しに使う。GH#332)。リンク付きは None
     """
-    tweet_url = f"https://x.com/i/web/status/{tweet['id']}"  # normalize_url が status id で統一
-    link = _first_external_link(tweet)
-    url = link or tweet_url
-    raw_content = None if link else tweet_full_text(tweet)
-    try:
-        canonical = normalize_url(url)
-    except UrlError:
-        # expanded_url が不正形でも保存は成立させる(ツイート URL にフォールバック)
-        url = tweet_url
-        raw_content = tweet_full_text(tweet)
-        canonical = normalize_url(url)
-
+    url, canonical, raw_content = _bookmark_target(tweet)
     normalized_text = normalize_text_for_hash(None, raw_content)
     payload: dict[str, object] = {"meta": {"bookmark": True}}
     if raw_content:

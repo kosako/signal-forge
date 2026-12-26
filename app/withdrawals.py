@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import sqlite3
+from urllib.parse import urlsplit, urlunsplit
 
 # normalize_url が X の投稿をそろえる形。そろえる前の www つきの行は、本番に残っていない(設計 01 §4)
 _POST_URL = "https://x.com/i/web/status/"
@@ -58,12 +59,18 @@ def is_withdrawn_post(conn: sqlite3.Connection, tweet_id: str) -> bool:
 
 
 def is_withdrawn_url(conn: sqlite3.Connection, url: str) -> bool:
-    """正規化した URL(normalize_url の戻り値)の記事か投稿が取り下げ済みか。"""
-    if url.startswith(_POST_URL):
-        return is_withdrawn_post(conn, url.removeprefix(_POST_URL))
+    """正規化した URL(normalize_url の戻り値)の記事か投稿が取り下げ済みか。
+
+    同じ文の記事に重ねた行(duplicate)は、親の記事が取り下げ済みのときも当たる。
+    """
+    if url.startswith(_POST_URL) and is_withdrawn_post(conn, url.removeprefix(_POST_URL)):
+        return True
+    # path の無い URL は、今は root の / を付けるが、GH#682 より前の行は付けないまま残る(設計 01 §4)
+    split = urlsplit(url)
+    old = urlunsplit(split._replace(path="")) if split.path == "/" else url
     row = conn.execute(
-        "SELECT EXISTS (SELECT 1 FROM items WHERE items.canonical_url = ?"
-        f" AND {withdrawn_item('items.id')}) AS found",
-        (url,),
+        "SELECT EXISTS (SELECT 1 FROM items WHERE items.canonical_url IN (?, ?) AND ("
+        f"{withdrawn_item('items.id')} OR {withdrawn_item('items.dup_of_item_id')})) AS found",
+        (url, old),
     ).fetchone()
     return bool(row["found"])

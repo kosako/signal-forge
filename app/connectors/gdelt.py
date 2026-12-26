@@ -91,7 +91,8 @@ def _article(raw: object) -> GdeltArticle | None:
         return None
     try:
         canonical = normalize_url(url)
-    except UrlError:  # http/https でない・分解できない URL は材料にしない
+        canonical.encode()  # 単独のサロゲートを含む URL は、DB との照合にも取得にも使えない
+    except (UrlError, UnicodeEncodeError):  # http/https でない・分解できない URL は材料にしない
         return None
     flat = " ".join(title.split())[:_TITLE_MAX_CHARS]
     if not flat:

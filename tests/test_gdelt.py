@@ -36,6 +36,9 @@ def test_search_parses_articles_and_sends_fixed_parameters() -> None:
                 },
                 {"url": "ftp://bad.example/a", "title": "スキームが違う"},
                 {"url": "https://b.example/", "title": "   "},
+                # 単独のサロゲートは、DB との照合で例外になる(調査全体が止まる)
+                {"url": "https://c.example/" + chr(0xD800), "title": "パスに入る"},
+                {"url": "https://c.example/a?q=" + chr(0xD800), "title": "クエリに入る"},
                 {"url": 1, "title": "形が違う"},
                 "形が違う",
             ]

@@ -293,3 +293,18 @@ def test_withdrawn_post_and_url_are_found_by_what_was_recorded(conn) -> None:
         False,
     ]
     assert not is_withdrawn_url(conn, "https://a.example/記")
+
+
+def test_withdrawn_url_matches_old_root_form_and_duplicates(conn) -> None:
+    # path の無い URL は、GH#682 より前の行では末尾の / が無い(設計 01 §4)
+    old = add_item(conn, "古い行", url="https://old.example?id=10")
+    parent = add_item(conn, "親")
+    copy = add_item(conn, "同じ文")
+    conn.execute(
+        "UPDATE items SET status = 'duplicate', dup_of_item_id = ? WHERE id = ?", (parent, copy)
+    )
+    withdraw(conn, "item", old, parent)
+    assert is_withdrawn_url(conn, "https://old.example/?id=10")
+    assert is_withdrawn_url(conn, "https://a.example/同じ文")
+    for other in ("https://old.example/?id=11", "https://old.example/", "https://old.example/a"):
+        assert not is_withdrawn_url(conn, other)
