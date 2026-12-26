@@ -17,7 +17,7 @@ from app.investigate import (
     Material,
     render_note,
 )
-from app.normalize import UrlError, content_hash, normalize_text_for_hash
+from app.normalize import UrlError, content_hash, normalize_text_for_hash, normalize_url
 from app.withdraw import TEXT_COLUMNS, find_targets, render_withdraw, text_rows
 
 AT = "2026-12-20T02:00:00Z"
@@ -223,13 +223,35 @@ def test_a_post_is_found_by_its_whole_id(conn, ref) -> None:
 
 def test_a_post_saved_under_another_host_name_is_found(conn) -> None:
     saved = add_item(conn, "https://mobile.x.com/someone/status/1234")
-    add_item(conn, "https://mobile.x.com/someone/status/12345")
-    add_item(conn, "https://a.example/status/1234")
+    for other in (
+        "https://mobile.x.com/someone/status/12345",
+        "https://mobile.x.com/someone/status/1234abc",
+        "http://mobile.twitter.com:8080/someone/status/1234",
+        "https://a.example/someone/status/1234",
+    ):
+        add_item(conn, other)
     add_signal(conn, "like", "1234")
-    for ref in ("1234", "https://mobile.x.com/someone/status/1234"):
+    for ref in ("1234", "https://mobile.x.com/someone/status/1234/photo/1"):
         targets = find_targets(conn, [ref])
         assert (targets.items, targets.posts) == ([saved], ["1234"])
     assert find_targets(conn, [], [saved]).posts == ["1234"]
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "https://help.x.com/ja/rules?utm_source=mail",
+        "https://mobile.x.com/someone/status/1234abc",
+        "http://mobile.twitter.com:8080/someone/status/1234",
+    ],
+)
+def test_only_posts_are_read_across_host_names(conn, ref) -> None:
+    add_item(conn, f"{POST}1234")
+    add_item(conn, "https://x.com/ja/rules")
+    add_signal(conn, "like", "1234")
+    saved = add_item(conn, normalize_url(ref))
+    targets = find_targets(conn, [ref])
+    assert (targets.items, targets.posts) == ([saved], [])
 
 
 @pytest.mark.parametrize(
@@ -304,6 +326,7 @@ def test_investigations_that_used_the_article_are_targets(conn) -> None:
     ("ref", "same", "other"),
     [
         ("1234", f"{POST}1234", f"{POST}12345"),
+        ("1234", "https://mobile.x.com/someone/status/1234", "https://mobile.x.com/someone"),
         ("https://a.example/w/A_(b)", "https://a.example/w/A_(b)", "https://a.example/w/A_"),
         ("https://a.example/?a=1&lt=2", "https://a.example/?a=1&lt=2", "https://a.example/?a=1<=2"),
         (
@@ -312,6 +335,7 @@ def test_investigations_that_used_the_article_are_targets(conn) -> None:
             "https://a.example/?a=1",
         ),
         ("https://a.example/a<b", "https://a.example/a<b", "https://a.example/a"),
+        ("https://a.example/a&lt;b", "https://a.example/a&lt;b", "https://a.example/a"),
     ],
 )
 def test_investigations_with_the_url_in_materials_are_candidates(conn, ref, same, other) -> None:
@@ -333,8 +357,10 @@ def test_materials_are_compared_with_the_url_before_and_after_it_was_resolved(co
 
 
 def test_materials_are_read_even_when_the_note_escapes_every_link(conn) -> None:
-    url = "https://a.example/p[1]"
-    note = note_with("https://b.example/", url).replace("://", "&#58;//").replace("[", "&#91;")
+    url = "https://a.example/p[1]&lt;<2"
+    note = note_with("https://b.example/", url)
+    for char, escaped in (("://", "&#58;//"), ("[", "&#91;"), ("<", "&lt;")):
+        note = note.replace(char, escaped)
     found = add_investigation(conn, [], note=note)
     report = render_withdraw(conn, [url])
     assert candidate(report, "材料に同じ URL がある調査") == str(found)

@@ -11,7 +11,7 @@ import re
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from app.normalize import UrlError, content_hash, is_x_url, normalize_url
 from app.note_body import MATERIALS_HEADING
@@ -71,8 +71,7 @@ _LINK_IN_NOTE = re.compile(r"\]\((https?://[^)\s]+)\)")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # 端末の制御に使われる文字(C0・DEL・C1)
 # 文の無い記事と、URL を読めなかった記事(app/collect.py)の hash。どの記事とも同じ文ではない
 _NO_TEXT_HASHES = f"('', '{content_hash('')}')"
-# リンクを見分けきれなかったノートで、app/export/neutralize.py が書き換えた記号
-_ESCAPED_IN_NOTE = {"&#58;": ":", "&#91;": "[", "&lt;": "<"}
+_POST_PATH = re.compile(r"/(?:[A-Za-z0-9_]+|i/web)/status(?:es)?/([0-9]+)(?:/.*)?")
 
 
 @dataclass(frozen=True)
@@ -119,24 +118,25 @@ def find_targets(
     _require(conn, "news_investigations", investigation_ids)
     found, asked, missing = set(item_ids), set(), []
     for ref in refs:
-        url = _canonical(POST_URL + ref if ref.isascii() and ref.isdigit() else ref)
+        url = normalize_url(POST_URL + ref if ref.isascii() and ref.isdigit() else ref)
+        post = _post_id(url)
         asked.add(url)
         rows = conn.execute(
             "SELECT id FROM items WHERE canonical_url IN (?, ?) OR url IN (?, ?)",
             (*stored_urls(url), url, ref),
         ).fetchall()
-        if url.startswith(POST_URL):  # normalize_url がそろえない host のまま残る行も探す
-            like = f"%/status%/{url.removeprefix(POST_URL)}%"
+        if post:  # normalize_url がそろえない host のまま残る行も探す
             rows += [
                 row
                 for row in conn.execute(
-                    "SELECT id, canonical_url FROM items WHERE canonical_url LIKE ?", (like,)
+                    "SELECT id, canonical_url FROM items WHERE canonical_url LIKE ?",
+                    (f"%/status%/{post}%",),
                 )
-                if _url_key(row["canonical_url"]) == url
+                if _post_id(row["canonical_url"]) == post
             ]
         found.update(row["id"] for row in rows)
         signals = conn.execute(
-            "SELECT 1 FROM x_signals WHERE ? = ? || tweet_id LIMIT 1", (url, POST_URL)
+            "SELECT 1 FROM x_signals WHERE tweet_id = ? LIMIT 1", (post,)
         ).fetchone()
         if not rows and signals is None:
             missing.append(ref)
@@ -148,7 +148,6 @@ def find_targets(
         (json.dumps(sorted(found)),),
     ).fetchall()
     urls = asked | {row[column] for row in items for column in ("url", "canonical_url")}
-    keys = {_url_key(url) for url in urls} - {None}
     ids = [row["id"] for row in items]
     investigations = conn.execute(
         "SELECT id FROM news_investigations WHERE id IN (SELECT value FROM json_each(?))"
@@ -158,9 +157,9 @@ def find_targets(
     ).fetchall()
     return Targets(
         items=ids,
-        posts=sorted(key.removeprefix(POST_URL) for key in keys if key.startswith(POST_URL)),
+        posts=sorted({_post_id(url) for url in urls} - {None}),
         investigations=[row["id"] for row in investigations],
-        urls=keys,
+        urls={_url_key(url) for url in urls} - {None},
         missing=missing,
     )
 
@@ -185,17 +184,30 @@ def text_rows(conn: sqlite3.Connection, targets: Targets) -> dict[str, int]:
     return counts
 
 
-def _canonical(url: str) -> str:
-    """normalize_url の形。normalize_url がそろえない X の host(mobile.x.com など)もそろえる。"""
-    if is_x_url(url):
-        url = urlunsplit(urlsplit(url)._replace(netloc="x.com"))
-    return normalize_url(url)
+def _post_id(url: str) -> str | None:
+    """X の投稿の URL なら、その ID。normalize_url がそろえない host(mobile.x.com など)も読む。
+
+    既定でないポートの URL は、normalize_url と同じく投稿とみなさない。
+    """
+    try:
+        url = normalize_url(url)
+    except UrlError:
+        return None
+    split = urlsplit(url)
+    path = _POST_PATH.fullmatch(split.path)
+    return path[1] if path and split.port is None and is_x_url(url) else None
 
 
 def _url_key(url: str) -> str | None:
-    """調査のノートが括弧と空白を変えて書いた URL とも一致する形。読めない URL は None。"""
+    """調査のノートが記号を変えて書いた URL とも一致する形。候補を探すときだけに使う。
+
+    ノートの `&lt;` は、元の URL の文字か `<` を変えたものか区別できないので、`<` にそろえる。
+    読めない URL は None。
+    """
+    if post := _post_id(url):
+        return POST_URL + post
     try:
-        key = _canonical(url)
+        key = normalize_url(url.replace("&#91;", "[").replace("&lt;", "<"))
     except UrlError:
         return None
     return key.replace("%28", "(").replace("%29", ")").replace("%20", " ")
@@ -310,9 +322,8 @@ def _candidates(conn: sqlite3.Connection, targets: Targets) -> list[tuple[str, l
 
 
 def _material_urls(note: str) -> set[str | None]:
-    section = note.partition(f"\n{MATERIALS_HEADING}\n")[2]
-    for escaped, char in _ESCAPED_IN_NOTE.items():
-        section = section.replace(escaped, char)
+    # リンクを見分けきれなかったノートは、`://` を崩して残している(app/export/neutralize.py)
+    section = note.partition(f"\n{MATERIALS_HEADING}\n")[2].replace("&#58;//", "://")
     return {_url_key(url) for url in _LINK_IN_NOTE.findall(section)}
 
 
