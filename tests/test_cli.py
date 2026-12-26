@@ -1,7 +1,9 @@
 import json
+import logging
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -115,6 +117,22 @@ def test_doctor_accepts_documented_options(tmp_path, monkeypatch) -> None:
     assert "text_excerpt 0 件 NULL 化" in result.output  # doctor #11 の WARN と同じ単位(GH#250)
     assert "着地見込み" in result.output
     assert (tmp_path / "logs" / "morning.log").exists()  # purge の記録は隔離先に書かれる
+
+
+@pytest.mark.parametrize(
+    ("statuses", "exit_code"), [(["PASS", "WARN", "SKIP"], 0), (["PASS", "FAIL", "WARN"], 1)]
+)
+def test_doctor_exits_1_only_when_a_check_fails(tmp_path, monkeypatch, statuses, exit_code) -> None:
+    # 復旧の手順書は、終了コードで失敗を見分ける(GH#788)
+    from app import doctor
+
+    results = [doctor.CheckResult(i, f"検査{i}", s, "詳細") for i, s in enumerate(statuses, 1)]
+    monkeypatch.setattr(doctor, "run_doctor", lambda config_dir: results)
+    result = runner.invoke(app, ["doctor", "--config-dir", str(tmp_path)])
+    assert result.exit_code == exit_code
+    assert [f"[{s}] 検査{i}: 詳細" in result.output for i, s in enumerate(statuses, 1)] == [
+        True
+    ] * 3
 
 
 def _answer_config(tmp_path, *, telegram: bool) -> None:
@@ -622,6 +640,61 @@ def test_commands_run_same_stage_as_morning_batch(
     assert [kwargs for _, kwargs in calls] == [passed]
     assert calls[0][0].get("TELEGRAM_BOT_TOKEN") == "test-token"  # .env の dict を渡す
     assert output in result.output
+
+
+def test_collect_and_extract_run_the_stage_functions(tmp_path, monkeypatch) -> None:
+    # 単独の collect・extract も、朝バッチと同じ関数を、設定の上限つきで呼ぶ(GH#788)
+    from app import collect, extraction, http, logs
+    from app.config import load_config
+
+    client = SimpleNamespace(get=object(), resolve_short_url=object())
+    stage_logger = logging.getLogger("test-cli")
+    monkeypatch.setattr(http, "HttpClient", lambda: client)
+    monkeypatch.setattr(logs, "setup_logging", lambda *args: stage_logger)
+    (tmp_path / "config.toml").write_text(
+        f'[storage]\ndb_path = "{tmp_path}/intel.db"\n[collect]\nrss_max_items = 7\n'
+        "[extract]\ntime_budget_s = 9\n",
+        encoding="utf-8",
+    )
+    config = load_config(tmp_path)
+    calls: list[str] = []
+
+    def collect_all(conn, connectors, logger, *, resolve_short, limits):
+        assert set(connectors()) == {"rss"}
+        assert resolve_short is client.resolve_short_url and logger is stage_logger
+        assert limits == config.collect and limits.rss_max_items == 7
+        calls.append("collect")
+
+    def extract_pending(conn, actual_config, actual_client, logger):
+        assert actual_client is client and logger is stage_logger
+        assert actual_config == config and actual_config.extract.time_budget_s == 9
+        calls.append("extract")
+
+    monkeypatch.setattr(collect, "collect_all", collect_all)
+    monkeypatch.setattr(extraction, "extract_pending", extract_pending)
+    for command in ("collect", "extract"):
+        result = runner.invoke(app, [command, "--config-dir", str(tmp_path)])
+        assert result.exit_code == 0, result.exception
+    assert calls == ["collect", "extract"]
+
+
+def test_weekly_preview_does_not_store(tmp_path, monkeypatch) -> None:
+    from app import logs, run
+    from app.weekly import WeeklyRunResult
+
+    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")  # 本物のログに書かない
+    _answer_config(tmp_path, telegram=False)
+    calls: list[dict] = []
+
+    def weekly_stage(conn, config, logger, **kwargs):
+        calls.append(kwargs)
+        return WeeklyRunResult("2026-12-20", skipped="材料が少ない", signals=1), []
+
+    monkeypatch.setattr(run, "weekly_stage", weekly_stage)
+    result = runner.invoke(app, ["weekly", "--preview", "--config-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert calls == [{"store": False}]
+    assert "作らなかった(材料が少ない。材料 1 件)" in result.output
 
 
 @pytest.mark.parametrize(

@@ -671,10 +671,19 @@ def test_cli_limit_validation_and_independence(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("args", "expected_limit"),
-    [(["--backfill", "--limit", "200"], 200), (["--backfill"], 100), ([], None)],
+    ("args", "cap", "expected"),
+    [
+        (["--backfill", "--limit", "200"], 5, (200, None)),
+        (["--backfill"], 5, (100, None)),
+        ([], 5, (None, None)),
+        (["--kind", "bookmark"], 5, (None, ("bookmark",))),
+        (["--backfill", "--kind", "like"], 0, (100, ("like",))),
+        (["--kind", "bookmarks"], 5, "--kind が不正: bookmarks"),
+        ([], 0, "daily_read_cap が 0"),
+    ],
 )
-def test_cli_backfill_limit_reaches_collection(tmp_path, monkeypatch, args, expected_limit) -> None:
+def test_cli_options_reach_collection(tmp_path, monkeypatch, args, cap, expected) -> None:
+    # expected は (backfill の件数, 種類)。文字列なら、読まずにその案内で止まる
     from typer.testing import CliRunner
 
     from app import config as config_module
@@ -686,7 +695,7 @@ def test_cli_backfill_limit_reaches_collection(tmp_path, monkeypatch, args, expe
     config = Config(
         config_dir=tmp_path,
         x_oauth2=XOAuth2Config(client_id="test-client"),
-        x_signals=XSignalsConfig(daily_read_cap=5),
+        x_signals=XSignalsConfig(daily_read_cap=cap),
     )
     conn = object()
     calls = []
@@ -703,8 +712,13 @@ def test_cli_backfill_limit_reaches_collection(tmp_path, monkeypatch, args, expe
 
     monkeypatch.setattr(x_signals, "collect_x_signals", collect)
     result = CliRunner().invoke(app, ["x-signals", "--config-dir", str(tmp_path), *args])
-    assert result.exit_code == 0, result.output
-    assert calls == [(conn, config, expected_limit, None)]
+    if isinstance(expected, str):
+        assert result.exit_code == 1
+        assert expected in result.stderr
+        assert calls == []
+    else:
+        assert result.exit_code == 0, result.output
+        assert calls == [(conn, config, *expected)]
 
 
 def test_self_rt_cursor_persisted_and_used_as_since_id(conn, tmp_path) -> None:

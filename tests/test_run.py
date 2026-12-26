@@ -2050,7 +2050,7 @@ def test_investigation_x_read_needs_x_enabled_and_keys(monkeypatch) -> None:
 
 
 def test_focus_stage_runs_before_extract_only_when_enabled(conn, tmp_path, monkeypatch) -> None:
-    # 今の重点(GH#433)は既定で段ごと省く。有効なら x_signals の後・extract の前に、朝バッチの
+    # 今の重点(GH#433)は既定で段ごと省く。有効なら extract の前に、朝バッチの
     # run_id と主の作り方で呼ぶ
     from dataclasses import replace
 
@@ -2146,9 +2146,55 @@ def test_pipeline_shares_optional_llm_budget_and_resets_it_per_run(
     assert trend_timeouts == [50, 50]
 
 
-def test_weekly_stage_runs_after_dig_only_when_enabled(conn, tmp_path, monkeypatch) -> None:
-    # 週の仮説の問い(GH#440)は既定で段ごと省く。有効なら dig の後・purge の前に、朝バッチの
-    # run_id と主の作り方で呼ぶ(日曜かどうかは段の中で決める)
+def test_all_stages_run_in_the_designed_order(conn, tmp_path, monkeypatch) -> None:
+    # 設計 00 §2 の順番の全体(GH#789)。段の中身は記録だけに差し替える
+    from app import run as run_module
+    from app.config import DigConfig, FocusConfig, TelegramConfig, WeeklyConfig, XSignalsConfig
+
+    stages = {
+        "collect": "collect_all",
+        "x_signals": "_collect_x_signals",
+        "focus": "focus_stage",
+        "focus_collect": "focus_collect_stage",
+        "extract": "extract_pending",
+        "analyze": "analyze_stage",
+        "digest": "digest_stage",
+        "export": "_export_today",
+        "deliver": "_deliver_today",
+        "dig": "dig_stage",
+        "weekly": "weekly_stage",
+        "purge": "purge_expired",
+        "backup": "backup_daily",
+    }
+    order: list[str] = []
+
+    def recorder(stage: str):
+        def record(*args, **kwargs) -> dict:
+            order.append(stage)
+            return {"review_missing": 0, "review_day_start": None, "review_day_end": None}
+
+        return record
+
+    for stage, function in stages.items():
+        monkeypatch.setattr(run_module, function, recorder(stage))
+    config = replace(
+        make_config(tmp_path),
+        x_signals=XSignalsConfig(daily_read_cap=5),
+        focus=FocusConfig(enabled=True, hn_items=5),
+        telegram=TelegramConfig(owner_user_id=1, owner_chat_id=10),
+        dig=DigConfig(daily_cap=1),
+        weekly=WeeklyConfig(enabled=True),
+    )
+    failures = run_pipeline(
+        conn, config, {}, {}, make_http(), lambda: ScriptedEngine(conn), logger, "01RUNID"
+    )
+    assert failures == []
+    assert order == list(stages)
+
+
+def test_weekly_stage_runs_before_purge_only_when_enabled(conn, tmp_path, monkeypatch) -> None:
+    # 週の仮説の問い(GH#440)は既定で段ごと省く。有効なら purge の前に、朝バッチの run_id と
+    # 主の作り方で呼ぶ(日曜かどうかは段の中で決める)
     from dataclasses import replace
 
     from app import run as run_module
