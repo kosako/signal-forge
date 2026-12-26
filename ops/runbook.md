@@ -575,7 +575,8 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
    (§10 で再配分した枠は `[x].daily_read_cap` へ戻してよい。内訳合計は
    `combined_daily_read_cap` 以下のまま)。そのうえで X の設定 → アプリ連携から revoke し、
    token ファイルを削除する。cap が正のまま token を消すと、朝の x_signals 段が毎回失敗し、
-   doctor #13 も FAIL になる(cap = 0 なら段ごと省かれ、#13 は SKIP。GH#346)
+   doctor #13 も FAIL になる(cap = 0 なら段ごと省かれ、#13 は SKIP。GH#346)。
+   poller は §2 の手順で入れ直す。入れ直すまで、週 1 回の健康診断が前の設定で失敗を知らせる(GH#781)
 
 ## 10. X 興味シグナル取込の有効化(S1b = GH#58・設計 02 §2)
 
@@ -588,7 +589,8 @@ Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成
    [x_signals]
    daily_read_cap = 15
    ```
-   (内訳合計 > combined_daily_read_cap は起動時 ConfigError)
+   (内訳合計 > combined_daily_read_cap は起動時 ConfigError)。
+   poller は §2 の手順で入れ直す。入れ直すまで、週 1 回の健康診断が取り込みの失敗を知らせない(GH#781)
 2. **cold start(任意・初回のみ)**: kind ごと直近 N 件(既定 100、指定範囲 5〜200)を種にする:
    ```sh
    uv run intel x-signals --backfill --limit 100

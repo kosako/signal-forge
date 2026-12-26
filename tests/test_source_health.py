@@ -338,17 +338,24 @@ def test_report_ignores_a_different_source_with_the_search_name(
 
 def test_report_ignores_old_failures_of_intake_no_longer_tried(conn, tmp_path) -> None:
     _hn_source(conn, "2026-10-18T14:59:59Z")
-    _signal_run(conn, "2026-10-18T14:59:59Z", {"bookmark": "failed"})
-    report = source_health_report(
-        conn,
-        Config(
-            config_dir=tmp_path,
-            focus=FocusConfig(enabled=True),
-            x_signals=XSignalsConfig(daily_read_cap=50),
-        ),
-        TODAY,
-    )
-    assert "✅ 失敗・移転・新着なしのソースはありません" in report
+    _signal_run(conn, "2026-10-18T14:59:59Z", {"bookmark": "failed", "like": "failed"})
+
+    def report() -> str:
+        return source_health_report(
+            conn,
+            Config(
+                config_dir=tmp_path,
+                focus=FocusConfig(enabled=True),
+                x_signals=XSignalsConfig(daily_read_cap=50),
+            ),
+            TODAY,
+        )
+
+    assert "✅ 失敗・移転・新着なしのソースはありません" in report()
+    # 別の種類の続きを 7 日より前へさかのぼっても、試していない種類は知らせない
+    _signal_run(conn, "2026-10-24T21:30:00Z", {"like": "failed"})
+    assert "いいねの取り込みが 2 回連続で失敗" in report()
+    assert "ブックマーク" not in report()
 
 
 def test_report_skips_x_while_x_is_stopped(conn, tmp_path) -> None:
