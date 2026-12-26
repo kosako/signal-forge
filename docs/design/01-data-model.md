@@ -344,10 +344,11 @@ collect と extraction は DB 経由でのみ受け渡す(設計 00 §3)ため�
 - **削除リクエストの即時対応(Developer Agreement IV.B)**: X または投稿者から特定コンテンツの削除要求を受けたら **24時間以内**に消す義務がある(TTL では代替できない)。MVP は手動対応で、手順は本節に完結させる: 該当 item の `documents` 行 DELETE + `raw_payload` NULL 化 + 台帳に残した解説・対訳・カードの中身(`dig_results.kept_note_markdown`・`source_note_markdown`・`card_json`。§7)の NULL 化 + Obsidian の Items・DeepDive のノートの削除(DeepDive の解説には、X の投稿の引用も載る)+ `x_signals` の本文抜粋 `text_excerpt` の NULL 化(投稿 ID が `tweet_id` に一致する行を kind を問わず。like / self_rt は item を持たないので item からは辿れない。self_rt の `tweet_id` は RT 元の投稿の id。§7)。個人用途で発生確率は低く、専用コマンドは作らない。この手順は、深掘りの台帳のほかの列・質問と感想・再送・再取得を含まない(GH#768 で作り直す)。
 - 削除リクエストでは、DB から消す前に、外のアプリへの取り下げを `withdrawals`(migration 063。GH#763)に記録する。記録すると、一覧がその記事と、それをもとに作ったものを出さなくなる(範囲は設計 07 §7)。記録するのは次の 2 つ。
   - 記事は、`kind` を `item`、`ref_id` を `items.id` にする。同じ投稿や記事を指す行をすべて入れる。X の投稿は、URL のほかに、X のソースで `external_id` が投稿の ID と一致する行も探す(リンク付きの投稿をブックマークした行は、リンク先の URL を持つため)。見つけた行の `dup_of_item_id` が指す行と、見つけた行を `dup_of_item_id` で指す行も入れる(24 時間 dedup で、一覧に出るのは先に入った行のため)。`x_signals.item_id` では探さない。既にある記事に合流したブックマークもそこを指すが、その記事の分析は投稿の文を使っていない。
-  - 調査は、`kind` を `investigation`、`ref_id` を `news_investigations.id` にする。調査は、検索で足した投稿や報道も材料にし、それを `item_ids` に残さない。`items` に行があるときも必ず、`note_markdown` の「材料」の節を探す。この列が NULL の行(GH#762 より前)は、vault にある調査のノートの同じ節を見る。X の投稿は、投稿の ID の全体が一致するものを選ぶ(一部の一致では別の投稿に当たる)。報道は、URL のほかに媒体の host と題でも探す。Google ニュースから足した見出しは Google の URL で載り、URL の括弧は `%28`・`%29` に変わるため。`card_json` には根拠に挙げた材料しか入らないので、探すのには使わない。
+  - 調査は、`kind` を `investigation`、`ref_id` を `news_investigations.id` にする。調査は、検索で足した投稿や報道も材料にし、それを `item_ids` に残さない。`items` に行があるときも必ず、`note_markdown` の「材料」の節を探す。この列が NULL の行(GH#762 より前)は、vault にある調査のノートの同じ節を見る。作っている途中の調査(`status` が `requested` か `running`)は、材料をまだ残していないので、終わってから見る。`card_json` には根拠に挙げた材料しか入らないので、探すのには使わない。
+  - 調査の材料は、種類によって載り方が違う。X の投稿は、URL の中の投稿の ID の全体が一致するものを選ぶ(一部の一致では別の投稿に当たる)。報道は URL で探す(括弧は `%28`・`%29` に変わっている)。Google ニュースから足した見出しは、報道でも X の投稿でも Google の URL で載るので、題と媒体の host で探す(host は無いこともある)。求められたものかを決めきれない調査も記録する。違うと分かれば、記録の行を消せば戻る。
 - 外のアプリをつないでいるなら、記録が効いたことを 2 回に分けて確かめる。`ref_id` を間違えても、記録はエラーにならない。
   1. 記録した後、相手を動かす前に、相手が持っている項目の `id` と `rev` を `intel reader list --known` に渡す(設計 07 §9)。記録した記事と調査のうち相手が持っているものが、`removed` に `withdrawn` で並べばよい。
-  2. 相手を 1 回動かし、もう一度同じように渡す。`removed` が空になればよい。
+  2. 相手を 1 回動かし、動かした後の `id` と `rev` を同じように渡す。`removed` と `entries` のどちらも空になればよい。`entries` に残るのは、置き換える方が届いていないためで、取り下げる前の中身が相手に残っていることがある。空になるまで、相手をもう一度動かす。
 - 削除リクエストでは、バックアップが実行中でないことを確認する。DB から消した後、既存の日次バックアップの全世代(`intel-YYYYMMDD.tar.gz`)と DB の隣の `<DB>.bak`・`<DB>.bak.retry` も消す。削除前の本文を含む世代を残さないため。新しい日次世代は次の朝の backup 段で作られる(GH#598、2026-12-09 の判断)。
 - 削除ジョブは `intel run` の backup の直前の段(段の順序の正本は設計 00 §2。単独実行は `intel doctor --purge`):
   1. `DELETE FROM documents WHERE expires_at <= now`
@@ -464,7 +465,7 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 - `item_ids` は配信順の JSON 配列。KPI の分母・ソース別ピボットは `json_each(item_ids)` で items に結合する。
 - `trend_markdown`(migration 003。GH#75)= その日の冒頭の節(GH#413 から「📰 今日の IT ニュース」)のプレーンテキスト。リンクを含まない。NULL = 節なし(対象が少ない・synthesis の失敗・degraded 配信。設計 03 §3.5)。
 - `focus_json`(migration 040。GH#433)= digest を作ったときの今の重点(設計 03 §4.1)。`{"topics": [{"topic_id", "name", "subjects"}]}`(重みの高い順)。`[focus].enabled` の日だけ digest 段が写す。NULL = 重点が無い日、off の日、この列より前の digest。名前は外部の本文から LLM が作った文で、出す側で escape する(設計 04 §2)。
-- `trend_json`(migration 034。GH#413)= 冒頭の節の出来事と、リンクにする記事の id。`{"events": [{"label", "summary", "item_ids", "source_ids"}]}`(出来事の大きい順)。`source_ids` は出来事を報じた記事の id(リンクにしない分も含めて最大 8 件。出来事の調査の材料。GH#415)で、無い前の digest は `item_ids` を材料とみなす。URL は持たず、Telegram の配信のときに items の正規 URL を引く。NULL = 構造なし(節なし、またはこの列より前の digest。前の digest の配信は trend_markdown の文で出す)。
+- `trend_json`(migration 034。GH#413)= 冒頭の節の出来事と、リンクにする記事の id。`{"events": [{"label", "summary", "item_ids", "source_ids"}]}`(出来事の大きい順)。`source_ids` は出来事を報じた記事の id(リンクにしない分も含めて最大 8 件。出来事の調査の材料。GH#415)で、`item_ids` はその中から選ぶ。`source_ids` の無い前の digest は、`item_ids` を材料とみなす。URL は持たず、Telegram の配信のときに items の正規 URL を引く。NULL = 構造なし(節なし、またはこの列より前の digest。前の digest の配信は trend_markdown の文で出す)。
 - `bookmark_item_ids`(migration 008。GH#99)は「🔖 保存」節に載せたブックマーク item の JSON 配列(保存順)。ランキング外の must-include 別枠で、`item_ids` とは重ならない。KPI の分母(item_count / json_each(item_ids))には含めない。
 - `delivery_status` で watchdog(digest 未生成・未送検知)が判定する。`status='degraded'` は LLM 全滅時(当日に分析された候補の最新の分析がすべて degraded。GH#175)のタイトルのみ配信。
 

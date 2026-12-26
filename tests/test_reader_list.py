@@ -406,14 +406,14 @@ def test_withdrawn_article_leaves_no_trace(conn, config) -> None:
     # 3 は、配信した記事ではなく、出来事のリンクか材料にだけ出る
     seed(conn)
     events = [
-        {"label": "消える出来事", "summary": "文", "item_ids": [2, 3], "source_ids": [2]},
+        {"label": "消える出来事", "summary": "文", "item_ids": [2, 3]},
         {"label": "これも消える", "summary": "文", "item_ids": [2], "source_ids": [2, 3]},
         {"label": "残る出来事", "summary": "別の文", "item_ids": [2]},
     ]
     conn.execute("UPDATE digests SET trend_json = ?", (json.dumps({"events": events}),))
     conn.execute("DELETE FROM news_investigations")
     for generation, index, label, items in [
-        ("header:1", 1, "消える出来事", [2]),  # 出来事に結ばれているので、一緒に消える
+        ("header:1", 1, "消える出来事", [2, 3]),
         ("header:0", 1, "前の版", [3]),
         ("header:0", 2, "残る調査", [2]),
     ]:
@@ -442,6 +442,12 @@ def test_withdrawn_article_leaves_no_trace(conn, config) -> None:
         "investigation:2",
     }
     assert found["digest:1"]["news"] == ["news:1:3"]
+    # 配信を作り直して、調査が出来事と結び付かなくなっても、出てこない
+    conn.execute("UPDATE digests SET trend_json = NULL")
+    assert entries(conn, config).keys() == before.keys() - {
+        *(set(before) - set(found)),
+        "news:1:3",
+    }
     dump = json.dumps(found, ensure_ascii=False)
     for text in ("https://a.example/3", "Raw three", "記事その三", "消える", "前の版"):
         assert text in json.dumps(before, ensure_ascii=False), text
@@ -605,23 +611,26 @@ def test_post_text_never_comes_out(conn, config, url) -> None:
 
 
 @pytest.mark.parametrize(
-    ("url", "title", "original"),
+    ("url", "title", "summary", "original"),
     [
-        ("https://x.com/i/web/status/1", "原題", None),
-        ("https://mobile.x.com/u/status/1", "原題", None),
-        ("https://x.com/i/web/status/1", "見出し", None),  # 短い投稿では、同じ文になることがある
-        ("https://a.example/post", "原題", "原題"),
+        ("https://x.com/i/web/status/1", "原題", "要約", None),
+        ("https://mobile.x.com/u/status/1", "原題", "要約", None),
+        # 短い投稿では、同じ文になることがある
+        ("https://x.com/i/web/status/1", "見出し", "見出し", None),
+        ("https://a.example/post", "原題", "要約", "原題"),
     ],
 )
-def test_headline_and_summary_are_listed_for_posts_too(conn, config, url, title, original) -> None:
+def test_headline_and_summary_are_listed_for_posts_too(
+    conn, config, url, title, summary, original
+) -> None:
     # LLM が書いた見出しと要約は、投稿でも渡す(ADR 0008)。渡さないのは投稿の原題
-    item_id = add_item(conn, url, title=title, title_ja="見出し", summary=title)
+    item_id = add_item(conn, url, title=title, title_ja="見出し", summary=summary)
     add_digest(conn, [item_id])
 
     article = entries(conn, config)[f"article:{item_id}"]
 
     shown = (article["title"], article["original_title"], article["summary"])
-    assert shown == ("見出し", original, title)
+    assert shown == ("見出し", original, summary)
 
 
 def test_source_text_of_unpublished_dig_is_not_listed(conn, config) -> None:

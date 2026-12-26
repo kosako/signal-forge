@@ -512,3 +512,18 @@ def test_events_keep_every_grounded_report_as_sources(conn) -> None:
     assert event.sources == tuple(ids[:NEWS_MAX_SOURCES])  # 幻の id と重複を外し、順を保つ
     entry = parse_news_json(synthesize_trend(conn, FakeEngine(result), logger).to_json())[0]
     assert entry.source_ids == ids[:NEWS_MAX_SOURCES]
+
+
+def test_links_are_picked_from_the_kept_sources(conn) -> None:
+    # GH#763: 9 件目だけ host が違っても、材料に残さない記事をリンクにしない
+    from app.models import NEWS_MAX_SOURCES
+
+    hosts = ["same.example"] * NEWS_MAX_SOURCES + ["other.example"]
+    ids = [
+        add_analyzed(conn, f"https://{host}/{i}", topic="t", title_ja=f"報道{i}")
+        for i, host in enumerate(hosts)
+    ]
+    result = TrendSummary(themes=[TrendTheme(label="出来事", summary="要約。", item_ids=ids)])
+    event = synthesize_trend(conn, FakeEngine(result), logger).events[0]
+    assert event.sources == tuple(ids[:NEWS_MAX_SOURCES])
+    assert [link.item_id for link in event.links] == ids[:1]

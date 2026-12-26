@@ -93,7 +93,7 @@ class _Reader:
             " trend_json, focus_json FROM digests ORDER BY id"
         ).fetchall()
         investigations = self._investigations()
-        withdrawn = self._withdrawn(digests, investigations)
+        withdrawn = self._withdrawn(digests)
         entries = [
             *(self._digest(row) for row in digests),
             *self._articles(digests),
@@ -104,7 +104,7 @@ class _Reader:
         shown = [_without(entry, withdrawn) for entry in entries if entry["id"] not in withdrawn]
         return shown, withdrawn
 
-    def _withdrawn(self, digests: Iterable[sqlite3.Row], investigations: list[dict]) -> set[str]:
+    def _withdrawn(self, digests: Iterable[sqlite3.Row]) -> set[str]:
         """取り下げた記事と、それをもとに作ったものの id(設計 07 §7 の表)。"""
         refs: dict[str, set[int]] = {"item": set(), "investigation": set()}
         for row in self._conn.execute("SELECT kind, ref_id FROM withdrawals"):
@@ -116,21 +116,19 @@ class _Reader:
             for row in self._conn.execute("SELECT id, item_id FROM dig_results")
             if row["item_id"] in items
         }
-        # 出来事の文は、リンクにしなかった記事も材料にしている
+        # 出来事も調査も、残した材料で判断する(リンクは材料の中から選んである。設計 01 §7)
         ids |= {
             f"news:{row['id']}:{position}"
             for row in digests
             for position, event in enumerate(parse_news_json(row["trend_json"]) or [], start=1)
-            if not items.isdisjoint((*event.source_ids, *event.item_ids))
+            if not items.isdisjoint(event.source_ids)
         }
-        ids |= {
+        return ids | {
             f"investigation:{row['id']}"
             for row in self._conn.execute("SELECT id, item_ids FROM news_investigations")
             if row["id"] in refs["investigation"]
             or not items.isdisjoint(json.loads(row["item_ids"]))
         }
-        # 調査は出来事の見出しと文を持つので、出来事を出さないなら調査も出さない
-        return ids | {entry["id"] for entry in investigations if entry["news"] in ids}
 
     # --- 朝の配信と記事 ---
 
