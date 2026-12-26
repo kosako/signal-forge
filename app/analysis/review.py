@@ -48,6 +48,7 @@ from app.analysis.llm import (
 from app.config import Config
 from app.jst import jst_day_bounds_utc, today_jst
 from app.prompting import fill_template, sanitize, sanitize_body
+from app.withdrawals import withdrawn_item
 
 PROMPT_VERSION = "analyze-review-v004"
 PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
@@ -124,8 +125,9 @@ def review_cost_this_month(conn: sqlite3.Connection) -> float:
 
 
 # 指定した日付範囲(analyzed_at の範囲)に Codex が書き、まだ確かめていない、item の最新の分析。
-# 確かめの対象(pending_reviews)と、確かめずに残った件数の知らせ(unreviewed_count)が共有する
-_UNREVIEWED_WHERE = """
+# 確かめの対象(pending_reviews)と、確かめずに残った件数の知らせ(unreviewed_count)が共有する。
+# 取り下げた記事は、どちらからも除く(設計 07 §7)
+_UNREVIEWED_WHERE = f"""
     a.analyzed_at >= ? AND a.analyzed_at < ?
     AND a.degraded = 0
     AND a.engine = 'codex-cli'
@@ -134,6 +136,7 @@ _UNREVIEWED_WHERE = """
       SELECT id FROM analyses WHERE item_id = a.item_id
       ORDER BY analyzed_at DESC, id DESC LIMIT 1
     )
+    AND NOT {withdrawn_item("a.item_id")}
 """
 
 

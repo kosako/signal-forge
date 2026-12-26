@@ -47,6 +47,7 @@ from app.analysis.llm import (
 from app.config import Config
 from app.models import FOCUS_MAX_TOPICS, FocusEntry
 from app.prompting import fill_template, sanitize
+from app.withdrawals import withdrawn_investigation, withdrawn_item, withdrawn_signal
 
 PROMPT_VERSION = "focus-v001"
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
@@ -247,7 +248,8 @@ def collect_signals(conn: sqlite3.Connection, config: Config, now: datetime) -> 
     """まだ振り分けていない、window_days 以内のシグナル(新しい側から max_signals 件)。
 
     材料の本文が無いもの(X の本文の保存期間が過ぎ、分析も無いなど)は渡さない。振り分けの記録も
-    残さないので、本文が無いまま window_days を過ぎたら数えない。
+    残さないので、本文が無いまま window_days を過ぎたら数えない。取り下げた記事・投稿・調査も
+    渡さず、記録も残さない(設計 07 §7)。
     """
     cutoff = _iso(now - timedelta(days=config.focus.window_days))
     found: list[tuple[str, int, str, str, str]] = []  # (kind, ref, subject, observed_at, text)
@@ -269,6 +271,7 @@ def collect_signals(conn: sqlite3.Connection, config: Config, now: datetime) -> 
               SELECT 1 FROM focus_evidence e
               WHERE e.signal_kind = 'x_' || s.kind AND e.signal_ref = s.id
             )
+            AND NOT {withdrawn_signal("s")}
         ) r
         """,
         (cutoff,),
@@ -279,7 +282,7 @@ def collect_signals(conn: sqlite3.Connection, config: Config, now: datetime) -> 
             subject = f"tweet:{row['tweet_id']}"
             found.append((f"x_{row['kind']}", row["id"], subject, row["observed_at"], text))
     for row in conn.execute(
-        """
+        f"""
         SELECT g.id, g.item_id, g.value, g.created_at, a.title_ja, a.topic, i.title
         FROM signals g
         JOIN items i ON i.id = g.item_id
@@ -294,6 +297,7 @@ def collect_signals(conn: sqlite3.Connection, config: Config, now: datetime) -> 
             WHERE e.signal_kind = CASE g.value WHEN 'useful' THEN 'tg_useful' ELSE 'tg_dig' END
               AND e.signal_ref = g.id
           )
+          AND NOT {withdrawn_item("g.item_id")}
         """,
         (cutoff,),
     ):
@@ -312,6 +316,7 @@ def collect_signals(conn: sqlite3.Connection, config: Config, now: datetime) -> 
           AND NOT EXISTS (
             SELECT 1 FROM focus_evidence e WHERE e.signal_kind = 'note' AND e.signal_ref = n.id
           )
+          AND NOT {withdrawn_item("n.item_id")}
         """,
         (cutoff,),
     ):
@@ -320,7 +325,7 @@ def collect_signals(conn: sqlite3.Connection, config: Config, now: datetime) -> 
         text = f"記事: {title} / 感想: {note}" if title else f"感想: {note}"
         found.append(("note", row["id"], f"item:{row['item_id']}", row["created_at"], text))
     for row in conn.execute(
-        """
+        f"""
         SELECT v.id, v.requested_at, v.label, v.summary
         FROM news_investigations v
         WHERE v.requested_at >= ?
@@ -328,6 +333,7 @@ def collect_signals(conn: sqlite3.Connection, config: Config, now: datetime) -> 
             SELECT 1 FROM focus_evidence e
             WHERE e.signal_kind = 'investigation' AND e.signal_ref = v.id
           )
+          AND NOT {withdrawn_investigation("v")}
         """,
         (cutoff,),
     ):
@@ -734,7 +740,8 @@ def topic_examples(
     """話題の証拠になった投稿・記事の見出し(新しい順に limit 個まで。同じ文は 1 つ)。
 
     記事・投稿は重みの計算と同じく寄せた先で 1 つに数える。記事は分析の日本語の見出し(degraded を
-    除く)か元の見出し、記事の無い投稿は本文の抜粋、調査は出来事の名前。本文の無いものは飛ばす。
+    除く)か元の見出し、記事の無い投稿は本文の抜粋、調査は出来事の名前。本文の無いものと、取り下げた
+    ものは飛ばす。
     """
     examples: list[str] = []
     for row in conn.execute(
@@ -757,25 +764,28 @@ def _subject_text(conn: sqlite3.Connection, subject: str) -> str | None:
     kind, _, ref = subject.partition(":")
     if kind == "item" and ref.isdigit():
         row = conn.execute(
-            """
+            f"""
             SELECT coalesce(
                      nullif((SELECT a.title_ja FROM analyses a
                              WHERE a.item_id = items.id AND a.degraded = 0
                              ORDER BY a.analyzed_at DESC, a.id DESC LIMIT 1), ''),
                      nullif(items.title, '')) AS text
-            FROM items WHERE items.id = ?
+            FROM items WHERE items.id = ? AND NOT {withdrawn_item("items.id")}
             """,
             (int(ref),),
         ).fetchone()
     elif kind == "tweet":
         row = conn.execute(
             "SELECT text_excerpt AS text FROM x_signals WHERE tweet_id = ? "
-            "AND coalesce(text_excerpt, '') != '' ORDER BY id LIMIT 1",
+            f"AND coalesce(text_excerpt, '') != '' AND NOT {withdrawn_signal('x_signals')} "
+            "ORDER BY id LIMIT 1",
             (ref,),
         ).fetchone()
     elif kind == "investigation" and ref.isdigit():
         row = conn.execute(
-            "SELECT label AS text FROM news_investigations WHERE id = ?", (int(ref),)
+            "SELECT v.label AS text FROM news_investigations v "
+            f"WHERE v.id = ? AND NOT {withdrawn_investigation('v')}",
+            (int(ref),),
         ).fetchone()
     else:
         return None

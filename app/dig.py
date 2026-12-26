@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 from app.config import Config
 from app.http import is_slow_host
 from app.normalize import is_x_url
+from app.withdrawals import withdrawn_item
 
 # パス判定: 番号の直後の残りが「(助詞)+ パス語 (+軽い述語)」だけのとき除外。
 # 観点の文中に現れるパス語(「クリティカルパスの観点で」)は除外にしない
@@ -221,8 +222,11 @@ def dismiss_from_queue(conn: sqlite3.Connection, item_id: int) -> bool:
 
 
 def queue_item_ids(conn: sqlite3.Connection) -> set[int]:
-    """キュー在籍の item id 集合(リプライで指定可能な番号の一部)。"""
-    return {row["item_id"] for row in conn.execute("SELECT item_id FROM dig_queue")}
+    """キュー在籍の item id 集合(リプライで指定可能な番号の一部)。取り下げた記事は指定できない。"""
+    rows = conn.execute(
+        f"SELECT q.item_id FROM dig_queue q WHERE NOT {withdrawn_item('q.item_id')}"
+    )
+    return {row["item_id"] for row in rows}
 
 
 @dataclass(frozen=True)

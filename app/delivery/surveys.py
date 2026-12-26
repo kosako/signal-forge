@@ -68,6 +68,7 @@ from app.weekly import (
     answer_effect,
     evidence_line,
 )
+from app.withdrawals import withdrawn_item
 
 STATE_SURVEY_SENT = "survey_sent_date"
 STATE_WATCHDOG_NOTIFIED = "watchdog_notified_date"
@@ -1600,10 +1601,11 @@ def _followup_targets(conn: sqlite3.Connection, dig_date: str) -> list[sqlite3.R
     押した日は reaction の created_at(UTC)を JST に直した日付で見る。signal_date は
     KPI の帰属(配信日)なので、過去の digest に後から付けた 🔖 を取りこぼす(GH#226)。
     最新 reaction は item ごとに決める(追い掛け回答の記帳 poller._record_followup と同じ)。
+    取り下げた記事は送らない(設計 07 §7)。
     """
     start, end = jst_day_bounds_utc(dig_date)
     return conn.execute(
-        """
+        f"""
         SELECT items.id AS item_id, items.title, items.canonical_url,
                (SELECT a.title_ja FROM analyses AS a WHERE a.item_id = items.id
                 ORDER BY a.analyzed_at DESC, a.id DESC LIMIT 1) AS title_ja
@@ -1620,6 +1622,7 @@ def _followup_targets(conn: sqlite3.Connection, dig_date: str) -> list[sqlite3.R
             SELECT 1 FROM signals AS f
             WHERE f.kind = 'followup_dig' AND f.item_id = s.item_id
           )
+          AND NOT {withdrawn_item("s.item_id")}
         ORDER BY items.id
         """,
         (start, end),
@@ -1696,7 +1699,7 @@ _PENDING_DIG_ITEMS_MARKED_SQL = """
     )
 """
 
-_PENDING_DIG_ITEMS_FROM_SQL = """
+_PENDING_DIG_ITEMS_FROM_SQL = f"""
         FROM marked
         JOIN items ON items.id = marked.item_id
         WHERE (
@@ -1705,6 +1708,7 @@ _PENDING_DIG_ITEMS_FROM_SQL = """
             ORDER BY f.created_at DESC, f.id DESC LIMIT 1
           ) IS NOT 'yes'
           AND NOT EXISTS (SELECT 1 FROM dig_dismissals AS d WHERE d.item_id = marked.item_id)
+          AND NOT {withdrawn_item("marked.item_id")}
 """
 
 
@@ -1720,6 +1724,7 @@ def pending_dig_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
       「いいえ」への訂正で一覧に戻る(GH#195)。両方に該当する item は 1 行(マーク時刻は
       新しい方)。新しいマークが上(直近の関心を先頭に)
     - 深掘りカードの 👎 不要(台帳 dig_dismissals。GH#403)の item も消える。取り消すと戻る
+    - 取り下げた記事は載せない(設計 07 §7)
     """
     return conn.execute(
         f"""

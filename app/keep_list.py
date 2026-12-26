@@ -15,6 +15,7 @@ from pathlib import Path
 from app.config import Config
 from app.dig_publish import DEEPDIVE_FOLDER
 from app.jst import JST
+from app.withdrawals import withdrawn_item
 
 # 端末の制御に使われる文字(C0・DEL・C1)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -37,8 +38,9 @@ def render_kept(conn: sqlite3.Connection, config: Config) -> str:
 
 
 def _render(conn: sqlite3.Connection, config: Config) -> str:
+    # 取り下げた記事は出さない(古いメッセージの ⭐ からは、まだ付けられる。設計 07 §7)
     rows = conn.execute(
-        """
+        f"""
         SELECT keeps.item_id, keeps.kept_at, items.title, items.canonical_url,
                analyses.title_ja, analyses.summary, analyses.category, analyses.topic
         FROM item_keeps AS keeps
@@ -47,6 +49,7 @@ def _render(conn: sqlite3.Connection, config: Config) -> str:
             SELECT id FROM analyses WHERE item_id = items.id
             ORDER BY analyzed_at DESC, id DESC LIMIT 1
         )
+        WHERE NOT {withdrawn_item("keeps.item_id")}
         ORDER BY keeps.kept_at DESC, keeps.item_id DESC
         """
     ).fetchall()

@@ -42,6 +42,7 @@ from app.models import (
     link_host,
 )
 from app.prompting import fill_template, sanitize
+from app.withdrawals import withdrawn_item
 
 PROMPT_VERSION = "trend-v004"
 PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
@@ -130,12 +131,13 @@ def _fetch_today_items(
 
     上限も持つ(未来時刻・時計ずれの分析を翌日ぶんとして拾わない)。'digested' 済みの
     item も含む(--force 再生成時に当日分を落とさない。status で絞らず analyzed_at で絞る)。
+    取り下げた記事は、作り直すときも材料にしない(設計 07 §7)。
     """
     if digest_date is None:
         digest_date = today_jst()
     start, end = jst_day_bounds_utc(digest_date)
     return conn.execute(
-        """
+        f"""
         SELECT items.id AS item_id, items.canonical_url, items.published_at,
                sources.type || ':' || sources.name AS source_label,
                a.title_ja, a.summary, a.topic, a.category, a.relevance_score
@@ -152,6 +154,7 @@ def _fetch_today_items(
             SELECT 1 FROM x_signals
             WHERE x_signals.kind = 'bookmark' AND x_signals.item_id = items.id
           )
+          AND NOT {withdrawn_item("items.id")}
         ORDER BY a.relevance_score DESC, items.id
         """,
         (start, end),

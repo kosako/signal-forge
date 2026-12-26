@@ -29,6 +29,7 @@ from app.note_body import (
     explainer_body,
     investigation_body,
 )
+from app.withdrawals import withdrawn_investigation, withdrawn_item
 
 VERSION = 1
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
@@ -170,15 +171,16 @@ class _Reader:
 
     def _withdrawn(self, digests: Iterable[sqlite3.Row]) -> set[str]:
         """取り下げた記事と、それをもとに作ったものの id(設計 07 §7 の表)。"""
-        refs: dict[str, set[int]] = {"item": set(), "investigation": set()}
-        for row in self._conn.execute("SELECT kind, ref_id FROM withdrawals"):
-            refs[row["kind"]].add(row["ref_id"])
-        items = refs["item"]
+        items = {
+            row["ref_id"]
+            for row in self._conn.execute("SELECT ref_id FROM withdrawals WHERE kind = 'item'")
+        }
         ids = {f"article:{item_id}" for item_id in items}
         ids |= {
             f"dig:{row['id']}"
-            for row in self._conn.execute("SELECT id, item_id FROM dig_results")
-            if row["item_id"] in items
+            for row in self._conn.execute(
+                f"SELECT r.id FROM dig_results AS r WHERE {withdrawn_item('r.item_id')}"
+            )
         }
         # 出来事も調査も、残した材料で判断する(リンクは材料の中から選んである。設計 01 §7)
         ids |= {
@@ -189,9 +191,9 @@ class _Reader:
         }
         return ids | {
             f"investigation:{row['id']}"
-            for row in self._conn.execute("SELECT id, item_ids FROM news_investigations")
-            if row["id"] in refs["investigation"]
-            or not items.isdisjoint(json.loads(row["item_ids"]))
+            for row in self._conn.execute(
+                f"SELECT n.id FROM news_investigations AS n WHERE {withdrawn_investigation('n')}"
+            )
         }
 
     # --- 朝の配信と記事 ---

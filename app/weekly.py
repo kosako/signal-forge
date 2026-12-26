@@ -43,6 +43,7 @@ from app.config import Config
 from app.focus import dismiss_topic, restore_topic
 from app.jst import JST
 from app.prompting import fill_template, sanitize
+from app.withdrawals import withdrawn_investigation, withdrawn_item, withdrawn_signal
 
 PROMPT_VERSION = "weekly-v003"
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
@@ -225,6 +226,7 @@ def collect_signals(conn: sqlite3.Connection, now: datetime) -> list[Material]:
     選ぶ(集める間に受信デーモンが now の後の行を書いても、週の材料を変えない)。本文の無い材料
     (X の本文の保存期間が過ぎたなど)は渡さない。title は evidence_json に期限なしで残るので、
     見出しの無い X の投稿でも本文を入れない(X の本文は恒久保存しない。設計 01 §6・GH#732)。
+    取り下げた記事・投稿・調査は、どの種類でも材料にしない(設計 07 §7)。
     """
     start, end = _iso(now - timedelta(days=WINDOW_DAYS)), _iso(now)
     found: list[tuple[str, str, str, str | None]] = []  # (kind, at, text, title)
@@ -241,6 +243,7 @@ def collect_signals(conn: sqlite3.Connection, now: datetime) -> list[Material]:
           AND s.id = (SELECT id FROM signals s2 WHERE s2.kind = 'reaction'
                       AND s2.item_id = s.item_id AND s2.created_at < ?
                       ORDER BY s2.created_at DESC, s2.id DESC LIMIT 1)
+          AND NOT {withdrawn_item("s.item_id")}
         """,
         (start, end, end),
     ):
@@ -251,6 +254,7 @@ def collect_signals(conn: sqlite3.Connection, now: datetime) -> list[Material]:
         f"""
         SELECT n.note, n.created_at, {_LATEST_TITLE.format(item="n.item_id")} AS title
         FROM item_notes n WHERE n.created_at >= ? AND n.created_at < ?
+          AND NOT {withdrawn_item("n.item_id")}
         """,
         (start, end),
     ):
@@ -263,6 +267,7 @@ def collect_signals(conn: sqlite3.Connection, now: datetime) -> list[Material]:
                CASE WHEN x.item_id IS NOT NULL THEN {_LATEST_TITLE.format(item="x.item_id")} END
                  AS title
         FROM x_signals x WHERE x.observed_at >= ? AND x.observed_at < ?
+          AND NOT {withdrawn_signal("x")}
         """,
         (start, end),
     ):
@@ -279,6 +284,7 @@ def collect_signals(conn: sqlite3.Connection, now: datetime) -> list[Material]:
           AND f.id = (SELECT id FROM signals f2 WHERE f2.kind = 'followup_dig'
                       AND f2.item_id = f.item_id AND f2.created_at < ?
                       ORDER BY f2.created_at DESC, f2.id DESC LIMIT 1)
+          AND NOT {withdrawn_item("f.item_id")}
         """,
         (start, end, end),
     ):
@@ -288,14 +294,16 @@ def collect_signals(conn: sqlite3.Connection, now: datetime) -> list[Material]:
         f"""
         SELECT d.dismissed_at, {_LATEST_TITLE.format(item="d.item_id")} AS title
         FROM dig_dismissals d WHERE d.dismissed_at >= ? AND d.dismissed_at < ?
+          AND NOT {withdrawn_item("d.item_id")}
         """,
         (start, end),
     ):
         if row["title"]:
             found.append(("dismissed", row["dismissed_at"], row["title"], row["title"]))
     for row in conn.execute(
-        "SELECT label, summary, requested_at FROM news_investigations "
-        "WHERE requested_at >= ? AND requested_at < ?",
+        "SELECT v.label, v.summary, v.requested_at FROM news_investigations v "
+        "WHERE v.requested_at >= ? AND v.requested_at < ? "
+        f"AND NOT {withdrawn_investigation('v')}",
         (start, end),
     ):
         found.append(
