@@ -30,6 +30,7 @@ from app.delivery.surveys import (
     DIG_BACKLOG_BUTTON_ROWS,
     DIG_BACKLOG_READ_NOTE,
     STATE_BACKLOG_OLD_CURSOR,
+    STATE_COST_CHECKED,
     STATE_FAILED_UPDATE_NOTIFIED,
     STATE_READ_CONFIRM_SENT,
     STATE_RUN_FAILURE_NOTIFIED,
@@ -629,6 +630,39 @@ def test_month_cost_alert_keeps_the_month_when_resent_late(conn, tmp_path) -> No
     run_due_timers(conn, make_config(tmp_path), api, logger, now)
     [(_, text)] = api.sent
     assert text.startswith("💰 10 月の費用が上限を超えました")
+
+
+def test_month_cost_alert_is_not_sent_after_the_date_changed(conn, tmp_path) -> None:
+    # 前のタイマーの間に 11 月 2 日になったら、11 月 1 日の分(10 月の費用)を送らない
+    silence_watchdog(conn)
+    set_state(conn, STATE_WATCHDOG_NOTIFIED, "2026-11-01")
+    conn.execute(
+        "INSERT INTO collect_runs (source_id, status, estimated_cost_usd, started_at) "
+        "VALUES ((SELECT min(id) FROM sources), 'ok', 40.0, '2026-10-20T21:30:00Z')"
+    )
+    api = FakeApi()
+    now = datetime(2026, 11, 1, 7, 30, tzinfo=JST)  # UTC では 10 月 31 日
+    config = make_config(tmp_path)
+    run_due_timers(conn, config, api, logger, now, now_fn=lambda: now + timedelta(days=1))
+    assert api.sent == []
+    assert get_state(conn, STATE_COST_CHECKED) != "2026-11-01"
+    run_due_timers(conn, config, api, logger, now, now_fn=lambda: now)
+    assert len(api.sent) == 1
+
+
+def test_month_cost_alert_reads_the_clock_when_it_checks(conn, tmp_path) -> None:
+    # 周期の始まりは 8:59(UTC では 7 日)、前のタイマーの後は 9:01(UTC では 8 日)
+    silence_watchdog(conn)
+    set_state(conn, STATE_WATCHDOG_NOTIFIED, "2026-02-08")
+    conn.execute(
+        "INSERT INTO collect_runs (source_id, status, estimated_cost_usd, started_at) "
+        "VALUES ((SELECT min(id) FROM sources), 'ok', 7.58, '2026-02-02T21:30:00Z')"
+    )
+    api = FakeApi()
+    now = datetime(2026, 2, 8, 8, 59, tzinfo=JST)
+    later = now + timedelta(minutes=2)
+    run_due_timers(conn, make_config(tmp_path), api, logger, now, now_fn=lambda: later)
+    assert api.sent == []
 
 
 def test_month_cost_alert_counts_days_until_a_late_check(conn, tmp_path) -> None:
@@ -1259,6 +1293,7 @@ def only_source_report_due(conn, monkeypatch, now: datetime) -> None:
     day = now.strftime("%Y-%m-%d")
     set_state(conn, STATE_SURVEY_SENT, day)
     set_state(conn, STATE_WATCHDOG_NOTIFIED, day)
+    set_state(conn, STATE_COST_CHECKED, day)
 
 
 def test_source_report_sent_once_on_sunday_evening(conn, tmp_path, monkeypatch) -> None:
@@ -1725,7 +1760,7 @@ TIMER_ENTRIES = [
 def test_run_poller_keeps_receiving_after_unexpected_timer_error(
     conn, tmp_path, monkeypatch, caplog, name, function, attempt_cycles
 ) -> None:
-    # GH#731: 8 種類のタイマーがどれも動く時刻(日曜の夜)に、1 つが KeyError を出し続ける。同じ
+    # GH#731: すべてのタイマーがどれも動く時刻(日曜の夜)に、1 つが KeyError を出し続ける。同じ
     # 周期の受信は止めず、失敗したタイマーは TIMER_RETRY_S 経ってから試し直す
     monkeypatch.setattr("app.source_health.REPORT_WEEKDAY", SUNDAY.weekday())
     item_id = add_item(conn, "https://a/1")

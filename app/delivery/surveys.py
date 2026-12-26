@@ -639,15 +639,17 @@ def run_due_timers(
                 logger.warning(f"watchdog 通知: {' / '.join(problems)}", extra={"stage": "poll"})
             set_state(conn, STATE_WATCHDOG_CHECKED, today)
     with _isolate_timer(conn, "費用の知らせ", failures, logger, current_time):
+        # 前のタイマーの間に日付が変わっていたら送らない(変わった日の周期で見直す)
         if (
             _is_due(now, config.telegram.watchdog_time)
             and get_state(conn, STATE_COST_CHECKED) != today
+            and (checked_at := current_time()).strftime("%Y-%m-%d") == today
         ):
             # 送り直す間に UTC の月をまたいだら、またぐ前の月を見る
             hour, minute = map(int, config.telegram.watchdog_time.split(":"))
             due = now.replace(hour=hour, minute=minute)
-            same_month = due.astimezone(UTC).month == now.astimezone(UTC).month
-            alert = month_cost_alert(conn, config, now if same_month else due)
+            same_month = due.astimezone(UTC).month == checked_at.astimezone(UTC).month
+            alert = month_cost_alert(conn, config, checked_at if same_month else due)
             notified = (get_state(conn, STATE_COST_NOTIFIED) or "").split()
             if alert is not None and alert[0] not in notified:
                 key, text = alert
