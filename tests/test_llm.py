@@ -23,6 +23,7 @@ from app.analysis.llm import (
     LLMUnavailableError,
     LLMUsage,
     anthropic_output_schema,
+    codex_output,
     complete_with_retry,
     create_anthropic_engine,
     create_engine,
@@ -667,6 +668,39 @@ def test_create_engine_only_codex_cli() -> None:
     assert create_engine(LLMConfig(codex_model="gpt-test"))._requested_model == "gpt-test"
     with pytest.raises(LLMError, match="未実装"):
         create_engine(LLMConfig(engine="claude-cli"))
+
+
+def test_codex_output_uses_the_given_path_and_no_user_settings(tmp_path: Path) -> None:
+    # doctor は、launchd の PATH で見つかる codex を調べる(GH#794)
+    for version in ("1.1.0", "1.2.0"):
+        codex = tmp_path / version / "codex"
+        codex.parent.mkdir()
+        codex.write_text(f'#!/bin/sh\necho "{version} $* $HOME $CODEX_HOME"\n', encoding="utf-8")
+        codex.chmod(0o755)
+    output = codex_output(["features", "list"], f"{tmp_path}/1.1.0:{tmp_path}/1.2.0:/bin")
+    version, *args, home, codex_home = output.split()
+    assert (version, args) == ("1.1.0", ["features", "list"])
+    assert home == codex_home
+    assert not Path(home).exists()
+
+
+@pytest.mark.parametrize("script", [None, "#!/bin/sh\necho secret >&2\nexit 3\n"])
+def test_codex_output_failure_is_unavailable(tmp_path: Path, script: str | None) -> None:
+    if script is not None:
+        (tmp_path / "codex").write_text(script, encoding="utf-8")
+        (tmp_path / "codex").chmod(0o755)
+    with pytest.raises(LLMUnavailableError) as error:
+        codex_output(["--version"], f"{tmp_path}:/bin")
+    assert "secret" not in str(error.value)
+
+
+def test_codex_output_timeout_does_not_carry_the_output(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "codex").write_text("#!/bin/sh\necho secret\nexec sleep 30\n", encoding="utf-8")
+    (tmp_path / "codex").chmod(0o755)
+    monkeypatch.setattr("app.analysis.llm._CODEX_INFO_TIMEOUT_S", 0.5)
+    with pytest.raises(LLMUnavailableError, match="TimeoutExpired") as error:
+        codex_output(["--version"], f"{tmp_path}:/bin")
+    assert error.value.__cause__ is None and error.value.__suppress_context__
 
 
 # --- anthropic-api(GH#153) ---

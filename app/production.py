@@ -61,13 +61,29 @@ def _production_db_path() -> Path:
         return resolve_db_path(None)
 
 
+def launchd_search_paths() -> dict[str, str]:
+    """配置済みの plist がジョブに渡す PATH(ジョブ名 → PATH。読めないジョブは含まない)。"""
+    paths = {}
+    for job in LAUNCHD_JOBS:
+        try:
+            path = _launchd_plist(job)["EnvironmentVariables"]["PATH"]
+        except Exception:
+            continue
+        if isinstance(path, str):
+            paths[job] = path
+    return paths
+
+
+def _launchd_plist(job: str) -> dict:
+    with (Path.home() / "Library" / "LaunchAgents" / f"{job}.plist").open("rb") as f:
+        return plistlib.load(f)
+
+
 def _launchd_checkouts() -> list[Path]:
     checkouts = []
     for job in LAUNCHD_JOBS:
-        path = Path.home() / "Library" / "LaunchAgents" / f"{job}.plist"
         try:
-            with path.open("rb") as f:
-                working_dir = plistlib.load(f)["WorkingDirectory"]
+            working_dir = _launchd_plist(job)["WorkingDirectory"]
         except Exception:  # 壊れ方で例外の型が変わる。ここで落とすと朝の配信が止まる
             continue
         # 相対 path(実行中の場所で意味が変わる)と、移した後に残った古い場所は手がかりにしない

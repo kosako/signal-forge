@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -23,6 +24,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from app.analysis.llm import LLMError, codex_feature_changes, codex_output
 from app.analysis.profile import ProfileError, load_interest_profile
 from app.backup import (
     BACKUP_ARCHIVE_NAME,
@@ -36,7 +38,7 @@ from app.db import MIGRATIONS_DIR, MigrationError, connect, discover_migrations,
 from app.delivery.poller import poller_liveness
 from app.delivery.poller_version import outdated_since
 from app.delivery.surveys import format_timer_failures, timer_failures
-from app.production import LAUNCHD_JOBS, POLLER_JOB, migration_refusal
+from app.production import LAUNCHD_JOBS, POLLER_JOB, launchd_search_paths, migration_refusal
 from app.purge import RAW_PAYLOAD_EXPIRED, X_SIGNAL_EXCERPT_EXPIRED
 from app.vault_dir import VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VaultGuard, VaultStalled
@@ -77,6 +79,7 @@ def run_doctor(
     x_oauth1_probe: Callable[[dict[str, str]], str] | None = None,
     x_oauth2_probe: Callable[[Config, dict[str, str], Path], str] | None = None,
     vault: VaultGuard | None = None,
+    codex_output: Callable[[list[str], str], str] = codex_output,
     now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> list[CheckResult]:
     """14項目を実行して結果リストを返す(表示・終了コードは CLI 側)。"""
@@ -168,10 +171,11 @@ def run_doctor(
                     home,
                     server_factory=server_factory,
                     codex_home_engine_factory=codex_home_engine_factory,
+                    codex_output=codex_output,
                 ),
             ),
             (7, "Obsidian Vault", lambda: _check_vault(config, vault)),
-            (8, "launchd", lambda: _check_launchd(conn, config, launchctl, now_fn())),
+            (8, "launchd", lambda: _check_launchd(conn, config, launchctl, now_fn(), codex_output)),
             (9, "当月コスト", lambda: _check_cost(conn, config)),
             (10, "バックアップ", lambda: _check_backup(config)),
             (11, "TTL 残存", lambda: _check_ttl_leftovers(conn, config)),
@@ -481,6 +485,50 @@ def _check_llm(
     *,
     server_factory: Callable[[], AbstractContextManager] | None = None,
     codex_home_engine_factory: Callable[[str], object] | None = None,
+    codex_output: Callable[[list[str], str], str],
+) -> CheckResult:
+    """隔離の検査(_check_llm_isolation)に、使った codex の版と場所を添える。
+
+    隔離の検査が通っても、既定で有効な機能が確かめた版から変わっていれば WARN(GH#782)。
+    """
+    result = _check_llm_isolation(
+        config,
+        engine_factory,
+        home,
+        server_factory=server_factory,
+        codex_home_engine_factory=codex_home_engine_factory,
+    )
+    if config is None or config.llm.engine != "codex-cli":
+        return result
+    path = os.environ.get("PATH", "")
+    version = _codex_version(codex_output, path)
+    detail = f"{version or 'codex の版が不明'}({shutil.which('codex')}): {result.detail}"
+    if result.status == "FAIL":
+        return CheckResult(6, "LLM", "FAIL", detail)
+    try:
+        changes = codex_feature_changes(codex_output(["features", "list"], path))
+    except LLMError as e:
+        changes = [f"機能の一覧を確かめられない({e})"]
+    if changes or version is None:
+        return CheckResult(6, "LLM", "WARN", "。".join([detail, *changes, "runbook §1"]))
+    return CheckResult(6, "LLM", "PASS", detail)
+
+
+def _codex_version(codex_output: Callable[[list[str], str], str], path: str) -> str | None:
+    """path の codex の版の表示。起動できなければ None。"""
+    try:
+        return codex_output(["--version"], path).strip() or None
+    except LLMError:
+        return None
+
+
+def _check_llm_isolation(
+    config: Config | None,
+    engine_factory: Callable | None,
+    home: Path,
+    *,
+    server_factory: Callable[[], AbstractContextManager] | None = None,
+    codex_home_engine_factory: Callable[[str], object] | None = None,
 ) -> CheckResult:
     """固定プロンプトの complete_structured 成功 + 隔離の動的検査(3プローブ)。
 
@@ -725,6 +773,7 @@ def _check_launchd(
     config: Config | None,
     launchctl: Callable[[str], bool] | None,
     now: datetime,
+    codex_output: Callable[[list[str], str], str],
 ) -> CheckResult:
     """重なったときに互いを隠さないよう、当たるものと読めないものをすべて並べる。"""
     if launchctl is None:
@@ -747,6 +796,18 @@ def _check_launchd(
             outdated = None
         if outdated is not None:
             problems.append(f"poller が {outdated} に起動したときのコードのまま(入れ直しが要る)")
+    if config is not None and config.llm.engine == "codex-cli":
+        # #6 が確かめるのは、この doctor の PATH の codex。launchd の PATH の版が違えば、無人で動く
+        # codex の隔離を確かめたことにならない(GH#794)
+        checked = _codex_version(codex_output, os.environ.get("PATH", ""))
+        for job, path in launchd_search_paths().items():
+            used = _codex_version(codex_output, path)
+            if used is None:
+                problems.append(f"{job} の codex を起動できない(runbook §1)")
+            elif used != checked:
+                problems.append(
+                    f"{job} の codex が違う({used}。#6 は {checked or '不明'})(runbook §1)"
+                )
     if conn is not None:
         try:
             failures = timer_failures(conn)
