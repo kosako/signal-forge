@@ -321,14 +321,12 @@ def test_cli_run_passes_review_result_to_notice(
 ) -> None:
     from typer.testing import CliRunner
 
-    from app import logs
     from app import run as run_module
     from app.cli import app
 
     (tmp_path / "config.toml").write_text(
         f'[storage]\ndb_path = "{tmp_path}/intel.db"\n', encoding="utf-8"
     )
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     failures = run_module.RunFailures()
     failures.review_missing = missing
     failures.review_day_start, failures.review_day_end = review_days

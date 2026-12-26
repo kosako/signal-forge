@@ -280,14 +280,13 @@ def test_run_from_other_checkout_is_not_told_as_production_failure(
     tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # 開発用の checkout からの起動を止めたことは、本番の異常ではない(GH#751)
-    from app import logs, run
+    from app import run
 
     install_plists(home, str(make_checkout(tmp_path / "prod")))
     write_default_config(home, "[telegram]\nowner_user_id = 1\nowner_chat_id = 10\n")
     config_dir = home / ".config" / "intel"
     (config_dir / ".env").write_text("TELEGRAM_BOT_TOKEN=test-token\n", encoding="utf-8")
     (config_dir / ".env").chmod(0o600)
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(run, "create_api", lambda env: pytest.fail("知らせない"))
     result = CliRunner().invoke(app, ["run", "--config-dir", str(config_dir)])
     assert result.exit_code == 1

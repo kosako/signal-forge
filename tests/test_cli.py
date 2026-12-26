@@ -1,5 +1,4 @@
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -150,11 +149,9 @@ def test_answer_exits_quietly_while_another_runs(tmp_path) -> None:
 def test_poll_runs_only_while_holding_poller_lock(tmp_path, monkeypatch) -> None:
     import fcntl
 
-    from app import logs
     from app.delivery import poller, telegram
 
     _answer_config(tmp_path, telegram=False)
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(telegram, "create_api", lambda _env: object())
     calls = []
 
@@ -186,11 +183,10 @@ def test_poll_records_its_version_as_soon_as_it_holds_the_lock(tmp_path, monkeyp
     # GH#749: DB に触る前に、前の poller の記録を置き換える。lock を取れなければ書かない
     import fcntl
 
-    from app import db, logs
+    from app import db
     from app.delivery import poller_version
 
     _answer_config(tmp_path, telegram=False)
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     lock_path = tmp_path / "poller.lock"
     previous = json.dumps({"code": "前の版" * 200})  # 今の記録より長い
     lock_path.write_text(previous, encoding="utf-8")
@@ -214,11 +210,9 @@ def test_poll_records_its_version_as_soon_as_it_holds_the_lock(tmp_path, monkeyp
 
 
 def test_poll_keeps_receiving_when_its_version_cannot_be_recorded(tmp_path, monkeypatch) -> None:
-    from app import logs
     from app.delivery import poller, poller_version, telegram
 
     _answer_config(tmp_path, telegram=False)
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(telegram, "create_api", lambda _env: object())
 
     def full(*_args) -> None:
@@ -232,7 +226,7 @@ def test_poll_keeps_receiving_when_its_version_cannot_be_recorded(tmp_path, monk
     assert "poller の版を記録できない: No space left" in result.stderr
 
 
-def test_version_is_taken_before_any_other_app_module_is_loaded(tmp_path) -> None:
+def test_version_is_taken_before_any_other_app_module_is_loaded() -> None:
     # GH#749: 読み込みの途中で pull されても、新しい版で動いていると記録しない
     script = """
 import sys
@@ -248,7 +242,6 @@ import app.cli
         [sys.executable, "-c", script],
         capture_output=True,
         text=True,
-        env={**os.environ, "HOME": str(tmp_path)},
         check=False,
     )
     loaded = "['app', 'app.cli', 'app.delivery', 'app.delivery.poller_version']\n"
@@ -260,9 +253,6 @@ def test_dig_exits_quietly_while_another_digs(tmp_path, monkeypatch) -> None:
     # (GH#196)
     import fcntl
 
-    from app import logs
-
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")  # 本物のログに書かない
     _answer_config(tmp_path, telegram=True)
     with (tmp_path / "intel.db.dig.lock").open("w") as held:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -294,10 +284,9 @@ def _undelivered_digests(
     import json
 
     import app.delivery.telegram as telegram
-    from app import jst, logs
+    from app import jst
     from app.db import apply_migrations, connect
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")  # 本物のログに書かない
     monkeypatch.setattr(jst, "today_jst", lambda: _TODAY)
     _answer_config(tmp_path, telegram=True)
     conn = connect(tmp_path / "intel.db")
@@ -445,10 +434,8 @@ def test_deliver_date_rejects_bad_or_missing_date(tmp_path, monkeypatch, value, 
 
 def _unsent_take(tmp_path, monkeypatch) -> Path:
     """返事が未送信の take が 1 件ある DB と vault を用意し、vault の置き場を返す。"""
-    from app import logs
     from app.db import apply_migrations, connect
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")  # 本物のログに書かない
     _answer_config(tmp_path, telegram=True)
     vault = tmp_path / "vault"
     (vault / "SignalForge" / "DeepDive").mkdir(parents=True)
@@ -585,10 +572,8 @@ class _StopAtFactory(Exception):
 )
 def test_commands_build_engines_through_fallback(tmp_path, monkeypatch, command, stage) -> None:
     # 主のエンジンを使う各コマンドは、段の名前で予備への切り替え(GH#156)を通して作る
-    from app import logs
     from app.analysis import fallback
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")  # 本物のログに書かない
     _answer_config(tmp_path, telegram=True)
     (tmp_path / "interest-profile.md").write_text(
         "---\nupdated: 2026-10-20\n---\n# 関心\n", encoding="utf-8"
@@ -622,9 +607,8 @@ def test_commands_run_same_stage_as_morning_batch(
 ) -> None:
     # 単独の CLI は、朝バッチ(run_pipeline)と同じ段の組み立てと実行の口を呼び、表示だけを
     # 自分で持つ(GH#206)。run_id と主の作り方は渡さない(主は config の `[llm].engine`)
-    from app import logs, run
+    from app import run
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")  # 本物のログに書かない
     _answer_config(tmp_path, telegram=True)
     calls: list[tuple[dict, dict]] = []
 
@@ -709,9 +693,8 @@ def _investigate_db(tmp_path):
 )
 def test_investigate_requests_and_runs_dig_now(tmp_path, monkeypatch, state, runs, output) -> None:
     # GH#415: 依頼を台帳に積み、intel dig-now と同じ実行で作る。公開・送信が残っていれば進める
-    from app import logs, run
+    from app import run
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")  # 本物のログに書かない
     _answer_config(tmp_path, telegram=True)
     conn = _investigate_db(tmp_path)
     if state is not None:
@@ -746,9 +729,8 @@ def test_investigate_requests_and_runs_dig_now(tmp_path, monkeypatch, state, run
     ],
 )
 def test_investigate_rejects_missing_event_and_bad_date(tmp_path, monkeypatch, args, message):
-    from app import logs, run
+    from app import run
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     _answer_config(tmp_path, telegram=True)
     _investigate_db(tmp_path).close()
     monkeypatch.setattr(run, "dig_now_stage", lambda *a, **k: pytest.fail("作らない"))
@@ -760,9 +742,8 @@ def test_investigate_rejects_missing_event_and_bad_date(tmp_path, monkeypatch, a
 def test_investigate_uses_latest_header_generation(tmp_path, monkeypatch) -> None:
     import json
 
-    from app import logs, run
+    from app import run
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     _answer_config(tmp_path, telegram=True)
     conn = _investigate_db(tmp_path)
     conn.execute("UPDATE digest_messages SET superseded_at = '2026-11-14T00:00:00Z'")
@@ -785,9 +766,8 @@ def test_investigate_uses_latest_header_generation(tmp_path, monkeypatch) -> Non
 
 def test_run_notifies_fallback_after_pipeline(tmp_path, monkeypatch) -> None:
     # 朝バッチは、段が成功していても予備の利用(GH#156)を知らせる経路を通る
-    from app import logs, run
+    from app import run
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     _answer_config(tmp_path, telegram=True)
     calls: list[str] = []
     monkeypatch.setattr(run, "run_pipeline", lambda *args, **kwargs: run.RunFailures())
@@ -809,10 +789,9 @@ def test_run_notifies_fallback_after_pipeline(tmp_path, monkeypatch) -> None:
 def test_run_passes_engine_factory_by_effort(tmp_path, monkeypatch) -> None:
     # intel run は段が求める effort で主を作る関数を渡す(重点の照合と週の仮説は medium。
     # GH#437・GH#440)。渡さないと、どの段も既定の low で動く
-    from app import logs, run
+    from app import run
     from app.analysis import llm
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     _answer_config(tmp_path, telegram=True)
     seen: dict = {}
     monkeypatch.setattr(
@@ -833,10 +812,9 @@ def test_run_passes_engine_factory_by_effort(tmp_path, monkeypatch) -> None:
 def test_run_failure_notice_gets_date_of_failed_delivery(tmp_path, monkeypatch) -> None:
     # deliver 段が送ろうとした digest の日付(run_pipeline の戻り値)を失敗通知へ渡す。
     # 通知の時点の日付ではなく、この日付で送り直し方を添える(GH#247)
-    from app import logs, run
+    from app import run
     from app.delivery import surveys
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     _answer_config(tmp_path, telegram=True)
     failures = run.RunFailures(["deliver"])
     failures.deliver_date = "2026-10-23"
@@ -858,10 +836,9 @@ def test_run_failure_notice_tells_whether_digest_was_held(
     tmp_path, monkeypatch, digest_held
 ) -> None:
     # digest 段が保留した事実(run_pipeline の戻り値)を失敗通知へ渡す(GH#191)
-    from app import logs, run
+    from app import run
     from app.delivery import surveys
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     _answer_config(tmp_path, telegram=True)
     failures = run.RunFailures(["analyze"])
     failures.digest_held = digest_held
@@ -923,7 +900,7 @@ def test_run_releases_material_request_only_after_failure_notice_is_sent(
 ) -> None:
     # 材料不足のリプライ指定は、失敗の通知をこの実行で送れた後にだけ外す(GH#337)。送れなかった
     # ときは指定のまま残し、次の朝の実行がもう一度知らせてから外す(知らせ漏れを作らない)
-    from app import logs, run
+    from app import run
     from app.delivery import telegram
     from app.delivery.state import set_state
     from app.delivery.surveys import (
@@ -938,7 +915,6 @@ def test_run_releases_material_request_only_after_failure_notice_is_sent(
         def send_message(self, chat_id, text, *, reply_markup=None):
             raise DeliveryError("送信失敗")
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
     _answer_config(tmp_path, telegram=case != "telegram_unset")
     conn, item_id, candidates = _material_request(tmp_path)
     if case == "already_notified":
@@ -1002,34 +978,25 @@ _CONFIG_REQUIRED = [
 
 
 @pytest.mark.parametrize("args", _CONFIG_REQUIRED, ids=" ".join)
-def test_commands_stop_before_db_when_config_toml_is_missing(tmp_path, monkeypatch, args) -> None:
+def test_commands_stop_before_db_when_config_toml_is_missing(tmp_path, args) -> None:
     # --config-dir の誤指定や設定の消失で、既定の設定のまま既定の DB を変更しない(GH#338)
-    from app import logs
     from app.config import ConfigError
 
-    home = tmp_path / "home"  # 既定の DB(~/.local/share/intel/intel.db)を本物の HOME から外す
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")  # 本物のログに書かない
     conf = tmp_path / "conf"
     conf.mkdir()  # 置き場はあるが config.toml が無い
     result = runner.invoke(app, [*args, "--config-dir", str(conf)])
     assert result.exit_code == 1
     assert isinstance(result.exception, ConfigError)
     assert str(conf / "config.toml") in str(result.exception)  # 探した path を出す
-    assert not home.exists()  # 既定の DB も、DB の隣のロックも作らない
-    assert not (tmp_path / "logs").exists()
+    assert list(Path.home().iterdir()) == []  # 既定の DB も、DB の隣のロックも、ログも作らない
 
 
 def test_main_reports_config_error_in_one_line(tmp_path, monkeypatch, capsys) -> None:
     # 入口(intel = app.cli:main)は設定の不備を traceback でなく 1 行で出して止める(GH#338)
     import sys
 
-    from app import logs
     from app.cli import main
 
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    # DEFAULT_LOG_DIR は import の時点の HOME で決まるので、HOME の差し替えでは外れない
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")  # 本物のログに書かない
     monkeypatch.setattr(sys, "argv", ["intel", "doctor", "--purge", "--config-dir", str(tmp_path)])
     with pytest.raises(SystemExit) as e:
         main()
@@ -1037,5 +1004,4 @@ def test_main_reports_config_error_in_one_line(tmp_path, monkeypatch, capsys) ->
     err = capsys.readouterr().err
     assert err.startswith(f"設定エラー: {tmp_path / 'config.toml'} が存在しない")
     assert err.count("\n") == 1  # traceback を付けない
-    assert not (tmp_path / "home").exists()
-    assert not (tmp_path / "logs").exists()
+    assert list(Path.home().iterdir()) == []

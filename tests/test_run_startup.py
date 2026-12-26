@@ -36,8 +36,6 @@ def api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeApi:
     env.write_text("TELEGRAM_BOT_TOKEN=test-token\n", encoding="utf-8")
     env.chmod(0o600)
     monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")
-    # migration の適用の前に、HOME の下の plist と既定の設定を読む(GH#745)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     fake = FakeApi()
     monkeypatch.setattr(run, "create_api", lambda env: fake)
     return fake
