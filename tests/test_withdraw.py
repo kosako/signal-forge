@@ -312,6 +312,7 @@ def test_only_posts_are_read_across_host_names(conn, ref) -> None:
         ("https://a.example/p", None, "https://A.example/p/?utm_source=x#top"),
         ("https://a.example", None, "https://a.example/"),  # GH#682 より前の行
         ("https://a.example/p", "https://short.example/1", "https://short.example/1"),
+        ("https://a.example/p", "https://short.example/1?s=2", "https://short.example/1?s=2"),
     ],
 )
 def test_an_article_is_found_by_its_url(conn, canonical, url, ref) -> None:
@@ -332,6 +333,17 @@ def test_copies_of_the_same_text_are_targets(conn, asked) -> None:
     targets = find_targets(conn, [], [ids[asked]])
     assert targets.items == [parent, copy, sibling]
     assert targets.posts == ["1", "2"]
+
+
+def test_rows_with_the_same_url_are_targets(conn) -> None:
+    # path の無い URL の書き方が違う 2 行(GH#682)と、重ねた行の側にある、host の別名の 2 行
+    rows = [add_item(conn, "https://a.example?id=7"), add_item(conn, "https://a.example/?id=7")]
+    rows.append(add_item(conn, f"{POST}1234", dup_of=rows[1]))
+    rows.append(add_item(conn, "https://mobile.x.com/someone/status/1234"))
+    add_item(conn, "https://a.example/?id=8")
+    for row in rows:
+        assert find_targets(conn, [], [row]).items == rows
+    assert find_targets(conn, ["https://a.example?id=7"]).items == rows
 
 
 def test_the_article_a_post_links_to_is_only_a_candidate(conn) -> None:
@@ -394,9 +406,11 @@ def test_investigations_with_the_url_in_materials_are_candidates(conn, ref, same
     assert candidate(report, "材料の URL を読めない調査") == "なし"
 
 
-def test_materials_are_compared_with_the_url_before_and_after_it_was_resolved(conn) -> None:
+@pytest.mark.parametrize("saved", ["https://a.example?id=7", "https://a.example/?id=7"])
+def test_materials_are_compared_in_every_form_of_the_url(conn, saved) -> None:
+    # 解決する前の短縮 URL と、GH#682 の前と後の形
     urls = ("https://short.example/1", "https://a.example?id=7", "https://a.example/?id=7")
-    item = add_item(conn, urls[1], url=urls[0])
+    item = add_item(conn, saved, url=urls[0])
     found = [add_investigation(conn, [], note=note_with(url)) for url in urls]
     report = render_withdraw(conn, [], [item])
     assert candidate(report, "材料に同じ URL がある調査") == ", ".join(map(str, found))

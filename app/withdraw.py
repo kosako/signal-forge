@@ -83,7 +83,7 @@ class Targets:
     items: list[int]
     posts: list[str]
     investigations: list[int]
-    urls: set[str]  # 調査の材料と比べる URL(調査のノートに書く形)
+    urls: set[str]  # 調査の材料と比べる URL(_link_url)
     missing: list[str]  # 引数のうち、記事の行もシグナルの行も無いもの
 
     def params(self) -> dict[str, str]:
@@ -123,38 +123,29 @@ def find_targets(
     found, asked, missing = set(item_ids), set(), []
     for ref in refs:
         url = normalize_url(POST_URL + ref if ref.isascii() and ref.isdigit() else ref)
-        post = _post_id(url)
         asked.add(url)
-        rows = conn.execute(
-            "SELECT id FROM items WHERE canonical_url IN (?, ?) OR url IN (?, ?)",
-            (*stored_urls(url), url, ref),
-        ).fetchall()
-        if post:  # normalize_url がそろえない host のまま残る行も探す
-            rows += [
-                row
-                for row in conn.execute(
-                    "SELECT id, canonical_url FROM items WHERE canonical_url LIKE ?",
-                    (f"%/status%/{post}%",),
-                )
-                if _post_id(row["canonical_url"]) == post
-            ]
-        found.update(row["id"] for row in rows)
+        unresolved = conn.execute("SELECT id FROM items WHERE url IN (?, ?)", (url, ref))
+        rows = _same_url(conn, url) | {row["id"] for row in unresolved}
+        found |= rows
         signals = conn.execute(
-            "SELECT 1 FROM x_signals WHERE tweet_id = ? LIMIT 1", (post,)
+            "SELECT 1 FROM x_signals WHERE tweet_id = ? LIMIT 1", (_post_id(url),)
         ).fetchone()
         if not rows and signals is None:
             missing.append(ref)
-    # 24 時間 dedup で重ねた行と、その親(2 層 dedup は 1 段)
-    items = conn.execute(
-        "SELECT id, url, canonical_url FROM items WHERE coalesce(dup_of_item_id, id) IN ("
-        "SELECT coalesce(dup_of_item_id, id) FROM items"
-        " WHERE id IN (SELECT value FROM json_each(?))) ORDER BY id",
-        (json.dumps(sorted(found)),),
-    ).fetchall()
-    urls = asked | {row["canonical_url"] for row in items}
-    # 短縮 URL と、GH#682 より前の形の行は、材料には今の正規化の形で載る
-    urls |= {_normalized(row[c]) for row in items for c in ("url", "canonical_url")} - {None}
-    ids = [row["id"] for row in items]
+    # 24 時間 dedup で重ねた行とその親(2 層 dedup は 1 段)と、それらと同じ URL の行を、増えなくなる
+    # まで集める
+    while True:
+        items = conn.execute(
+            "SELECT id, url, canonical_url FROM items WHERE coalesce(dup_of_item_id, id) IN ("
+            "SELECT coalesce(dup_of_item_id, id) FROM items"
+            " WHERE id IN (SELECT value FROM json_each(?))) ORDER BY id",
+            (json.dumps(sorted(found)),),
+        ).fetchall()
+        ids = [row["id"] for row in items]
+        found = set(ids).union(*(_same_url(conn, row["canonical_url"]) for row in items))
+        if len(found) == len(ids):
+            break
+    urls = asked | {row[column] for row in items for column in ("url", "canonical_url")}
     investigations = conn.execute(
         "SELECT id FROM news_investigations WHERE id IN (SELECT value FROM json_each(?))"
         " OR EXISTS (SELECT 1 FROM json_each(item_ids) AS material"
@@ -165,9 +156,23 @@ def find_targets(
         items=ids,
         posts=sorted({_post_id(url) for url in urls} - {None}),
         investigations=[row["id"] for row in investigations],
-        urls={md_url(url) for url in urls},
+        urls={_link_url(url) for url in urls},
         missing=missing,
     )
+
+
+def _same_url(conn: sqlite3.Connection, url: str) -> set[int]:
+    """同じ URL の記事か投稿の行。保存した形が違う行(path の無い古い形、X の host の別名)も入る。"""
+    rows = conn.execute(
+        "SELECT id FROM items WHERE canonical_url IN (?, ?)", stored_urls(_normalized(url) or url)
+    ).fetchall()
+    if post := _post_id(url):
+        like = conn.execute(
+            "SELECT id, canonical_url FROM items WHERE canonical_url LIKE ?",
+            (f"%/status%/{post}%",),
+        )
+        rows += [row for row in like if _post_id(row["canonical_url"]) == post]
+    return {row["id"] for row in rows}
 
 
 def _require(conn: sqlite3.Connection, table: str, ids: Sequence[int]) -> None:
@@ -195,6 +200,11 @@ def _normalized(url: str) -> str | None:
         return normalize_url(url)
     except UrlError:
         return None
+
+
+def _link_url(url: str) -> str:
+    """調査のノートの材料と比べる形。どちらの URL も、今の規則で正規化してから比べる。"""
+    return md_url(_normalized(url) or url)
 
 
 def _post_id(url: str) -> str | None:
@@ -293,8 +303,10 @@ def _candidates(conn: sqlite3.Connection, targets: Targets) -> list[tuple[str, l
             [
                 row["id"]
                 for row in investigations
-                if (urls := materials[row["id"]])
-                and (targets.urls & urls or any(_post_id(url) in targets.posts for url in urls))
+                if any(
+                    _link_url(url) in targets.urls or _post_id(url) in targets.posts
+                    for url in materials[row["id"]] or ()
+                )
             ],
         ),
         (
