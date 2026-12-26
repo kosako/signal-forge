@@ -144,6 +144,7 @@ from app.investigate import close_failed as close_investigation_failed
 from app.investigate_ledger import has_unsent_investigations
 from app.jst import today_jst
 from app.normalize import is_x_url
+from app.note_body import BILINGUAL_LEAD, EXPLAINER_TAIL
 from app.prompting import fill_template, sanitize, sanitize_body
 from app.vault_guard import VaultGuard
 
@@ -2074,9 +2075,7 @@ def _explainer_note(
     # 部分は直す対象の形を含まないので変わらない)
     allowed = source_urls(candidate.body or "") | {candidate.canonical_url}
     return render_frontmatter(frontmatter) + neutralize_untrusted_links(
-        neutralize_markdown(
-            "\n" + body + review_block + "\n---\n\n(この下は手書きメモ・take 領域)\n"
-        ),
+        neutralize_markdown("\n" + body + review_block + EXPLAINER_TAIL),
         allowed,
     )
 
@@ -2156,7 +2155,7 @@ def _source_note_translated(
     allowed = source_urls(candidate.body or "") | {candidate.canonical_url}
     note = render_frontmatter(frontmatter) + neutralize_untrusted_links(
         neutralize_markdown(
-            f"\n> [!info] 全訳(私的利用)。解説と検証は [[{explainer_note_name}]] へ。"
+            f"\n{BILINGUAL_LEAD}解説と検証は [[{explainer_note_name}]] へ。"
             "原文は各節の折りたたみを開くと読めます。\n\n" + translation + "\n"
         ),
         allowed,

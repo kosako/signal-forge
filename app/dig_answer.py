@@ -40,6 +40,7 @@ from app.analysis.profile import load_interest_profile
 from app.config import Config
 from app.dig import DigInstruction, apply_instructions
 from app.dig_take import discussion_turns
+from app.note_body import DISCUSSION_FOOTER
 from app.prompting import fill_template, load_writing_guide, sanitize_body
 from app.vault_dir import VaultDir, folder_dir, open_regular
 from app.vault_guard import VaultGuard, VaultStalled
@@ -89,10 +90,7 @@ REDIG_NO_MATERIAL_NOTICE = (
     "\n\n⚠️ 元記事の本文の保存の期間が過ぎて材料が無いため、この記事は調べ直せません"
 )
 
-# 議論(GH#407)の返事の末尾に付ける案内(返事を作る呼び出しの出力ではなく、決まった文)
-DISCUSSION_FOOTER = (
-    "\n\n💬 続けるときはこの返事にリプライ、終えるときは「まとめて」と送ってください"
-)
+# 議論を終えた返事の末尾に付ける文(続けるときの案内は app/note_body.py の DISCUSSION_FOOTER)
 WRAP_FOOTER_TAKE = "\n\n🧾 議論を終えました。あなたの発言は take としてノートに残します"
 WRAP_FOOTER_EMPTY = "\n\n🧾 議論を終えました"
 # 議論を終える言葉(GH#407)。前後の空白と句読点・感嘆符を除いて、どれかとちょうど一致するときだけ

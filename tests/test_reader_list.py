@@ -85,8 +85,8 @@ def seed(conn) -> None:
         "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, summary,"
         " item_ids, status, requested_at, finished_at, note_name, note_markdown, card_text,"
         " card_json) VALUES (1, 'header:1', 1, '出来事', '起きたこと', '[1, 3]', 'done', ?, ?, 'i',"
-        " '調査の全文', 'カード', '{\"title\": \"調査の題\"}')",
-        (MADE, MADE),
+        " ?, 'カード', '{\"title\": \"調査の題\"}')",
+        (MADE, MADE, "調査の全文\n\n## 材料\n1. [材料の題](https://a.example/1)"),
     )
 
 
@@ -167,6 +167,7 @@ def test_format_is_fixed(conn, config) -> None:
         "bookmarks": ["article:2"],
         "news": ["news:1:1", "news:1:2"],
         "focus": ["重点の名前"],
+        "notes": 0,
     }
     assert found["article:1"] == {
         "id": "article:1",
@@ -268,6 +269,7 @@ CHANGES = [
     ("INSERT INTO dig_dismissals (item_id) VALUES (2)", {"article:2"}),
     ("DELETE FROM dig_dismissals", {"article:2"}),
     ("INSERT INTO item_notes (item_id, note) VALUES (1, 'ひとこと')", {"article:1"}),
+    ("INSERT INTO digest_notes (digest_id, note) VALUES (1, 'ひとこと')", {"digest:1"}),
     # 🔖 で並んだだけの記事は、依頼に数えない
     ("INSERT INTO dig_queue (item_id, source) VALUES (2, 'digest')", set()),
     ("UPDATE dig_queue SET now_requested_at = '2026-12-26T01:00:00Z'", {"article:2"}),
@@ -524,15 +526,15 @@ def test_all_tables_are_read_at_one_moment(conn, config, db_path) -> None:
     seed(conn)
     before = entries(conn, config)
     writer = connect(db_path)
+    selects = []
     wrote = []
 
     def write_in_the_middle(sql: str) -> None:
         # 最初の SELECT の後、次の SELECT の前に、別のプロセスの書き込みを挟む
-        if (
-            sql.lstrip().startswith("SELECT")
-            and "FROM digests ORDER BY id" not in sql
-            and not wrote
-        ):
+        if not sql.lstrip().startswith("SELECT"):
+            return
+        selects.append(sql)
+        if len(selects) == 2:
             wrote.append(writer.execute("INSERT INTO item_keeps (item_id) VALUES (1)").rowcount)
 
     conn.set_trace_callback(write_in_the_middle)
@@ -573,6 +575,7 @@ def test_text_without_its_time_is_not_listed(conn, config) -> None:
 def test_expiry_matches_purge(conn, config) -> None:
     # 一覧が付ける消す時刻と、毎朝の purge が消す行が、同じ数え方か
     seed(conn)
+    conn.execute("UPDATE analyses SET source_language = 'en'")
     for days in (29, 31):
         conn.execute(
             "INSERT INTO dig_results (item_id, note_name, source_note_name, card_text,"

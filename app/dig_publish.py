@@ -5,7 +5,6 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
-import re
 import sqlite3
 import stat
 import threading
@@ -23,6 +22,7 @@ from app.export.neutralize import neutralize_note
 from app.export.obsidian import atomic_write
 from app.item_keep import is_kept
 from app.normalize import is_x_url
+from app.note_body import is_bilingual_note
 from app.vault_dir import VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VAULT_TIMEOUT_S, VaultGuard, VaultStalled
 
@@ -32,9 +32,6 @@ DEEPDIVE_FOLDER = "DeepDive"  # vault の folder 配下(書込先はここに限
 # 別の実行が握っていたら、この時間だけ待って諦める(ふだんの公開は数ミリ秒で終わる)
 _PUBLISH_LOCK_NAME = "dig-publish.lock"
 _PUBLISH_LOCK_WAIT_S = VAULT_TIMEOUT_S
-
-# 対訳のノートの名前(deepdive._dig_one)。日本語の記事では、同じ位置が「原文」になる
-_TRANSLATION_NOTE_NAME = re.compile(r"\d+-\d+-対訳-")
 
 
 class DigError(Exception):
@@ -154,9 +151,9 @@ def _dig_note_unit(
     run_id: str | None,
 ) -> _PendingNote:
     # X の投稿の対訳は作らない(deepdive._dig_one)。前の版がホストの別名で作った未公開の行は残さない
-    keep_translation = _TRANSLATION_NOTE_NAME.match(
-        row["source_note_name"] or ""
-    ) is not None and not is_x_url(row["canonical_url"])
+    keep_translation = is_bilingual_note(row["source_note_name"]) and not is_x_url(
+        row["canonical_url"]
+    )
 
     def mark() -> None:
         conn.execute(

@@ -46,6 +46,7 @@ from app.extraction.extractor import fetch_article_text
 from app.http import HttpClient
 from app.models import NewsEntry, link_host, parse_news_json
 from app.normalize import is_x_url
+from app.note_body import MATERIALS_HEADING
 from app.prompting import fill_template, load_writing_guide, sanitize, sanitize_body
 
 PROMPT_VERSION = "investigate-v002"
@@ -1263,7 +1264,7 @@ def render_note(
     if search is not None:
         body += ["", search_summary(search, x)]
     if materials:
-        body += ["", "## 材料"]
+        body += ["", MATERIALS_HEADING]
         body += [
             f"{m.number}. "
             f"{_md_link(m.url if m.kind == 'searched_post' else m.title or m.url, m.url)}"

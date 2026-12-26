@@ -1,4 +1,4 @@
-"""外のアプリへ渡す一覧(`intel reader list`。GH#763・ADR 0008)。
+"""外のアプリへ渡す一覧と全文(`intel reader list`・`reader get`。GH#763・GH#765・ADR 0008)。
 
 記事・ニュース・深掘り・調査と、依頼の状態を、版つきの JSON にする。形の正本は設計 07。
 
@@ -6,7 +6,8 @@
 - 変更は、項目ごとの中身の hash(rev)で見つける。相手が前に受け取った rev を渡すと、違う項目と、
   無くなった項目だけを返す。時刻で続きを取らないのは、時刻を残さずに変わるものがあるため
   (⭐ を外す、期限で消える、--force で作り直す)
-- 長い文は載せず、有るかどうかと rev・消す時刻だけを載せる
+- 一覧には長い文を載せず、有るかどうかと rev・消す時刻だけを載せる。全文は、一覧の id を指定して
+  取る。どちらも同じ所(_Reader)で組み立てるので、一覧に出ない文は、id を指定しても出ない
 - X の投稿の本文・原題・引用は渡さない。LLM が書いた見出しと要約は、投稿でも渡す
 - 取り下げた記事(withdrawals)と、それをもとに作ったものは出さず、相手に消させる
 """
@@ -22,12 +23,31 @@ from datetime import UTC, datetime, timedelta
 from app.config import Config
 from app.models import link_host, parse_focus_json, parse_news_json
 from app.normalize import is_x_url
+from app.note_body import (
+    DISCUSSION_FOOTER,
+    bilingual_body,
+    explainer_body,
+    investigation_body,
+    is_bilingual_note,
+)
 
 VERSION = 1
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 # 依頼の状態(ADR 0008 の決定 5)。届けたかどうかは状態に含めない
 _STATES = {"requested": "accepted", "running": "making", "done": "done", "failed": "failed"}
 _QUESTION_STATES = {"pending": "waiting", "answered": "answered", "failed": "failed"}
+# 項目が持ちうる長い文
+_KINDS = {
+    "article": ("translation",),
+    "dig": ("explainer", "bilingual"),
+    "investigation": ("note",),
+}
+# ノートの本文だけを取り出す(ノートでない translation は、そのまま渡す)
+_BODIES = {
+    "explainer": explainer_body,
+    "bilingual": bilingual_body,
+    "note": investigation_body,
+}
 
 
 def reader_list(
@@ -37,21 +57,14 @@ def reader_list(
     *,
     now: datetime | None = None,
 ) -> dict:
-    """一覧。known(id → 前に受け取った rev)を渡すと、変わった項目と無くなった項目だけにする。
-
-    すべての表を同じ時点で読む(途中の書き込みで、項目どうしの食い違いを出さない)。
-    """
+    """一覧。known(id → 前に受け取った rev)を渡すと、変わった項目と無くなった項目だけにする。"""
     known = known or {}
-    moment = (now or datetime.now(UTC)).astimezone(UTC)
-    conn.execute("BEGIN")
-    try:
-        entries, withdrawn = _Reader(conn, config, moment.strftime(_TIME)).entries()
-    finally:
-        conn.execute("ROLLBACK")
+    reader = _read(conn, config, now)
+    entries = reader.entries
     current = {entry["id"]: _rev(json.dumps(entry, sort_keys=True)) for entry in entries}
     return {
         "version": VERSION,
-        "generated_at": moment.strftime(_TIME),
+        "generated_at": reader.now,
         # 受け取った側の項目の数が、反映した後にこれと同じになる
         "total": len(entries),
         "entries": [
@@ -59,12 +72,37 @@ def reader_list(
             for entry in entries
             if known.get(entry["id"]) != current[entry["id"]]
         ],
-        "removed": [
-            {"id": key, "reason": "withdrawn" if key in withdrawn else "gone"}
-            for key in known
-            if key not in current
-        ],
+        "removed": [reader.removed(key) for key in known if key not in current],
     }
+
+
+def reader_get(
+    conn: sqlite3.Connection,
+    config: Config,
+    ids: Iterable[str],
+    *,
+    now: datetime | None = None,
+) -> dict:
+    """一覧の id を指定して、長い文の全文と、感想・質問・返事を取る。頼んだ順に返す。"""
+    reader = _read(conn, config, now)
+    found = {entry["id"]: entry for entry in reader.entries}
+    asked = list(dict.fromkeys(ids))
+    return {
+        "version": VERSION,
+        "generated_at": reader.now,
+        "entries": [reader.contents(found[key]) for key in asked if key in found],
+        "removed": [reader.removed(key) for key in asked if key not in found],
+    }
+
+
+def _read(conn: sqlite3.Connection, config: Config, now: datetime | None) -> _Reader:
+    """すべての表を同じ時点で読む(途中の書き込みで、項目どうしの食い違いを出さない)。"""
+    moment = (now or datetime.now(UTC)).astimezone(UTC)
+    conn.execute("BEGIN")
+    try:
+        return _Reader(conn, config, moment.strftime(_TIME))
+    finally:
+        conn.execute("ROLLBACK")
 
 
 def parse_known(text: str) -> dict[str, str]:
@@ -83,10 +121,38 @@ class _Reader:
 
     def __init__(self, conn: sqlite3.Connection, config: Config, now: str) -> None:
         self._conn = conn
-        self._now = now
+        self.now = now
         self._ttl = timedelta(days=config.retention.cache_ttl_days)
+        self._full_texts: dict[str, str] = {}  # rev → 全文
+        self._notes = self._load_notes()
+        self._questions = self._load_questions()
+        self._foreign = self._load_foreign()
+        self._expired = self._load_expired()
+        self.entries, self._withdrawn_ids = self._load_entries()
 
-    def entries(self) -> tuple[list[dict], set[str]]:
+    def removed(self, key: str) -> dict:
+        return {"id": key, "reason": "withdrawn" if key in self._withdrawn_ids else "gone"}
+
+    def contents(self, entry: dict) -> dict:
+        """項目 1 つの全文・感想・質問と、無い文の理由。"""
+        texts = entry.get("texts", [])
+        shown = {text["kind"] for text in texts}
+        return {
+            "id": entry["id"],
+            "texts": [text | {"markdown": self._full_texts[text["rev"]]} for text in texts],
+            "missing": [
+                {"kind": kind, "reason": self._why_missing(entry["id"], kind)}
+                for kind in _KINDS.get(entry["type"], ())
+                if kind not in shown
+            ],
+            "notes": self._notes.get(entry["id"], []),
+            "questions": self._questions.get(entry["id"], []),
+        }
+
+    def _why_missing(self, key: str, kind: str) -> str:
+        return "expired" if (key, kind) in self._expired else "absent"
+
+    def _load_entries(self) -> tuple[list[dict], set[str]]:
         """出す項目と、取り下げで出さない項目の id。"""
         digests = self._conn.execute(
             "SELECT id, digest_date, status, generated_at, sent_at, item_ids, bookmark_item_ids,"
@@ -147,6 +213,7 @@ class _Reader:
                 for position, _ in enumerate(parse_news_json(row["trend_json"]) or [], start=1)
             ],
             "focus": [topic.name for topic in parse_focus_json(row["focus_json"]) or []],
+            "notes": len(self._notes.get(f"digest:{row['id']}", [])),
         }
 
     def _articles(self, digests: Iterable[sqlite3.Row]) -> list[dict]:
@@ -191,11 +258,6 @@ class _Reader:
         ).fetchall()
         reactions = self._latest_signals("reaction")
         followups = self._latest_signals("followup_dig")
-        notes = dict(
-            self._conn.execute(
-                "SELECT item_id, count(*) FROM item_notes GROUP BY item_id"
-            ).fetchall()
-        )
         dig_requests = self._dig_requests()
         translation_requests = self._translation_requests()
         translations = self._translations()
@@ -206,7 +268,7 @@ class _Reader:
                 "read": followups.get(row["id"]) == "yes",
                 "dismissed": bool(row["dismissed"]),
                 "kept_at": row["kept_at"],
-                "notes": notes.get(row["id"], 0),
+                "notes": len(self._notes.get(f"article:{row['id']}", [])),
                 "dig_request": dig_requests.get(row["id"]),
                 "translation_request": translation_requests.get(row["id"]),
                 "texts": [] if is_x_url(row["canonical_url"]) else translations.get(row["id"], []),
@@ -256,6 +318,52 @@ class _Reader:
             ).fetchall()
         )
 
+    # --- 感想と質問 ---
+
+    def _load_notes(self) -> dict[str, list[dict]]:
+        """記事と配信への感想(古い順)。
+
+        深掘りカードへのリプライは、感想と質問の両方の台帳に入る。質問として受け付けたものは
+        深掘りの側に出すので、ここでは除く(読んだのまとめ確認と同じ。app/delivery/surveys.py)。
+        """
+        notes: dict[str, list[dict]] = {}
+        for row in self._conn.execute(
+            """
+            SELECT 'article:' || item_id AS owner, created_at, note, id FROM item_notes AS n
+            WHERE NOT EXISTS (
+                SELECT 1 FROM dig_questions AS q WHERE q.question_message_id = n.message_id
+            )
+            UNION ALL
+            SELECT 'digest:' || digest_id, created_at, note, id FROM digest_notes
+            ORDER BY owner, id
+            """
+        ):
+            notes.setdefault(row["owner"], []).append(
+                {"created_at": row["created_at"], "text": row["note"]}
+            )
+        return notes
+
+    def _load_questions(self) -> dict[str, list[dict]]:
+        """深掘りごとの、リプライ(質問・感想)とボタンの依頼と、その返事(受け付けた順)。"""
+        questions: dict[str, list[dict]] = {}
+        for row in self._conn.execute(
+            "SELECT dig_result_id, created_at, request, kind, question, status, answer,"
+            " answered_at"
+            " FROM dig_questions ORDER BY id"
+        ):
+            questions.setdefault(f"dig:{row['dig_result_id']}", []).append(
+                {
+                    "created_at": row["created_at"],
+                    "request": row["request"],
+                    "kind": row["kind"],
+                    "question": row["question"],
+                    "state": _QUESTION_STATES[row["status"]],
+                    "answer": (row["answer"] or "").removesuffix(DISCUSSION_FOOTER) or None,
+                    "answered_at": row["answered_at"],
+                }
+            )
+        return questions
+
     # --- 依頼の状態 ---
 
     def _dig_requests(self) -> dict[int, dict]:
@@ -296,14 +404,16 @@ class _Reader:
         texts: dict[int, list[dict]] = {}
         for row in self._conn.execute(
             """
-            SELECT item_id, translation_ja, translated_at AS made_at FROM item_translations
-            WHERE translation_ja IS NOT NULL
+            SELECT item_id, translation_ja, translated_at AS made_at, 0 AS dig
+            FROM item_translations WHERE translation_ja IS NOT NULL
             UNION ALL
-            SELECT item_id, translation_ja, created_at FROM dig_results
+            SELECT item_id, translation_ja, created_at, 1 FROM dig_results
             WHERE translation_ja IS NOT NULL
             ORDER BY made_at, translation_ja
             """
         ):
+            if row["dig"] and row["item_id"] not in self._foreign:
+                continue
             text = self._expiring_text("translation", row["translation_ja"], row["made_at"])
             if text is not None:
                 texts[row["item_id"]] = [text]
@@ -317,8 +427,68 @@ class _Reader:
         """
         if body is None or made_at is None:
             return None
-        expires_at = (datetime.strptime(made_at, _TIME) + self._ttl).strftime(_TIME)
-        return _text(kind, body, expires_at) if expires_at > self._now else None
+        expires_at = self._expires_at(made_at)
+        return self._text(kind, body, expires_at) if expires_at > self.now else None
+
+    def _expires_at(self, made_at: str) -> str:
+        return (datetime.strptime(made_at, _TIME) + self._ttl).strftime(_TIME)
+
+    def _load_foreign(self) -> set[int]:
+        """深掘りの対訳と、それから作った和訳を渡してよい記事(日本語以外と決まった Web の記事)。
+
+        深掘りは、言語を決めきれない記事(コードが本文より多い日本語の記事など)にも対訳を作る。
+        その対訳には日本語の原文が入るので渡さない。🇯🇵 和訳のボタンを付ける記事と同じ決め方
+        (item_translation_ledger.translation_source)で、判定は分析の行に残っている。
+        """
+        return {
+            row["id"]
+            for row in self._conn.execute(
+                """
+                SELECT items.id, items.canonical_url FROM items
+                WHERE items.id IN (SELECT item_id FROM dig_results) AND (
+                    SELECT source_language FROM analyses WHERE item_id = items.id
+                    ORDER BY analyzed_at DESC, id DESC LIMIT 1
+                ) <> 'ja'
+                """
+            )
+            if not is_x_url(row["canonical_url"])
+        }
+
+    def _load_expired(self) -> set[tuple[str, str]]:
+        """期限を過ぎた対訳・和訳を持っていた(項目の id, kind)。
+
+        文が残っているかでなく時刻で決め、purge の前と後で理由が変わらないようにする。
+        """
+        expired: set[tuple[str, str]] = set()
+        for row in self._conn.execute(
+            """
+            SELECT t.item_id, t.translated_at AS made_at, items.canonical_url,
+                   NULL AS dig_id, NULL AS note_name
+            FROM item_translations AS t JOIN items ON items.id = t.item_id
+            WHERE t.translated_at IS NOT NULL
+            UNION ALL
+            SELECT r.item_id, r.created_at, items.canonical_url, r.id, r.source_note_name
+            FROM dig_results AS r JOIN items ON items.id = r.item_id
+            """
+        ):
+            if is_x_url(row["canonical_url"]) or self._expires_at(row["made_at"]) > self.now:
+                continue
+            if row["dig_id"] is not None:
+                if row["item_id"] not in self._foreign or not is_bilingual_note(row["note_name"]):
+                    continue
+                expired.add((f"dig:{row['dig_id']}", "bilingual"))
+            expired.add((f"article:{row['item_id']}", "translation"))
+        return expired
+
+    def _text(self, kind: str, body: str | None, expires_at: str | None = None) -> dict | None:
+        """読める文の有無と rev。expires_at が None なら、期限なしで持ってよい文。"""
+        if body is not None and kind in _BODIES:
+            body = _BODIES[kind](body)
+        if not body:
+            return None
+        rev = _rev(body)
+        self._full_texts[rev] = body
+        return {"kind": kind, "rev": rev, "chars": len(body), "expires_at": expires_at}
 
     # --- ニュースと調査 ---
 
@@ -402,7 +572,7 @@ class _Reader:
                     "requested_at": row["requested_at"],
                     "finished_at": row["finished_at"],
                     "card": json.loads(row["card_json"]) if done and row["card_json"] else None,
-                    "texts": _present(_text("note", row["note_markdown"]) if done else None),
+                    "texts": _present(self._text("note", row["note_markdown"]) if done else None),
                 }
             )
         return entries
@@ -410,12 +580,6 @@ class _Reader:
     # --- 深掘り ---
 
     def _digs(self) -> list[dict]:
-        questions: dict[int, dict[str, int]] = {}
-        for row in self._conn.execute(
-            "SELECT dig_result_id, status, count(*) AS n FROM dig_questions GROUP BY 1, 2"
-        ):
-            counts = questions.setdefault(row["dig_result_id"], _no_questions())
-            counts[_QUESTION_STATES[row["status"]]] = row["n"]
         return [
             {
                 "id": f"dig:{row['id']}",
@@ -425,11 +589,11 @@ class _Reader:
                 "angle": row["angle"],
                 "review": row["review_status"],
                 "card": json.loads(row["card_json"]) if row["card_json"] else None,
-                "questions": questions.get(row["id"], _no_questions()),
+                "questions": _count_states(self._questions.get(f"dig:{row['id']}", [])),
                 "texts": _present(
-                    _text("explainer", row["kept_note_markdown"]),
+                    self._text("explainer", row["kept_note_markdown"]),
                     self._expiring_text("bilingual", row["bilingual"], row["created_at"])
-                    if not is_x_url(row["canonical_url"])
+                    if row["item_id"] in self._foreign
                     else None,
                 ),
             }
@@ -437,11 +601,9 @@ class _Reader:
                 # 書き出す前の行の source_note_markdown には、日本語の記事の原文もありうる。
                 # 書き出しの記帳で残るのは対訳だけ(app/dig_publish.py)なので、その後の行だけを使う
                 """
-                SELECT r.id, r.item_id, r.created_at, r.angle, r.review_status, r.card_json,
-                       r.kept_note_markdown, items.canonical_url,
-                       CASE WHEN r.published_at IS NOT NULL THEN r.source_note_markdown END
-                         AS bilingual
-                FROM dig_results AS r JOIN items ON items.id = r.item_id ORDER BY r.id
+                SELECT id, item_id, created_at, angle, review_status, card_json, kept_note_markdown,
+                       CASE WHEN published_at IS NOT NULL THEN source_note_markdown END AS bilingual
+                FROM dig_results ORDER BY id
                 """
             )
         ]
@@ -460,15 +622,11 @@ def _without(entry: dict, withdrawn: set[str]) -> dict:
     return entry
 
 
-def _text(kind: str, body: str | None, expires_at: str | None = None) -> dict | None:
-    """読める文の有無と rev。expires_at が None なら、期限なしで持ってよい文。"""
-    if body is None:
-        return None
-    return {"kind": kind, "rev": _rev(body), "chars": len(body), "expires_at": expires_at}
-
-
-def _no_questions() -> dict[str, int]:
-    return dict.fromkeys(_QUESTION_STATES.values(), 0)
+def _count_states(questions: list[dict]) -> dict[str, int]:
+    counts = dict.fromkeys(_QUESTION_STATES.values(), 0)
+    for question in questions:
+        counts[question["state"]] += 1
+    return counts
 
 
 def _present(*texts: dict | None) -> list[dict]:
