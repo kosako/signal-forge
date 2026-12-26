@@ -79,7 +79,8 @@ STATE_RUN_FAILURE_NOTIFIED_STAGES = "run_failure_notified_stages"
 STATE_FAILED_UPDATE_NOTIFIED = "failed_update_notified_date"
 STATE_SOURCE_REPORT_SENT = "source_report_sent_date"
 STATE_COST_CHECKED = "cost_checked_date"
-STATE_COST_NOTIFIED = "cost_notified"  # 知らせ終えた月と段階(costs.month_cost_alert の key)
+# 今月に知らせ終えたもの(costs.month_cost_alert の key。空白区切り)
+STATE_COST_NOTIFIED = "cost_notified"
 STATE_READ_CONFIRM_SENT = "read_confirm_sent_date"
 STATE_WEEKLY_SENT = "weekly_sent_date"
 # 想定外の例外で失敗した内蔵タイマー(GH#731)と子の見回り(GH#743)。{名前: 最後に失敗した時刻(UTC)}
@@ -642,10 +643,15 @@ def run_due_timers(
             _is_due(now, config.telegram.watchdog_time)
             and get_state(conn, STATE_COST_CHECKED) != today
         ):
-            alert = month_cost_alert(conn, config, now)
-            if alert is not None and get_state(conn, STATE_COST_NOTIFIED) != alert[0]:
-                api.send_message(_require_chat_id(config), escape_text(alert[1]))
-                set_state(conn, STATE_COST_NOTIFIED, alert[0])
+            # その日の watchdog の時刻で見る。送り直す間に UTC の月をまたいでも、同じ月を知らせる
+            hour, minute = map(int, config.telegram.watchdog_time.split(":"))
+            alert = month_cost_alert(conn, config, now.replace(hour=hour, minute=minute))
+            notified = (get_state(conn, STATE_COST_NOTIFIED) or "").split()
+            if alert is not None and alert[0] not in notified:
+                key, text = alert
+                api.send_message(_require_chat_id(config), escape_text(text))
+                this_month = [k for k in notified if k.split(":")[0] == key.split(":")[0]]
+                set_state(conn, STATE_COST_NOTIFIED, " ".join([*this_month, key]))
                 logger.info("費用の知らせを送った", extra={"stage": "poll"})
             set_state(conn, STATE_COST_CHECKED, today)
     with _isolate_timer(conn, "処理できなかった操作の通知", failures, logger, current_time):

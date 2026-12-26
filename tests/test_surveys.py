@@ -608,11 +608,27 @@ def test_month_cost_alert_is_sent_once_per_stage(conn, tmp_path) -> None:
     assert text.startswith("💰 10 月の費用が上限を超えそうです")
     assert "実績 $20.00(LLM $0.00 / X $20.00)" in text and "runbook §24" in text
     assert morning(12) == morning(13) == []
-    assert "上限 $25" in morning(14, cap=25)[0]  # 上限を変えたら、もう一度知らせる
+    assert "上限 $25.5" in morning(14, cap=25.5)[0]  # 上限を変えたら、もう一度知らせる
     assert morning(14) == []  # 見るのは 1 日 1 回
+    assert morning(15) == []  # 上限を戻しても、同じ知らせは繰り返さない
     spend(20)
-    assert "上限を超えました" in morning(15)[0]
-    assert morning(16) == []
+    assert "上限を超えました" in morning(16)[0]
+    assert morning(17) == []
+
+
+def test_month_cost_alert_keeps_the_month_when_resent_late(conn, tmp_path) -> None:
+    # 11 月 1 日の朝(UTC では 10 月 31 日)に送れず、UTC でも 11 月になってから送り直す
+    silence_watchdog(conn)
+    set_state(conn, STATE_WATCHDOG_NOTIFIED, "2026-11-01")
+    conn.execute(
+        "INSERT INTO collect_runs (source_id, status, estimated_cost_usd, started_at) "
+        "VALUES ((SELECT min(id) FROM sources), 'ok', 31, '2026-10-02T21:30:00Z')"
+    )
+    api = FakeApi()
+    now = datetime(2026, 11, 1, 10, 0, tzinfo=JST)
+    run_due_timers(conn, make_config(tmp_path), api, logger, now)
+    [(_, text)] = api.sent
+    assert text.startswith("💰 10 月の費用が上限を超えました")
 
 
 def test_watchdog_not_due_before_time(conn, tmp_path) -> None:

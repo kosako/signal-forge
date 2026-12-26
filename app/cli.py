@@ -1021,7 +1021,7 @@ def doctor(
             typer.echo(
                 f"当月実績 ${summary['spent_usd']:.2f}"
                 f"({llm_cost_text(summary)} / {x_cost_text(summary, config)})\n"
-                f"着地見込み ${summary['projected_usd']:.2f} / 上限 ${summary['cap_usd']:.0f}"
+                f"着地見込み ${summary['projected_usd']:.2f} / 上限 ${summary['cap_usd']:g}"
             )
         return
 

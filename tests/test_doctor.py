@@ -1437,6 +1437,7 @@ def test_month_cost_summary_uses_one_utc_month_at_boundary(
         ("2026-02-07T22:15:00Z", 7.5, None),  # 見込みがちょうど上限
         ("2026-02-02T22:15:00Z", 30.5, ("2026-02:over:30", "上限を超えました")),
         ("2026-02-28T22:15:00Z", 30, None),
+        ("2028-02-29T22:15:00Z", 30, None),  # 30 / 29 * 29 は、誤差で 30 をわずかに超える
         # JST では翌月 1 日の朝。UTC の前の月の締めとして見る
         ("2026-03-01T07:15:00+09:00", 31, ("2026-02:over:30", "2 月の費用が上限を超えました")),
     ],
@@ -1448,8 +1449,8 @@ def test_month_cost_alert_tells_pace_and_over(config_dir, tmp_path, now, spent, 
     conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'feed')")
     conn.execute(
         "INSERT INTO collect_runs (source_id, status, estimated_cost_usd, started_at) "
-        "VALUES (2, 'ok', ?, '2026-02-01T21:30:00Z')",
-        (spent,),
+        "VALUES (2, 'ok', ?, ? || '-02-01T21:30:00Z')",
+        (spent, now[:4]),
     )
     alert = month_cost_alert(conn, load_config(config_dir), datetime.fromisoformat(now))
     conn.close()

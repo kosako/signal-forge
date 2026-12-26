@@ -1346,10 +1346,11 @@ uv run intel doctor --cost
 | 減らすもの | 変える設定 | 減ったときの変化 |
 |---|---|---|
 | 分析の確かめ | `[analysis_review].monthly_cap_usd` を下げるか、`enabled = false` | Codex の分析を、別の LLM で確かめずに載せる |
-| X の収集 | `[x].daily_read_cap`・`[x_search].daily_read_cap` を下げる | X の投稿が減る。RSS は変わらない |
-| X の興味シグナル | `[x_signals].daily_read_cap` を下げる(0 で止まる) | ブックマーク・いいね・リポストの取り込みが遅れるか止まる |
+| X の収集 | `[x].daily_read_cap`・`[x_search].daily_read_cap` を下げる(検索は 1 スロットあたり 10 件まで) | X の投稿が減る。RSS は変わらない |
+| X の興味シグナル | `[x_signals].daily_read_cap` を下げる(5 件まで。0 で止まる) | ブックマーク・いいね・リポストの取り込みが遅れるか止まる |
 | 深掘りのレビュー | `[dig].review_monthly_cap_usd` を下げる | 達した後の解説は、レビューを通らない |
 | 出来事の調査の X | `[investigate].x_monthly_cap_usd` を下げる | 達した後の調査は、報道だけで調べる |
 | Codex の予備 | `[llm_fallback].monthly_cap_usd` を下げる | 達した後に Codex が失敗すると、その段は失敗か縮退になる |
 
+変えたら `uv run intel doctor` を動かし、設定を読めることを確かめる。下げすぎると、朝バッチも poller も起動できない。
 朝バッチは次の実行から新しい設定で動く。poller は設定を起動のときに読むので、§2 の手順で入れ直す。

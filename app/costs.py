@@ -134,7 +134,7 @@ def month_cost_text(summary: dict[str, float], config: Config) -> str:
     return (
         f"実績 ${summary['spent_usd']:.2f}({llm_cost_text(summary)} / "
         f"{x_cost_text(summary, config)})→ 着地見込み ${summary['projected_usd']:.2f} / "
-        f"上限 ${summary['cap_usd']:.0f}"
+        f"上限 ${summary['cap_usd']:g}"
     )
 
 
@@ -147,9 +147,10 @@ def month_cost_alert(
     """
     summary = month_cost_summary(conn, config, now)
     month = now.astimezone(UTC)
-    if summary["spent_usd"] > summary["cap_usd"]:
+    cap = summary["cap_usd"] + 1e-9  # 足し算と割り算の誤差で、ちょうどの額を超えたと数えない
+    if summary["spent_usd"] > cap:
         stage, title = "over", "上限を超えました"
-    elif summary["projected_usd"] > summary["cap_usd"] and month.day >= PACE_MIN_DAY:
+    elif summary["projected_usd"] > cap and month.day >= PACE_MIN_DAY:
         stage, title = "pace", "上限を超えそうです"
     else:
         return None
