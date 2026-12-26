@@ -60,7 +60,10 @@ def protected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     place.mkdir()
     (place / "intel.db").write_bytes(b"")
     (tmp_path / "link").symlink_to(place)
-    monkeypatch.setattr(conftest, "_PROTECTED", (os.path.realpath(place),))
+    (tmp_path / "outside.md").touch()
+    (place / "profile.md").symlink_to(tmp_path / "outside.md")
+    monkeypatch.setattr(conftest, "_PROTECTED", {str(place), os.path.realpath(place)})
+    monkeypatch.setattr(conftest, "_ABOVE", {str(tmp_path)})
     return place
 
 
@@ -72,6 +75,9 @@ def protected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         lambda place: sqlite3.connect(f"{(place / 'intel.db').as_uri()}?mode=ro", uri=True),
         lambda place: connect(Path(os.path.relpath(place / "intel.db"))),
         lambda place: (place.parent / "link" / "intel.db").write_text("x", encoding="utf-8"),
+        lambda place: (place / "profile.md").read_text(encoding="utf-8"),  # 外を指す link
+        lambda place: (place / "profile.md").unlink(),
+        lambda place: os.open(place.parent, os.O_RDONLY),  # 途中の directory の fd
         lambda place: (place / "logs").mkdir(),
         lambda place: os.listdir(place),
         lambda place: os.replace(place.parent / "missing", place / "intel.db"),
