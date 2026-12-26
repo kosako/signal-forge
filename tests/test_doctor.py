@@ -933,7 +933,8 @@ printf '{"content": "%s"}' "$(cat "${CODEX_HOME}/canary.txt")" > "${out}"
     ("listing", "expected"),
     [
         (
-            "shell_tool  stable  true\nnew_idea  under development  false\nitem_ids  removed  true\n",
+            "shell_tool  stable  true\nnew_idea  under development  false\n"
+            "item_ids  removed  true\n",
             None,
         ),
         ("new_tool  stable  true\nshell_tool  stable  true\n", "既定で有効: new_tool"),
