@@ -1033,7 +1033,8 @@ Codex が書いた記事の分析(見出し・要約・点・分類など)を、
 3. 月の費用が増えるので、`[budget].monthly_cap_usd`(doctor #9 の上限)も見直す。1 日 200 件で月 $20 前後が増える。
 4. `uv run intel doctor` で #2 が PASS になること(キーが無いと FAIL)。
 
-朝バッチと `intel analyze` は毎回 config を読むので、poller の入れ直しは要らない。
+朝バッチと `intel analyze` は毎回 config を読む。poller は、月の費用の知らせ(§24)に起動のときの上限を使うので、
+上限のどちらかを変えたら §2 の手順で入れ直す。
 
 **「⚠️ 今日の分析のうち N 件は、Claude が確かめていません(Codex の値のまま)」が届いたら**:
 
@@ -1331,3 +1332,26 @@ rm "$bad.broken"
 ```sh
 db=~/.local/share/intel/intel.db && [ -f "$db" ] && sqlite3 -init /dev/null "$db" "UPDATE dig_results SET kept_note_markdown = NULL WHERE kept_note_markdown NOT LIKE '---%'; SELECT changes();"
 ```
+
+## 24. 月の費用が上限を超えそうだと知らされたとき(GH#780・設計 03 §7)
+
+有料の呼び出しの合計が、`config.toml` の `[budget].monthly_cap_usd`(既定 $30)を超えそうか、超えた。
+この上限では何も止まらない。内訳は知らせに載る。今の額は、次で見られる。
+
+```sh
+uv run intel doctor --cost
+```
+
+その額でよければ、`[budget].monthly_cap_usd` を上げる。減らすなら、多い経路から次のどれかを変える。
+
+| 減らすもの | 変える設定 | 減ったときの変化 |
+|---|---|---|
+| 分析の確かめ | `[analysis_review].monthly_cap_usd` を下げるか、`enabled = false` | Codex の分析を、別の LLM で確かめずに載せる |
+| X の収集 | `[x].daily_read_cap`・`[x_search].daily_read_cap` を下げる(検索は 1 スロットあたり 10 件まで) | X の投稿が減る。RSS は変わらない |
+| X の興味シグナル | `[x_signals].daily_read_cap` を下げる(5 件まで。0 で止まる) | ブックマーク・いいね・リポストの取り込みが遅れるか止まる |
+| 深掘りのレビュー | `[dig].review_monthly_cap_usd` を下げる | 達した後の解説は、レビューを通らない |
+| 出来事の調査の X | `[investigate].x_monthly_cap_usd` を下げる | 達した後の調査は、報道だけで調べる |
+| Codex の予備 | `[llm_fallback].monthly_cap_usd` を下げる | 達した後に Codex が失敗すると、その段は失敗か縮退になる |
+
+変えたら `uv run intel doctor` を動かし、設定を読めることを確かめる。下げすぎると、朝バッチも poller も起動できない。
+朝バッチは次の実行から新しい設定で動く。poller は設定を起動のときに読むので、§2 の手順で入れ直す。

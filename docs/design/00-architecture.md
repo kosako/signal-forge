@@ -65,6 +65,7 @@ app/
   purge.py        # purge 段(期限切れ本文の削除。設計 01 §6)
   backup.py       # backup 段(日次バックアップ。設計 05 §5)
   doctor.py       # intel doctor の検査(設計 05 §2)
+  costs.py        # 当月の費用の集計と、上限を超えそうなときの知らせ(読み取りだけ。設計 03 §7・GH#780)
   config.py       # config.toml + .env の読込・検証(Pydantic Settings 相当の薄い自前)
   db.py           # sqlite3 接続・migrations/ 適用ランナー・薄いリポジトリ層
   production.py   # 本番の checkout と本番の DB の見分け(db.py と doctor が使う。設計 01 §10・GH#745)
@@ -151,6 +152,7 @@ tests/
   - digest 段(`digest/builder.py`)は選抜に `ranking/` を使う(選抜は digest の一部。設計 03 §6)
   - X の興味シグナル(`connectors/x_signals.py`)は、ブックマークを深掘りのキューに積む(`dig.py`)。カードへの返事(`dig_answer.py`)も、調べ直しの依頼を同じ規則でキューに積む(`dig.py`。GH#137)
   - ソースの健康(`source_health.py` の連続の失敗の知らせと週 1 回の健康診断)を、doctor と poller の内蔵タイマー(`delivery/surveys.py`)が使う。🔖 保存節の表示件数(`BOOKMARK_SECTION_MAX`)は、Markdown と Telegram で揃えるため `delivery/telegram.py` が `digest/builder.py` から読む
+  - 費用の集計(`costs.py`)は、doctor・`intel doctor --cost`・poller の内蔵タイマー(`delivery/surveys.py`)が使う
   - `doctor.py` は検査のために各段を読む
 - 外部 I/O(httpx・feedparser・trafilatura・LLM CLI)は connectors/extraction/analysis/delivery の内側に閉じ込め、models の語彙(items, documents, …)に変換してから外へ出す。
 - パイプラインはソース非依存: connectors が items さえ作れば、X を止めても RSS+手動 URL だけで全段が動く(撤退・縮退シナリオの前提)。
