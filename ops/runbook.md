@@ -124,8 +124,11 @@ rm -rf "${TMP_DIR}"
    ```
    #6 が PASS になることを見る。FAIL なら更新しない(launchd のジョブは今の版のまま動き続ける)。#8 は、
    launchd の codex と版が違うので WARN になる。手順 3 の後に消える。
-   #6 が「外すかを決めていない機能」か「外す指定が効かなくなった機能」を挙げて WARN になったら、更新の前に
-   `app/analysis/llm.py` を直す。要らない道具を足す機能は `_DISABLED_FEATURES` に、ほかは `_KEPT_FEATURES` に加える。
+   #6 が WARN になったら、更新の前に `app/analysis/llm.py` を直す。
+   - 「外すかを決めていない機能」は、要らない道具を足すものを `_DISABLED_FEATURES` に、ほかを `_KEPT_FEATURES` に加える。
+   - 「外す指定が効かなくなった機能」は、`_DISABLED_FEATURES` から名前を消す。同じ道具を足す別の名前の機能が
+     `codex features list` に無いかを見て、あればその名前を `_DISABLED_FEATURES` に加える。
+
    最後に、新しい版でもう一度確かめ、道具の名前を上の控えと比べてから、一時的な場所を消す:
    ```sh
    PATH="${CODEX_TRY}/bin:${PATH}" uv run intel doctor
@@ -138,8 +141,10 @@ rm -rf "${TMP_DIR}"
    PATH の上の `codex` をそのまま使うので、入れた時点から新しい版で動く。朝バッチ(06:30 から終わるまで)の
    間は避ける。
 3. もう一度 `uv run intel doctor` を流し、#6 が PASS になることを確かめる。FAIL なら上の確かめた版に戻す
-   (`npm install -g @openai/codex@0.177.4`)。codex か node の dir が変わったときは、この節の手順で plist を
-   作り直し、morning と poller の両方を入れ直す(§11 の 2)。
+   (`npm install -g @openai/codex@0.177.4`)。手順 2 で code も反映していたら、code も反映の前の commit に戻し、
+   前の版と前の code で #6 が PASS になることを見る(片方だけを戻すと、起動できないことがある)。
+   codex か node の dir が変わったときは、この節の手順で plist を作り直し、morning と poller の両方を入れ直す
+   (§11 の 2)。
 4. 上の「確かめた版」の行と、`app/analysis/llm.py` の `_KEPT_FEATURES` のコメントの版を、新しい版に書き換える。
 
 **doctor #8 が「codex が違う」か「codex を起動できない」を出したら**(GH#794):
