@@ -390,7 +390,8 @@ def _disabled_tool_args() -> list[str]:
     args: list[str] = []
     for feature in _DISABLED_FEATURES:
         args += ["--disable", feature]
-    return [*args, "-c", 'web_search="disabled"']
+    # 機能の名前は版で変わるので、子 agent は設定の側でも止める(GH#782)
+    return [*args, "-c", "agents.enabled=false", "-c", 'web_search="disabled"']
 
 
 def _ephemeral_codex_home(base: Path) -> str:

@@ -193,8 +193,8 @@ def test_engine_command_isolation_flags(tmp_path: Path) -> None:
         "goals",
         "sleep_tool",
     }
-    web = argv.index('web_search="disabled"')
-    assert argv[web - 1] == "-c"
+    for setting in ('web_search="disabled"', "agents.enabled=false"):
+        assert argv[argv.index(setting) - 1] == "-c"
 
 
 def test_engine_launch_failure_raises_unavailable(tmp_path: Path) -> None:
