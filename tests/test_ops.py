@@ -1,3 +1,4 @@
+import logging
 import os
 import plistlib
 import re
@@ -9,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from app.backup import backup_daily
+from app.config import AnalysisConfig, Config, StorageConfig
 from app.db import MIGRATIONS_DIR, apply_migrations, connect
 from app.production import LAUNCHD_JOBS
 
@@ -88,8 +91,7 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
     if shutil.which("sqlite3") is None:
         pytest.skip("sqlite3 CLI が必要")
 
-    steps = RUNBOOK.read_text(encoding="utf-8").split("**復旧手順**", 1)[1].split("\n### ", 1)[0]
-    blocks = {part.split("\n", 1)[0]: code_blocks(part) for part in steps.split("\n#### ")[1:]}
+    blocks = restore_blocks()
     check = blocks["アーカイブを展開して確かめる"][-1]
     [move] = blocks["手順 4. 確かめた DB を配置する"]
 
@@ -131,10 +133,11 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
         input=script,
         text=True,
         capture_output=True,
-        env={**os.environ, "DB_PATH": str(db_path), "RESTORE_DIR": str(restore_dir)},
+        env={"PATH": os.environ["PATH"], "DB_PATH": str(db_path), "RESTORE_DIR": str(restore_dir)},
         check=False,
     )
 
+    saved = list(db_path.parent.glob("*.pre-restore.*"))
     if restored_db == "valid":
         assert result.returncode == 0, result.stderr
         connection = sqlite3.connect(db_path)
@@ -142,18 +145,212 @@ def test_restore_checks_db_before_moving_existing_files(tmp_path: Path, restored
             assert connection.execute("SELECT value FROM sentinel").fetchone() == ("restored",)
         finally:
             connection.close()
-        assert Path(f"{db_path}.pre-restore").read_bytes() == b"existing database"
+        [saved_dir] = saved
+        assert (saved_dir / "intel.db").read_bytes() == b"existing database"
         for suffix, contents in sidecars.items():
-            assert Path(f"{db_path}{suffix}.pre-restore").read_bytes() == contents
+            assert (saved_dir / f"intel.db{suffix}").read_bytes() == contents
             assert not Path(f"{db_path}{suffix}").exists()
     else:
         assert result.returncode != 0
         assert "復旧を停止" in result.stdout
         assert db_path.read_bytes() == b"existing database"
-        assert not Path(f"{db_path}.pre-restore").exists()
+        assert saved == []
         for suffix, contents in sidecars.items():
             assert Path(f"{db_path}{suffix}").read_bytes() == contents
-            assert not Path(f"{db_path}{suffix}.pre-restore").exists()
+
+
+@pytest.mark.parametrize("has_db", [False, True])
+def test_restore_from_real_archive_into_home_without_config(tmp_path: Path, has_db: bool) -> None:
+    """実際の世代を、~/.config の無い HOME へ、手順の順に 2 回戻す(GH#792・#793・#795)。"""
+    if shutil.which("sqlite3") is None:
+        pytest.skip("sqlite3 CLI が必要")
+    home = tmp_path / "home"
+    old = tmp_path / "old"  # 世代を作った Mac
+    (old / "conf").mkdir(parents=True)
+    (old / "conf" / "config.toml").write_text("", encoding="utf-8")
+    (old / "conf" / ".env").write_text("TELEGRAM_BOT_TOKEN=tok\n", encoding="utf-8")
+    (old / "conf" / ".env").chmod(0o644)
+    (old / "my-profile.md").write_text("profile", encoding="utf-8")
+    config = Config(
+        config_dir=old / "conf",
+        analysis=AnalysisConfig(profile_path=str(old / "my-profile.md")),
+        storage=StorageConfig(
+            db_path=str(old / "intel.db"), backup_dir=str(home / "Backups" / "intel")
+        ),
+    )
+    conn = connect(old / "intel.db")
+    try:
+        conn.execute("CREATE TABLE sentinel (value TEXT)")
+        conn.execute("INSERT INTO sentinel VALUES ('backup')")
+        archive = backup_daily(conn, config, logging.getLogger("test-ops"))
+    finally:
+        conn.close()
+
+    db_path = home / ".local" / "share" / "intel" / "intel.db"
+    suffixes = ("", "-wal", "-shm", ".migrate.incomplete")
+    if has_db:
+        db_path.parent.mkdir(parents=True)
+        for suffix in suffixes:
+            Path(f"{db_path}{suffix}").write_text(f"original{suffix}", encoding="utf-8")
+
+    blocks = restore_blocks()
+    names = list(blocks)
+    # 手順 0 は、launchd と、本番も含めた process の一覧に触れるので動かさない
+    assert names[0].startswith("手順 0.") and names[-1].startswith("手順 8.")
+    steps = "".join(block for name in names[1:-1] for block in blocks[name])
+    date = archive.name.removeprefix("intel-").removesuffix(".tar.gz")
+    steps = steps.replace("<日付>", date).replace("<ファイル名>", "my-profile.md")
+    cleanup = "".join(blocks[names[-1]])
+    log = tmp_path / "uv.log"
+    write_tool(tmp_path / "bin" / "uv", 'echo "$*" >> "${TEST_TMP}/uv.log"')
+
+    def run(script: str) -> str:
+        # 手順は HOME の下を動かして消すので、一時の HOME だけを渡す。引数の無い mktemp -d は
+        # TMPDIR を見ない(macOS)ので、展開先も一時の場所に作らせる
+        guard = """[ "${HOME}" = "${TEST_HOME}" ] || exit 99
+mktemp() {
+  if [ $# -eq 1 ]; then command mktemp -d "${TEST_TMP}/extract.XXXXXX"; else command mktemp "$@"; fi
+}
+"""
+        result = subprocess.run(
+            ["sh"],
+            input=guard + script,
+            text=True,
+            capture_output=True,
+            env={
+                "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+                "HOME": str(home),
+                "TEST_HOME": str(home),
+                "TEST_TMP": str(tmp_path),
+            },
+            cwd=tmp_path,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+    def restored() -> str:
+        conn = sqlite3.connect(db_path)
+        try:
+            [(value,)] = conn.execute("SELECT value FROM sentinel").fetchall()
+            conn.execute("UPDATE sentinel SET value = 'after first restore'")
+            conn.commit()
+            return value
+        finally:
+            conn.close()
+
+    assert "復旧を停止" not in run(steps)
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "run intel doctor --cost",
+        "run intel doctor",
+    ]
+    settings = home / ".config" / "intel"
+    assert sorted(path.name for path in settings.iterdir()) == [
+        ".env",
+        "config.toml",
+        "interest-profile.md",
+    ]
+    modes = [path.stat().st_mode & 0o777 for path in (settings / ".env", db_path, db_path.parent)]
+    assert modes == [0o600, 0o600, 0o700]
+    assert not Path(f"{db_path}.migrate.incomplete").exists()
+    assert not list(tmp_path.glob("extract.*"))  # .env を含む展開先を残さない
+    assert restored() == "backup"
+
+    # 別の日付でやり直しても、最初の退避(元の DB)は残る
+    [first] = db_path.parent.glob("*.pre-restore.*")
+    assert "復旧を停止" not in run(steps)
+    assert restored() == "backup"
+    assert {path.name: path.read_text(encoding="utf-8") for path in first.iterdir()} == (
+        {f"intel.db{suffix}": f"original{suffix}" for suffix in suffixes} if has_db else {}
+    )
+    saved = sorted(db_path.parent.glob("*.pre-restore.*"))
+    assert len(saved) == 2
+    [second] = [path for path in saved if path != first]
+    conn = sqlite3.connect(second / "intel.db")
+    try:
+        assert conn.execute("SELECT value FROM sentinel").fetchone() == ("after first restore",)
+    finally:
+        conn.close()
+
+    # 前の手順の退避も消し、名前が似ているだけのものは残す
+    for suffix in ("", "-wal", "-shm", ".migrate.incomplete"):
+        Path(f"{db_path}{suffix}.pre-restore").touch()
+    (db_path.parent / "intel.db.pre-restore.copying.ABCDEF").mkdir()
+    others = [
+        "intel.db.pre-restore-notes.md",
+        "intel.db.pre-restore.20261226-070000.ABCDEF.md",
+        "intel.db.pre-restore.20261226-070000.bak.01",
+        "intel.db.pre-restore.copying.01.bak",
+        "intel.db.pre-restore.notes",
+        "intel.db.test.pre-restore.20261226-070000.ABCDEF",
+    ]
+    for name in others:
+        (db_path.parent / name).mkdir()
+    not_dir = "intel.db.pre-restore.20261226-080000.ABCDEF"
+    (db_path.parent / not_dir).touch()
+    run(cleanup)
+    assert sorted(path.name for path in db_path.parent.iterdir()) == sorted(
+        ["intel.db", not_dir, *others]
+    )
+    (db_path.parent / "intel.db.pre-restore").mkdir()  # ファイルでないもの
+    run(cleanup)
+    assert (db_path.parent / "intel.db.pre-restore").is_dir()
+
+
+@pytest.mark.parametrize("failing", ["cp", "rm"])
+def test_restore_retry_keeps_existing_db_files_together(tmp_path: Path, failing: str) -> None:
+    """退避の途中で失敗してやり直しても、元の一式は、いちばん古い退避にそろって残る(GH#792)。"""
+    [move] = restore_blocks()["手順 4. 確かめた DB を配置する"]
+    db_path = tmp_path / "current" / "intel.db"
+    db_path.parent.mkdir()
+    originals = {
+        f"intel.db{s}": f"original{s}" for s in ("", "-wal", "-shm", ".migrate.incomplete")
+    }
+    for name, text in originals.items():
+        (db_path.parent / name).write_text(text, encoding="utf-8")
+    restore_dir = tmp_path / "extracted"
+    restore_dir.mkdir()
+    (restore_dir / "intel.db").write_text("restored", encoding="utf-8")
+    # 1 回目だけ、一式の途中で失敗する
+    first = '[ ! -e "${TEST_TMP}/failed" ] && touch "${TEST_TMP}/failed"'
+    write_tool(
+        tmp_path / "bin" / failing,
+        f'case "$*" in *-wal*) {first} && /bin/rm -f -- "$3" && exit 1 ;; esac\nexec /bin/rm "$@"'
+        if failing == "rm"
+        else f'case "$2" in *-wal) {first} && exit 1 ;; esac\nexec /bin/cp "$@"',
+    )
+
+    def run() -> str:
+        return subprocess.run(
+            ["sh"],
+            input="RESTORE_OK=1\nRESTORE_PLACED=\n" + move,
+            text=True,
+            capture_output=True,
+            env={
+                "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+                "DB_PATH": str(db_path),
+                "RESTORE_DIR": str(restore_dir),
+                "TEST_TMP": str(tmp_path),
+            },
+            check=False,
+        ).stdout
+
+    assert "復旧を停止" in run()
+    assert (restore_dir / "intel.db").exists()
+    assert db_path.exists() is (failing == "cp")
+    assert all((db_path.parent / name).exists() for name in originals if name != "intel.db")
+    assert run() == ""
+    assert db_path.read_text(encoding="utf-8") == "restored"
+    finished = [path for path in db_path.parent.glob("*.pre-restore.2*")]
+    whole = [{f.name: f.read_text(encoding="utf-8") for f in path.iterdir()} for path in finished]
+    assert originals in whole
+    assert len(whole) == (1 if failing == "cp" else 2)
+
+
+def restore_blocks() -> dict[str, list[str]]:
+    """復旧手順の見出しごとの command。"""
+    steps = RUNBOOK.read_text(encoding="utf-8").split("**復旧手順**", 1)[1].split("\n### ", 1)[0]
+    return {part.split("\n", 1)[0]: code_blocks(part) for part in steps.split("\n#### ")[1:]}
 
 
 def code_blocks(text: str) -> list[str]:

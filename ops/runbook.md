@@ -303,7 +303,7 @@ fi
 if [ "${RESTORE_UNPACKED}" = 1 ]; then
   if [ ! -f "${RESTORE_DIR}/intel.db" ]; then
     echo "復旧を停止: 展開先に intel.db がありません"
-  elif integrity="$(sqlite3 "file:${RESTORE_DIR}/intel.db?mode=ro&immutable=1" 'PRAGMA integrity_check;')"; then
+  elif integrity="$(cd "${RESTORE_DIR}" && sqlite3 -init /dev/null -noheader -list 'file:intel.db?mode=ro&immutable=1' 'PRAGMA integrity_check;')"; then
     if [ "${integrity}" = "ok" ]; then
       RESTORE_OK=1
     else
@@ -323,7 +323,10 @@ fi
 
 ```sh
 if [ "${RESTORE_OK}" = 1 ]; then
-  if ! cp -a "${RESTORE_DIR}/config/." "${HOME}/.config/intel/"; then
+  if ! mkdir -p "${HOME}/.config/intel"; then
+    echo "復旧を停止: 設定類の配置先を作れません"
+    RESTORE_OK=
+  elif ! cp -a "${RESTORE_DIR}/config/." "${HOME}/.config/intel/"; then
     echo "復旧を停止: 設定類を配置できません"
     RESTORE_OK=
   elif ! chmod 600 "${HOME}/.config/intel/.env"; then
@@ -388,18 +391,30 @@ DB_PATH="${HOME}/.local/share/intel/intel.db"
 #### 手順 4. 確かめた DB を配置する
 
 古い WAL と SHM は、復元した本体と一緒に使わない。migration の印(`.migrate.incomplete`)も、残すと手順 5 で配置した DB の
-`.bak` を取れないため、一緒に退避する。
+`.bak` を取れないため、一緒に退避する。退避先は、復旧のたびに `<DB>.pre-restore.<日時>.<乱数>` の directory を新しく作る。
+復旧をやり直しても前の退避は残り、いちばん古いものが、最初に復旧する前の DB になる。一式を
+`<DB>.pre-restore.copying.<乱数>` へコピーし終えてから、その名前に変えて元のファイルを消す。`copying` の付いた退避は、
+途中で止まった不完全なもの。元のファイルは残っているので、手順 0 からやり直せる。
 
 ```sh
 if [ "${RESTORE_OK}" = 1 ]; then
-  if mkdir -p "${DB_PATH%/*}"; then
+  if mkdir -p "${DB_PATH%/*}" && RESTORE_COPYING="$(mktemp -d "${DB_PATH}.pre-restore.copying.XXXXXX")"; then
     for suffix in "" "-wal" "-shm" ".migrate.incomplete"; do
-      if [ -f "${DB_PATH}${suffix}" ] && ! mv "${DB_PATH}${suffix}" "${DB_PATH}${suffix}.pre-restore"; then
+      if [ -f "${DB_PATH}${suffix}" ] && ! cp -p "${DB_PATH}${suffix}" "${RESTORE_COPYING}/"; then
         echo "復旧を停止: 既存 DB 一式を退避できません"
         RESTORE_OK=
         break
       fi
     done
+    if [ "${RESTORE_OK}" = 1 ]; then
+      if ! mv "${RESTORE_COPYING}" "${DB_PATH}.pre-restore.$(date +%Y%m%d-%H%M%S).${RESTORE_COPYING##*.}"; then
+        echo "復旧を停止: 退避の名前を変えられません"
+        RESTORE_OK=
+      elif ! rm -f -- "${DB_PATH}" "${DB_PATH}-wal" "${DB_PATH}-shm" "${DB_PATH}.migrate.incomplete"; then
+        echo "復旧を停止: 退避した既存 DB を取り除けません"
+        RESTORE_OK=
+      fi
+    fi
     if [ "${RESTORE_OK}" = 1 ]; then
       if mv "${RESTORE_DIR}/intel.db" "${DB_PATH}"; then
         if chmod 700 "${DB_PATH%/*}" && chmod 600 "${DB_PATH}"; then
@@ -412,7 +427,7 @@ if [ "${RESTORE_OK}" = 1 ]; then
       fi
     fi
   else
-    echo "復旧を停止: DB の配置先を作れません"
+    echo "復旧を停止: DB の配置先か、既存 DB の退避先を作れません"
   fi
 else
   echo "復旧を停止: 展開した DB の確認が済んでいません"
@@ -448,9 +463,54 @@ else
 fi
 ```
 
-問題が無ければ、launchd を再 bootstrap する(§2)。
+問題が無ければ、launchd を再 bootstrap する(§2)。別の日付でやり直すなら、手順 7 で展開先を消してから、
+手順 0 へ戻る。
 
-Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成部分は DB から書き出せる(ただし通常の `intel run` の export が書くのは当日分と、まだ反映していない感想のある分だけで、過去分を一括では書き直さない)が、DeepDive ノートと、ノートに足した手書きのメモ・take は vault にしか無いので、vault は別に保全する(設計 05 §5)。
+#### 手順 7. 展開したファイルを消す
+
+展開先には `.env` と X の token が入っている。途中でやめるときも、同じ端末で消す。
+
+```sh
+if [ -n "${RESTORE_DIR}" ] && rm -rf -- "${RESTORE_DIR}"; then
+  RESTORE_DIR=
+else
+  echo "展開先を消せていません: ${RESTORE_DIR}"
+fi
+```
+
+#### 手順 8. 退避した DB を消す
+
+次の朝バッチまで通り、前の DB から取り出すものが無いと決めたら消す。退避した DB には、期限を過ぎた X の投稿の本文も
+残り、日次バックアップ後の掃除の対象にもならないので、長く置かない。`DB_PATH` は手順 2 と同じ値にする。
+先に、消すものを見る。選ぶのは、手順 4 が作る名前の directory と、GH#792 より前の手順で退避した 4 つのファイルだけ。
+zsh の `no matches found` は、手順 4 の退避が無いことを示す。
+
+```sh
+DB_PATH="${HOME}/.local/share/intel/intel.db"
+saved_restores() {
+  for saved in "${DB_PATH}.pre-restore" "${DB_PATH}-wal.pre-restore" \
+    "${DB_PATH}-shm.pre-restore" "${DB_PATH}.migrate.incomplete.pre-restore"; do
+    if [ -f "${saved}" ]; then "$@" "${saved}"; fi
+  done
+  for saved in "${DB_PATH}.pre-restore."*; do
+    case "${saved#"${DB_PATH}.pre-restore."}" in
+      copying.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]|\
+      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9])
+        if [ -d "${saved}" ]; then "$@" "${saved}"; fi
+        ;;
+    esac
+  done
+}
+saved_restores ls -ld
+```
+
+一覧のとおりでよければ、同じ端末で消す。
+
+```sh
+saved_restores rm -rf --
+```
+
+Obsidian Vault はバックアップ対象外。Daily / Items ノートの生成部分は DB から書き出せる(ただし通常の `intel run` の export が書くのは当日分と、まだ反映していない感想のある分だけで、過去分を一括では書き直さない)。DeepDive ノートの本文は、解説と調査なら DB にも残る。対訳が残るのは、X の投稿を除き、本文が日本語以外と決まった記事の分だけで、`[retention].cache_ttl_days`(既定 30 日)で消える。どれも、公開した後のノートを DB から書き直すコマンドは無い。日本語の記事の原文ノート、GH#762 より前に公開した調査、GH#762 より前で取り込んでいない解説(§23)、ノートに足した手書きのメモ・take は vault にしか無い。vault は別に保全する(設計 05 §5)。
 
 ### migration が途中で失敗したとき
 
