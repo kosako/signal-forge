@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +14,8 @@ from typer.testing import CliRunner
 from app.cli import app
 from app.config import Config
 from app.db import apply_migrations, connect
+from app.item_translation import run_translations
+from app.purge import purge_expired
 from app.reader_list import reader_list
 from tests.test_delivery import add_digest, add_item
 
@@ -429,10 +432,6 @@ def test_text_without_its_time_is_not_listed(conn, config) -> None:
 
 def test_expiry_matches_purge(conn, config) -> None:
     # 一覧が付ける消す時刻と、毎朝の purge が消す行が、同じ数え方か
-    import logging
-
-    from app.purge import purge_expired
-
     seed(conn)
     for days in (29, 31):
         conn.execute(
@@ -472,22 +471,23 @@ def test_post_text_never_comes_out(conn, config, url) -> None:
 
 
 @pytest.mark.parametrize(
-    ("url", "original"),
+    ("url", "title", "original"),
     [
-        ("https://x.com/i/web/status/1", None),
-        ("https://mobile.x.com/u/status/1", None),
-        ("https://a.example/post", "原題"),
+        ("https://x.com/i/web/status/1", "原題", None),
+        ("https://mobile.x.com/u/status/1", "原題", None),
+        ("https://x.com/i/web/status/1", "見出し", None),  # 短い投稿では、同じ文になることがある
+        ("https://a.example/post", "原題", "原題"),
     ],
 )
-def test_headline_and_summary_are_listed_for_posts_too(conn, config, url, original) -> None:
+def test_headline_and_summary_are_listed_for_posts_too(conn, config, url, title, original) -> None:
     # LLM が書いた見出しと要約は、投稿でも渡す(ADR 0008)。渡さないのは投稿の原題
-    item_id = add_item(conn, url, title="原題", title_ja="見出し", summary="要約の文")
+    item_id = add_item(conn, url, title=title, title_ja="見出し", summary=title)
     add_digest(conn, [item_id])
 
     article = entries(conn, config)[f"article:{item_id}"]
 
     shown = (article["title"], article["original_title"], article["summary"])
-    assert shown == ("見出し", original, "要約の文")
+    assert shown == ("見出し", original, title)
 
 
 def test_source_text_of_unpublished_dig_is_not_listed(conn, config) -> None:
@@ -693,11 +693,35 @@ def test_command_prints_only_changes_in_ascii(conn, config, tmp_path) -> None:
     assert [entry["id"] for entry in changed["entries"]] == ["article:1"]
 
 
-@pytest.mark.parametrize("known", ["", "[]", '{"article:1": 1}', "{"])
+@pytest.mark.parametrize("known", ["", "[]", '{"article:1": 1}', "{", "[" * 20000])
 def test_command_rejects_broken_known(conn, config, known) -> None:
     result = run(config, "--known", "-", stdin=known)
     assert (result.exit_code, result.stdout) == (2, "")
     assert "--known を読めない" in result.stderr
+
+
+@pytest.mark.parametrize("sent", [True, False])
+def test_expired_translation_stays_done_whether_or_not_it_was_sent(conn, config, sent) -> None:
+    # 送り終える前に期限が来ると、次の実行が台帳の依頼を failed に閉じる。できたことは変わらない
+    seed(conn)
+    conn.execute(
+        "INSERT INTO item_translations (item_id, reply_to_message_id, status, requested_at,"
+        " translation_ja, translated_at, sent_parts, sent_at)"
+        " VALUES (2, 5, 'done', '2026-11-01T00:00:00Z', '訳', '2026-11-01T00:01:00Z', ?, ?)",
+        (int(sent), "2026-11-01T00:02:00Z" if sent else None),
+    )
+    log = logging.getLogger("test")
+    purge_expired(conn, config, log)
+    run_translations(conn, config, pytest.fail, lambda *_: None, log)  # LLM は呼ばない
+    status = conn.execute("SELECT status FROM item_translations").fetchone()[0]
+    assert status == ("done" if sent else "failed")
+
+    article = entries(conn, config)["article:2"]
+    assert article["translation_request"] == {
+        "state": "done",
+        "requested_at": "2026-11-01T00:00:00Z",
+    }
+    assert article["texts"] == []
 
 
 def test_command_neither_waits_nor_blocks_a_writer(conn, config, db_path) -> None:

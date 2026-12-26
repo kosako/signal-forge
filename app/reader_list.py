@@ -64,7 +64,10 @@ def reader_list(
 
 def parse_known(text: str) -> dict[str, str]:
     """相手が持っている項目の id → rev。形が違えば ValueError。"""
-    data = json.loads(text)
+    try:
+        data = json.loads(text)
+    except RecursionError:
+        raise ValueError("入れ子が深すぎる") from None
     if not isinstance(data, dict) or not all(isinstance(rev, str) for rev in data.values()):
         raise ValueError("id と rev の文字列の組ではない")
     return data
@@ -238,11 +241,16 @@ class _Reader:
         }
 
     def _translation_requests(self) -> dict[int, dict]:
-        """記事ごとの最新の和訳の依頼。"""
+        """記事ごとの最新の和訳の依頼。
+
+        送り終える前に期限で消えた和訳は、台帳では failed になる。訳した時刻があれば、できたとする
+        (届けたかどうかで状態を変えない)。
+        """
         return {
-            row["item_id"]: {"state": _STATES[row["status"]], "requested_at": row["requested_at"]}
+            row["item_id"]: {"state": _STATES[row["state"]], "requested_at": row["requested_at"]}
             for row in self._conn.execute(
-                "SELECT item_id, status, requested_at FROM item_translations ORDER BY id"
+                "SELECT item_id, iif(translated_at IS NOT NULL, 'done', status) AS state,"
+                " requested_at FROM item_translations ORDER BY id"
             )
         }
 
