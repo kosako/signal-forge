@@ -271,6 +271,53 @@ mktemp() {{
     assert sorted(path.name for path in db_path.parent.iterdir()) == ["intel.db"]
 
 
+@pytest.mark.parametrize("failing", ["cp", "rm"])
+def test_restore_retry_keeps_existing_db_files_together(tmp_path: Path, failing: str) -> None:
+    """退避の途中で失敗してやり直しても、元の一式は、いちばん古い退避にそろって残る(GH#792)。"""
+    [move] = restore_blocks()["手順 4. 確かめた DB を配置する"]
+    db_path = tmp_path / "current" / "intel.db"
+    db_path.parent.mkdir()
+    originals = {
+        f"intel.db{s}": f"original{s}" for s in ("", "-wal", "-shm", ".migrate.incomplete")
+    }
+    for name, text in originals.items():
+        (db_path.parent / name).write_text(text, encoding="utf-8")
+    restore_dir = tmp_path / "extracted"
+    restore_dir.mkdir()
+    (restore_dir / "intel.db").write_text("restored", encoding="utf-8")
+    # 1 回目だけ、一式の途中で失敗する
+    once = f'[ -e "{tmp_path}/failed" ] || {{ touch "{tmp_path}/failed"; %s exit 1; }}'
+    write_tool(
+        tmp_path / "bin" / failing,
+        f'case "$*" in *-wal*) {once % "/bin/rm -f -- $3;"} ;; esac\nexec /bin/rm "$@"'
+        if failing == "rm"
+        else f'case "$2" in *-wal) {once % ""} ;; esac\nexec /bin/cp "$@"',
+    )
+
+    def run() -> str:
+        return subprocess.run(
+            ["sh"],
+            input="RESTORE_OK=1\nRESTORE_PLACED=\n" + move,
+            text=True,
+            capture_output=True,
+            env={
+                "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+                "DB_PATH": str(db_path),
+                "RESTORE_DIR": str(restore_dir),
+            },
+            check=False,
+        ).stdout
+
+    assert "復旧を停止" in run()
+    assert (restore_dir / "intel.db").exists()
+    assert run() == ""
+    assert db_path.read_text(encoding="utf-8") == "restored"
+    finished = [path for path in db_path.parent.glob("*.pre-restore.2*")]
+    whole = [{f.name: f.read_text(encoding="utf-8") for f in path.iterdir()} for path in finished]
+    assert originals in whole
+    assert len(whole) == (1 if failing == "cp" else 2)
+
+
 def restore_blocks() -> dict[str, list[str]]:
     """復旧手順の見出しごとの command。"""
     steps = RUNBOOK.read_text(encoding="utf-8").split("**復旧手順**", 1)[1].split("\n### ", 1)[0]
