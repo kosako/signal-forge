@@ -62,6 +62,9 @@ AR = "تخيّل أن يلعب البرنامج اللعبة بدلًا منك �
         # URL の直後に続く日本語は、URL の一部として捨てない(GH#765)
         ("https://example.org/で公開しました。 " + EN, None),
         ("Kubernetes（https://example.org/）で移した手順です。 " + EN, None),
+        # ASCII でない文字を含む URL も、URL 全体を言語の根拠にしない
+        (EN + " https://example.org/東京", "en"),
+        ("https://example.org/café\n" * 10, None),
         # 英語の技術の見出しの単位・略語の 1 つ(em・dos)だけで外国語にしない
         ("CSS em units explained", "en"),
         ("DOS memory management explained", "en"),
@@ -94,6 +97,8 @@ AR = "تخيّل أن يلعب البرنامج اللعبة بدلًا منك �
         "url-parts",
         "japanese-after-url",
         "japanese-after-bracketed-url",
+        "kanji-in-url",
+        "non-ascii-url-only",
         "en-unit",
         "en-acronym",
         "one-letter",
@@ -157,6 +162,11 @@ def test_language_mark(language, expected) -> None:
         (EN + ' "これは引用です"', True),
         ("https://example.org/ガイド", True),
         ("ﾊﾝｶｸ", True),
+        (EN + "「" + chr(0x31F0) + "」", True),  # 小さいク(アイヌ語の表記)
+        (EN + "「" + chr(0x1B001) + "」", True),  # 昔の仮名のイェ
+        (EN + "「" + chr(0x1B002) + "」", True),  # 変体仮名
+        (EN + " 5㌔", True),  # 1 字にまとめたカタカナ
+        (EN + " ㋐", True),  # 丸で囲んだカタカナ
         (EN, False),
         (ZH, False),
         ("", False),
