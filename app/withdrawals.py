@@ -59,18 +59,24 @@ def is_withdrawn_post(conn: sqlite3.Connection, tweet_id: str) -> bool:
 
 
 def is_withdrawn_url(conn: sqlite3.Connection, url: str) -> bool:
-    """正規化した URL(normalize_url の戻り値)の記事か投稿が取り下げ済みか。
-
-    同じ文の記事に重ねた行(duplicate)は、親の記事が取り下げ済みのときも当たる。
-    """
+    """正規化した URL(normalize_url の戻り値)の記事か投稿が取り下げ済みか。"""
     if url.startswith(_POST_URL) and is_withdrawn_post(conn, url.removeprefix(_POST_URL)):
         return True
+    return withdrawn_item_at(conn, url) is not None
+
+
+def withdrawn_item_at(conn: sqlite3.Connection, url: str) -> int | None:
+    """正規化した URL の記事が取り下げ済みなら、その items.id。取り下げていなければ None。
+
+    同じ文の記事に重ねた行(duplicate)は、親の記事が取り下げ済みなら、親の id を返す。
+    """
     # path の無い URL は、今は root の / を付けるが、GH#682 より前の行は付けないまま残る(設計 01 §4)
     split = urlsplit(url)
     old = urlunsplit(split._replace(path="")) if split.path == "/" else url
     row = conn.execute(
-        "SELECT EXISTS (SELECT 1 FROM items WHERE items.canonical_url IN (?, ?) AND ("
-        f"{withdrawn_item('items.id')} OR {withdrawn_item('items.dup_of_item_id')})) AS found",
+        "SELECT w.ref_id FROM items JOIN withdrawals AS w"
+        " ON w.kind = 'item' AND w.ref_id IN (items.id, items.dup_of_item_id)"
+        " WHERE items.canonical_url IN (?, ?) ORDER BY w.ref_id LIMIT 1",
         (url, old),
     ).fetchone()
-    return bool(row["found"])
+    return None if row is None else row["ref_id"]

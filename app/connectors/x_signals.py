@@ -68,7 +68,7 @@ from app.normalize import (
     normalize_text_for_hash,
     normalize_url,
 )
-from app.withdrawals import is_withdrawn_post, is_withdrawn_url
+from app.withdrawals import is_withdrawn_post, withdrawn_item_at
 
 API_BASE = "https://api.x.com/2"
 PAGE_MAX = 100  # 各エンドポイントの 1 ページ上限
@@ -420,8 +420,7 @@ def _collect_kind(
                     continue  # self_rt の通常投稿・引用(読取は消費済み)
                 # 取り下げた投稿の文を、新しい行で戻さない(設計 07 §7)。既にある行は下へ進め、
                 # 既知到達の打ち切りを変えない
-                post = ref_tweets.get(row[0], {}) if kind == "self_rt" else tweet
-                withdrawn = _is_withdrawn(conn, row[0], post)
+                withdrawn = is_withdrawn_post(conn, row[0])
                 if withdrawn and not _is_recorded(conn, kind, row[0]):
                     continue
                 inserted = conn.execute(
@@ -472,16 +471,6 @@ def _collect_kind(
             "> CAST(x_signal_cursors.since_id AS INTEGER)",
             (str(max_wrapper_id),),
         )
-
-
-def _is_withdrawn(conn: sqlite3.Connection, tweet_id: str, post: dict) -> bool:
-    """投稿か、投稿がリンクする記事(ブックマークを保存する先)が、取り下げ済みか。
-
-    初めて見る投稿は、どの記事を指すかが DB にまだ無いので、リンク先の URL で見る。同じ投稿が別の
-    操作(いいね・リポスト)で届いても同じ答えになるように、どの kind でも同じに見る。
-    """
-    target = _bookmark_target({**post, "id": tweet_id})[1]
-    return is_withdrawn_post(conn, tweet_id) or is_withdrawn_url(conn, target)
 
 
 def _is_recorded(conn: sqlite3.Connection, kind: str, tweet_id: str) -> bool:
@@ -602,6 +591,16 @@ def _link_bookmark_item(
     ).fetchone()
     if row is None or row["item_id"] is not None:
         return  # 行が無い(INSERT 直後なので想定外)/ 紐付け済み
+    withdrawn_id = withdrawn_item_at(conn, _bookmark_target(tweet)[1])
+    if withdrawn_id is not None:
+        # 取り下げた記事を指す。記事を new に戻さず、キューにも入れない。行は記事に結び付けて残し、
+        # 同じ投稿のいいね・リポストを、この結び付きで見分ける(withdrawn_signal)。抜粋は残さない
+        conn.execute(
+            "UPDATE x_signals SET item_id = ?, text_excerpt = NULL "
+            "WHERE kind = 'bookmark' AND tweet_id = ?",
+            (withdrawn_id, str(tweet["id"])),
+        )
+        return
     item_id, raw_payload = _itemize_bookmark(conn, source_id, tweet, users)
     conn.execute(
         "UPDATE x_signals SET item_id = ? WHERE kind = 'bookmark' AND tweet_id = ?",
@@ -725,7 +724,6 @@ def _first_external_link(tweet: dict) -> str | None:
         if not expanded:
             continue
         try:
-            expanded.encode()  # 単独のサロゲートを含む URL は、DB に渡すと例外になる
             host = (urlsplit(expanded).hostname or "").lower()
         except ValueError:
             # 括弧の不整合な netloc などで分解できないリンクは候補から外す(外部リンクが
