@@ -92,11 +92,16 @@ NO_TEXT = {
 
 def test_every_column_that_can_hold_text_is_classified(conn) -> None:
     """列を足したら、記事の文が入るかを決めて、どれか 1 つに入れる(時刻と日付の列は除く)。"""
-    tables = [row["name"] for row in conn.execute("SELECT name FROM pragma_table_list")]
+    tables = {
+        row["name"]: row["strict"]
+        for row in conn.execute("SELECT name, strict FROM pragma_table_list")
+        if not row["name"].startswith("sqlite_")
+    }
+    # STRICT の table では、INTEGER と REAL の列に文は入らない
+    assert all(tables.values())
     columns = {
         (table, row["name"])
         for table in tables
-        if not table.startswith("sqlite_")
         for row in conn.execute("SELECT name, type FROM pragma_table_info(?)", (table,))
         if row["type"] not in ("INTEGER", "REAL") and not row["name"].endswith(("_at", "_date"))
     }
@@ -202,6 +207,7 @@ def candidate(report: str, label: str) -> str:
         f"{POST}1234",
         "https://twitter.com/someone/status/1234?s=20",
         "https://mobile.twitter.com/someone/status/1234/photo/1",
+        "https://mobile.x.com/someone/status/1234",
     ],
 )
 def test_a_post_is_found_by_its_whole_id(conn, ref) -> None:
@@ -213,6 +219,17 @@ def test_a_post_is_found_by_its_whole_id(conn, ref) -> None:
     targets = find_targets(conn, [ref])
     assert (targets.items, targets.posts, targets.missing) == ([saved], ["1234"], [])
     assert text_rows(conn, targets)["x_signals"] == 1
+
+
+def test_a_post_saved_under_another_host_name_is_found(conn) -> None:
+    saved = add_item(conn, "https://mobile.x.com/someone/status/1234")
+    add_item(conn, "https://mobile.x.com/someone/status/12345")
+    add_item(conn, "https://a.example/status/1234")
+    add_signal(conn, "like", "1234")
+    for ref in ("1234", "https://mobile.x.com/someone/status/1234"):
+        targets = find_targets(conn, [ref])
+        assert (targets.items, targets.posts) == ([saved], ["1234"])
+    assert find_targets(conn, [], [saved]).posts == ["1234"]
 
 
 @pytest.mark.parametrize(
@@ -270,6 +287,9 @@ def test_the_same_text_is_a_candidate_unless_there_is_no_text(conn) -> None:
     add_item(conn, "https://a.example/5", text="別の文")
     assert candidate(render_withdraw(conn, ["https://a.example/1"]), "同じ文の") == str(same)
     assert candidate(render_withdraw(conn, ["https://a.example/3"]), "同じ文の") == "なし"
+    # URL を読めなかった記事は、hash を空で持つ
+    conn.execute("UPDATE items SET content_hash = '' WHERE id <> ?", (same,))
+    assert candidate(render_withdraw(conn, ["https://a.example/3"]), "同じ文の") == "なし"
 
 
 def test_investigations_that_used_the_article_are_targets(conn) -> None:
@@ -285,7 +305,13 @@ def test_investigations_that_used_the_article_are_targets(conn) -> None:
     [
         ("1234", f"{POST}1234", f"{POST}12345"),
         ("https://a.example/w/A_(b)", "https://a.example/w/A_(b)", "https://a.example/w/A_"),
-        ("https://a.example/?a=1&lt=2", "https://a.example/?a=1&lt=2", "https://a.example/?a=1"),
+        ("https://a.example/?a=1&lt=2", "https://a.example/?a=1&lt=2", "https://a.example/?a=1<=2"),
+        (
+            "https://a.example/?a=1&nbsp=2",
+            "https://a.example/?a=1&nbsp=2",
+            "https://a.example/?a=1",
+        ),
+        ("https://a.example/a<b", "https://a.example/a<b", "https://a.example/a"),
     ],
 )
 def test_investigations_with_the_url_in_materials_are_candidates(conn, ref, same, other) -> None:
@@ -298,17 +324,19 @@ def test_investigations_with_the_url_in_materials_are_candidates(conn, ref, same
     assert candidate(render_withdraw(conn, [ref], [], [found]), label) == "なし"
 
 
-def test_materials_are_compared_with_the_url_before_it_was_resolved(conn) -> None:
-    add_item(conn, "https://a.example/p", url="https://short.example/1")
-    found = add_investigation(conn, [], note=note_with("https://short.example/1"))
-    report = render_withdraw(conn, ["https://a.example/p"])
-    assert candidate(report, "材料に同じ URL がある調査") == str(found)
+def test_materials_are_compared_with_the_url_before_and_after_it_was_resolved(conn) -> None:
+    urls = ("https://short.example/1", "https://a.example/p")
+    item = add_item(conn, urls[1], url=urls[0])
+    found = [add_investigation(conn, [], note=note_with(url)) for url in urls]
+    report = render_withdraw(conn, [], [item])
+    assert candidate(report, "材料に同じ URL がある調査") == ", ".join(map(str, found))
 
 
 def test_materials_are_read_even_when_the_note_escapes_every_link(conn) -> None:
-    note = note_with("https://b.example/", "https://a.example/p").replace("://", "&#58;//")
-    found = add_investigation(conn, [], note=note.replace("[", "&#91;"))
-    report = render_withdraw(conn, ["https://a.example/p"])
+    url = "https://a.example/p[1]"
+    note = note_with("https://b.example/", url).replace("://", "&#58;//").replace("[", "&#91;")
+    found = add_investigation(conn, [], note=note)
+    report = render_withdraw(conn, [url])
     assert candidate(report, "材料に同じ URL がある調査") == str(found)
 
 
@@ -496,6 +524,17 @@ def test_command_only_reads_the_db(conn, tmp_path) -> None:
     assert result.exit_code == 0, result.output
     assert "取り下げの対象(DB には書いていない)" in result.output
     assert (tmp_path / "intel.db").read_bytes() == before
+
+
+def test_command_never_migrates_the_db(tmp_path) -> None:
+    db_path = tmp_path / "intel.db"
+    old = sqlite3.connect(db_path)
+    old.execute("PRAGMA user_version = 1")
+    old.close()
+    before = db_path.read_bytes()
+    result = run(tmp_path, "1234")
+    assert (result.exit_code, db_path.read_bytes()) == (1, before)
+    assert "DB が読めない" in result.output
 
 
 @pytest.mark.parametrize("args", [(), ("not a url",), ("--item", "5"), ("--investigation", "5")])

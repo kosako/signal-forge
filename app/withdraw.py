@@ -11,9 +11,9 @@ import re
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from html import unescape
+from urllib.parse import urlsplit, urlunsplit
 
-from app.normalize import UrlError, content_hash, normalize_url
+from app.normalize import UrlError, content_hash, is_x_url, normalize_url
 from app.note_body import MATERIALS_HEADING
 from app.withdrawals import POST_URL, stored_urls
 
@@ -69,7 +69,10 @@ TEXT_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
 
 _LINK_IN_NOTE = re.compile(r"\]\((https?://[^)\s]+)\)")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # 端末の制御に使われる文字(C0・DEL・C1)
-_NO_TEXT_HASH = content_hash("")  # 文の無い記事の hash。どの記事とも同じ文ではない
+# 文の無い記事と、URL を読めなかった記事(app/collect.py)の hash。どの記事とも同じ文ではない
+_NO_TEXT_HASHES = f"('', '{content_hash('')}')"
+# リンクを見分けきれなかったノートで、app/export/neutralize.py が書き換えた記号
+_ESCAPED_IN_NOTE = {"&#58;": ":", "&#91;": "[", "&lt;": "<"}
 
 
 @dataclass(frozen=True)
@@ -116,12 +119,21 @@ def find_targets(
     _require(conn, "news_investigations", investigation_ids)
     found, asked, missing = set(item_ids), set(), []
     for ref in refs:
-        url = normalize_url(POST_URL + ref if ref.isascii() and ref.isdigit() else ref)
+        url = _canonical(POST_URL + ref if ref.isascii() and ref.isdigit() else ref)
         asked.add(url)
         rows = conn.execute(
             "SELECT id FROM items WHERE canonical_url IN (?, ?) OR url IN (?, ?)",
             (*stored_urls(url), url, ref),
         ).fetchall()
+        if url.startswith(POST_URL):  # normalize_url がそろえない host のまま残る行も探す
+            like = f"%/status%/{url.removeprefix(POST_URL)}%"
+            rows += [
+                row
+                for row in conn.execute(
+                    "SELECT id, canonical_url FROM items WHERE canonical_url LIKE ?", (like,)
+                )
+                if _url_key(row["canonical_url"]) == url
+            ]
         found.update(row["id"] for row in rows)
         signals = conn.execute(
             "SELECT 1 FROM x_signals WHERE ? = ? || tweet_id LIMIT 1", (url, POST_URL)
@@ -135,7 +147,8 @@ def find_targets(
         " WHERE id IN (SELECT value FROM json_each(?))) ORDER BY id",
         (json.dumps(sorted(found)),),
     ).fetchall()
-    urls = asked | {row["canonical_url"] for row in items}
+    urls = asked | {row[column] for row in items for column in ("url", "canonical_url")}
+    keys = {_url_key(url) for url in urls} - {None}
     ids = [row["id"] for row in items]
     investigations = conn.execute(
         "SELECT id FROM news_investigations WHERE id IN (SELECT value FROM json_each(?))"
@@ -145,9 +158,9 @@ def find_targets(
     ).fetchall()
     return Targets(
         items=ids,
-        posts=sorted(url.removeprefix(POST_URL) for url in urls if url.startswith(POST_URL)),
+        posts=sorted(key.removeprefix(POST_URL) for key in keys if key.startswith(POST_URL)),
         investigations=[row["id"] for row in investigations],
-        urls={_url_key(url) for url in urls | {row["url"] for row in items}} - {None},
+        urls=keys,
         missing=missing,
     )
 
@@ -172,10 +185,17 @@ def text_rows(conn: sqlite3.Connection, targets: Targets) -> dict[str, int]:
     return counts
 
 
+def _canonical(url: str) -> str:
+    """normalize_url の形。normalize_url がそろえない X の host(mobile.x.com など)もそろえる。"""
+    if is_x_url(url):
+        url = urlunsplit(urlsplit(url)._replace(netloc="x.com"))
+    return normalize_url(url)
+
+
 def _url_key(url: str) -> str | None:
-    """調査のノートが括弧と空白と記号を変えて書いた URL とも一致する形。読めない URL は None。"""
+    """調査のノートが括弧と空白を変えて書いた URL とも一致する形。読めない URL は None。"""
     try:
-        key = normalize_url(unescape(url))
+        key = _canonical(url)
     except UrlError:
         return None
     return key.replace("%28", "(").replace("%29", ")").replace("%20", " ")
@@ -255,7 +275,7 @@ def _candidates(conn: sqlite3.Connection, targets: Targets) -> list[tuple[str, l
             ids(
                 "SELECT id FROM items WHERE content_hash IN ("
                 f"SELECT content_hash FROM items WHERE id {_ITEMS})"
-                f" AND content_hash <> '{_NO_TEXT_HASH}' AND id NOT {_ITEMS} ORDER BY id"
+                f" AND content_hash NOT IN {_NO_TEXT_HASHES} AND id NOT {_ITEMS} ORDER BY id"
             ),
         ),
         (
@@ -291,8 +311,9 @@ def _candidates(conn: sqlite3.Connection, targets: Targets) -> list[tuple[str, l
 
 def _material_urls(note: str) -> set[str | None]:
     section = note.partition(f"\n{MATERIALS_HEADING}\n")[2]
-    # リンクを見分けきれなかったノートは、記号を文字参照に変えて残している(app/export/neutralize.py)
-    return {_url_key(url) for url in _LINK_IN_NOTE.findall(unescape(section))}
+    for escaped, char in _ESCAPED_IN_NOTE.items():
+        section = section.replace(escaped, char)
+    return {_url_key(url) for url in _LINK_IN_NOTE.findall(section)}
 
 
 def _join(values: Iterable[object]) -> str:
