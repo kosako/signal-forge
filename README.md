@@ -240,23 +240,25 @@ git pull --ff-only \
 途中で失敗したら、poller を起動せずに原因を直し、この block だけをやり直す。更新をやめるときは、次で前のコードと依存関係に戻す。
 
 ```sh
-git reset --keep "${before}" && uv sync && uv run intel doctor
+git reset --keep "${before}" && uv sync && PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
 ```
 
 doctor の #3 が PASS なら、poller を起動する。「台帳の不整合」なら、更新の途中で朝バッチなどが新しいコードで動き、migration を適用している。poller を起動せず、[runbook §7 の手順](ops/runbook.md#台帳がコードより先に進んだとき)で DB を戻す。
 
 更新が終わったら、`git diff` の出力で分かれる。
 
-- `ops/launchd/` に差分があれば、plist の雛形が変わっている。runbook §2 で morning も bootout し、§1 で plist を作り直してから、§2 で 2 つとも bootstrap する。コピーして配置しているので、雛形の変更は自動では反映されない。そのあと `uv run intel doctor` で確かめる。
+- `ops/launchd/` に差分があれば、plist の雛形が変わっている。runbook §2 で morning も bootout し、§1 で plist を作り直してから、§2 で 2 つとも bootstrap する。コピーして配置しているので、雛形の変更は自動では反映されない。そのあと、下の block の 2 行目の doctor で確かめる。
 - `ops/launchd/` に差分が無ければ、poller を起動する。
 
 ```sh
 launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.intel.poller.plist"
-uv run intel doctor
+PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
 ```
 
+更新の後の doctor は、ジョブ用の codex で動かす。普段使いの codex で動かすと、ジョブの codex が新しいコードの起動引数を受け付けるかが分からない。
+
 - `migrations/` に差分があれば、未適用の migration は poller の起動時(または次の朝バッチ)に当たり、最初の適用前に DB の `.bak`(DB と同じディレクトリの `intel.db.bak`)が自動で取られる。doctor の #3 が PASS であることを確かめる。途中で失敗したときは [runbook §7 の手順](ops/runbook.md#migration-が途中で失敗したとき)を参照する。
-- doctor の #6 が `LLMUnavailableError` で FAIL したら、ジョブ用の codex を [runbook §1](ops/runbook.md) の手順で更新する。普段使いの codex で確かめているときは、先にジョブ用の codex で確かめ直す(同じ節)。新しいコードが無効化する codex の機能名を増やすことがあり、古い codex はその起動引数を受け付けない(原因の見分け方は「はじめかた」の手順 7)。
+- doctor の #6 が `LLMUnavailableError` で FAIL したら、ジョブ用の codex を [runbook §1](ops/runbook.md) の手順で更新する。新しいコードが無効化する codex の機能名を増やすことがあり、古い codex はその起動引数を受け付けない(原因の見分け方は「はじめかた」の手順 7)。
 - 朝バッチは次の起動で新しいコードを使う。
 - poller の起動を忘れていると、doctor の #8 が WARN になり、翌朝に Telegram でも知らせる([runbook §20](ops/runbook.md#20-受信デーモンの停止を知らされたときgh528))。
 

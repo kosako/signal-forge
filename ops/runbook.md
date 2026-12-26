@@ -35,9 +35,14 @@
 すでに plist を入れてある Mac を切り替えるときも、この節を最初から行い、最後に morning と poller を入れ直す(§11 の 2)。
 
 ```sh
-npm install -g --prefix "${HOME}/.local/share/intel-codex" @openai/codex@0.177.4
-"${HOME}/.local/share/intel-codex/bin/codex" --version
+npm install -g --prefix "${HOME}/.local/share/intel-codex" @openai/codex@0.177.4 \
+  && [ "$("${HOME}/.local/share/intel-codex/bin/codex" --version)" = "codex-cli 0.177.4" ] \
+  && echo "ジョブ用の codex を入れた"
 ```
+
+「ジョブ用の codex を入れた」と出なければ、先へ進まない。前に入れた版が残っていると、次の手順はその版で通ってしまう。
+Node.js の要らない単体の実行ファイルを使うときは、`npm install` の代わりに、その版の実行ファイルを
+`~/.local/share/intel-codex/bin/codex` に置き、同じように版を見る。
 
 `ops/launchd/*.plist` の `__PLACEHOLDER__` を実環境の値に置換し、一時ディレクトリで
 lint を通してから `~/Library/LaunchAgents/` へ**コピー**する(symlink は macOS が
@@ -104,7 +109,7 @@ rm -rf "${TMP_DIR}"
 
 - 対応する配布の形は 2 つ。npm の `@openai/codex`(`codex` は node で動く script なので Node.js が要る)と、
   Node.js の要らない単体の実行ファイル。上の手順は `codex` の先頭行で見分け、npm 版のときだけ node の dir も
-  PATH に入れる。単体の実行ファイルを使うときは、`~/.local/share/intel-codex/bin/codex` に置く。
+  PATH に入れる。
 - 動作と隔離(`intel doctor` #6)を確かめた版は `codex-cli 0.177.4`(`codex --version` の表示。
   2026-12-18 に、launchd に入れた plist の PATH の下で #6 が PASS)。
 - 対応の範囲: 実装は `--strict-config`・permission profile のキー・`--disable` で外す feature 名に頼る
@@ -153,14 +158,18 @@ rm -rf "${TMP_DIR}"
    終わるまで)の間は避ける。手順 1 で `_DISABLED_FEATURES` を直したときは、その code の反映と続けて行う(今の版は、
    知らない名前を外す指定で起動できない):
    ```sh
-   npm install -g --prefix "${HOME}/.local/share/intel-codex" @openai/codex@<新しい版>
-   PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
+   npm install -g --prefix "${HOME}/.local/share/intel-codex" @openai/codex@<新しい版> \
+     && [ "$("${HOME}/.local/share/intel-codex/bin/codex" --version)" = "codex-cli <新しい版>" ] \
+     && PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
    ```
-3. #6 が PASS になり、#8 に「codex が違う」が出ないことを見る。FAIL なら、この節の最初の手順で、
+   単体の実行ファイルなら、今の実行ファイルを別の名前で控えてから、手順 1 で確かめたものと入れ替える。戻すときは控えを
+   元の名前に戻す。
+3. doctor が動き、#6 が PASS になり、#8 に「codex が違う」も「codex を起動できない」も出ないことを見る。doctor が
+   動かなかったら、入れるところで失敗している。どれかを満たさなければ、この節の最初の手順で、
    確かめた版に戻す。手順 2 で code も反映していたら、code も反映の前の commit に戻し、前の版と前の code で #6 が PASS に
    なることを見る(片方だけを戻すと、起動できないことがある)。
-4. この節の「確かめた版」と最初の手順の版、`app/analysis/llm.py` の `_KEPT_FEATURES` のコメントの版を、新しい版に
-   書き換える。
+4. この節の「確かめた版」と最初の手順の版、README の「必要なもの」の版、`app/analysis/llm.py` の `_KEPT_FEATURES` の
+   コメントの版を、新しい版に書き換える。
 
 **doctor #8 が「codex が違う」か「codex を起動できない」を出したら**(GH#794):
 
@@ -171,7 +180,8 @@ shell の PATH の codex を確かめるので、普段使いの codex だけを
 PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
 ```
 
-- #6 が PASS になり、「codex が違う」が消えれば、ジョブの codex は確かめた版のまま。直すものは無い。
+- #6 が PASS になり、「codex が違う」も「codex を起動できない」も出なければ、ジョブの codex は確かめた版のまま。
+  直すものは無い。
 - まだ出るときは、plist の PATH がジョブ用の codex か node を指していない。この節の手順で plist を作り直し、morning と
   poller の両方を入れ直す(§11 の 2)。
 
@@ -216,7 +226,7 @@ FDA を付与する:
 
 ## 5. セットアップ後の確認
 
-1. `uv run intel doctor` — #8(launchd 2ジョブ)が PASS になる。FAIL/WARN が残る項目を解消する。
+1. `PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor` — #8(launchd 2ジョブ)が PASS になる。FAIL/WARN が残る項目を解消する。
 2. 受信デーモン: Telegram でボタン付きメッセージに反応し、`✓` が付くこと。
 3. **翌朝の無人配信**: 朝バッチ後にダイジェストが Telegram に届き、
    `~/.local/state/intel/logs/morning.log` に当日 run の JSON 行があること
@@ -1222,7 +1232,8 @@ rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
    失敗した処理の名前・例外の型・発生した file と行は、`poller.log` の「定時の処理 … 失敗」の ERROR で分かる。
 3. 原因を直し、`launchctl kickstart -k` で poller を起動し直す。1 が `Could not find service` で終わったとき(ジョブが外れている)は、
    `kickstart` では起動しないので、§2 の `launchctl bootstrap` を poller だけに行う。朝バッチのジョブは触らない。
-4. getUpdates が成功した後に `intel doctor` を再実行し、#8 が PASS になることを確かめる。
+4. getUpdates が成功した後に、下の最後の行で doctor を再実行し、#8 が PASS になることを確かめる(ジョブ用の codex で動かす。
+   普段使いの codex は、版が違うだけで #8 が WARN になる)。
    定時の処理の失敗による WARN は、最後の失敗から 24 時間で消える。直した後に同じ処理が失敗していないことは、
    WARN に出る日時が進まないことで分かる。
 
@@ -1235,7 +1246,7 @@ launchctl print "gui/$(id -u)/com.intel.poller"
 tail -n 100 ~/.local/state/intel/logs/poller-launchd.log
 tail -n 100 ~/.local/state/intel/logs/poller.log
 launchctl kickstart -k "gui/$(id -u)/com.intel.poller"
-uv run intel doctor
+PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
 ```
 
 ## 21. 記事の和訳(GH#719・設計 06 §10)
