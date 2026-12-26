@@ -21,6 +21,8 @@ from pathlib import Path
 
 from app.config import Config
 
+DEEPDIVE_FOLDER = "DeepDive"  # vault の folder 配下(深掘りの書込先はここに限定。ADR 0004)
+
 
 class VaultPathError(OSError):
     """vault の中のフォルダ・ノートが symlink・フォルダ(通常のファイル)でない、または名前が不正。

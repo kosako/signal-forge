@@ -12,9 +12,10 @@ import pytest
 from typer.testing import CliRunner
 
 from app import item_translation
+from app.body_translation import TranslationChunk, TranslationSection
 from app.config import Config, DigConfig
 from app.db import apply_migrations, connect
-from app.deepdive import TranslationChunk, TranslationSection, _db_side_lock
+from app.db_lock import db_side_lock
 from app.delivery.telegram import TRANSLATION_MAX_MESSAGES
 from app.item_translation import (
     _LOCK_SUFFIX,
@@ -495,7 +496,7 @@ def test_too_long_translation_points_to_the_article_not_a_note(conn, config) -> 
 def test_second_run_does_nothing_while_another_holds_the_lock(conn, config) -> None:
     request(conn, config, add_item(conn))
     engine, replies = Engine(), Replies()
-    with _db_side_lock(conn, _LOCK_SUFFIX) as acquired:
+    with db_side_lock(conn, _LOCK_SUFFIX) as acquired:
         assert acquired
         assert run(conn, config, engine, replies) is False
     assert (engine.calls, replies.sent) == (0, [])

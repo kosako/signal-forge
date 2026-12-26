@@ -2,7 +2,7 @@
 
 - `intel translate` が別プロセスで動かす。LLM の待ち(数分)で受信デーモンを止めない。今すぐの深掘り
   (`intel dig-now`)とは別の実行にし、前の深掘りが終わるのを待たせない
-- 訳し方は深掘りの対訳と同じ(app.deepdive の _translate_body。prompt・段落の分け方・長さの上限)。
+- 訳し方は深掘りの対訳と同じ(app.body_translation。prompt・段落の分け方・長さの上限)。
   原文の折りたたみは使わず、訳文だけを送る
 - 訳したら、送る前に台帳に残す。送れなくても LLM を呼び直さず、次の実行で続きの通から送る
 """
@@ -14,8 +14,9 @@ import sqlite3
 from collections.abc import Callable
 
 from app.analysis.llm import LLMEngine
+from app.body_translation import translate_body
 from app.config import Config
-from app.deepdive import _db_side_lock, _translate_body
+from app.db_lock import db_side_lock
 from app.delivery.telegram import translation_messages
 from app.item_translation_ledger import UNSENT, TranslationSource, translation_source
 
@@ -59,7 +60,7 @@ def run_translations(
     sender = _Sender(conn, send_reply, logger)
     ran = False
     while True:
-        with _db_side_lock(conn, _LOCK_SUFFIX) as acquired:
+        with db_side_lock(conn, _LOCK_SUFFIX) as acquired:
             if not acquired:
                 return ran
             ran = True
@@ -110,7 +111,7 @@ def _translate_one(
         if source.ready_text is not None:
             logger.info("作ってある和訳を使った", extra=extra)
             return
-        text = _translate_body(config, engine_factory, source.body).japanese
+        text = translate_body(config, engine_factory, source.body).japanese
     except Exception as e:
         _close_failed(conn, row["id"], type(e).__name__)
         logger.error(f"和訳を作れなかった: {type(e).__name__}: {e}", extra=extra)

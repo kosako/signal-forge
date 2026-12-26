@@ -16,7 +16,7 @@ import httpx
 import pytest
 import yaml
 
-from app import deepdive, dig_publish
+from app import body_translation, deepdive, dig_publish
 from app.analysis.fallback import fallback_engine_factory
 from app.analysis.llm import (
     ANTHROPIC_API_KEY_ENV,
@@ -26,10 +26,18 @@ from app.analysis.llm import (
     anthropic_output_schema,
     create_anthropic_engine,
 )
+from app.body_translation import (
+    _TRANSLATE_CHUNK_CHARS,
+    TranslatedBody,
+    TranslationChunk,
+    TranslationSection,
+    _split_paragraphs,
+    translate_body,
+)
 from app.config import Config, DigConfig, LLMFallbackConfig, ObsidianConfig, TelegramConfig
 from app.db import apply_migrations, connect
+from app.db_lock import db_side_lock
 from app.deepdive import (
-    _TRANSLATE_CHUNK_CHARS,
     AUTO_BRIEF,
     REVIEW_MAX_FINDINGS,
     STATE_NO_CANDIDATE_NOTIFIED,
@@ -37,13 +45,9 @@ from app.deepdive import (
     DigError,
     DigReview,
     ReviewFinding,
-    TranslationChunk,
-    TranslationSection,
     _revise_draft,
     _select_candidates,
     _select_from_digest,
-    _split_paragraphs,
-    _translate_body,
     build_dig_prompt,
     build_review_prompt,
     release_material_request,
@@ -1899,7 +1903,7 @@ def test_translate_body_keeps_each_chunk_within_limit(config) -> None:
     assert _TRANSLATE_CHUNK_CHARS < len(body) <= config.dig.translation_max_chars
     engines: dict[str, ScriptedEngine] = {}
 
-    _translate_body(config, make_factory(engines), body)
+    translate_body(config, make_factory(engines), body)
 
     blocks = [
         re.search(r"<<<DATA-(\w+)\n(.*)\nDATA-\1>>>", prompt, re.S).group(2)
@@ -1929,8 +1933,8 @@ def test_translate_body_builds_source_callouts_from_input(config, monkeypatch) -
         prompts.append(prompt)
         return sections(([1, 2], "結果", "訳 1"), ([3], "", "訳 2"))
 
-    monkeypatch.setattr(deepdive, "complete_with_retry", complete)
-    result = _translate_body(config, make_factory({}), "Results\n\nAlpha beta.\n\nGamma delta.")
+    monkeypatch.setattr(body_translation, "complete_with_retry", complete)
+    result = translate_body(config, make_factory({}), "Results\n\nAlpha beta.\n\nGamma delta.")
 
     assert "[P1] Results\n\n[P2] Alpha beta.\n\n[P3] Gamma delta." in prompts[0]
     assert result.markdown == (
@@ -1947,7 +1951,7 @@ def test_translate_body_folds_source_once_when_numbers_do_not_match(
     # 段落の番号が全段落を 1 回ずつ順に並べたものでなければ(順序の乱れ・抜け・重なり・範囲の外)、
     # 原文の折りたたみをチャンクの頭に 1 つにまとめる。原文は欠けず、訳文と混ざらない
     monkeypatch.setattr(
-        deepdive,
+        body_translation,
         "complete_with_retry",
         lambda *args, **kwargs: sections(*[(n, "", f"訳 {i}") for i, n in enumerate(numbers)]),
     )
@@ -1955,7 +1959,7 @@ def test_translate_body_folds_source_once_when_numbers_do_not_match(
     monkeypatch.setattr(intel_logger, "handlers", [caplog.handler])
     monkeypatch.setattr(intel_logger, "propagate", False)
     with caplog.at_level(logging.INFO, logger="intel"):
-        result = _translate_body(config, make_factory({}), "Private alpha.\n\nPrivate beta.")
+        result = translate_body(config, make_factory({}), "Private alpha.\n\nPrivate beta.")
 
     joined = "\n\n".join(f"訳 {i}" for i in range(len(numbers)))
     assert result.markdown == (
@@ -1970,10 +1974,12 @@ def test_translate_body_folds_source_once_when_numbers_do_not_match(
 def test_translate_body_splits_lines_when_no_blank_lines(config, monkeypatch) -> None:
     # 空行の無い本文(抽出本文に多い。GH#237)は行ごとに番号を付け、折りたたみは改行でつなぐ
     monkeypatch.setattr(
-        deepdive, "complete_with_retry", lambda *args, **kwargs: sections(([1, 2], "", "訳文"))
+        body_translation,
+        "complete_with_retry",
+        lambda *args, **kwargs: sections(([1, 2], "", "訳文")),
     )
     assert (
-        _translate_body(config, make_factory({}), "> Alpha beta.\nGamma delta.").markdown
+        translate_body(config, make_factory({}), "> Alpha beta.\nGamma delta.").markdown
         == "> [!quote]- 原文(英語)\n> > Alpha beta.\n> Gamma delta.\n\n訳文"
     )
 
@@ -3280,9 +3286,7 @@ def test_explainer_and_translation_keep_only_source_links(conn, config, monkeypa
             "note_markdown": markdown,
         }
     )
-    monkeypatch.setattr(
-        deepdive, "_translate_body", lambda *_: deepdive.TranslatedBody(markdown, "訳")
-    )
+    monkeypatch.setattr(deepdive, "translate_body", lambda *_: TranslatedBody(markdown, "訳"))
     notes = (
         deepdive._explainer_note(candidate, draft, None),
         deepdive._source_note_translated(config, lambda _: None, candidate, "解説")[0],
@@ -3947,7 +3951,7 @@ def test_second_dig_now_does_nothing_while_first_runs(conn, config, tmp_path) ->
     other = connect(tmp_path / "intel.db")
     engines: dict[str, ScriptedEngine] = {}
     try:
-        with deepdive._db_side_lock(other, deepdive._DIG_NOW_LOCK_SUFFIX) as held:
+        with db_side_lock(other, deepdive._DIG_NOW_LOCK_SUFFIX) as held:
             assert held
             assert run_dig_now(conn, config, make_factory(engines), FakeApi(), logger) is False
     finally:
@@ -4102,7 +4106,7 @@ def hold_locks(tmp_path: Path, *suffixes: str) -> contextlib.ExitStack:
     other = connect(tmp_path / "intel.db")
     stack.callback(other.close)
     for suffix in suffixes:
-        assert stack.enter_context(deepdive._db_side_lock(other, suffix))
+        assert stack.enter_context(db_side_lock(other, suffix))
     return stack
 
 

@@ -1215,7 +1215,8 @@ def test_app_schemas_fit_structured_outputs() -> None:
     from app.analysis.analyzer import AnalysisBatch
     from app.analysis.review import ReviewBatch
     from app.analysis.trend import TrendSummary
-    from app.deepdive import DigDraft, DigReview, TranslationChunk
+    from app.body_translation import TranslationChunk
+    from app.deepdive import DigDraft, DigReview
     from app.dig_answer import DigAnswer, DigIntent
     from app.doctor import CanaryProbe
     from app.investigate import InvestigationDraft, SearchPlan
