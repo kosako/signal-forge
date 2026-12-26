@@ -11,6 +11,7 @@ import logging
 import re
 import secrets
 from collections.abc import Callable
+from pathlib import Path
 from typing import NamedTuple
 
 from pydantic import BaseModel, Field, model_validator
@@ -18,10 +19,10 @@ from pydantic import BaseModel, Field, model_validator
 from app.analysis.llm import LLMEngine, complete_with_retry
 from app.config import Config
 from app.delivery.telegram import TRANSLATION_TRUNCATED_NOTE
-from app.dig_prompt import _PROMPTS_DIR
 from app.prompting import fill_template, sanitize_body
 
 TRANSLATE_PROMPT_VERSION = "dig-translate-v002"
+_PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
 # 対訳は 1 チャンクずつ生成する(1 呼び出しの出力を有界に保つ。段落境界で分割)。
 # 出力は原文の再掲(callout の引用記法つき)と訳文の両方を含み、入力のチャンクに訳文の分が
