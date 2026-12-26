@@ -12,6 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from app import deepdive
+from app.body_translation import TranslatedBody
 from app.cli import app
 from app.dig import DigCandidate
 from app.dig_prompt import DigDraft
@@ -250,7 +251,7 @@ def test_explainer_of_a_post_has_no_frame(conn, config, host, review, callout) -
 
 def test_bilingual_has_no_frame(conn, config, monkeypatch) -> None:
     body = "## 節\n\n> [!quote]- 原文(英語)\n> Original.\n\n訳文。"
-    monkeypatch.setattr(deepdive, "_translate_body", lambda *_: deepdive.TranslatedBody(body, "訳"))
+    monkeypatch.setattr(deepdive, "translate_body", lambda *_: TranslatedBody(body, "訳"))
     url = "https://a.example/1"
     note, _ = deepdive._source_note_translated(config, None, candidate(url, "Raw"), "解説の名前")
     assert "解説の名前" in note

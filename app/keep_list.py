@@ -13,8 +13,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from app.config import Config
-from app.dig_publish import DEEPDIVE_FOLDER
 from app.jst import JST
+from app.vault_dir import DEEPDIVE_FOLDER
 from app.withdrawals import withdrawn_item
 
 # 端末の制御に使われる文字(C0・DEL・C1)

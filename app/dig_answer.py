@@ -38,11 +38,11 @@ from pydantic import BaseModel, Field, field_validator
 from app.analysis.llm import LLMEngine, complete_with_retry
 from app.analysis.profile import load_interest_profile
 from app.config import Config
-from app.dig import DigInstruction, apply_instructions
+from app.dig import DigInstruction, apply_instructions, item_has_material
 from app.dig_take import discussion_turns
 from app.note_body import DISCUSSION_FOOTER
 from app.prompting import fill_template, load_writing_guide, sanitize_body
-from app.vault_dir import VaultDir, folder_dir, open_regular
+from app.vault_dir import DEEPDIVE_FOLDER, VaultDir, folder_dir, open_regular
 from app.vault_guard import VaultGuard, VaultStalled
 
 # 枠のプロンプトと返事の形は同じ版で揃える(GH#381。prompts/dig-answer-v008.md と -question・
@@ -422,7 +422,7 @@ def _answer_one(
     answer = result.answer
     # 調べ直しは深掘りの段が動いているときだけ受ける(daily_cap = 0 では翌朝に掘られない)
     redig = intent.redig and config.dig.daily_cap > 0
-    if redig and not _has_dig_material(conn, config, row["item_id"]):
+    if redig and not item_has_material(conn, config, row["item_id"]):
         # 材料(元記事の本文)が無ければ翌朝に掘れないので、積まずに理由を伝える(GH#197)
         redig = False
         answer += REDIG_NO_MATERIAL_NOTICE
@@ -486,14 +486,6 @@ def _reopen_discussion(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
         "SELECT 1 FROM dig_discussions WHERE dig_result_id = ? AND closed_at IS NULL)",
         (row["discussion_id"], row["dig_result_id"]),
     )
-
-
-def _has_dig_material(conn: sqlite3.Connection, config: Config, item_id: int) -> bool:
-    """調査段がその item を掘れるだけの材料を持つか(調査段の選定と同じ条件。GH#197)。"""
-    # 呼び出し時に import する(deepdive → delivery → poller → 本モジュールの循環を避ける)
-    from app.deepdive import item_has_material
-
-    return item_has_material(conn, config, item_id)
 
 
 def _intent(engine: LLMEngine, config: Config, row: sqlite3.Row) -> DigIntent:
@@ -834,9 +826,6 @@ def _discussion_history(
 
 
 def _deepdive_dir(config: Config) -> VaultDir | None:
-    # 呼び出し時に import する(deepdive → delivery → poller → 本モジュールの循環を避ける)
-    from app.deepdive import DEEPDIVE_FOLDER
-
     if config.obsidian.vault_path is None:
         return None
     return folder_dir(config, DEEPDIVE_FOLDER)

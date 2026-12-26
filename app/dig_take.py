@@ -44,7 +44,7 @@ import stat
 from collections.abc import Iterable, Mapping
 
 from app.config import Config
-from app.vault_dir import VaultPathError, folder_dir
+from app.vault_dir import DEEPDIVE_FOLDER, VaultPathError, folder_dir
 from app.vault_guard import VaultGuard, VaultStalled
 
 _NOW_UTC = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -170,10 +170,6 @@ def _open_deepdive(config: Config) -> int:
     ないとき(置き場の名前が不正なときを含む)は、ノートへの追記を諦める。開き方はノートの出力・
     返事の材料の読み取りと共通(app/vault_dir.py。GH#204)。
     """
-    # 呼び出し時に import する(deepdive → delivery → poller → answer_worker → 本モジュール
-    # の循環を避ける)
-    from app.deepdive import DEEPDIVE_FOLDER
-
     if config.obsidian.vault_path is None:
         raise _NoteMissing("vault が未設定")
     try:

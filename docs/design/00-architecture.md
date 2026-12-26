@@ -112,6 +112,7 @@ app/
   dig.py          # 深掘りキュー(夜の入口。GH#104。poller から import — 軽量に保つ)
   deepdive.py     # 朝の調査段(GH#105。選定・生成・記帳と再開の順序。設計 06 §4〜5)
   dig_prompt.py   # 深掘りの LLM 入力の組み立てとドラフトの型
+  body_translation.py  # 本文の対訳の生成(深掘りと記事の和訳が使う。設計 06 §5.2)
   dig_publish.py  # 台帳からの vault 公開と概要カードの送信
   investigate.py  # 出来事の調査(GH#415。今日の IT ニュースの出来事を、報じた記事をまとめて調べる。
                   #   設計 06 §9)。生成は deepdive.py の dig-now の実行から呼ばれる
@@ -132,23 +133,24 @@ app/
 migrations/       # 001_init.sql 形式、db.py の自前ランナーで適用
 prompts/          # バージョン付き .md(analyze・trend・focus・focus-match・dig・dig-translate・dig-answer・dig-intent・investigate・
                   #   dig-review・dig-revise・writing-guide-ja。analyses は prompt_version 列で追跡し、
-                  #   ほかは各モジュールの版の定数。PROMPT_VERSION と、deepdive.py の TRANSLATE_・REVIEW_・
-                  #   REVISE_PROMPT_VERSION、dig_answer.py の INTENT_PROMPT_VERSION、prompting.py の
-                  #   WRITING_GUIDE_VERSION。dig-answer は枠と返事の形のファイル(-question・-summary・
-                  #   -more)を同じ版で揃える。writing-guide-ja は dig-answer と dig に入れ、dig-revise は
-                  #   dig を含むので入る(dig-review には入れない)。設計 06 §4〜§6・GH#381)
+                  #   ほかは各モジュールの版の定数。PROMPT_VERSION と、body_translation.py の
+                  #   TRANSLATE_PROMPT_VERSION、deepdive.py の REVIEW_・REVISE_PROMPT_VERSION、
+                  #   dig_answer.py の INTENT_PROMPT_VERSION、prompting.py の WRITING_GUIDE_VERSION。
+                  #   dig-answer は枠と返事の形のファイル(-question・-summary・-more)を同じ版で揃える。
+                  #   writing-guide-ja は dig-answer と dig に入れ、dig-revise は dig を含むので入る
+                  #   (dig-review には入れない)。設計 06 §4〜§6・GH#381)
 tests/
 ```
 
 依存方向の規則(理由: 差し替え点を外周に置き、正本ロジックを守る):
 
-- `cli.py`(と朝バッチの `run.py`)→ 各処理モジュール → 共通の層 の一方向。`cli.py` と `run.py` はどちらも合成の層で、単独の CLI の analyze / digest / dig は段の組み立てと実行を `run.py` から呼ぶ(朝バッチとずれないため。GH#206)。共通の層は `db.py`/`models.py`/`config.py` と、どの段からも使う小さな部品(`jst.py`・`language.py`・`deliver_lock.py`・`prompting.py`・`vault_guard.py`・`normalize.py`・`http.py`・`logs.py`・`production.py`)。処理モジュール同士は直接 import しない(データの受け渡しは DB 経由。RSS 等の `raw_content` も `items.raw_payload`(設計 01 §6 の JSON 形)経由で extraction に渡す)。複数の段が使う定数や処理は、特定の段の module に置かず共通の層に置く(GH#113)。
+- `cli.py`(と朝バッチの `run.py`)→ 各処理モジュール → 共通の層 の一方向。`cli.py` と `run.py` はどちらも合成の層で、単独の CLI の analyze / digest / dig は段の組み立てと実行を `run.py` から呼ぶ(朝バッチとずれないため。GH#206)。共通の層は `db.py`/`models.py`/`config.py` と、どの段からも使う小さな部品(`jst.py`・`language.py`・`deliver_lock.py`・`prompting.py`・`db_lock.py`・`vault_dir.py`・`vault_guard.py`・`normalize.py`・`http.py`・`logs.py`・`production.py`)。処理モジュール同士は直接 import しない(データの受け渡しは DB 経由。RSS 等の `raw_content` も `items.raw_payload`(設計 01 §6 の JSON 形)経由で extraction に渡す)。複数の段が使う定数や処理は、特定の段の module に置かず共通の層に置く(GH#113)。
 - 例外として許している依存(段をまたぐ呼び出しそのものが目的のもの。増やすときはここに書く):
   - 差し替え点の抽象: `connectors/base.py`(コネクタの型とエラー。`http.py`・extraction も使う)と `analysis/llm.py`(LLMEngine。§5)は、どの段からも使う。`analysis/fallback.py`(予備への切り替え。§5)は LLMEngine を作る側(cli・run)が使う
   - 受信デーモン(`delivery/poller.py`)は、受け取った操作を各段の入口に渡す(`dig.py`・`dig_answer.py`・出来事の調査の依頼の台帳 `investigate_ledger.py`・記事の和訳の依頼の台帳 `item_translation_ledger.py`。返事の起動は `delivery/answer_worker.py` が `dig_answer.py`・`dig_take.py` の未処理を、今すぐの深掘りの起動は `dig.py`・`investigate_ledger.py` の未処理を、記事の和訳の起動は `item_translation_ledger.py` の未処理を見て行う)。`investigate_ledger.py` は DB と `models.py` だけに依存する。`investigate.py` は `delivery/telegram.py` など調査の生成・表示に使う部品を読む。一方、`delivery/__init__.py` は docstring だけで、`delivery/telegram.py` も poller を読まないため、この依存だけでは循環しない。poller と起動係が調査の生成・表示側の依存を読み込まずに依頼を受け付けられるよう、台帳の関数を軽い module に分けている(GH#415)
-  - 深掘りの段(`deepdive.py`)は、カードの送信と書き出しに `delivery/telegram.py`・`export/obsidian.py` を使う。出来事の調査(`investigate.py`)は深掘りの段の一部で、`deepdive.py` が dig-now の実行の中で生成を呼び、ノートの公開とカードの送信は深掘りと同じ流れで行う(GH#415)。`investigate.py` もカードとノートの組み立てに `delivery/telegram.py` のエスケープと `export/` の部品を使い、報道の検索に `connectors/gdelt.py` と予備の `connectors/google_news.py`、検索した報道の本文の取得に `extraction/` の取り出し、X の反応に `connectors/x_search.py` の `search_posts` を使う(ADR 0006)。X の検索の口は合成点の `run.py` が X の設定とキーを見て作り、`deepdive.py` を通して渡す(X のキーを調査の側で読まない)。深掘りの段と返事(`dig_answer.py`)は、関心プロファイルを `analysis/profile.py` で読む。受信デーモン(`delivery/poller.py`)は、週の仮説の問いから送った案を人が承認したときだけ、同じ `analysis/profile.py` で関心プロファイルに 1 行を足す(GH#440。設計 03 §4)。返事と take の記録(`dig_answer.py`・`dig_take.py`)は、DeepDive の置き場の名前を `deepdive.py` から読む
-  - 記事の和訳(`item_translation.py`。GH#719)は、深掘りの対訳と同じ訳し方を使うので `deepdive.py` の対訳の生成を呼び、送る文の分け方に `delivery/telegram.py` を使う。依頼の受け付けと、和訳する記事かの判定(`item_translation_ledger.py`)は、`deepdive.py` を読まない軽い module に分ける(出来事の調査の台帳と同じ理由)
-  - ⭐ 保存版の台帳(`item_keep.py`。GH#757)は DB だけを使う軽い module で、ボタンを付ける側(`delivery/telegram.py`・`delivery/surveys.py`・`dig_publish.py`)と、押されたボタンを受ける受信デーモンが使う。一覧(`keep_list.py`)は `intel kept` だけが使い、DeepDive の置き場の名前を `dig_publish.py` から読む
+  - 深掘りの段(`deepdive.py`)は、カードの送信と書き出しに `delivery/telegram.py`・`export/obsidian.py` を使う。出来事の調査(`investigate.py`)は深掘りの段の一部で、`deepdive.py` が dig-now の実行の中で生成を呼び、ノートの公開とカードの送信は深掘りと同じ流れで行う(GH#415)。`investigate.py` もカードとノートの組み立てに `delivery/telegram.py` のエスケープと `export/` の部品を使い、報道の検索に `connectors/gdelt.py` と予備の `connectors/google_news.py`、検索した報道の本文の取得に `extraction/` の取り出し、X の反応に `connectors/x_search.py` の `search_posts` を使う(ADR 0006)。X の検索の口は合成点の `run.py` が X の設定とキーを見て作り、`deepdive.py` を通して渡す(X のキーを調査の側で読まない)。深掘りの段と返事(`dig_answer.py`)は、関心プロファイルを `analysis/profile.py` で読む。受信デーモン(`delivery/poller.py`)は、週の仮説の問いから送った案を人が承認したときだけ、同じ `analysis/profile.py` で関心プロファイルに 1 行を足す(GH#440。設計 03 §4)。返事と take の記録(`dig_answer.py`・`dig_take.py`)も読む DeepDive の置き場の名前は、共通の層の `vault_dir.py` に置く(GH#787)
+  - 記事の和訳(`item_translation.py`。GH#719)は、深掘りの対訳と同じ訳し方を使うので、深掘りの段と同じ `body_translation.py` を呼び(GH#787)、送る文の分け方に `delivery/telegram.py` を使う。依頼の受け付けと、和訳する記事かの判定(`item_translation_ledger.py`)は、`deepdive.py` を読まない軽い module に分ける(出来事の調査の台帳と同じ理由)
+  - ⭐ 保存版の台帳(`item_keep.py`。GH#757)は DB だけを使う軽い module で、ボタンを付ける側(`delivery/telegram.py`・`delivery/surveys.py`・`dig_publish.py`)と、押されたボタンを受ける受信デーモンが使う。一覧(`keep_list.py`)は `intel kept` だけが使い、DeepDive の置き場の名前を `vault_dir.py` から読む
   - digest 段(`digest/builder.py`)は選抜に `ranking/` を使う(選抜は digest の一部。設計 03 §6)
   - X の興味シグナル(`connectors/x_signals.py`)は、ブックマークを深掘りのキューに積む(`dig.py`)。カードへの返事(`dig_answer.py`)も、調べ直しの依頼を同じ規則でキューに積む(`dig.py`。GH#137)
   - ソースの健康(`source_health.py` の連続の失敗の知らせと週 1 回の健康診断)を、doctor と poller の内蔵タイマー(`delivery/surveys.py`)が使う。🔖 保存節の表示件数(`BOOKMARK_SECTION_MAX`)は、Markdown と Telegram で揃えるため `delivery/telegram.py` が `digest/builder.py` から読む

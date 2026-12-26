@@ -1,8 +1,8 @@
 """記事の和訳(GH#719。設計 06 §10)の依頼の台帳(item_translations)の受け付け側。
 
-和訳の生成(app.item_translation)は深掘りの対訳(app.deepdive)を使い、app.deepdive は app.delivery
-を読み込む。Telegram のボタンの側から生成を直に読むと循環するので、台帳の受け付けと、和訳できる記事
-かの判定だけをここに分ける(出来事の調査の app.investigate_ledger と同じ)。
+和訳の生成(app.item_translation)は、対訳の生成(app.body_translation)と一緒に
+app.delivery.telegram を読み込む。Telegram のボタンの側から生成を直に読むと循環するので、台帳の
+受け付けと、和訳できる記事かの判定だけをここに分ける(出来事の調査の app.investigate_ledger と同じ)。
 """
 
 from __future__ import annotations

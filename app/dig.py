@@ -322,6 +322,19 @@ def has_material(body: str | None, config: Config) -> bool:
     return bool(body) and len(body) >= config.dig.min_body_chars
 
 
+def item_has_material(conn: sqlite3.Connection, config: Config, item_id: int) -> bool:
+    """その item の今の documents の本文が、調査段の材料に足りるか(GH#197)。
+
+    本文は保存の期間(既定で RSS 30 日・X 7 日)を過ぎると purge で消え、調べ直しの受け付けでも
+    翌朝の深掘りでも取り直さない(抽出の対象は新着 = status 'new' の item だけ)。調べ直しを
+    受け付けて翌朝の実行を約束する前に確かめる。
+    """
+    row = conn.execute(
+        "SELECT extracted_text FROM documents WHERE item_id = ?", (item_id,)
+    ).fetchone()
+    return has_material(row["extracted_text"] if row is not None else None, config)
+
+
 def refetchable(url: str | None) -> bool:
     """本文が消えた記事を、今すぐの深掘りのときにリンク先から取り直せるか(GH#446)。
 

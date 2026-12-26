@@ -19,11 +19,10 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from app.config import Config
-from app.dig_publish import DEEPDIVE_FOLDER
 from app.export.neutralize import neutralize_markdown
 from app.normalize import is_x_url
 from app.note_body import EXPLAINER_TAIL, split_frontmatter
-from app.vault_dir import VaultDir, folder_dir, open_regular
+from app.vault_dir import DEEPDIVE_FOLDER, VaultDir, folder_dir, open_regular
 from app.vault_guard import VaultGuard, VaultStalled
 from app.withdrawals import withdrawn_item
 

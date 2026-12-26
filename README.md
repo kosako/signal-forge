@@ -301,7 +301,7 @@ uv run ruff format .
 repo 固有の決まり:
 
 - **migration は forward-only**。適用済みのファイルは編集も改名もせず、新しい番号のファイルを足す([設計 01 §10](docs/design/01-data-model.md)、[app/db.py](app/db.py))。
-- **prompt は既存のファイルを書き換えない**。新しい版のファイルを足し、それを指すモジュールの版の定数(`PROMPT_VERSION`。深掘りの対訳・レビュー・直しは `app/deepdive.py` の `TRANSLATE_PROMPT_VERSION`・`REVIEW_PROMPT_VERSION`・`REVISE_PROMPT_VERSION`、カードへのリプライの意図の判定は `app/dig_answer.py` の `INTENT_PROMPT_VERSION`、深掘りの文章の書き方の手引きは `app/prompting.py` の `WRITING_GUIDE_VERSION`)を更新する([設計 03 §5](docs/design/03-analysis-ranking.md))。
+- **prompt は既存のファイルを書き換えない**。新しい版のファイルを足し、それを指すモジュールの版の定数(`PROMPT_VERSION`。深掘りの対訳は `app/body_translation.py` の `TRANSLATE_PROMPT_VERSION`、レビューと直しは `app/deepdive.py` の `REVIEW_PROMPT_VERSION`・`REVISE_PROMPT_VERSION`、カードへのリプライの意図の判定は `app/dig_answer.py` の `INTENT_PROMPT_VERSION`、深掘りの文章の書き方の手引きは `app/prompting.py` の `WRITING_GUIDE_VERSION`)を更新する([設計 03 §5](docs/design/03-analysis-ranking.md))。
 - **runbook の §番号を変えない**。コードのメッセージが §番号で参照している([app/cli.py](app/cli.py)、[app/insights.py](app/insights.py))。
 - **LLM は隔離して呼ぶ**(`codex exec` は隔離した使い捨ての起動で、Claude API は tools を付けない素の Messages API で)。ツールや書き込み・送信の権限を LLM に与えず、vault への書き込みと Telegram への送信は Python 側が行う。外部の本文はプロンプトの中で実行ごとの nonce の囲みに入れ、データとして扱う([設計 00 §5](docs/design/00-architecture.md)、[設計 03 §3.2](docs/design/03-analysis-ranking.md))。
 
@@ -317,7 +317,7 @@ repo 固有の決まり:
 | `app/digest/` | ダイジェストの生成 |
 | `app/delivery/` | Telegram の配信、受信デーモン、夜アンケートと watchdog と失敗通知、`intel answer`・`intel dig-now`・`intel translate` の起動 |
 | `app/export/` | Obsidian への書き出し |
-| `app/dig.py`・`app/deepdive.py`・`app/dig_answer.py`・`app/dig_take.py`・`app/investigate.py`・`app/investigate_ledger.py`・`app/item_translation.py`・`app/item_translation_ledger.py`・`app/item_keep.py`・`app/keep_list.py` | 深掘りのキュー(夜の入口と今すぐの依頼)、朝の調査段と今すぐの深掘り、カードへの質問への返事、take の記録、今日の IT ニュースの出来事の調査(ヘッダの「🔎 N」のボタンか `intel investigate --event N`)、記事の和訳(`intel translate --item N`)、⭐ 保存版の台帳と一覧(`intel kept`) |
+| `app/dig.py`・`app/deepdive.py`・`app/body_translation.py`・`app/dig_answer.py`・`app/dig_take.py`・`app/investigate.py`・`app/investigate_ledger.py`・`app/item_translation.py`・`app/item_translation_ledger.py`・`app/item_keep.py`・`app/keep_list.py` | 深掘りのキュー(夜の入口と今すぐの依頼)、朝の調査段と今すぐの深掘り、カードへの質問への返事、take の記録、今日の IT ニュースの出来事の調査(ヘッダの「🔎 N」のボタンか `intel investigate --event N`)、記事の和訳(`intel translate --item N`)、⭐ 保存版の台帳と一覧(`intel kept`) |
 | `migrations/` | 番号付きの SQL。`app/db.py` が順に当てる |
 | `prompts/` | 版付きのプロンプト(analyze・trend・dig・dig-translate・dig-answer・dig-intent・dig-review・dig-revise)と、深掘りの文章の書き方の手引き(writing-guide-ja。dig-answer と dig が入れる)。使う版は各モジュールの版の定数で決まる(上の「開発」の決まり) |
 | `ops/` | launchd の plist の雛形 2 本と runbook |

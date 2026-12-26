@@ -7,15 +7,15 @@ from dataclasses import replace
 import pytest
 from pydantic import ValidationError
 
-from app.config import Config, DigConfig
-from app.deepdive import (
+from app.body_translation import (
     TranslatedBody,
     TranslationChunk,
     TranslationSection,
     _source_units,
-    _translate_body,
     _translation_chunk_markdown,
+    translate_body,
 )
+from app.config import Config, DigConfig
 from app.delivery.telegram import (
     ANSWER_TEXT_MAX_CHARS,
     TRANSLATION_MAX_MESSAGES,
@@ -71,20 +71,20 @@ def test_heading_only_section_is_allowed_but_blank_section_is_not() -> None:
 def test_translate_body_with_heading_only_chunk(tmp_path, monkeypatch) -> None:
     # 見出しの段落だけが最初のチャンクになる本文でも、深掘りは失敗しない
     results = iter([chunk_result(([1], "結果", "")), chunk_result(([1], "", "売上が伸びた。"))])
-    monkeypatch.setattr("app.deepdive.complete_with_retry", lambda *a, **k: next(results))
-    monkeypatch.setattr("app.deepdive._TRANSLATE_CHUNK_CHARS", 12)
+    monkeypatch.setattr("app.body_translation.complete_with_retry", lambda *a, **k: next(results))
+    monkeypatch.setattr("app.body_translation._TRANSLATE_CHUNK_CHARS", 12)
     config = Config(config_dir=tmp_path)
-    result = _translate_body(config, lambda _effort: None, "Results\n\nSales rose.")
+    result = translate_body(config, lambda _effort: None, "Results\n\nSales rose.")
     assert result.japanese == "## 結果\n\n売上が伸びた。"
 
 
 def test_translate_body_appends_truncation_note_to_japanese(tmp_path, monkeypatch) -> None:
     config = replace(Config(config_dir=tmp_path), dig=DigConfig(translation_max_chars=20))
     monkeypatch.setattr(
-        "app.deepdive.complete_with_retry",
+        "app.body_translation.complete_with_retry",
         lambda *args, **kwargs: chunk_result(([1], "", "訳文")),
     )
-    result = _translate_body(config, lambda _effort: None, "Real words. " * 10)
+    result = translate_body(config, lambda _effort: None, "Real words. " * 10)
     assert isinstance(result, TranslatedBody)
     assert result.japanese == f"訳文\n\n{TRANSLATION_TRUNCATED_NOTE}"
     assert "長さ上限により以降の対訳は打ち切り" in result.markdown

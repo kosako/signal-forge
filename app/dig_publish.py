@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 
 from app.config import Config
+from app.db_lock import main_db_file
 from app.delivery.telegram import TelegramApi, dig_card_keyboard
 from app.dig import DigCandidate
 from app.dig_take import is_dismissed, is_read
@@ -22,10 +23,8 @@ from app.export.neutralize import neutralize_note
 from app.export.obsidian import atomic_write
 from app.item_keep import is_kept
 from app.normalize import is_x_url
-from app.vault_dir import VaultDir, VaultPathError, folder_dir
+from app.vault_dir import DEEPDIVE_FOLDER, VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VAULT_TIMEOUT_S, VaultGuard, VaultStalled
-
-DEEPDIVE_FOLDER = "DeepDive"  # vault の folder 配下(書込先はここに限定。ADR 0004)
 
 # ノートの公開を実行どうしで 1 つに絞るロック(台帳の DB と同じ置き場。GH#234)。
 # 別の実行が握っていたら、この時間だけ待って諦める(ふだんの公開は数ミリ秒で終わる)
@@ -303,16 +302,8 @@ class _PublishLock:
 
 def _publish_lock_path(conn: sqlite3.Connection) -> Path | None:
     """この接続の DB と同じ置き場のロックファイル(設定の値でなく、開いている台帳から決める)。"""
-    db_file = _db_file(conn)
+    db_file = main_db_file(conn)
     return db_file.with_name(_PUBLISH_LOCK_NAME) if db_file is not None else None
-
-
-def _db_file(conn: sqlite3.Connection) -> Path | None:
-    """この接続が開いている DB のファイル(メモリ上の DB は None)。"""
-    for _seq, name, file in conn.execute("PRAGMA database_list").fetchall():
-        if name == "main":
-            return Path(file) if file else None
-    return None
 
 
 def _send_pending_cards(
