@@ -53,6 +53,7 @@ app/
   cli.py          # Typer。intel collect/extract/analyze/digest/deliver/dig/answer/poll/run/doctor
                   #   と x-auth(X OAuth 2.0 の認可)/ x-signals(興味シグナルの取込)/ x-insights(週次インサイト)
                   #   と kept(⭐ 保存版の一覧。GH#757)
+                  #   と withdraw(取り下げの対象と候補。GH#768)
                   #   と reader list / get(外のアプリへ渡す一覧と全文。GH#763・GH#765)
                   #   poll = 受信デーモン(long polling 常駐+内蔵タイマー)
                   #   answer = 深掘りカードへの質問に答える(通常は poller が起動。GH#126)
@@ -122,6 +123,7 @@ app/
   note_body.py    # ノートの前後に付ける決まった文と、それを除いた本文(作る側と渡す側が共用)
   note_import.py  # これまでの深掘りの解説を vault から DB へ取り込む(1 回だけ手で動かす。GH#764)
   withdrawals.py  # 取り下げた記事と調査を見分ける SQL の条件(一覧や材料を毎回選ぶ所が共用。設計 07 §7)
+  withdraw.py     # 取り下げの対象と候補、文が入る列の表(intel withdraw。読み取りだけ。設計 01 §6)
   dig_answer.py   # カードへの質問への返事(GH#126。操作面に依存しない。ADR 0005)
   dig_take.py     # カードへのリプライのうち take を解説ノートと followup_dig に記録する(GH#106)
   export/obsidian.py    # Items/ + Daily/ への Markdown 書き出し(DeepDive/ への書き出しも

@@ -46,7 +46,7 @@ from app.extraction.extractor import fetch_article_text
 from app.http import HttpClient
 from app.models import NewsEntry, link_host, parse_news_json
 from app.normalize import is_x_url
-from app.note_body import MATERIALS_HEADING
+from app.note_body import MATERIALS_HEADING, md_url
 from app.prompting import fill_template, load_writing_guide, sanitize, sanitize_body
 from app.withdrawals import is_withdrawn_url
 
@@ -1277,7 +1277,7 @@ def render_note(
             for m in materials
         ]
     # LLM の本文と外部由来の題は untrusted。本文の側をまとめて直す(GH#377。深掘りのノートと同じ)
-    allowed = {m.url for m in materials} | {_md_url(m.url) for m in materials}
+    allowed = {m.url for m in materials} | {md_url(m.url) for m in materials}
     for material in materials:
         allowed.update(source_urls(material.body))
     return render_frontmatter(frontmatter) + neutralize_untrusted_links(
@@ -1293,8 +1293,4 @@ def _numbers(sources: list[int]) -> str:
 def _md_link(title: str, url: str) -> str:
     """Markdown のリンクを安全に組む(外部由来の題の []・URL の () で構造を壊さない)。"""
     safe_title = title.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
-    return f"[{safe_title}]({_md_url(url)})"
-
-
-def _md_url(url: str) -> str:
-    return url.replace("(", "%28").replace(")", "%29").replace(" ", "%20")
+    return f"[{safe_title}]({md_url(url)})"

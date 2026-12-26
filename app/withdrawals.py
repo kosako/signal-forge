@@ -4,17 +4,21 @@
 計算し直す一覧は、文を消しただけでは同じ記事をまた選ぶので、この条件で除く。記事やキューの status で
 仕事を選ぶ段には使わない(文を消すときに status を閉じる)。対象の一覧は設計 07 §7。
 
+記録を消せば戻るので、広く取る。文を消す対象は app/withdraw.py が狭く決める。
+
 引数は SQL の式かテーブルの別名で、値は渡さない。scripts/kpi/05-spot-check.sql は sqlite3 で
 直接流すので、同じ条件をそこにも書いてある。
 """
 
 from __future__ import annotations
 
+import re
 import sqlite3
-from urllib.parse import urlsplit, urlunsplit
 
 # normalize_url が X の投稿をそろえる形。そろえる前の www つきの行は、本番に残っていない(設計 01 §4)
-_POST_URL = "https://x.com/i/web/status/"
+POST_URL = "https://x.com/i/web/status/"
+# path が無いか、root の / だけの URL
+_ROOT_URL = re.compile(r"([^/?#]+://[^/?#]+)/?((?:[?#].*)?)", re.S)
 
 
 def withdrawn_item(item_id: str) -> str:
@@ -42,7 +46,7 @@ def withdrawn_signal(table: str) -> str:
     return (
         "EXISTS (SELECT 1 FROM withdrawals AS w JOIN items AS wi ON wi.id = w.ref_id"
         " JOIN sources AS ws ON ws.id = wi.source_id WHERE w.kind = 'item' AND ("
-        f"wi.canonical_url = '{_POST_URL}' || {table}.tweet_id"
+        f"wi.canonical_url = '{POST_URL}' || {table}.tweet_id"
         f" OR (ws.type = 'x' AND wi.external_id = {table}.tweet_id)"
         " OR wi.id IN (SELECT same.item_id FROM x_signals AS same"
         f" WHERE same.tweet_id = {table}.tweet_id)))"
@@ -60,7 +64,7 @@ def is_withdrawn_post(conn: sqlite3.Connection, tweet_id: str) -> bool:
 
 def is_withdrawn_url(conn: sqlite3.Connection, url: str) -> bool:
     """正規化した URL(normalize_url の戻り値)の記事か投稿が取り下げ済みか。"""
-    if url.startswith(_POST_URL) and is_withdrawn_post(conn, url.removeprefix(_POST_URL)):
+    if url.startswith(POST_URL) and is_withdrawn_post(conn, url.removeprefix(POST_URL)):
         return True
     return withdrawn_item_at(conn, url) is not None
 
@@ -70,13 +74,22 @@ def withdrawn_item_at(conn: sqlite3.Connection, url: str) -> int | None:
 
     同じ文の記事に重ねた行(duplicate)は、親の記事が取り下げ済みなら、親の id を返す。
     """
-    # path の無い URL は、今は root の / を付けるが、GH#682 より前の行は付けないまま残る(設計 01 §4)
-    split = urlsplit(url)
-    old = urlunsplit(split._replace(path="")) if split.path == "/" else url
     row = conn.execute(
         "SELECT w.ref_id FROM items JOIN withdrawals AS w"
         " ON w.kind = 'item' AND w.ref_id IN (items.id, items.dup_of_item_id)"
         " WHERE items.canonical_url IN (?, ?) ORDER BY w.ref_id LIMIT 1",
-        (url, old),
+        stored_urls(url),
     ).fetchone()
     return None if row is None else row["ref_id"]
+
+
+def stored_urls(url: str) -> tuple[str, str]:
+    """items.canonical_url で、url と同じ記事とみなす 2 つの形。違いが無ければ、同じ値を 2 つ返す。
+
+    path の無い URL は、今は root の / を付けるが、GH#682 より前の行は付けないまま残る(設計 01 §4)。
+    どちらの形を渡しても、両方を返す。ほかの差は同じとみなさない(保存した URL をもう一度正規化すると
+    別の記事の URL になることがある)。URL を読めなかった行は元の文字列を持つので、分解して
+    組み立て直さず、/ だけを足すか除く。
+    """
+    root = _ROOT_URL.fullmatch(url)
+    return (f"{root[1]}/{root[2]}", root[1] + root[2]) if root else (url, url)

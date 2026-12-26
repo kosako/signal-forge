@@ -646,6 +646,37 @@ def kept(
         conn.close()
 
 
+@app.command()
+def withdraw(
+    refs: list[str] = typer.Argument(None, metavar="[URL|投稿のID]...", help="いくつでも"),
+    item: list[int] = typer.Option([], "--item", help="対象に足す記事の id(items.id)"),
+    investigation: list[int] = typer.Option(
+        [], "--investigation", help="対象に足す調査の id(news_investigations.id)"
+    ),
+    config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
+) -> None:
+    """取り下げる記事・投稿・調査と、残っている文と候補を見せる(読取専用。GH#768・設計 01 §6)。"""
+    from app.config import load_config
+    from app.normalize import UrlError
+    from app.withdraw import render_withdraw
+
+    if not (refs or item or investigation):
+        typer.echo("URL か投稿の ID、--item、--investigation のどれかを渡す", err=True)
+        raise typer.Exit(code=2)
+    config = load_config(config_dir)
+    conn = _open_readonly(config.db_path)
+    try:
+        typer.echo(render_withdraw(conn, refs or [], item, investigation))
+    except (UrlError, ValueError) as e:
+        typer.echo(f"対象を決められない({e})", err=True)
+        raise typer.Exit(code=2) from None
+    except sqlite3.OperationalError as e:
+        typer.echo(f"DB が読めない({e})。migration 未適用なら intel run で適用", err=True)
+        raise typer.Exit(code=1) from None
+    finally:
+        conn.close()
+
+
 @reader_app.command(name="list")
 def reader_list_command(
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
