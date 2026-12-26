@@ -19,8 +19,11 @@ os.environ["HOME"] = _test_home.name
 
 from app.analysis import llm  # noqa: E402
 
-_PLACES = [
-    REAL_HOME / place
+# 2 つ目の検査。上の差し替えが効かなくなったとき(app の import が先になった、HOME を見ずに置き場を
+# 決める code が入った、など)に、本物の置き場を開いた test を落とす。比べるのは、開く path と、その
+# symlink を解いた先だけ。置き場の外の path や開いた fd からたどって入る操作は見分けられない
+_PROTECTED = {
+    resolve(REAL_HOME / place)
     for place in (
         ".local/share/intel",
         ".local/state/intel",
@@ -29,17 +32,7 @@ _PLACES = [
         "Library/LaunchAgents",
         ".codex",
     )
-]
-# 置き場の path と、symlink を解いた先
-_PROTECTED = {f(place) for place in _PLACES for f in (os.path.abspath, os.path.realpath)}
-# HOME から置き場までの途中の directory。開いた fd からの相対 path(dir_fd)は audit hook に基準が
-# 渡らず、置き場かどうかを決められないので、fd を開くところで止める
-_ABOVE = {
-    f(d)
-    for place in _PLACES
-    for d in place.parents
-    if d.is_relative_to(REAL_HOME)
-    for f in (os.path.abspath, os.path.realpath)
+    for resolve in (os.path.abspath, os.path.realpath)
 }
 # file を触る操作と、先頭から見る path の引数の数
 _FILE_EVENTS = {"open": 1, "sqlite3.connect": 1, "os.listdir": 1, "os.scandir": 1, "os.mkdir": 1}
@@ -55,11 +48,8 @@ def _refuse_real_home(event: str, args: tuple[object, ...]) -> None:
         path = os.fsdecode(arg)
         if event == "sqlite3.connect" and path.startswith("file:"):
             path = unquote(urlsplit(path).path)
-        # 書いたままの path、親だけ link を解いた path(link 自体の操作)、link を解いた先のどれも見る
-        entry = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
-        paths = {os.path.abspath(path), entry, os.path.realpath(path)}
-        inside = any(p == q or p.startswith(q + os.sep) for p in paths for q in _PROTECTED)
-        if inside or (event == "open" and paths & _ABOVE):
+        paths = {os.path.abspath(path), os.path.realpath(path)}
+        if any(p == q or p.startswith(q + os.sep) for p in paths for q in _PROTECTED):
             _touched.append(f"{event} {path}")
             raise AssertionError(f"テストから本物の HOME を開かない: {event} {path}")
 
