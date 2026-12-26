@@ -1,7 +1,9 @@
 import json
+import logging
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -642,24 +644,30 @@ def test_commands_run_same_stage_as_morning_batch(
 
 def test_collect_and_extract_run_the_stage_functions(tmp_path, monkeypatch) -> None:
     # 単独の collect・extract も、朝バッチと同じ関数を、設定の上限つきで呼ぶ(GH#788)
-    from app import collect, extraction, logs
+    from app import collect, extraction, http, logs
     from app.config import load_config
 
-    monkeypatch.setattr(logs, "DEFAULT_LOG_DIR", tmp_path / "logs")  # 本物のログに書かない
+    client = SimpleNamespace(get=object(), resolve_short_url=object())
+    stage_logger = logging.getLogger("test-cli")
+    monkeypatch.setattr(http, "HttpClient", lambda: client)
+    monkeypatch.setattr(logs, "setup_logging", lambda *args: stage_logger)
     (tmp_path / "config.toml").write_text(
-        f'[storage]\ndb_path = "{tmp_path}/intel.db"\n[collect]\nrss_max_items = 7\n',
+        f'[storage]\ndb_path = "{tmp_path}/intel.db"\n[collect]\nrss_max_items = 7\n'
+        "[extract]\ntime_budget_s = 9\n",
         encoding="utf-8",
     )
     config = load_config(tmp_path)
     calls: list[str] = []
 
     def collect_all(conn, connectors, logger, *, resolve_short, limits):
-        assert set(connectors()) == {"rss"} and callable(resolve_short)
+        assert set(connectors()) == {"rss"}
+        assert resolve_short is client.resolve_short_url and logger is stage_logger
         assert limits == config.collect and limits.rss_max_items == 7
         calls.append("collect")
 
-    def extract_pending(conn, actual_config, http, logger):
-        assert actual_config == config
+    def extract_pending(conn, actual_config, actual_client, logger):
+        assert actual_client is client and logger is stage_logger
+        assert actual_config == config and actual_config.extract.time_budget_s == 9
         calls.append("extract")
 
     monkeypatch.setattr(collect, "collect_all", collect_all)
