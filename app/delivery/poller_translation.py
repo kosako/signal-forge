@@ -18,6 +18,7 @@ from app.delivery.poller_common import (
 )
 from app.delivery.telegram import TelegramApi
 from app.item_translation_ledger import request_translation
+from app.withdrawals import is_withdrawn_item
 
 # ボタンの答え。固定の文言だけ(記事の題名などを入れない)
 _ANSWERS = {
@@ -102,6 +103,7 @@ def _accept_translation(
                 outcome = request_translation(conn, config, item_id, message_id)
                 if outcome in _RECORDED:
                     _mark_processed_callback(conn, callback_id, "item_translation")
+            withdrawn = is_withdrawn_item(conn, item_id)
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -120,4 +122,4 @@ def _accept_translation(
         api.answer_callback_query(callback_id, text=text)
     else:
         _answer_best_effort(api, callback_id, text, logger, log_extra)
-    return True
+    return not withdrawn  # 盤面を差し替えられない失敗で、もう一度押すよう知らせない

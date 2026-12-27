@@ -107,10 +107,12 @@ def _record_investigation(
     if outcome in _INVESTIGATE_KICK and dig_now_worker is not None:
         dig_now_worker.kick(logger)  # 答えが期限切れで失敗しても起動する(GH#730)
     answer = _INVESTIGATE_ANSWERS[outcome].format(n=number)
-    if outcome == "repeated":  # 応答に失敗しても、もう一度押すよう知らせない
+    if outcome == "repeated":  # 応答や盤面の失敗で、もう一度押すよう知らせない
         _answer_best_effort(api, callback_id, answer, logger, log_extra)
-    else:
-        api.answer_callback_query(callback_id, text=answer)
+        return
+    api.answer_callback_query(callback_id, text=answer)
+    if outcome == "withdrawn":
+        return
     # 今の重点のボタン(GH#433)を消さないよう、盤面は両方のボタンで作り直す
     keyboard = header_keyboard(
         digest_id, entries, focus_entries, marked=marked, dismissed=dismissed

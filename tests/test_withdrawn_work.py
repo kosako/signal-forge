@@ -562,15 +562,26 @@ SIGNS = {
 }
 
 
+def unanswerable(self, callback_query_id, *, text=None) -> None:
+    self.answers.append(text)
+    raise DeliveryError("応答できない")
+
+
+def uneditable(self, chat_id, message_id, reply_markup) -> None:
+    raise DeliveryError("盤面を差し替えられない")
+
+
 @pytest.mark.parametrize("name", REQUESTS | SENDS)
-def test_requests_for_withdrawn_items_are_refused(conn, config, name) -> None:
+def test_requests_for_withdrawn_items_are_refused(conn, config, monkeypatch, name) -> None:
     enter = (REQUESTS | SENDS)[name]
     target, control = seed_item(conn, TARGET), seed_item(conn, CONTROL)
     add_card(conn, target, TARGET)
     add_card(conn, control, CONTROL)
     withdraw(conn, "item", target.item)
     before = list(conn.iterdump())
-    (answer,) = enter(conn, config, target)
+    with monkeypatch.context() as patched:
+        patched.setattr(Api, "edit_message_reply_markup", uneditable)  # 盤面は差し替えない
+        (answer,) = enter(conn, config, target)
     assert "取り下げた記事" in answer
     assert list(conn.iterdump()) == before  # 何も書かない
 
@@ -582,10 +593,7 @@ def test_requests_for_withdrawn_items_are_refused(conn, config, name) -> None:
 def test_refusals_that_cannot_be_answered_are_failures(conn, config, monkeypatch, name) -> None:
     """断った依頼は残らないので、応答できなければ、処理できなかった操作として後で知らせる。"""
 
-    def fail(self, callback_query_id, *, text=None) -> None:
-        raise DeliveryError("応答できない")
-
-    monkeypatch.setattr(Api, "answer_callback_query", fail)
+    monkeypatch.setattr(Api, "answer_callback_query", unanswerable)
     target = seed_item(conn, TARGET)
     add_card(conn, target, TARGET)
     withdraw(conn, "item", target.item)
@@ -769,16 +777,12 @@ def test_accepted_requests_that_cannot_be_answered_are_not_failures(
     conn, config, monkeypatch, name
 ) -> None:
     """応答できなくても、処理できなかった操作として、もう一度押すよう知らせない。"""
-
-    def fail(self, callback_query_id, *, text=None) -> None:
-        self.answers.append(text)
-        raise DeliveryError("応答できない")
-
     target = seed_item(conn, TARGET)
     add_card(conn, target, TARGET)
     (REQUESTS | SENDS)[name](conn, config, target)
     withdraw(conn, "item", target.item)
-    monkeypatch.setattr(Api, "answer_callback_query", fail)
+    monkeypatch.setattr(Api, "answer_callback_query", unanswerable)
+    monkeypatch.setattr(Api, "edit_message_reply_markup", uneditable)
     (REQUESTS | SENDS)[name](conn, config, target)
 
 
