@@ -126,6 +126,7 @@ app/
   note_import.py  # これまでの深掘りの解説を vault から DB へ取り込む(1 回だけ手で動かす。GH#764)
   withdrawals.py  # 取り下げた記事と調査を見分ける SQL の条件(一覧や材料を毎回選ぶ所が共用。設計 07 §7)
   withdraw.py     # 取り下げの対象と候補、文が入る列の表(intel withdraw。読み取りだけ。設計 01 §6)
+  withdraw_mixed.py # 配信の本文と JSON から、取り下げの対象の文だけを除く関数(DB は触らない。設計 01 §6)
   dig_answer.py   # カードへの質問への返事(GH#126。操作面に依存しない。ADR 0005)
   dig_take.py     # カードへのリプライのうち take を解説ノートと followup_dig に記録する(GH#106)
   export/obsidian.py    # Items/ + Daily/ への Markdown 書き出し(DeepDive/ への書き出しも

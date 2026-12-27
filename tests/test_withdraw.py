@@ -22,9 +22,11 @@ from app.investigate import (
 from app.normalize import UrlError, content_hash, normalize_text_for_hash, normalize_url
 from app.note_body import md_url
 from app.withdraw import (
+    MIXED_COLUMNS,
     TEXT_COLUMNS,
     _material_urls,
     find_targets,
+    mixed_rows,
     render_withdraw,
     text_rows,
 )
@@ -35,15 +37,6 @@ CONTROL = "対照"
 
 # --- 列の分類 ---
 
-# 複数の記事の文が混ざる列。どの行を消すかは、記事の id だけでは決まらない(まだ数えていない)
-MIXED = {
-    "digests": "markdown trend_markdown trend_json focus_json",
-    "digest_messages": "news_json focus_json",
-    "weekly_questions": "question evidence_json profile_line",
-    "weekly_profile_proposals": "line",
-    "focus_topics": "name terms",
-    "focus_x_slots": "query replaced_query shown_slots",
-}
 # どの記事のことかが残っていない、本人の文。候補に出して人が決める
 HUMAN = {"digest_notes": "note", "weekly_question_notes": "note"}
 # URL・投稿の id・文の hash。同じ記事をもう一度集めないために残す
@@ -77,7 +70,7 @@ NO_TEXT = {
     "focus_evidence": "signal_kind run_id",
     "focus_matches": "run_id prompt_version",
     "focus_topics": "status",
-    "focus_x_slots": "status",
+    "focus_x_slots": "status replaced_query shown_slots",  # 後の 2 つは config の枠のコピー
     "investigation_x_reads": "status",
     "item_translations": "status failure",
     "items": "status skip_reason",
@@ -114,13 +107,15 @@ def test_every_column_that_can_hold_text_is_classified(conn) -> None:
         for row in conn.execute("SELECT name, type FROM pragma_table_info(?)", (table,))
         if row["type"] not in ("INTEGER", "REAL") and not row["name"].endswith(("_at", "_date"))
     }
+    texts = {table: names for table, (_, names) in TEXT_COLUMNS.items()}
+    ours = [
+        {table: names.split() for table, names in group.items()} for group in (HUMAN, KEYS, NO_TEXT)
+    ]
     classified = [
-        (table, column) for table, (_, names) in TEXT_COLUMNS.items() for column in names
-    ] + [
         (table, column)
-        for group in (MIXED, HUMAN, KEYS, NO_TEXT)
+        for group in (texts, MIXED_COLUMNS, *ours)
         for table, names in group.items()
-        for column in names.split()
+        for column in names
     ]
     assert sorted(classified) == sorted(columns)
 
@@ -270,7 +265,7 @@ def test_a_post_is_found_by_its_whole_id(conn, ref) -> None:
         add_signal(conn, "like", tweet_id)
     targets = find_targets(conn, [ref])
     assert (targets.items, targets.posts, targets.missing) == ([saved], ["1234"], [])
-    assert text_rows(conn, targets)["x_signals"] == 1
+    assert text_rows(conn, targets, [])["x_signals"] == 1
 
 
 def test_a_post_saved_under_another_host_name_is_found(conn) -> None:
@@ -396,7 +391,7 @@ def test_the_article_a_post_links_to_is_only_a_candidate(conn) -> None:
     # 記事を求められたときは、リンクした投稿を対象にしない。その投稿のシグナルの抜粋は数える
     targets = find_targets(conn, ["https://a.example/p"])
     assert (targets.items, targets.posts) == ([linked], [])
-    assert text_rows(conn, targets)["x_signals"] == 2
+    assert text_rows(conn, targets, [])["x_signals"] == 2
     # 候補を足すと、候補から消える
     report = render_withdraw(conn, ["1234"], [linked])
     assert candidate(report, "対象の投稿がリンクした") == "なし"
@@ -566,14 +561,17 @@ def test_the_report_counts_only_the_rows_of_the_target(conn) -> None:
     seed_texts(conn, CONTROL, "12345")
     targets = find_targets(conn, ["1234"])
     assert (targets.items, targets.investigations) == ([item], [investigation])
-    counts = text_rows(conn, targets)
-    assert counts == {table: 1 for table in TEXT_COLUMNS} | {"dig_questions": 2}
+    counts = text_rows(conn, targets, mixed_rows(conn, targets).changes)
+    assert counts == {
+        **dict.fromkeys(MIXED_COLUMNS, 0),
+        **dict.fromkeys(TEXT_COLUMNS, 1),
+        "dig_questions": 2,
+    }
 
     report = render_withdraw(conn, ["1234"])
     assert CONTROL not in report
     assert f"  調査(news_investigations.id): {investigation}\n" in report
     assert "  dig_questions: 2\n" in report
-    assert "まだ数えていない" in report
     # 自分で書いた文は、消す前にコピーできるように全文を出す。ボタンの依頼文は本人の文ではない
     start = report.index("自分で書いた文")
     own = report[start : report.index("候補", start)]
@@ -605,9 +603,9 @@ def test_a_row_counts_while_any_of_its_text_columns_is_filled(conn, column) -> N
     for other in TEXT_COLUMNS[table][1]:
         empty = "''" if other in required else "NULL"
         conn.execute(f"UPDATE {table} SET {other} = {empty}")
-    assert text_rows(conn, targets)[table] == 0
+    assert text_rows(conn, targets, [])[table] == 0
     conn.execute(f"UPDATE {table} SET {name} = '\"文\"'")
-    assert text_rows(conn, targets)[table] > 0
+    assert text_rows(conn, targets, [])[table] > 0
 
 
 def test_notes_without_a_link_to_an_article_are_candidates(conn) -> None:

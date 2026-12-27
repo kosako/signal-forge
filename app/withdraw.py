@@ -9,16 +9,35 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
+from app.models import NEWS_MAX_SOURCES, parse_news_json
 from app.normalize import content_hash, is_x_url, normalize_url
 from app.note_body import MATERIALS_HEADING, md_url
-from app.withdrawals import POST_URL, stored_urls
+from app.weekly import PATROL_FALLBACK, PREVIOUS_WEEKS, WINDOW_DAYS
+from app.withdraw_mixed import (
+    ERASED,
+    erase_events,
+    erase_markdown,
+    erase_topics,
+    event_hits,
+    topic_hits,
+)
+from app.withdrawals import (
+    POST_URL,
+    stored_urls,
+    withdrawn_investigation,
+    withdrawn_item,
+    withdrawn_signal,
+)
 
 _ITEMS = "IN (SELECT value FROM json_each(:items))"
 _POSTS = "IN (SELECT value FROM json_each(:posts))"
 _INVESTIGATIONS = "IN (SELECT value FROM json_each(:investigations))"
+_TOPICS = "IN (SELECT value FROM json_each(:topics))"
 
 # 対象の文が入る列。table ごとに、対象の行を選ぶ条件と列を持つ。ほかの列の分類は
 # tests/test_withdraw.py に書き、列を足したときは、どれかに入れるまで test が落ちる
@@ -30,7 +49,8 @@ TEXT_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
         ("title_ja", "topic", "summary", "recommendation_reason", "implication"),
     ),
     "analysis_reviews": (f"item_id {_ITEMS}", ("note",)),
-    "focus_matches": (f"item_id {_ITEMS}", ("reason",)),
+    # 理由の文は、話題の名前を写していることがある
+    "focus_matches": (f"item_id {_ITEMS} OR topic_id {_TOPICS}", ("reason",)),
     "item_notes": (f"item_id {_ITEMS}", ("note",)),
     "item_translations": (f"item_id {_ITEMS}", ("translation_ja",)),
     "dig_queue": (f"item_id {_ITEMS}", ("angle",)),
@@ -65,6 +85,46 @@ TEXT_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "investigation_x_reads": (f"investigation_id {_INVESTIGATIONS}", ("query",)),
 }
+# ほかの記事の文も混ざる列。文を除いた後の値を mixed_rows が作り、今と違う行を選ぶ
+MIXED_COLUMNS: dict[str, tuple[str, ...]] = {
+    "digests": ("markdown", "trend_markdown", "trend_json", "focus_json"),
+    "digest_messages": ("news_json", "focus_json"),
+    "focus_topics": ("name", "terms"),
+    "focus_x_slots": ("query",),
+    "weekly_questions": ("question", "evidence_json", "profile_line"),
+    "weekly_profile_proposals": ("line",),
+}
+
+# 週の問いの材料(app/weekly.py の collect_signals)のうち、対象のもの。(table、時刻の列、対象の条件、
+# 作ったときにはもう取り下げ済みで、材料に入らなかった条件)。week.began は _weeks が作る
+_WEEKLY_MATERIALS = (
+    (
+        "signals",
+        "created_at",
+        f"m.item_id {_ITEMS}"
+        " AND (m.kind = 'reaction' OR (m.kind = 'followup_dig' AND m.value = 'yes'))",
+        withdrawn_item("m.item_id", "week.began"),
+    ),
+    (
+        "item_notes",
+        "created_at",
+        f"m.item_id {_ITEMS}",
+        withdrawn_item("m.item_id", "week.began"),
+    ),
+    (
+        "dig_dismissals",
+        "dismissed_at",
+        f"m.item_id {_ITEMS}",
+        withdrawn_item("m.item_id", "week.began"),
+    ),
+    ("x_signals", "observed_at", TEXT_COLUMNS["x_signals"][0], withdrawn_signal("m", "week.began")),
+    (
+        "news_investigations",
+        "requested_at",
+        f"m.id {_INVESTIGATIONS}",
+        withdrawn_investigation("m", "week.began"),
+    ),
+)
 
 # 調査のノートの frontmatter にある材料の数と、「材料」の 1 行(app/investigate.py の render_note)。
 # URL に、崩した跡でありうる記号(`\`・バッククォート・文字参照)があれば、行として読まない。題の中の
@@ -86,6 +146,8 @@ class Targets:
     items: list[int]
     posts: list[str]
     investigations: list[int]
+    topics: list[int]  # 証拠が対象だけの、今の重点の話題(名前も対象から作っている)
+    shared_topics: list[int]  # 対象のほかにも証拠がある話題
     urls: set[str]  # 調査の材料と比べる URL(ノートのリンクに書く形)
     missing: list[str]  # 引数のうち、記事の行もシグナルの行も無いもの
 
@@ -94,7 +156,25 @@ class Targets:
             "items": json.dumps(self.items),
             "posts": json.dumps(self.posts),
             "investigations": json.dumps(self.investigations),
+            "topics": json.dumps(self.topics),
         }
+
+
+@dataclass(frozen=True)
+class Change:
+    """ほかの記事の文と混ざった行のうち、対象の文が残っているもの。"""
+
+    table: str
+    id: int
+    values: dict[str, str | None]  # 対象の文を除いた後の値。今と違う列だけ
+    where: str  # 報告に出す場所(配信の日付など)
+    texts: tuple[str, ...]  # 丸ごと消える文。消す前に人が見る
+
+
+class Mixed(NamedTuple):
+    changes: list[Change]
+    weeks: list[str]  # 対象を材料にして作った週の問いの、作った日
+    unreadable: list[str]  # 本文の形が読めず、対象の文だけを除けない配信の日付
 
 
 def render_withdraw(
@@ -150,19 +230,45 @@ def find_targets(
             break
     # 正規化するのは引数だけ。記事と材料の URL は、保存した形のまま比べる
     urls = asked | {row[column] for row in items for column in ("url", "canonical_url")}
-    investigations = conn.execute(
-        "SELECT id FROM news_investigations WHERE id IN (SELECT value FROM json_each(?))"
-        " OR EXISTS (SELECT 1 FROM json_each(item_ids) AS material"
-        " WHERE material.value IN (SELECT value FROM json_each(?))) ORDER BY id",
-        (json.dumps(list(investigation_ids)), json.dumps(ids)),
-    ).fetchall()
+    investigations = [
+        row["id"]
+        for row in conn.execute(
+            "SELECT id FROM news_investigations WHERE id IN (SELECT value FROM json_each(?))"
+            " OR EXISTS (SELECT 1 FROM json_each(item_ids) AS material"
+            " WHERE material.value IN (SELECT value FROM json_each(?))) ORDER BY id",
+            (json.dumps(list(investigation_ids)), json.dumps(ids)),
+        )
+    ]
+    posts = sorted({_post_id(url) for url in urls} - {None})
+    topics = _touched_topics(conn, ids, posts, investigations)
     return Targets(
         items=ids,
-        posts=sorted({_post_id(url) for url in urls} - {None}),
-        investigations=[row["id"] for row in investigations],
+        posts=posts,
+        investigations=investigations,
+        topics=[topic for topic, only in topics.items() if only],
+        shared_topics=[topic for topic, only in topics.items() if not only],
         urls={md_url(form) for url in urls for form in stored_urls(url)},
         missing=missing,
     )
+
+
+def _touched_topics(
+    conn: sqlite3.Connection, items: list[int], posts: list[str], investigations: list[int]
+) -> dict[int, bool]:
+    """対象を証拠に持つ、今の重点の話題。値は、証拠が対象だけなら True。"""
+    signals = conn.execute(
+        f"SELECT tweet_id FROM x_signals WHERE {TEXT_COLUMNS['x_signals'][0]}",
+        {"items": json.dumps(items), "posts": json.dumps(posts)},
+    )
+    subjects = [f"item:{i}" for i in items] + [f"investigation:{i}" for i in investigations]
+    subjects += [f"tweet:{i}" for i in {*posts, *(row["tweet_id"] for row in signals)}]
+    rows = conn.execute(
+        "SELECT topic_id, min(hit) AS only FROM (SELECT topic_id,"
+        " subject IN (SELECT value FROM json_each(?)) AS hit FROM focus_evidence"
+        " WHERE topic_id IS NOT NULL) GROUP BY topic_id HAVING max(hit) ORDER BY topic_id",
+        (json.dumps(subjects),),
+    )
+    return {row["topic_id"]: bool(row["only"]) for row in rows}
 
 
 def _same_url(conn: sqlite3.Connection, url: str) -> set[int]:
@@ -188,15 +294,165 @@ def _require(conn: sqlite3.Connection, table: str, ids: Sequence[int]) -> None:
         raise ValueError(f"{table} に無い id: {_join(row['value'] for row in unknown)}")
 
 
-def text_rows(conn: sqlite3.Connection, targets: Targets) -> dict[str, int]:
-    """TEXT_COLUMNS のどれかに文が残っている、対象の行の数。"""
-    counts = {}
+def text_rows(
+    conn: sqlite3.Connection, targets: Targets, changes: Iterable[Change]
+) -> dict[str, int]:
+    """対象の文が残っている行の数。table は TEXT_COLUMNS と MIXED_COLUMNS のすべて。
+
+    changes は、同じ対象の mixed_rows。
+    """
+    counts = dict.fromkeys(MIXED_COLUMNS, 0) | Counter(change.table for change in changes)
     for table, (scope, columns) in TEXT_COLUMNS.items():
         filled = " OR ".join(f"{column} <> ''" for column in columns)
         counts[table] = conn.execute(
             f"SELECT count(*) FROM {table} WHERE ({scope}) AND ({filled})", targets.params()
         ).fetchone()[0]
     return counts
+
+
+def mixed_rows(conn: sqlite3.Connection, targets: Targets) -> Mixed:
+    """MIXED_COLUMNS のうち対象の文が残っている行と、文を除いた後の値。DB は読むだけ。"""
+    weeks, unreadable = _weeks(conn, targets), []
+    changes = [
+        *_digest_changes(conn, set(targets.items), set(targets.topics), unreadable),
+        *_topic_changes(conn, targets),
+        *_question_changes(conn, targets, weeks),
+    ]
+    return Mixed(changes, weeks, unreadable)
+
+
+def _changed(
+    table: str, row: sqlite3.Row, new: dict[str, str | None], where: str, *texts: str
+) -> list[Change]:
+    values = {column: value for column, value in new.items() if value != row[column]}
+    return [Change(table, row["id"], values, where, texts)] if values else []
+
+
+def _digest_changes(
+    conn: sqlite3.Connection, items: set[int], topics: set[int], unreadable: list[str]
+) -> Iterator[Change]:
+    for row in conn.execute("SELECT * FROM digests ORDER BY id"):
+        listed = json.loads(row["item_ids"])
+        bookmarks = json.loads(row["bookmark_item_ids"] or "[]")
+        events = event_hits(row["trend_json"], items)
+        # 文を除いた後も id は残るので、本文だけに文が残っていても見つかる
+        if not (events or topic_hits(row["focus_json"], topics) or items & {*listed, *bookmarks}):
+            continue
+        new = {
+            "trend_json": erase_events(row["trend_json"], items),
+            "focus_json": erase_topics(row["focus_json"], topics),
+            # trend_json と同じ中身のコピー。読むのは、trend_json の無い前の配信だけ
+            "trend_markdown": None if events else row["trend_markdown"],
+        }
+        markdown = erase_markdown(
+            row["markdown"],
+            listed=listed,
+            bookmarks=bookmarks,
+            news=row["trend_json"],
+            focus=row["focus_json"],
+            items=items,
+            topics=topics,
+        )
+        if markdown is None:
+            unreadable.append(row["digest_date"])
+        else:
+            new["markdown"] = markdown
+        where = f"配信 {row['digest_date']}"
+        yield from _changed("digests", row, new, where, *_events(row["trend_json"], events))
+    # ヘッダのコピー。--force で作り直す前の世代は、digests と中身が違う
+    for row in conn.execute(
+        "SELECT m.id, m.news_json, m.focus_json, d.digest_date FROM digest_messages AS m"
+        " JOIN digests AS d ON d.id = m.digest_id WHERE m.item_id IS NULL ORDER BY m.id"
+    ):
+        new = {
+            "news_json": erase_events(row["news_json"], items),
+            "focus_json": erase_topics(row["focus_json"], topics),
+        }
+        texts = _events(row["news_json"], event_hits(row["news_json"], items))
+        yield from _changed("digest_messages", row, new, f"配信 {row['digest_date']}", *texts)
+
+
+def _events(news: str | None, hits: list[int]) -> list[str]:
+    events = parse_news_json(news) or []
+    return [f"出来事「{events[index].label}」: {events[index].summary}" for index in hits]
+
+
+def _topic_changes(conn: sqlite3.Connection, targets: Targets) -> Iterator[Change]:
+    params = targets.params()
+    for row in conn.execute(f"SELECT * FROM focus_topics WHERE id {_TOPICS} ORDER BY id", params):
+        new = {"name": f"{ERASED} {row['id']}", "terms": "[]"}  # 名前は UNIQUE
+        text = f"名前と検索の語: {row['name']} {row['terms']}"
+        yield from _changed("focus_topics", row, new, f"話題 {row['id']}", text)
+    for row in conn.execute(
+        f"SELECT * FROM focus_x_slots WHERE topic_id {_TOPICS} ORDER BY id", params
+    ):
+        text = f"X の検索の枠({row['status']}): {row['query']}"
+        where = f"話題 {row['topic_id']}"
+        yield from _changed("focus_x_slots", row, {"query": ERASED}, where, text)
+
+
+def _question_changes(
+    conn: sqlite3.Connection, targets: Targets, weeks: list[str]
+) -> Iterator[Change]:
+    for row in conn.execute(
+        "SELECT q.*, p.id AS proposal_id, p.line, p.status FROM weekly_questions AS q"
+        " LEFT JOIN weekly_profile_proposals AS p ON p.question_id = q.id"
+        f" WHERE q.focus_topic_id {_TOPICS} OR ("
+        "q.week_date IN (SELECT value FROM json_each(:weeks))"
+        # コードが書く文(ほかの重点の問いと、巡回の決まった問い)に、対象の文は入らない
+        " AND q.focus_topic_id IS NULL AND q.question <> :fallback) ORDER BY q.id",
+        targets.params() | {"weeks": json.dumps(weeks), "fallback": PATROL_FALLBACK},
+    ):
+        where = f"週の問い {row['week_date']} の {row['position']} 問目"
+        new = {"question": ERASED, "evidence_json": "[]", "profile_line": None}
+        yield from _changed("weekly_questions", row, new, where, row["question"])
+        if row["proposal_id"] is not None and row["line"] != ERASED:
+            kept = "(承認済み。関心プロファイルの file からも、人が消す)"
+            text = f"関心プロファイルに足す 1 行: {row['line']}"
+            text += kept if row["status"] == "applied" else ""
+            yield Change(
+                "weekly_profile_proposals", row["proposal_id"], {"line": ERASED}, where, (text,)
+            )
+
+
+def _weeks(conn: sqlite3.Connection, targets: Targets) -> list[str]:
+    """対象を材料にして作った週の問いの、作った日(week_date)。
+
+    根拠の欄には題しか残らないので、対象の反応や感想が材料の期間にある週を選ぶ。LLM は週の材料の
+    全部を読んで書くので、その週に LLM が書いた問いは、どれにも対象の文が入りうる。
+    """
+    # 材料を集めた時刻は残っていない。問いを書いた時刻より LLM を待った分だけ前なので、始まりを
+    # 1 時間早める(待つのは長くて 10 分ほど)
+    began = "strftime('%Y-%m-%dT%H:%M:%SZ', min(created_at), '-1 hour')"
+    materials = " UNION ".join(
+        f"SELECT week.week_date FROM week JOIN {table} AS m"
+        f" ON m.{at} >= strftime('%Y-%m-%dT%H:%M:%SZ', week.began, '-{WINDOW_DAYS} days')"
+        f" AND m.{at} < week.ended WHERE ({scope}) AND NOT {withdrawn}"
+        for table, at, scope, withdrawn in _WEEKLY_MATERIALS
+    )
+    weeks = {
+        row["week_date"]
+        for row in conn.execute(
+            f"WITH week AS (SELECT week_date, {began} AS began, min(created_at) AS ended"
+            f" FROM weekly_questions GROUP BY week_date) {materials}",
+            targets.params(),
+        )
+    }
+    # 材料の集計の行には、その週に重点だった話題の名前が入る
+    named = [
+        row["digest_date"]
+        for row in conn.execute("SELECT digest_date, focus_json FROM digests")
+        if erase_topics(row["focus_json"], targets.topics) != row["focus_json"]
+    ]
+    weeks |= {
+        row["week_date"]
+        for row in conn.execute(
+            "SELECT DISTINCT week_date FROM weekly_questions AS q JOIN json_each(?) AS day"
+            f" ON day.value BETWEEN date(q.week_date, '-{WINDOW_DAYS} days') AND q.week_date",
+            (json.dumps(named),),
+        )
+    }
+    return sorted(weeks)
 
 
 def _post_id(url: str) -> str | None:
@@ -211,6 +467,7 @@ def _report(conn: sqlite3.Connection, targets: Targets) -> list[str]:
         f"  記事(items.id。同じ文で重ねた行を含む): {_join(targets.items)}",
         f"  X の投稿の ID: {_join(targets.posts)}",
         f"  調査(news_investigations.id): {_join(targets.investigations)}",
+        f"  今の重点の話題(focus_topics.id。証拠が対象だけのもの): {_join(targets.topics)}",
     ]
     if targets.missing:
         lines += [
@@ -218,16 +475,36 @@ def _report(conn: sqlite3.Connection, targets: Targets) -> list[str]:
             "    X の投稿は投稿の ID か /status/ の URL で、短縮 URL は開いた先の URL で渡す",
         ]
     lines += ["", "文が残っている行"]
-    counts = {table: count for table, count in text_rows(conn, targets).items() if count}
+    mixed = mixed_rows(conn, targets)
+    rows = text_rows(conn, targets, mixed.changes)
+    counts = {table: count for table, count in rows.items() if count}
     lines += [f"  {table}: {count}" for table, count in counts.items()] or ["  なし"]
     lines += [
-        "  配信の本文、今日のニュース、週の問い、今の重点の話題は、まだ数えていない",
+        "",
+        "ほかの記事の文と混ざっている所(配信は、対象のカードと出来事だけを消す。下の文は丸ごと消す)",
+    ]
+    lines += _mixed_texts(mixed.changes) or ["  なし"]
+    lines += [
         "",
         "自分で書いた文(記事と一緒に消す。残したいものは先にコピーする)",
     ]
     lines += _own_texts(conn, targets) or ["  なし"]
-    lines += ["", "候補(自動では対象にしない。当たるものは --item か --investigation で足す)"]
-    lines += [f"  {label}: {_join(ids)}" for label, ids in _candidates(conn, targets)]
+    lines += [
+        "",
+        "候補(自動では対象にしない。当たる記事と調査は --item か --investigation で足す)",
+    ]
+    lines += [f"  {label}: {_join(found)}" for label, found in _candidates(conn, targets, mixed)]
+    return lines
+
+
+def _mixed_texts(changes: list[Change]) -> list[str]:
+    places: dict[str, dict[str, None]] = {}
+    for change in changes:
+        # 配信のヘッダのコピーは、普段は digests と同じ中身なので、同じ文を 1 つにする
+        places.setdefault(change.where, {}).update(dict.fromkeys(change.texts))
+    lines = []
+    for where, texts in places.items():
+        lines += [f"  {where}", *(f"    {_CONTROL.sub(' ', text)}" for text in texts)]
     return lines
 
 
@@ -254,7 +531,9 @@ def _own_texts(conn: sqlite3.Connection, targets: Targets) -> list[str]:
     return lines
 
 
-def _candidates(conn: sqlite3.Connection, targets: Targets) -> list[tuple[str, list[int]]]:
+def _candidates(
+    conn: sqlite3.Connection, targets: Targets, mixed: Mixed
+) -> list[tuple[str, list[object]]]:
     params = targets.params()
 
     def ids(sql: str) -> list[int]:
@@ -314,7 +593,56 @@ def _candidates(conn: sqlite3.Connection, targets: Targets) -> list[tuple[str, l
             "週の問いへの補足(weekly_question_notes.id。同じ)",
             ids("SELECT id FROM weekly_question_notes WHERE note <> '' ORDER BY id"),
         ),
+        (
+            "今日のニュースの、材料の記事が分からない配信(対象を分析した日のもの)",
+            _unclear_news(conn, targets),
+        ),
+        (
+            "本文の形が読めず、対象の文だけを除けない配信",
+            mixed.unreadable,
+        ),
+        (
+            f"対象の週の問いを読んで作った、続く {PREVIOUS_WEEKS} 週の問い(作った日)",
+            [
+                row["week_date"]
+                for row in conn.execute(
+                    "SELECT DISTINCT q.week_date FROM weekly_questions AS q JOIN json_each(?) AS w"
+                    " ON w.value < q.week_date"
+                    f" AND w.value >= date(q.week_date, '-{7 * PREVIOUS_WEEKS} days')"
+                    " ORDER BY q.week_date",
+                    (json.dumps(mixed.weeks),),
+                )
+                if row["week_date"] not in mixed.weeks
+            ],
+        ),
+        (
+            "対象のほかにも証拠がある、今の重点の話題(名前は残す)",
+            [
+                f"{row['id']}({_CONTROL.sub(' ', row['name'])})"
+                for row in conn.execute("SELECT id, name FROM focus_topics ORDER BY id")
+                if row["id"] in targets.shared_topics
+            ],
+        ),
     ]
+
+
+def _unclear_news(conn: sqlite3.Connection, targets: Targets) -> list[str]:
+    """対象を分析した日(JST)の配信のうち、対象を材料にしたかどうかが、台帳から分からないもの。
+
+    材料の id を残していない前の配信と、材料が残す上限まで埋まっている(後ろを切った)配信。
+    """
+    dates = []
+    for row in conn.execute(
+        "SELECT digest_date, trend_json FROM digests WHERE trend_markdown <> ''"
+        " AND digest_date IN (SELECT date(analyzed_at, '+9 hours') FROM analyses"
+        f" WHERE degraded = 0 AND item_id {_ITEMS}) ORDER BY digest_date",
+        targets.params(),
+    ):
+        events = parse_news_json(row["trend_json"])
+        full = [e for e in events or [] if len(e.source_ids) >= NEWS_MAX_SOURCES]
+        if events is None or any(set(targets.items).isdisjoint(e.source_ids) for e in full):
+            dates.append(row["digest_date"])
+    return dates
 
 
 def _material_urls(note: str | None) -> set[str] | None:
