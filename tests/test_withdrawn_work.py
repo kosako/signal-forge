@@ -773,6 +773,30 @@ def test_pressing_again_while_waiting_is_not_refused(conn, config, monkeypatch, 
 
 
 @pytest.mark.parametrize("name", [n for n in REQUESTS | SENDS if n not in REPLIES])
+def test_pressing_again_after_it_is_finished(conn, config, monkeypatch, name) -> None:
+    """作り終えたか閉じた依頼を、取り下げた後に押し直したときの答え(設計 07 §7)。"""
+    target = seed_item(conn, TARGET)
+    add_card(conn, target, TARGET)
+    (REQUESTS | SENDS)[name](conn, config, target)
+    conn.execute("UPDATE dig_queue SET status = 'done', now_requested_at = NULL")
+    conn.execute("UPDATE item_translations SET status = 'done', translation_ja = '訳'")
+    conn.execute("UPDATE news_investigations SET status = 'done'")
+    conn.execute("UPDATE dig_questions SET status = 'answered', answer = '返事'")
+    conn.execute("UPDATE dig_discussions SET closed_at = 'x'")
+    withdraw(conn, "item", target.item)
+    before = list(conn.iterdump())
+    monkeypatch.setitem(globals(), "press", partial(press, again="2 回目"))
+    [answer] = (REQUESTS | SENDS)[name](conn, config, target)
+    told = {
+        "カードの要約": "受け付け済みです",
+        "カードの詳しく": "受け付け済みです",
+        "カードの和訳": "送ってあります",
+    }
+    assert told.get(name, "取り下げた記事") in answer
+    assert list(conn.iterdump()) == before
+
+
+@pytest.mark.parametrize("name", [n for n in REQUESTS | SENDS if n not in REPLIES])
 def test_accepted_requests_that_cannot_be_answered_are_not_failures(
     conn, config, monkeypatch, name
 ) -> None:
