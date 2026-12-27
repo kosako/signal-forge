@@ -566,6 +566,7 @@ def test_the_report_counts_only_the_rows_of_the_target(conn) -> None:
         **dict.fromkeys(MIXED_COLUMNS, 0),
         **dict.fromkeys(TEXT_COLUMNS, 1),
         "dig_questions": 2,
+        "focus_matches": 1,
     }
 
     report = render_withdraw(conn, ["1234"])

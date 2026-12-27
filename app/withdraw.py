@@ -49,8 +49,6 @@ TEXT_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
         ("title_ja", "topic", "summary", "recommendation_reason", "implication"),
     ),
     "analysis_reviews": (f"item_id {_ITEMS}", ("note",)),
-    # 理由の文は、話題の名前を写していることがある
-    "focus_matches": (f"item_id {_ITEMS} OR topic_id {_TOPICS}", ("reason",)),
     "item_notes": (f"item_id {_ITEMS}", ("note",)),
     "item_translations": (f"item_id {_ITEMS}", ("translation_ja",)),
     "dig_queue": (f"item_id {_ITEMS}", ("angle",)),
@@ -90,6 +88,7 @@ MIXED_COLUMNS: dict[str, tuple[str, ...]] = {
     "digests": ("markdown", "trend_markdown", "trend_json", "focus_json"),
     "digest_messages": ("news_json", "focus_json"),
     "focus_topics": ("name", "terms"),
+    "focus_matches": ("reason",),
     "focus_x_slots": ("query",),
     "weekly_questions": ("question", "evidence_json", "profile_line"),
     "weekly_profile_proposals": ("line",),
@@ -101,8 +100,12 @@ _WEEKLY_MATERIALS = (
     (
         "signals",
         "created_at",
-        f"m.item_id {_ITEMS}"
-        " AND (m.kind = 'reaction' OR (m.kind = 'followup_dig' AND m.value = 'yes'))",
+        # 読んだは、材料を集めたときの答えだけを使う。その前に答え直した分は入らない
+        f"m.item_id {_ITEMS} AND (m.kind = 'reaction' OR (m.kind = 'followup_dig'"
+        " AND m.value = 'yes' AND NOT EXISTS (SELECT 1 FROM signals AS later"
+        " WHERE later.kind = m.kind AND later.item_id = m.item_id"
+        " AND (later.created_at, later.id) > (m.created_at, m.id)"
+        " AND later.created_at < week.began)))",
         withdrawn_item("m.item_id", "week.began"),
     ),
     (
@@ -383,6 +386,13 @@ def _topic_changes(conn: sqlite3.Connection, targets: Targets) -> Iterator[Chang
         new = {"name": f"{ERASED} {row['id']}", "terms": "[]"}  # 名前は UNIQUE
         text = f"名前と検索の語: {row['name']} {row['terms']}"
         yield from _changed("focus_topics", row, new, f"話題 {row['id']}", text)
+    # ほかの記事を対象の話題に当てた理由の文にも、話題の名前が入る
+    for row in conn.execute(
+        f"SELECT * FROM focus_matches WHERE item_id {_ITEMS} OR topic_id {_TOPICS} ORDER BY id",
+        params,
+    ):
+        text = f"記事 {row['item_id']} を当てた理由({row['digest_date']}): {row['reason']}"
+        yield from _changed("focus_matches", row, {"reason": ""}, f"話題 {row['topic_id']}", text)
     for row in conn.execute(
         f"SELECT * FROM focus_x_slots WHERE topic_id {_TOPICS} ORDER BY id", params
     ):
@@ -399,17 +409,22 @@ def _question_changes(
         " LEFT JOIN weekly_profile_proposals AS p ON p.question_id = q.id"
         f" WHERE q.focus_topic_id {_TOPICS} OR ("
         "q.week_date IN (SELECT value FROM json_each(:weeks))"
-        # コードが書く文(ほかの重点の問いと、巡回の決まった問い)に、対象の文は入らない
-        " AND q.focus_topic_id IS NULL AND q.question <> :fallback) ORDER BY q.id",
+        # コードが書く文(ほかの重点の問いと、巡回の決まった問い)に、対象の文は入らない。LLM が
+        # 決まった問いと同じ文を返したときは、根拠が付く
+        " AND q.focus_topic_id IS NULL AND NOT (q.kind = 'patrol' AND q.question = :fallback"
+        " AND q.evidence_json = '[]')) ORDER BY q.id",
         targets.params() | {"weeks": json.dumps(weeks), "fallback": PATROL_FALLBACK},
     ):
         where = f"週の問い {row['week_date']} の {row['position']} 問目"
         new = {"question": ERASED, "evidence_json": "[]", "profile_line": None}
-        yield from _changed("weekly_questions", row, new, where, row["question"])
+        added = "関心プロファイルに足す 1 行: "
+        texts = [row["question"]]
+        if row["profile_line"] and row["profile_line"] != row["line"]:
+            texts.append(added + row["profile_line"])  # 案の行は、そう と答えたときに作る
+        yield from _changed("weekly_questions", row, new, where, *texts)
         if row["proposal_id"] is not None and row["line"] != ERASED:
             kept = "(承認済み。関心プロファイルの file からも、人が消す)"
-            text = f"関心プロファイルに足す 1 行: {row['line']}"
-            text += kept if row["status"] == "applied" else ""
+            text = added + row["line"] + (kept if row["status"] == "applied" else "")
             yield Change(
                 "weekly_profile_proposals", row["proposal_id"], {"line": ERASED}, where, (text,)
             )
@@ -423,22 +438,36 @@ def _weeks(conn: sqlite3.Connection, targets: Targets) -> list[str]:
     """
     # 材料を集めた時刻は残っていない。問いを書いた時刻より LLM を待った分だけ前なので、始まりを
     # 1 時間早める(待つのは長くて 10 分ほど)
-    began = "strftime('%Y-%m-%dT%H:%M:%SZ', min(created_at), '-1 hour')"
-    materials = " UNION ".join(
+    began, since = (
+        f"strftime('%Y-%m-%dT%H:%M:%SZ', min(created_at), '-1 hour', '-{days} days')"
+        for days in (0, WINDOW_DAYS)
+    )
+    parts = [
         f"SELECT week.week_date FROM week JOIN {table} AS m"
-        f" ON m.{at} >= strftime('%Y-%m-%dT%H:%M:%SZ', week.began, '-{WINDOW_DAYS} days')"
-        f" AND m.{at} < week.ended WHERE ({scope}) AND NOT {withdrawn}"
+        f" ON m.{at} >= week.since AND m.{at} < week.ended WHERE ({scope}) AND NOT {withdrawn}"
         for table, at, scope, withdrawn in _WEEKLY_MATERIALS
+    ]
+    # 週の集計には、期間のどこかで重点だった話題と、外すを押した話題の名前が入る。名前を消した
+    # 後に作った週は選ばない
+    parts.append(
+        "SELECT week.week_date FROM week JOIN focus_topics AS t"
+        " ON (t.activated_at < week.ended"
+        " AND (t.status = 'active' OR t.deactivated_at >= week.since))"
+        " OR (t.dismissed_at >= week.since AND t.dismissed_at < week.ended)"
+        " OR EXISTS (SELECT 1 FROM weekly_questions AS q"
+        " WHERE q.week_date = week.week_date AND q.focus_topic_id = t.id)"
+        f" WHERE t.id {_TOPICS} AND t.name <> '{ERASED} ' || t.id"
     )
     weeks = {
         row["week_date"]
         for row in conn.execute(
-            f"WITH week AS (SELECT week_date, {began} AS began, min(created_at) AS ended"
-            f" FROM weekly_questions GROUP BY week_date) {materials}",
+            f"WITH week AS (SELECT week_date, {since} AS since, {began} AS began,"
+            " min(created_at) AS ended FROM weekly_questions GROUP BY week_date) "
+            + " UNION ".join(parts),
             targets.params(),
         )
     }
-    # 材料の集計の行には、その週に重点だった話題の名前が入る
+    # 話題の台帳には最後に入った時刻しか無いので、前に重点だった週は、配信に出した名前で見分ける
     named = [
         row["digest_date"]
         for row in conn.execute("SELECT digest_date, focus_json FROM digests")
@@ -598,6 +627,17 @@ def _candidates(
             _unclear_news(conn, targets),
         ),
         (
+            "対象の話題の検索の語で集めた記事(raw_payload の語は、本文のキャッシュと一緒に消える)",
+            ids(
+                f"SELECT i.id FROM items AS i WHERE i.id NOT {_ITEMS} AND ("
+                "json_extract(i.raw_payload, '$.meta.query') IN"
+                f" (SELECT query FROM focus_x_slots WHERE topic_id {_TOPICS})"
+                " OR json_extract(i.raw_payload, '$.meta.focus_query') IN"
+                " (SELECT term.value FROM focus_topics AS t, json_each(t.terms) AS term"
+                f" WHERE t.id {_TOPICS})) ORDER BY i.id"
+            ),
+        ),
+        (
             "本文の形が読めず、対象の文だけを除けない配信",
             mixed.unreadable,
         ),
@@ -629,18 +669,26 @@ def _candidates(
 def _unclear_news(conn: sqlite3.Connection, targets: Targets) -> list[str]:
     """対象を分析した日(JST)の配信のうち、対象を材料にしたかどうかが、台帳から分からないもの。
 
-    材料の id を残していない前の配信と、材料が残す上限まで埋まっている(後ろを切った)配信。
+    材料の id を残していない前の配信と、材料が残す上限まで埋まっている(後ろを切った)出来事のある
+    配信。--force で作り直す前のヘッダにだけ残る出来事も見る。
     """
     dates = []
     for row in conn.execute(
-        "SELECT digest_date, trend_json FROM digests WHERE trend_markdown <> ''"
-        " AND digest_date IN (SELECT date(analyzed_at, '+9 hours') FROM analyses"
+        "SELECT digest_date, trend_markdown, trend_json, (SELECT json_group_array(news_json)"
+        " FROM digest_messages WHERE digest_id = digests.id AND news_json IS NOT NULL) AS headers"
+        " FROM digests WHERE digest_date IN (SELECT date(analyzed_at, '+9 hours') FROM analyses"
         f" WHERE degraded = 0 AND item_id {_ITEMS}) ORDER BY digest_date",
         targets.params(),
     ):
-        events = parse_news_json(row["trend_json"])
-        full = [e for e in events or [] if len(e.source_ids) >= NEWS_MAX_SOURCES]
-        if events is None or any(set(targets.items).isdisjoint(e.source_ids) for e in full):
+        news = [parse_news_json(text) for text in (row["trend_json"], *json.loads(row["headers"]))]
+        full = [
+            event
+            for events in news
+            for event in events or []
+            if len(event.source_ids) >= NEWS_MAX_SOURCES
+        ]
+        unknown = news[0] is None and row["trend_markdown"]
+        if unknown or any(set(targets.items).isdisjoint(event.source_ids) for event in full):
             dates.append(row["digest_date"])
     return dates
 

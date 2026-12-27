@@ -70,29 +70,30 @@ def erase_markdown(
 ) -> str | None:
     """digests.markdown から、対象の話題の名前・出来事・🔖 の行・記事のカードを除く。
 
-    app/digest/builder.py の _render_markdown が並べた順に、上から行を数えて読む。行の数か行の頭が
-    合わなければ、どこが対象の文かを決められないので None にする。カードの点数は DB に残って
-    いないので、組み立て直さずに切り取る。news と focus は、同じ配信の trend_json と focus_json で、
-    対象の文を除く前の値でも、除いた後の値でもよい。
+    app/digest/builder.py の _render_markdown が並べた順に、上から行を数えて読む。行の数、行の頭、
+    次の節の始まる位置のどれかが合わなければ、どこが対象の文かを決められないので None にする。
+    カードの点数は DB に残っていないので、組み立て直さずに切り取る。news と focus は、同じ配信の
+    trend_json と focus_json で、対象の文を除く前の値でも、除いた後の値でもよい。
     """
     lines = markdown.split("\n")
-    at = 0
+    at = None  # 読み終えた節の次の行。次の節は、必ずここから始まる
 
     def section(heading: str, heads: list[str]) -> int | None:
-        """heading の次の行の位置。heads で始まる行が 1 行ずつ続いて空行で終わらなければ None。"""
-        start = next((i for i, line in enumerate(lines[at:], at + 1) if line == heading), None)
-        if start is None:
+        """heading の次の行の位置。heads で始まる行が 1 行ずつ続かなければ None。"""
+        nonlocal at
+        if lines.count(heading) != 1 or (at is not None and lines[at : at + 1] != [heading]):
             return None
-        *found, end = lines[start : start + len(heads) + 1] or [None]
+        start = lines.index(heading) + 1
+        at = start + len(heads) + 1  # 節の後は、空行が 1 行
+        found = lines[start : at - 1]
         same = len(found) == len(heads) and all(map(str.startswith, found, heads))
-        return start if same and end == "" else None
+        return start if same else None
 
     if topic_hits(focus, topics):
         names = focus_names(parse_focus_json(erase_topics(focus, topics)) or [])
         found = [i for i, line in enumerate(lines) if line.startswith(f"{FOCUS_HEADING}: ")]
         if not found:
             return None
-        at = found[0] + 1
         lines[found[0]] = f"{FOCUS_HEADING}: " + ("・".join(names) or ERASED)
     if events := parse_news_json(news):
         # 出来事 1 つは、見出し・要約・リンクの 3 行
@@ -101,7 +102,6 @@ def erase_markdown(
             return None
         for index in event_hits(news, items):
             lines[start + 3 * index : start + 3 * index + 3] = [f"- {ERASED}", "  ", "  "]
-        at = start + 3 * len(events)
     if bookmarks:
         shown = bookmarks[:BOOKMARK_SECTION_MAX]
         size = len(shown) + (len(bookmarks) > len(shown))  # 上限を超えた分は「他 N 件」の 1 行
@@ -111,11 +111,13 @@ def erase_markdown(
         for index, item in enumerate(shown):
             if item in items:
                 lines[start + index] = f"- {ERASED}"
-    # 上の節は行の頭を見てあるので、カードの見出しと同じ形の行は無い
     cards = [(i, m[1]) for i, line in enumerate(lines) if (m := _CARD.match(line))]
     if [number for _, number in cards] != [str(n) for n in range(1, len(listed) + 1)]:
         return None
     starts = [start for start, _ in cards] + [len(lines)]
+    # 記事が無い配信は、カードの代わりに決まった 1 行で終わる
+    if at is not None and at != (starts[0] if listed else len(lines) - 1):
+        return None
     for index in reversed(range(len(listed))):  # 後ろから切れば、前の位置がずれない
         if listed[index] in items:
             lines[starts[index] : starts[index + 1]] = [f"## {index + 1}. {ERASED}", ""]
