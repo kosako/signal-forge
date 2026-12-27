@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import fcntl
 import inspect
 import logging
 import sqlite3
 import textwrap
 import threading
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -19,6 +21,8 @@ from app.config import Config, StorageConfig, TelegramConfig
 from app.db import apply_migrations, connect
 from app.db_lock import db_alone, db_in_use
 from app.delivery import poller
+from app.delivery.surveys import timer_failures
+from app.jst import JST
 
 # DB に書かないか、command の間ずっとは持たないもの。ほかの command は _open_db で開く
 WITHOUT_LOCK = {
@@ -64,8 +68,20 @@ def test_db_is_not_alone_while_any_work_is_running(conn, other) -> None:
     assert is_alone(other)
 
 
-def test_work_waits_until_the_db_is_released(conn, db_path) -> None:
-    started = threading.Event()
+def test_work_waits_until_the_db_is_released(conn, db_path, monkeypatch) -> None:
+    blocked, started = threading.Event(), threading.Event()
+    real_flock = fcntl.flock
+
+    def observed_flock(fd: int, operation: int) -> None:
+        """処理が使う fd で先に待たずに試し、阻まれたことを知らせてから、頼まれたとおりに取る。"""
+        if operation == fcntl.LOCK_SH:
+            try:
+                real_flock(fd, operation | fcntl.LOCK_NB)
+            except BlockingIOError:
+                blocked.set()
+        real_flock(fd, operation)
+
+    monkeypatch.setattr(fcntl, "flock", observed_flock)
 
     def work() -> None:
         with contextlib.closing(connect(db_path)) as own, db_in_use(own):
@@ -75,7 +91,8 @@ def test_work_waits_until_the_db_is_released(conn, db_path) -> None:
     with db_alone(conn) as alone:
         assert alone
         thread.start()
-        assert not started.wait(0.2)
+        assert blocked.wait(5)
+        assert not started.is_set()
     assert started.wait(5)
     thread.join()
 
@@ -140,6 +157,7 @@ def test_poller_holds_the_lock_only_while_it_works(tmp_path, conn, other, monkey
 
     monkeypatch.setattr(poller, "run_due_timers", work("タイマー"))
     monkeypatch.setattr(poller, "handle_update", work("update"))
+    monkeypatch.setattr(poller, "_save_offset", work("offset の保存"))
     apply_migrations(conn, tmp_path / "intel.db")
     config = Config(
         config_dir=tmp_path,
@@ -150,7 +168,26 @@ def test_poller_holds_the_lock_only_while_it_works(tmp_path, conn, other, monkey
     poller.run_poller(
         conn, config, Api(), logging.getLogger("test"), should_stop=lambda: next(stops)
     )
-    assert seen == {"タイマー": False, "受信の待ち": True, "update": False}
+    assert seen == {"タイマー": False, "受信の待ち": True, "update": False, "offset の保存": False}
+    assert is_alone(other)
+
+
+def test_timers_are_recorded_as_failed_when_the_lock_cannot_be_opened(
+    tmp_path, conn, monkeypatch, caplog
+) -> None:
+    """受信は続け、朝の知らせと doctor が読む記録に残す。"""
+
+    def fail(conn: sqlite3.Connection) -> None:
+        raise OSError("ロックの file を開けない")
+
+    apply_migrations(conn, tmp_path / "intel.db")
+    monkeypatch.setattr(poller, "db_in_use", fail)
+    monkeypatch.setattr(poller, "run_due_timers", lambda *a, **k: pytest.fail("ロック無しで動いた"))
+    now = datetime(2026, 12, 27, 7, tzinfo=JST)
+    logger = logging.getLogger("test")
+    assert not poller._run_timers(conn, Config(config_dir=tmp_path), None, logger, now)
+    assert timer_failures(conn) == {"DB の共有ロック": now}
+    assert "OSError" in caplog.text
 
 
 def test_update_is_kept_when_the_lock_cannot_be_opened(tmp_path, conn, monkeypatch) -> None:

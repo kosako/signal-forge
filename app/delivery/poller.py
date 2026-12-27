@@ -31,6 +31,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 
 from app.config import Config
@@ -322,7 +323,15 @@ def _run_timers(
     恒久的な DB エラー(is_permanent_db_error)だけは握らず投げる(run_poller が落とす)。
     """
     try:
-        with db_in_use(conn):
+        with ExitStack() as held:
+            if not run_isolated(
+                conn,
+                "DB の共有ロック",
+                lambda: held.enter_context(db_in_use(conn)),
+                logger,
+                now_fn or (lambda: now),
+            ):
+                return False
             run_due_timers(
                 conn,
                 config,
@@ -391,7 +400,8 @@ def poll_once(
         # 個別 update の処理失敗は poller を殺さず、offset を進めて次へ
         # (poison update を無限再処理しない。プロセス終了は launchd KeepAlive の責務)。
         # ただし DB の一時的な失敗は、待てば保存できるので offset を進めない(GH#181)
-        # ロックの file を開けなければ、update を失敗として進めずに落ちる(再起動の後に再配達)
+        # 共有ロックは、処理した update を再配達させないよう、offset の保存まで持つ。file を開け
+        # なければ、update を失敗として進めずに落ちる(再起動の後に再配達)
         with db_in_use(conn):
             try:
                 handle_update(
@@ -433,7 +443,7 @@ def poll_once(
                         },
                     )
                     _record_failed_update(conn, update, update_id, e, "quarantined", logger)
-        _save_offset(conn, update_id + 1)
+            _save_offset(conn, update_id + 1)
         transient_failures.pop(update_id, None)
     return len(updates)
 
