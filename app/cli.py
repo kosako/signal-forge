@@ -653,6 +653,9 @@ def withdraw(
     investigation: list[int] = typer.Option(
         [], "--investigation", help="対象に足す調査の id(news_investigations.id)"
     ),
+    week: list[str] = typer.Option(
+        [], "--week", help="LLM の問いを対象に足す週(問いを作った日。候補に出る)"
+    ),
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
 ) -> None:
     """取り下げる記事・投稿・調査と、残っている文と候補を見せる(読取専用。GH#768・設計 01 §6)。"""
@@ -660,13 +663,13 @@ def withdraw(
     from app.normalize import UrlError
     from app.withdraw import render_withdraw
 
-    if not (refs or item or investigation):
-        typer.echo("URL か投稿の ID、--item、--investigation のどれかを渡す", err=True)
+    if not (refs or item or investigation or week):
+        typer.echo("URL か投稿の ID、--item、--investigation、--week のどれかを渡す", err=True)
         raise typer.Exit(code=2)
     config = load_config(config_dir)
     conn = _open_readonly(config.db_path)
     try:
-        typer.echo(render_withdraw(conn, refs or [], item, investigation))
+        typer.echo(render_withdraw(conn, refs or [], item, investigation, week))
     except (UrlError, ValueError) as e:
         typer.echo(f"対象を決められない({e})", err=True)
         raise typer.Exit(code=2) from None
