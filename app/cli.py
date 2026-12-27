@@ -305,7 +305,14 @@ def investigate(
         typer.echo(f"{day} の digest に {event} 件目の出来事が無い", err=True)
         raise typer.Exit(code=1)
     digest_id, generation_key, entry = found
-    outcome = request_investigation(conn, digest_id, generation_key, event, entry)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        outcome = request_investigation(conn, digest_id, generation_key, event, entry)
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
     if outcome == "no_sources":
         typer.echo("出来事に材料の記事が無いため、調べられない", err=True)
         raise typer.Exit(code=1)

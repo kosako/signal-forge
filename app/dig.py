@@ -613,8 +613,6 @@ def request_dig_now(
     ).fetchone()
     if item is None:
         return "no_item"
-    if is_withdrawn_item(conn, item_id):
-        return "withdrawn"
     queue = conn.execute(
         "SELECT status, now_requested_at, now_started_at, now_callback_id FROM dig_queue "
         "WHERE item_id = ?",
@@ -623,6 +621,8 @@ def request_dig_now(
     status = queue["status"] if queue is not None else None
     if queue is not None and queue["now_callback_id"] == callback_id:
         return "duplicate"
+    if is_withdrawn_item(conn, item_id):
+        return "withdrawn"
     if status == "done":
         return "unsent" if has_unsent_cards(conn, item_id) else "done"
     if queue is not None and (

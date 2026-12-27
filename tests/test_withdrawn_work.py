@@ -6,6 +6,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -704,7 +705,39 @@ def test_reply_to_the_backlog_does_not_claim_to_have_queued_it(conn, racing, con
     insert(conn, "signals", kind="reaction", item_id=target.item, value="dig", signal_date=DAY)
     insert(conn, "dig_backlog_messages", message_id=640, sent_date=DAY)
     racing.before = lambda: withdraw(conn, "item", target.item)
+    before = list(conn.iterdump())
     assert reply(racing, config, f"{target.item} を別の観点で", 640) == [
         f"⚠️ {target.item} は取り下げた記事のため登録できません"
     ]
-    assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
+    withdrawn = conn.execute("DELETE FROM withdrawals").rowcount
+    assert withdrawn == 1 and list(conn.iterdump()) == before
+
+
+def test_other_numbers_in_the_reply_to_the_backlog_are_queued(conn, racing, config) -> None:
+    """一部の番号だけを断ったときは、残りを反映し、同じ返信の再配達を受け付けない。"""
+    target, control = seed_item(conn, TARGET), seed_item(conn, CONTROL)
+    for ids in (target, control):
+        insert(conn, "signals", kind="reaction", item_id=ids.item, value="dig", signal_date=DAY)
+    insert(conn, "dig_backlog_messages", message_id=640, sent_date=DAY)
+    racing.before = lambda: withdraw(conn, "item", target.item)
+    text = f"{target.item} を別の観点で。{control.item} をコストの観点で"
+    (answer,) = reply(racing, config, text, 640)
+    assert f"⚠️ {target.item} は" in answer and f"🔍 {control.item} を登録しました" in answer
+    assert [row["item_id"] for row in conn.execute("SELECT item_id FROM dig_queue")] == [
+        control.item
+    ]
+    assert reply(racing, config, text, 640) == []
+
+
+@pytest.mark.parametrize("name", [*REPLIES, "記事の今すぐ"])
+def test_requests_accepted_before_the_withdrawal_are_not_refused(conn, config, name) -> None:
+    """受け付けた後に取り下げ、同じ操作が再配達されても、断らず、もう一度は書かない。"""
+    config = replace(config, dig=replace(config.dig, answer_daily_cap=0))  # 感想だけを記録する
+    target = seed_item(conn, TARGET)
+    add_card(conn, target, TARGET)
+    REQUESTS[name](conn, config, target)
+    withdraw(conn, "item", target.item)
+    before = list(conn.iterdump())
+    answers = REQUESTS[name](conn, config, target)
+    assert not any("取り下げた記事" in (answer or "") for answer in answers)
+    assert list(conn.iterdump()) == before

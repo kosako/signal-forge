@@ -238,7 +238,8 @@ def _handle_dig_reply(
     try:
         recorded = _record_dig_backlog_reply(conn, chat_id, message)
         refused = apply_instructions(conn, instructions) if recorded else set()
-        conn.execute("COMMIT")
+        # 全部の番号を断ったら、記帳も残さない
+        conn.execute("ROLLBACK" if len(refused) == len(instructions) else "COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
         raise
@@ -394,7 +395,9 @@ def _handle_dig_card_reply(
     # まとめの議論を開き直すのと競わない。GH#407)
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if is_withdrawn_item(conn, item_id):
+        recorded = _insert_note(conn, _ITEM_NOTE_SQL, item_id, text, chat_id, message)
+        # 取り下げる前に記帳した感想の再配達なら、断る返事もしない
+        if recorded and is_withdrawn_item(conn, item_id):
             conn.execute("ROLLBACK")
             _refuse_withdrawn_note(item_id, reply, logger)
             return
@@ -427,7 +430,6 @@ def _handle_dig_card_reply(
                 if discussion is not None
                 else "📝 記録しました。返事を作っています(数分かかることがあります)"
             )
-        recorded = _insert_note(conn, _ITEM_NOTE_SQL, item_id, text, chat_id, message)
         if recorded and accept:
             # 返信先(形は _replied_dig_thread が確かめ済み)も渡す。失敗の知らせへのリプライを
             # 答えられなかった元の質問に結び付けるため(GH#236)
@@ -479,11 +481,10 @@ def _handle_item_note(
     """記事のメッセージへのリプライ = 感想(GH#92)。取り下げた記事への感想は残さない(設計 07 §7)。"""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        withdrawn = is_withdrawn_item(conn, item_id)
-        recorded = not withdrawn and _insert_note(
-            conn, _ITEM_NOTE_SQL, item_id, text, chat_id, message
-        )
-        conn.execute("COMMIT")
+        recorded = _insert_note(conn, _ITEM_NOTE_SQL, item_id, text, chat_id, message)
+        # 取り下げる前に記帳した感想の再配達なら、断る返事もしない
+        withdrawn = recorded and is_withdrawn_item(conn, item_id)
+        conn.execute("ROLLBACK" if withdrawn else "COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")

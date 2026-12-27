@@ -824,6 +824,21 @@ def test_investigate_refuses_withdrawn_items(tmp_path, monkeypatch) -> None:
     assert result.exit_code == 1 and "取り下げた記事" in result.output
 
 
+def test_investigate_is_requested_in_a_transaction(tmp_path, monkeypatch) -> None:
+    """取り下げを調べてから依頼を書くまでに、別の接続の取り下げが割り込まない。"""
+    from app import investigate_ledger
+
+    def request(conn, *args) -> str:
+        assert conn.in_transaction
+        return "withdrawn"
+
+    _answer_config(tmp_path, telegram=True)
+    _investigate_db(tmp_path).close()
+    monkeypatch.setattr(investigate_ledger, "request_investigation", request)
+    result = runner.invoke(app, ["investigate", "--event", "1", "--config-dir", str(tmp_path)])
+    assert result.exit_code == 1 and "取り下げた記事" in result.output
+
+
 def test_investigate_uses_latest_header_generation(tmp_path, monkeypatch) -> None:
     import json
 
