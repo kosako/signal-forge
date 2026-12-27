@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -729,15 +730,31 @@ def test_other_numbers_in_the_reply_to_the_backlog_are_queued(conn, racing, conf
     assert reply(racing, config, text, 640) == []
 
 
-@pytest.mark.parametrize("name", [*REPLIES, "記事の今すぐ"])
-def test_requests_accepted_before_the_withdrawal_are_not_refused(conn, config, name) -> None:
-    """受け付けた後に取り下げ、同じ操作が再配達されても、断らず、もう一度は書かない。"""
-    config = replace(config, dig=replace(config.dig, answer_daily_cap=0))  # 感想だけを記録する
+@pytest.mark.parametrize("cap", [0, 5])  # 0 なら、カードへの返信は感想だけを記録する
+@pytest.mark.parametrize("name", REQUESTS | SENDS)
+def test_requests_accepted_before_the_withdrawal_are_not_refused(conn, config, name, cap) -> None:
+    """受け付けた後に取り下げ、同じ操作が再配達されても、断らず、もう一度は書かず、送らない。"""
+    config = replace(config, dig=replace(config.dig, answer_daily_cap=cap))
     target = seed_item(conn, TARGET)
     add_card(conn, target, TARGET)
-    REQUESTS[name](conn, config, target)
+    request = (REQUESTS | SENDS)[name]
+    request(conn, config, target)
     withdraw(conn, "item", target.item)
     before = list(conn.iterdump())
-    answers = REQUESTS[name](conn, config, target)
-    assert not any("取り下げた記事" in (answer or "") for answer in answers)
+    answers = request(conn, config, target)
+    assert len(answers) == (0 if name in REPLIES else 1)  # ボタンの答えだけ
+    assert not any("取り下げた記事" in answer for answer in answers)
     assert list(conn.iterdump()) == before
+
+
+def test_withdrawn_investigation_is_not_said_to_be_sent_again(conn) -> None:
+    """カードを送る前に取り下げた調査は、再配達でも、送り直すと答えない(dig-now も起動しない)。"""
+    target = seed_item(conn, TARGET)
+    request = partial(
+        request_investigation, conn, 1, "header:1", 9, target.event, callback_id="前の押下"
+    )
+    assert request() == "accepted"
+    conn.execute("UPDATE news_investigations SET status = 'done'")
+    assert request() == "unsent"
+    withdraw(conn, "item", target.item)
+    assert request() == "withdrawn"

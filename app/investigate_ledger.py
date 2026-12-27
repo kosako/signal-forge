@@ -45,37 +45,38 @@ def request_investigation(
     """
     if not entry.source_ids:
         return "no_sources"
-    withdrawn = conn.execute(
-        "SELECT 1 FROM (SELECT ? AS item_ids, (SELECT id FROM news_investigations"
-        " WHERE digest_id = ? AND generation_key = ? AND event_index = ?) AS id) AS event"
-        f" WHERE {withdrawn_investigation('event')}",
-        (json.dumps(entry.source_ids), digest_id, generation_key, event_index),
-    ).fetchone()
-    if withdrawn is not None:
-        return "withdrawn"
-    inserted = conn.execute(
-        "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, "
-        "summary, item_ids, request_callback_id) VALUES (?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT (digest_id, generation_key, event_index) DO NOTHING",
-        (
-            digest_id,
-            generation_key,
-            event_index,
-            entry.label,
-            entry.summary,
-            json.dumps(entry.source_ids),
-            callback_id,
-        ),
-    ).rowcount
-    if inserted:
-        return "accepted"
+    item_ids = json.dumps(entry.source_ids)
     row = conn.execute(
         "SELECT id, status, message_id, request_callback_id FROM news_investigations"
         " WHERE digest_id = ? AND generation_key = ? AND event_index = ?",
         (digest_id, generation_key, event_index),
     ).fetchone()
-    if callback_id is not None and row["request_callback_id"] == callback_id:
-        return _current_outcome(row)  # 同じ callback の再配達。受け付け直さない
+    withdrawn = conn.execute(
+        "SELECT 1 FROM (SELECT ? AS item_ids, ? AS id) AS event"
+        f" WHERE {withdrawn_investigation('event')}",
+        (item_ids, row and row["id"]),
+    ).fetchone()
+    if row is not None and callback_id is not None and row["request_callback_id"] == callback_id:
+        # 同じ callback の再配達。受け付け直さない。取り下げた調査のカードは、送り直すと答えない
+        outcome = _current_outcome(row)
+        return "withdrawn" if withdrawn and outcome == "unsent" else outcome
+    if withdrawn:
+        return "withdrawn"
+    if row is None:
+        conn.execute(
+            "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, "
+            "summary, item_ids, request_callback_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                digest_id,
+                generation_key,
+                event_index,
+                entry.label,
+                entry.summary,
+                item_ids,
+                callback_id,
+            ),
+        )
+        return "accepted"
     if callback_id is not None:
         conn.execute(
             "UPDATE news_investigations SET request_callback_id = ? WHERE id = ?",

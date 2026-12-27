@@ -91,15 +91,15 @@ def _record_dig_request(
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            if is_withdrawn_item(conn, card["item_id"]):
-                conn.execute("ROLLBACK")
-                logger.info("取り下げた記事の深掘りのボタンを破棄", extra=log_extra)
-                api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
-                return False
             requested = conn.execute(
                 "SELECT 1 FROM dig_questions WHERE dig_result_id = ? AND request = ?",
                 (dig_result_id, request),
             ).fetchone()
+            if requested is None and is_withdrawn_item(conn, card["item_id"]):
+                conn.execute("ROLLBACK")
+                logger.info("取り下げた記事の深掘りのボタンを破棄", extra=log_extra)
+                api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
+                return False
             today = now.astimezone(JST).date().isoformat()
             if requested is None and questions_on(conn, today) >= cap:
                 conn.execute("ROLLBACK")
@@ -223,12 +223,12 @@ def _record_dig_discuss(
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            if is_withdrawn_item(conn, card["item_id"]):
+            started = start_discussion(conn, dig_result_id)
+            if started and is_withdrawn_item(conn, card["item_id"]):
                 conn.execute("ROLLBACK")
                 logger.info("取り下げた記事の話すのボタンを破棄", extra=log_extra)
                 api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
                 return
-            started = start_discussion(conn, dig_result_id)
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -466,15 +466,12 @@ def _record_dig_translation(
         _answer_best_effort(api, callback_id, _DIG_TRANSLATION_ANSWERS["sent"], logger, log_extra)
         return True
     try:
-        if is_withdrawn_item(conn, card["item_id"]):
-            logger.info("取り下げた記事の和訳のボタンを破棄", extra=log_extra)
-            api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
-            return False
         row = conn.execute(
             "SELECT translation_ja, translation_sent_at, message_id FROM dig_results WHERE id = ?",
             (dig_result_id,),
         ).fetchone()
         duplicate = _processed_callback_exists(conn, callback_id)
+        withdrawn = is_withdrawn_item(conn, card["item_id"])
     except sqlite3.Error as e:
         logger.error(f"和訳を読めなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 読み込みに失敗、もう一度")
@@ -483,6 +480,10 @@ def _record_dig_translation(
         logger.info("和訳は送ってある(送らない)", extra=log_extra)
         _answer_best_effort(api, callback_id, _DIG_TRANSLATION_ANSWERS["sent"], logger, log_extra)
         return True
+    if withdrawn:
+        logger.info("取り下げた記事の和訳のボタンを破棄", extra=log_extra)
+        api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
+        return False
     messages = translation_messages(row["translation_ja"] or "")
     if not messages:
         logger.info("和訳の文が無い(保存の期間を過ぎた)", extra=log_extra)
