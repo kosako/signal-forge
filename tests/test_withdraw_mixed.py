@@ -1012,13 +1012,23 @@ def test_a_question_that_repeats_the_fixed_text_with_evidence_is_by_the_llm(conn
     assert question_weeks(conn, find_targets(conn, [], [item])) == ([], [])
 
 
-def test_a_week_with_only_its_profile_line_left_is_a_candidate(conn) -> None:
+def test_a_week_with_text_left_in_any_column_is_a_candidate(conn) -> None:
     item = add_item(conn, "対象")
     add_question(conn, "問い", status="proposed")
-    conn.execute("UPDATE weekly_questions SET question = ?", (ERASED,))
-    assert question_weeks(conn, find_targets(conn, [], [item])) == ([], [DAY])
-    conn.execute("UPDATE weekly_profile_proposals SET line = ?", (ERASED,))
-    assert question_weeks(conn, find_targets(conn, [], [item])) == ([], [])
+    # 消した後と同じ文を LLM が返しても、ほかの列に文が残っていれば、候補から外さない
+    columns = {  # 残っている文と、消した後の値
+        ("weekly_questions", "question"): ("問い", ERASED),
+        ("weekly_questions", "evidence_json"): ('[{"kind": "note", "title": "題"}]', "[]"),
+        ("weekly_questions", "profile_line"): ("1 行", None),
+        ("weekly_profile_proposals", "line"): ("1 行", ERASED),
+    }
+    for left in (*columns, None):
+        for place, values in columns.items():
+            table, column = place
+            conn.execute(f"UPDATE {table} SET {column} = ?", (values[place != left],))
+        weeks = [DAY] if left else []
+        assert question_weeks(conn, find_targets(conn, [], [item])) == ([], weeks)
+        assert bool(rows(select(conn, item, weeks=(DAY,)))) == bool(left)
 
 
 def test_a_profile_line_is_shown_before_it_becomes_a_proposal(conn) -> None:
@@ -1039,7 +1049,19 @@ def test_a_profile_line_is_shown_before_it_becomes_a_proposal(conn) -> None:
     # 問いと一緒に消える根拠の題も出す。集計や投稿だけを根拠にした問いには、題が無い
     assert report.count("    根拠の題: ") == report.count("    根拠の題: 題1 / 題2\n") == 1
     # 読めない根拠は、そのまま出す
-    for broken in ("null", "{", '"題1"', '["題1"]', '[{"title": "題1"}, {"note": "文"}]'):
+    for broken in (
+        "null",
+        "{",
+        '"題1"',
+        '["題1"]',
+        '[{"title": "題1"}]',
+        '[{"kind": "stat", "title": "題1"}]',
+        '[{"kind": {"title": "題1"}}]',
+        '[{"kind": "題1", "title": null}]',
+        '[{"kind": "note", "title": ["題1"]}]',
+        '[{"kind": "note", "title": "題2", "note": "題1"}]',
+        '[{"kind": "stat"}, 1]',
+    ):
         conn.execute("UPDATE weekly_questions SET evidence_json = ? WHERE id = 1", (broken,))
         report_of_broken = render_withdraw(conn, [], weeks=[DAY])
         assert f"    根拠(題に分けられない): {broken}\n" in report_of_broken
@@ -1047,6 +1069,29 @@ def test_a_profile_line_is_shown_before_it_becomes_a_proposal(conn) -> None:
     # 案になった後は、同じ文を 1 回だけ出す
     for status in (None, "proposed"):
         assert report.count(f"    関心プロファイルに足す 1 行: 問い {status}\n") == 1
+    # 案の文が問いの文と違えば、両方を出す
+    conn.execute("UPDATE weekly_profile_proposals SET line = '直した 1 行'")
+    both = render_withdraw(conn, [], weeks=[DAY])
+    for line in ("問い proposed", "直した 1 行"):
+        assert both.count(f"    関心プロファイルに足す 1 行: {line}\n") == 1
+    # LLM が消した後と同じ文を返したときは、案の行が変わらないので、問いの行で出す
+    conn.execute("UPDATE weekly_questions SET profile_line = ? WHERE id = 2", (ERASED,))
+    conn.execute("UPDATE weekly_profile_proposals SET line = ?", (ERASED,))
+    report = render_withdraw(conn, [], weeks=[DAY])
+    assert f"    関心プロファイルに足す 1 行: {ERASED}\n" in report
+
+
+def test_the_other_weeks_are_not_searched_without_the_target(conn) -> None:
+    add_weeks(conn, DAY, LATER)
+    report = render_withdraw(conn, [], weeks=[DAY])
+    for label in ("週の問いのうち、作る前に", "ほかの、対象が DB に"):
+        assert candidate(report, label).startswith("調べていない")
+    # DB に行が無い投稿を渡したときは、調べたうえで、当たる週が無い
+    assert candidate(render_withdraw(conn, ["99"]), "ほかの、対象が DB に") == "なし"
+    # 記事を渡せば、選んだ週の後の週も出る
+    item = add_item(conn, "対象")
+    report = render_withdraw(conn, [], [item], (), [DAY])
+    assert candidate(report, "ほかの、対象が DB に") == LATER
 
 
 def test_the_name_left_in_an_erased_topic_never_belongs_to_another_topic(conn) -> None:

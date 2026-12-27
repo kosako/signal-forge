@@ -17,7 +17,7 @@ from typing import NamedTuple
 from app.models import parse_news_json
 from app.normalize import content_hash, is_x_url, normalize_url
 from app.note_body import MATERIALS_HEADING, md_url
-from app.weekly import PATROL_FALLBACK, WINDOW_DAYS
+from app.weekly import PATROL_FALLBACK, SIGNAL_LABELS, WINDOW_DAYS
 from app.withdraw_mixed import (
     ERASED,
     Unreadable,
@@ -401,12 +401,14 @@ def _question_changes(conn: sqlite3.Connection, targets: Targets) -> Iterator[Ch
         new = {"question": ERASED, "evidence_json": "[]", "profile_line": None}
         added = "関心プロファイルに足す 1 行: "
         texts = [row["question"]]
-        if row["profile_line"] and row["profile_line"] != row["line"]:
-            texts.append(added + row["profile_line"])  # 案の行は、そう と答えたときに作る
+        # 案の行は、そう と答えたときに作る。文が同じなら、下で 1 回だけ出す
+        proposed = row["proposal_id"] is not None and row["line"] != ERASED
+        if row["profile_line"] and not (proposed and row["profile_line"] == row["line"]):
+            texts.append(added + row["profile_line"])
         if evidence := _evidence(row["evidence_json"]):
             texts.append(evidence)
         yield from _changed("weekly_questions", row, new, where, *texts)
-        if row["proposal_id"] is not None and row["line"] != ERASED:
+        if proposed:
             kept = "(承認済み。関心プロファイルの file からも、人が消す)"
             text = added + row["line"] + (kept if row["status"] == "applied" else "")
             yield Change(
@@ -420,13 +422,21 @@ def _evidence(text: str) -> str | None:
         entries = json.loads(text)
     except ValueError:
         entries = None
-    # 形は app/weekly.py の select_questions。違うものが 1 つでもあれば、全部をそのまま出す
-    if not isinstance(entries, list) or not all(
-        isinstance(entry, dict) and entry.keys() <= {"kind", "title"} for entry in entries
-    ):
+    # 形の違うものが 1 つでもあれば、全部をそのまま出す
+    if not isinstance(entries, list) or not all(map(_is_evidence, entries)):
         return f"根拠(題に分けられない): {text}"
-    titles = [str(entry["title"]) for entry in entries if entry.get("title")]
+    titles = [entry["title"] for entry in entries if entry.get("title")]
     return "根拠の題: " + " / ".join(titles) if titles else None
+
+
+def _is_evidence(entry: object) -> bool:
+    """app/weekly.py の select_questions が書く、集計か材料の根拠。"""
+    match entry:
+        case {"kind": "stat", **rest}:
+            return not rest
+        case {"kind": str(kind), "title": str() | None, **rest}:
+            return kind in SIGNAL_LABELS and not rest
+    return False
 
 
 def question_weeks(conn: sqlite3.Connection, targets: Targets) -> tuple[list[str], list[str]]:
@@ -456,7 +466,9 @@ def question_weeks(conn: sqlite3.Connection, targets: Targets) -> tuple[list[str
         f"WITH entered AS ({_ENTERED}), week AS ("
         "SELECT q.week_date, min(q.created_at) AS written FROM weekly_questions AS q"
         " LEFT JOIN weekly_profile_proposals AS p ON p.question_id = q.id"
-        f" WHERE {_BY_LLM} AND (q.question <> :erased OR p.line <> :erased)"
+        # 外すのは、_question_changes が書く値と、全部の列が同じ行だけ
+        f" WHERE {_BY_LLM} AND ((q.question, q.evidence_json, q.profile_line)"
+        " IS NOT (:erased, '[]', NULL) OR p.line <> :erased)"
         " AND q.week_date NOT IN (SELECT value FROM json_each(:weeks)) GROUP BY q.week_date)"
         f" SELECT week.week_date, ({near}) AS near FROM week JOIN entered"
         " ON week.written >= entered.at ORDER BY week.week_date",
@@ -560,6 +572,8 @@ def _candidates(
     ).fetchall()
     materials = {row["id"]: _material_urls(row["note_markdown"]) for row in investigations}
     near, others = question_weeks(conn, targets)
+    if not (targets.items or targets.posts or targets.investigations):
+        near = others = ["調べていない(記事か投稿か調査を渡すと出る)"]
     return [
         (
             "対象の投稿がリンクした先の記事(本文を読み切れなかった記事は、投稿の文も分析に使っている)",
