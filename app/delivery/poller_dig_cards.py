@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from app.config import Config
 from app.delivery.answer_worker import AnswerWorker
 from app.delivery.poller_common import (
+    WITHDRAWN_ANSWER,
     _answer_best_effort,
     _edit_markup_best_effort,
     _mark_processed_callback,
@@ -39,7 +40,7 @@ from app.dig_take import (
 )
 from app.item_keep import is_kept
 from app.jst import JST
-from app.withdrawals import withdrawn_item
+from app.withdrawals import is_withdrawn_item
 
 # 深掘りカードのボタン(GH#141)の code → 台帳の request と、受け付けたときの知らせ
 _DIG_REQUESTS = {
@@ -90,6 +91,11 @@ def _record_dig_request(
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if is_withdrawn_item(conn, card["item_id"]):
+                conn.execute("ROLLBACK")
+                logger.info("取り下げた記事の深掘りのボタンを破棄", extra=log_extra)
+                api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
+                return False
             requested = conn.execute(
                 "SELECT 1 FROM dig_questions WHERE dig_result_id = ? AND request = ?",
                 (dig_result_id, request),
@@ -130,9 +136,9 @@ def _pressed_dig_card(
 ) -> sqlite3.Row | None:
     """押されたメッセージが、その深掘りカードとして owner の chat に送ったメッセージなら、その行。
 
-    callback_data だけを信じない(GH#141)。取り下げた記事のカードのボタンは受け付けない
-    (設計 07 §7)。行は item_id と、盤面を作り直すための canonical_url と
-    has_translation(🇯🇵 和訳を付けるか。GH#708)。
+    callback_data だけを信じない(GH#141)。行は item_id と、盤面を作り直すための canonical_url と
+    has_translation(🇯🇵 和訳を付けるか。GH#708)。取り下げた記事のカードでも返す。文を作る・送る
+    ボタンを断るのは、受け付ける側が行う(設計 07 §7)。
     """
     message = callback.get("message")
     message_id = message.get("message_id") if isinstance(message, dict) else None
@@ -143,7 +149,7 @@ def _pressed_dig_card(
     return conn.execute(
         "SELECT r.item_id, i.canonical_url, r.translation_ja IS NOT NULL AS has_translation"
         " FROM dig_results r JOIN items i ON i.id = r.item_id"
-        f" WHERE r.id = ? AND r.message_id = ? AND NOT {withdrawn_item('r.item_id')}",
+        " WHERE r.id = ? AND r.message_id = ?",
         (dig_result_id, message_id if type(message_id) is int else None),
     ).fetchone()
 
@@ -217,6 +223,11 @@ def _record_dig_discuss(
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if is_withdrawn_item(conn, card["item_id"]):
+                conn.execute("ROLLBACK")
+                logger.info("取り下げた記事の話すのボタンを破棄", extra=log_extra)
+                api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
+                return
             started = start_discussion(conn, dig_result_id)
             conn.execute("COMMIT")
         except BaseException:
@@ -455,6 +466,10 @@ def _record_dig_translation(
         _answer_best_effort(api, callback_id, _DIG_TRANSLATION_ANSWERS["sent"], logger, log_extra)
         return True
     try:
+        if is_withdrawn_item(conn, card["item_id"]):
+            logger.info("取り下げた記事の和訳のボタンを破棄", extra=log_extra)
+            api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
+            return False
         row = conn.execute(
             "SELECT translation_ja, translation_sent_at, message_id FROM dig_results WHERE id = ?",
             (dig_result_id,),

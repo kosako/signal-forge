@@ -577,6 +577,10 @@ def test_translate_command_requests_item_and_runs(tmp_path, monkeypatch) -> None
     assert result.exit_code == 1 and "メッセージが無い" in result.output
     result = invoke("--item", str(japanese))
     assert result.exit_code == 1 and "和訳しない記事" in result.output
+    conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', ?)", (sent,))
+    result = invoke("--item", str(sent))
+    assert result.exit_code == 1 and "取り下げた記事" in result.output
+    conn.execute("DELETE FROM withdrawals")
     assert ran == []
 
     result = invoke("--item", str(sent))

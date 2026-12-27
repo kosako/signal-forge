@@ -27,12 +27,13 @@ _ANSWERS = {
     "unsent": "🇯🇵 和訳を送り直します",
     "done": "🇯🇵 和訳は送ってあります",
     "unavailable": "⚠️ この記事は和訳できません(本文の保存の期間が過ぎました)",
+    "withdrawn": "⚠️ 取り下げた記事のため、和訳できません",
     "capped": "⚠️ 今日の和訳の上限({cap} 件)に達しました。明日また押してください",
 }
 _KICK = frozenset({"accepted", "unsent"})  # intel translate を起動する答え
 # 今ある依頼に当てて答えた callback。その依頼が後で失敗して閉じても、再配達で受け付け直さない
 _RECORDED = frozenset({"accepted", "requested", "running", "unsent"})
-_REFUSED = frozenset({"unavailable", "capped"})  # 断った。依頼は残らない
+_REFUSED = frozenset({"unavailable", "withdrawn", "capped"})  # 断った。依頼は残らない
 
 
 def _record_digest_translation(

@@ -148,8 +148,8 @@ def apply_instructions(
     instructions: list[DigInstruction],
     *,
     from_backlog: bool = True,
-) -> None:
-    """命令列をキューへ反映する(commit は呼び出し側)。
+) -> set[int]:
+    """命令列をキューへ反映する(commit は呼び出し側)。戻り値は、取り下げたため積まなかった item id。
 
     - request: status を queued に戻し(passed / done からの復帰を含む)、
       requested_at を現在時刻に(調査段の優先順位①)。観点は指定があれば上書き、
@@ -166,6 +166,7 @@ def apply_instructions(
       深掘りカードへの調べ直しの依頼(dig_answer)は False で、印を変えない。返事を作る間の
       未消化一覧への操作を、作り終えた古い依頼で上書きしないための照合に使う(GH#235)
     """
+    refused = set()
     for instruction in instructions:
         if instruction.action == "pass":
             conn.execute(
@@ -180,7 +181,9 @@ def apply_instructions(
                 """,
                 (instruction.item_id, int(from_backlog)),
             )
-        elif not is_withdrawn_item(conn, instruction.item_id):
+        elif is_withdrawn_item(conn, instruction.item_id):
+            refused.add(instruction.item_id)
+        else:
             conn.execute(
                 f"""
                 INSERT INTO dig_queue
@@ -196,6 +199,7 @@ def apply_instructions(
                 """,
                 (instruction.item_id, instruction.angle, int(from_backlog)),
             )
+    return refused
 
 
 def dismiss_from_queue(conn: sqlite3.Connection, item_id: int) -> bool:
@@ -536,7 +540,8 @@ NowRequestOutcome = Literal[
     "unsent",  # 掘り終えたが、カードを送れていない(掘り直さず、公開・送信を進める。GH#730)
     "dug_today",  # 今日もう掘った(同じ日に 2 回は掘らない。_DUG_ON_DAY)
     "no_body",  # 本文が無く、リンク先から取り直せもしない(has_material・refetchable)
-    "no_item",  # item が無い(偽造か壊れた data)か、取り下げた記事(設計 07 §7)
+    "no_item",  # item が無い(偽造か壊れた data)
+    "withdrawn",  # 取り下げた記事(設計 07 §7)
 ]
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -603,11 +608,13 @@ def request_dig_now(
     item = conn.execute(
         "SELECT d.extracted_text, i.canonical_url FROM items i "
         "LEFT JOIN documents d ON d.item_id = i.id "
-        f"WHERE i.id = ? AND NOT {withdrawn_item('i.id')}",
+        "WHERE i.id = ?",
         (item_id,),
     ).fetchone()
     if item is None:
         return "no_item"
+    if is_withdrawn_item(conn, item_id):
+        return "withdrawn"
     queue = conn.execute(
         "SELECT status, now_requested_at, now_started_at, now_callback_id FROM dig_queue "
         "WHERE item_id = ?",

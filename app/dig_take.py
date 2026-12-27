@@ -44,6 +44,7 @@ import stat
 from collections.abc import Iterable, Mapping
 
 from app.config import Config
+from app.db import each_row
 from app.vault_dir import DEEPDIVE_FOLDER, VaultPathError, folder_dir
 from app.vault_guard import VaultGuard, VaultStalled
 from app.withdrawals import withdrawn_item
@@ -80,7 +81,8 @@ def record_takes(
 ) -> int:
     """未記録の take を古い順に記録し、記録した件数を返す(1 件の失敗は他を止めない)。"""
     vault = vault or VaultGuard()
-    rows = conn.execute(
+    rows = each_row(
+        conn,
         f"""
         SELECT q.id, q.question, date(q.created_at, '+9 hours') AS take_date,
                strftime('%Y-%m-%d %H:%M', q.created_at, '+9 hours') AS take_time,
@@ -88,13 +90,12 @@ def record_takes(
                r.item_id, r.note_name
         FROM {LIVE_QUESTIONS}
         WHERE q.status = 'answered' AND q.kind IN ('take', 'both')
-          AND q.answer_message_id IS NOT NULL AND q.take_recorded_at IS NULL
-        ORDER BY q.id
-        """
-    ).fetchall()
-    rows = [_take_row(conn, row) for row in rows]
+          AND q.answer_message_id IS NOT NULL AND q.take_recorded_at IS NULL AND q.id > :after
+        ORDER BY q.id LIMIT 1
+        """,
+    )
     recorded = 0
-    for row in rows:
+    for row in (_take_row(conn, row) for row in rows):
         log_extra = {
             "stage": "answer",
             "item_id": row["item_id"],

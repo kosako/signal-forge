@@ -116,6 +116,7 @@ from app.dig_publish import (
     DigError,
     _publish_pending_notes,
     _send_pending_cards,
+    awaits_publishing,
 )
 from app.dig_publish import (
     _PublishLock as _PublishLock,
@@ -844,19 +845,10 @@ def _publish_and_send(
         failures = _publish_pending_notes(conn, config, logger, run_id, vault)
         if api is not None:
             failures.extend(_send_pending_cards(conn, config, api, logger, run_id))
-    if made is not None and _unpublished(conn, made):
+    # カードの送信だけの失敗と、作っている間に取り下げた件は知らせない
+    if made is not None and awaits_publishing(conn, made.table, made.id):
         _notify_now(config, api, logger, run_id, made.unsaved_notice)
     return failures
-
-
-def _unpublished(conn: sqlite3.Connection, made: _Made) -> bool:
-    """その件のノートが未公開のままか(カードの送信だけの失敗は含まない)。"""
-    return (
-        conn.execute(
-            f"SELECT 1 FROM {made.table} WHERE id = ? AND published_at IS NULL", (made.id,)
-        ).fetchone()
-        is not None
-    )
 
 
 def _notify_now(

@@ -79,12 +79,12 @@ from app.delivery.poller_keep import (
 )
 from app.delivery.poller_messages import (
     _DIGEST_NOTE_SQL,
-    _ITEM_NOTE_SQL,
     _WEEKLY_NOTE_SQL,
     NO_URL_GUIDE,
     _extract_urls,
     _handle_dig_card_reply,
     _handle_dig_reply,
+    _handle_item_note,
     _ingest_manual_urls,
     _insert_note,
     _replied_dig_backlog,
@@ -128,7 +128,6 @@ from app.delivery.telegram import (
 )
 from app.jst import JST
 from app.weekly import ANSWER_CODES
-from app.withdrawals import is_withdrawn_item
 
 OFFSET_KEY = "getupdates_offset"
 POLLER_LAST_OK_KEY = "poller_last_ok_at"
@@ -862,18 +861,6 @@ def _handle_message(
     if isinstance(text, str) and text.strip() and chat_id == config.telegram.owner_chat_id:
         # 深掘りカード・その返事へのリプライ = 質問・感想(GH#126。take の記録は GH#106)
         thread = _replied_dig_thread(conn, message.get("reply_to_message"))
-        note_item_id = (
-            thread[1]
-            if thread is not None
-            else _replied_item_id(conn, message.get("reply_to_message"))
-        )
-        # 取り下げた記事への感想と質問は、DB に文を増やさないよう受け付けない(設計 07 §7)
-        if note_item_id is not None and is_withdrawn_item(conn, note_item_id):
-            logger.info(
-                "取り下げた記事へのリプライを破棄", extra={"stage": "poll", "item_id": note_item_id}
-            )
-            reply("⚠️ 取り下げた記事なので、感想と質問は受け付けません")
-            return
         if thread is not None:
             _handle_dig_card_reply(
                 conn,
@@ -888,21 +875,9 @@ def _handle_message(
                 answer_worker,
             )
             return
+        note_item_id = _replied_item_id(conn, message.get("reply_to_message"))
         if note_item_id is not None:
-            recorded = _insert_note(
-                conn, _ITEM_NOTE_SQL, note_item_id, text.strip(), chat_id, message
-            )
-            conn.commit()
-            if not recorded:
-                logger.info(
-                    "記録済みの感想の再配達を破棄", extra={"stage": "poll", "item_id": note_item_id}
-                )
-                return
-            logger.info(
-                "感想を記録",
-                extra={"stage": "poll", "item_id": note_item_id},
-            )
-            reply("📝 感想を記録しました。明朝の export で Obsidian ノートに反映します")
+            _handle_item_note(conn, note_item_id, message, chat_id, text.strip(), reply, logger)
             return
         note_digest_id = _replied_digest_id(conn, message.get("reply_to_message"))
         if note_digest_id is not None:

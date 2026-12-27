@@ -17,7 +17,7 @@ from app.models import NewsEntry, parse_news_json
 from app.withdrawals import withdrawn_investigation
 
 RequestOutcome = Literal[
-    "accepted", "requested", "running", "unsent", "done", "no_sources", "failed"
+    "accepted", "requested", "running", "unsent", "done", "no_sources", "withdrawn", "failed"
 ]
 
 
@@ -33,8 +33,8 @@ def request_investigation(
     """出来事の調査を依頼する。同じ世代の同じ番号の出来事は 1 回だけ作る。
 
     戻り値は accepted(受け付けた)・requested / running(受け付け済みで、待っている / 作っている)・
-    unsent(作り終えたが、公開か送信がまだ)・done(カードを送った)・no_sources(材料の記事が無いか、
-    材料の記事かその出来事の調査を取り下げた。設計 07 §7)・
+    unsent(作り終えたが、公開か送信がまだ)・done(カードを送った)・no_sources(材料の記事が無い)・
+    withdrawn(材料の記事か、その出来事の調査を取り下げた。設計 07 §7)・
     failed(同じ callback の再配達で、その依頼は失敗して閉じている)。失敗した依頼は、もう一度押せば
     受け付け直す。unsent は作り直さず、台帳から公開・送信を進める。
 
@@ -52,7 +52,7 @@ def request_investigation(
         (json.dumps(entry.source_ids), digest_id, generation_key, event_index),
     ).fetchone()
     if withdrawn is not None:
-        return "no_sources"
+        return "withdrawn"
     inserted = conn.execute(
         "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, "
         "summary, item_ids, request_callback_id) VALUES (?, ?, ?, ?, ?, ?, ?) "

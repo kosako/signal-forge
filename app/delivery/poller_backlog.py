@@ -601,9 +601,11 @@ _NOW_ANSWERS: dict[NowRequestOutcome, str] = {
     "dug_today": "🗓 {item_id} は今日もう掘りました(掘り直しは明日以降)",
     "no_body": "⚠️ {item_id} は本文が無いため掘れません",
     "no_item": "⚠️ この番号の記事が見つかりません",
+    "withdrawn": "⚠️ {item_id} は取り下げた記事のため掘れません",
 }
 _NOW_KICK = frozenset({"accepted", "unsent"})  # dig-now を起動する答え
-_NOW_REFUSED = frozenset({"dug_today", "no_body", "no_item"})  # 断った。依頼は残らない
+# 断った。依頼は残らない
+_NOW_REFUSED = frozenset({"dug_today", "no_body", "no_item", "withdrawn"})
 # 前に待っている依頼があるときの answer(GH#396)。今すぐの深掘りは 1 件ずつ順に作るので、後ろの
 # 依頼は前の件の分だけ待つ。前の件が無いときは _NOW_ANSWERS のまま
 _NOW_QUEUED_ANSWERS: dict[NowRequestOutcome, str] = {

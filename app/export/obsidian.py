@@ -97,15 +97,15 @@ def export_digest(
         if digest is None:
             raise ExportError(f"digests.id={digest_id} がない")
         # 🔖 保存節の item(GH#99)も配信 item と同様に Items ノート化する(=「保存」の実体)
-        item_ids = _digest_item_ids(digest)
-        rows = _load_items(conn, item_ids) if item_ids else []
+        # 1 件ずつ読む(前のノートを書いている間に取り下げた記事を書かない。設計 07 §7)
+        rows = (row for i in _digest_item_ids(digest) for row in _load_items(conn, [i]))
         # 既にある Items ノートを item ごとに使う(後日の保存節への再掲で別日付を作らない。GH#242)
         existing_notes = io.call(partial(_prepare_dirs, items_dir, daily_dir))
-        wikilinks = []
+        items = 0
         conflicts = 0
         for row in rows:
             note_name, note_date = _item_note_target(existing_notes, row, digest["digest_date"])
-            wikilinks.append(f"[[{note_name}]]")
+            items += 1
             if not io.call(
                 partial(
                     _write_note,
@@ -119,7 +119,9 @@ def export_digest(
             ):
                 conflicts += 1
 
-        daily_front, daily_body = _daily_note_content(conn, digest, wikilinks)
+        daily_front, daily_body = _daily_note_content(
+            conn, digest, _daily_wikilinks(conn, digest, existing_notes)
+        )
         if not io.call(
             partial(
                 _write_note,
@@ -141,7 +143,7 @@ def export_digest(
         )
     logger.info(
         "export 完了",
-        extra={"run_id": run_id, "stage": "export", "extra": {"items": len(rows)}},
+        extra={"run_id": run_id, "stage": "export", "extra": {"items": items}},
     )
 
 
@@ -215,7 +217,8 @@ def export_pending_notes(
         for entry in pending:
             rows = _load_items(conn, [entry["item_id"]])
             if not rows:
-                # 分析行が無い item は投影できない(通常経路では起きない)。翌 run で再試行
+                # 分析行が無い item(通常経路では起きない)か、前のノートを書いている間に
+                # 取り下げた記事。分析行が無いだけなら、翌 run で再試行
                 logger.warning(
                     "感想の投影先 item が解決できない",
                     extra={"run_id": run_id, "stage": "export", "item_id": entry["item_id"]},
@@ -474,7 +477,7 @@ def _daily_note_content(
 def _daily_wikilinks(
     conn: sqlite3.Connection, digest: sqlite3.Row, existing_notes: dict[str, list[str]]
 ) -> list[str]:
-    """digest の item_ids から wikilink 一覧を再計算する(追いパス用。配信順を維持)。"""
+    """digest の item_ids から wikilink 一覧を計算する(配信順を維持)。"""
     item_ids = _digest_item_ids(digest)
     rows = _load_items(conn, item_ids) if item_ids else []
     return [

@@ -37,6 +37,7 @@ from app.normalize import (
     normalize_text_for_hash,
     normalize_url,
 )
+from app.withdrawals import is_withdrawn_item
 
 _URL_RE = re.compile(r"https?://\S+")
 # URL の抜き出し(設計 04 §5。GH#227)。URL を終える文字 = URL に生のまま現れない `<>"` と、
@@ -236,8 +237,7 @@ def _handle_dig_reply(
     conn.execute("BEGIN IMMEDIATE")
     try:
         recorded = _record_dig_backlog_reply(conn, chat_id, message)
-        if recorded:
-            apply_instructions(conn, instructions)
+        refused = apply_instructions(conn, instructions) if recorded else set()
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -249,6 +249,9 @@ def _handle_dig_reply(
     for instruction in instructions:
         if instruction.action == "pass":
             lines.append(f"⏭️ {instruction.item_id} を深掘り対象から外しました")
+            continue
+        if instruction.item_id in refused:
+            lines.append(f"⚠️ {instruction.item_id} は取り下げた記事のため登録できません")
             continue
         # 返信は parse_mode=HTML。観点は本人の自由文なので escape して埋め込む
         # (設計 04 §1。キューには原文のまま記録する。GH#194)。表示だけ上限で切る
@@ -391,6 +394,10 @@ def _handle_dig_card_reply(
     # まとめの議論を開き直すのと競わない。GH#407)
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if is_withdrawn_item(conn, item_id):
+            conn.execute("ROLLBACK")
+            _refuse_withdrawn_note(item_id, reply, logger)
+            return
         discussion = discussion_of_reply(conn, dig_result_id, text, replied_id)
         wrap = discussion is not None and discussion[1]
         cap = config.dig.answer_daily_cap
@@ -435,7 +442,8 @@ def _handle_dig_card_reply(
             )
         conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         raise
     if not recorded:
         # 質問として受け付けなかった感想(上限・上限 0)は台帳に無く、上の判定では分からない。
@@ -457,6 +465,45 @@ def _handle_dig_card_reply(
     reply(notice)
     if accept and answer_worker is not None:
         answer_worker.kick(logger)
+
+
+def _handle_item_note(
+    conn: sqlite3.Connection,
+    item_id: int,
+    message: dict,
+    chat_id: int,
+    text: str,
+    reply: Callable[[str], None],
+    logger: logging.Logger,
+) -> None:
+    """記事のメッセージへのリプライ = 感想(GH#92)。取り下げた記事への感想は残さない(設計 07 §7)。"""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        withdrawn = is_withdrawn_item(conn, item_id)
+        recorded = not withdrawn and _insert_note(
+            conn, _ITEM_NOTE_SQL, item_id, text, chat_id, message
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    log_extra = {"stage": "poll", "item_id": item_id}
+    if withdrawn:
+        _refuse_withdrawn_note(item_id, reply, logger)
+        return
+    if not recorded:
+        logger.info("記録済みの感想の再配達を破棄", extra=log_extra)
+        return
+    logger.info("感想を記録", extra=log_extra)
+    reply("📝 感想を記録しました。明朝の export で Obsidian ノートに反映します")
+
+
+def _refuse_withdrawn_note(
+    item_id: int, reply: Callable[[str], None], logger: logging.Logger
+) -> None:
+    logger.info("取り下げた記事へのリプライを破棄", extra={"stage": "poll", "item_id": item_id})
+    reply("⚠️ 取り下げた記事のため、感想と質問は受け付けません")
 
 
 # 感想の記帳(GH#92 / GH#96)。受信したリプライの (chat_id, message_id) を冪等キーにする

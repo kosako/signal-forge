@@ -812,6 +812,18 @@ def test_investigate_rejects_missing_event_and_bad_date(tmp_path, monkeypatch, a
     assert message in result.output
 
 
+def test_investigate_refuses_withdrawn_items(tmp_path, monkeypatch) -> None:
+    from app import run
+
+    _answer_config(tmp_path, telegram=True)
+    conn = _investigate_db(tmp_path)
+    conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 1)")
+    conn.close()
+    monkeypatch.setattr(run, "dig_now_stage", lambda *a, **k: pytest.fail("作らない"))
+    result = runner.invoke(app, ["investigate", "--event", "1", "--config-dir", str(tmp_path)])
+    assert result.exit_code == 1 and "取り下げた記事" in result.output
+
+
 def test_investigate_uses_latest_header_generation(tmp_path, monkeypatch) -> None:
     import json
 

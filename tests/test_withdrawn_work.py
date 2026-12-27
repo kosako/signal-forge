@@ -12,11 +12,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import dig_answer, item_translation
+from app import deepdive, dig_answer, item_translation
 from app.config import Config, DigConfig, ObsidianConfig, TelegramConfig
 from app.db import apply_migrations, connect
 from app.deepdive import run_dig_stage
 from app.delivery.poller import handle_update
+from app.delivery.telegram import DeliveryError
 from app.dig import DigInstruction, apply_instructions, has_unsent_cards, request_dig_now
 from app.dig_answer import has_pending, has_unsent
 from app.dig_publish import _publish_pending_notes, _send_pending_cards
@@ -67,12 +68,14 @@ def config(tmp_path: Path) -> Config:
 
 
 class Api:
-    def __init__(self) -> None:
+    def __init__(self, after: Callable[[], None] = lambda: None) -> None:
         self.sent: list[str] = []
         self.answers: list[str | None] = []
+        self.after = after
 
     def send_message(self, chat_id, text, *, reply_markup=None, reply_to_message_id=None) -> int:
         self.sent.append(text)
+        self.after()
         return 9000 + len(self.sent)
 
     def answer_callback_query(self, callback_query_id, *, text=None) -> None:
@@ -80,6 +83,40 @@ class Api:
 
     def edit_message_reply_markup(self, chat_id, message_id, reply_markup) -> None:
         pass
+
+
+class Vault(VaultGuard):
+    """vault を 1 回使うたびに、after を呼ぶ。"""
+
+    def __init__(self, after: Callable[[], None]) -> None:
+        super().__init__()
+        self.after = after
+
+    def call(self, fn):
+        try:
+            return super().call(fn)
+        finally:
+            self.after()
+
+
+class Racing(sqlite3.Connection):
+    """最初の書き込みのトランザクションを始める直前に、before を 1 回呼ぶ。"""
+
+    before: Callable[[], None] | None = None
+
+    def execute(self, sql, *args):
+        if sql == "BEGIN IMMEDIATE" and self.before is not None:
+            before, self.before = self.before, None
+            before()
+        return super().execute(sql, *args)
+
+
+@pytest.fixture
+def racing(conn, tmp_path: Path) -> Racing:
+    other = sqlite3.connect(tmp_path / "intel.db", factory=Racing, autocommit=True)
+    other.row_factory = sqlite3.Row
+    yield other
+    other.close()
 
 
 class Ids:
@@ -166,8 +203,9 @@ def add_dig(conn, ids: Ids, name: str, **values: object) -> int:
 
 
 def add_card(conn, ids: Ids, role: str) -> None:
-    """公開して送り終えた深掘りのカード。"""
-    ids.dig = add_dig(conn, ids, f"{role} 送った", published_at="x", message_id=ids.card)
+    """公開して送り終えた深掘りのカード。対訳の文を持つ。"""
+    name, text = f"{role} 送った", f"{role} 対訳"
+    ids.dig = add_dig(conn, ids, name, published_at="x", message_id=ids.card, translation_ja=text)
 
 
 def add_question(conn, ids: Ids, text: str, number: int, **values: object) -> None:
@@ -229,35 +267,37 @@ def _notes(config: Config, folder: str) -> list[str]:
     return sorted(p.read_text(encoding="utf-8") for p in root.glob("*.md"))
 
 
-def _published(conn, config) -> list[str]:
-    assert _publish_pending_notes(conn, config, logger, None, VaultGuard()) == []
+# WORK の段。1 件を外に出すたびに after を呼び、出したものを返す
+def _published(conn, config, after) -> list[str]:
+    assert _publish_pending_notes(conn, config, logger, None, Vault(after)) == []
     root = Path(config.obsidian.vault_path) / "SignalForge" / "DeepDive"
     return sorted(p.stem for p in root.glob("*.md"))
 
 
-def _cards(conn, config) -> list[str]:
-    api = Api()
+def _cards(conn, config, after) -> list[str]:
+    api = Api(after)
     assert _send_pending_cards(conn, config, api, logger, None) == []
     return api.sent
 
 
-def _answers(conn, config) -> list[str]:
-    sent: list[str] = []
-    dig_answer._Sender(conn, lambda _reply_to, text: sent.append(text) or 1, logger).flush()
-    return sent
+def _answers(conn, config, after) -> list[str]:
+    api = Api(after)
+    dig_answer._Sender(conn, api.send_message, logger).flush()
+    return api.sent
 
 
-def _questions(conn, config) -> list[str]:
+def _questions(conn, config, after) -> list[str]:
     """返事を作る順に取り出す(作れなかったことにして、次へ進める)。"""
     taken = []
     while (row := dig_answer._next_pending(conn)) is not None:
         taken.append(row["question"])
         conn.execute("UPDATE dig_questions SET status = 'failed' WHERE id = ?", (row["id"],))
+        after()
     return taken
 
 
-def _takes(conn, config) -> list[str]:
-    record_takes(conn, config, logger, VaultGuard())  # ノートが無くても、記録した印は付く
+def _takes(conn, config, after) -> list[str]:
+    record_takes(conn, config, logger, Vault(after))  # ノートが無くても、記録した印は付く
     return [
         row["question"]
         for row in conn.execute(
@@ -266,30 +306,34 @@ def _takes(conn, config) -> list[str]:
     ]
 
 
-def _translations(conn, config) -> list[str]:
-    sent: list[str] = []
-    item_translation._Sender(conn, lambda _reply_to, text: sent.append(text), logger).flush()
-    return sent
+def _translations(conn, config, after) -> list[str]:
+    api = Api(after)
+    item_translation._Sender(conn, api.send_message, logger).flush()
+    return api.sent
 
 
-def _item_notes(conn, config) -> list[str]:
-    export_pending_notes(conn, config, logger)
+def _item_notes(conn, config, after) -> list[str]:
+    export_pending_notes(conn, config, logger, vault=Vault(after))
     return _notes(config, "Items")
 
 
-def _digest_notes(conn, config) -> list[str]:
+def _digest_notes(conn, config, after) -> list[str]:
     """朝の書き出しで作る、記事のノートとその日のノートのリンク。"""
     items = [row["item_id"] for row in conn.execute("SELECT DISTINCT item_id FROM item_notes")]
     conn.execute("UPDATE digests SET item_ids = ?", (json.dumps(items),))
-    export_digest(conn, config, 1, logger)
-    (daily,) = _notes(config, "Daily")
-    links = [line for line in daily.splitlines() if "[[" in line]
-    assert len(links) == len(_notes(config, "Items"))
+    export_digest(conn, config, 1, logger, vault=Vault(after))
     return _notes(config, "Items")
 
 
+def _daily_links(conn, config, after) -> list[str]:
+    _digest_notes(conn, config, after)
+    (daily,) = _notes(config, "Daily")
+    return [line for line in daily.splitlines() if "[[" in line]
+
+
 # 作り終えたものを選んで、書き出すか送る段。済んだ印の無い行を選ぶ段を足したら、ここにも足す
-WORK: dict[str, Callable[[sqlite3.Connection, Config], list[str]]] = {
+Work = Callable[[sqlite3.Connection, Config, Callable[[], None]], list[str]]
+WORK: dict[str, Work] = {
     "深掘りと調査のノート": _published,
     "深掘りと調査のカード": _cards,
     "作る質問": _questions,
@@ -298,6 +342,7 @@ WORK: dict[str, Callable[[sqlite3.Connection, Config], list[str]]] = {
     "和訳": _translations,
     "感想を足す記事のノート": _item_notes,
     "朝に書き出す記事のノート": _digest_notes,
+    "その日のノートのリンク": _daily_links,
 }
 
 
@@ -306,12 +351,72 @@ def test_finished_work_of_withdrawn_items_is_left(conn, config, name) -> None:
     target = seed_unfinished(conn, TARGET)
     seed_unfinished(conn, CONTROL)
     withdraw(conn, "item", target.item)
-    done = WORK[name](conn, config)
+    done = WORK[name](conn, config, lambda: None)
     assert done and all(CONTROL in text and TARGET not in text for text in done)
 
     # 送っていないものに済んだ印を付けないので、間違えた記録を消せば続きから進む
     conn.execute("DELETE FROM withdrawals")
-    assert any(TARGET in text for text in WORK[name](conn, config))
+    assert any(TARGET in text for text in WORK[name](conn, config, lambda: None))
+
+
+@pytest.mark.parametrize(
+    ("name", "at", "left"),
+    [
+        # 深掘りの 2 件の間と、調査の 2 件の間。調査の間では、対象の深掘りはもう出ている
+        ("深掘りと調査のノート", 1, 0),
+        ("深掘りと調査のノート", 3, 1),
+        ("深掘りと調査のカード", 1, 0),
+        ("深掘りと調査のカード", 3, 1),
+        ("作る質問", 1, 0),
+        ("質問の返事", 1, 0),
+        ("ノートに残す感想", 1, 0),
+        ("和訳", 1, 0),
+        # 書き出しは、置き場を用意してから、記事のノート 2 件、その日のノートの順に書く
+        ("感想を足す記事のノート", 2, 0),
+        ("朝に書き出す記事のノート", 2, 0),
+        ("その日のノートのリンク", 3, 0),
+    ],
+)
+def test_items_withdrawn_during_the_work_are_left(conn, config, name, at, left) -> None:
+    """at 件目を出している間に取り下げたら、次からは出さない。"""
+    seed_unfinished(conn, CONTROL)
+    target = seed_unfinished(conn, TARGET)
+    count = 0
+
+    def after() -> None:
+        nonlocal count
+        count += 1
+        if count == at:
+            withdraw(conn, "item", target.item)
+
+    done = WORK[name](conn, config, after)
+    assert sum(TARGET in text for text in done) == left
+    assert any(CONTROL in text for text in done)
+    conn.execute("DELETE FROM withdrawals")  # 残した行に、済んだ印は付いていない
+    assert any(TARGET in text for text in WORK[name](conn, config, lambda: None))
+
+
+def test_unsaved_notes_of_withdrawn_items_are_not_announced(conn, config) -> None:
+    """作っている間に取り下げた件を、保存できしだいカードが届くと知らせない。"""
+
+    class Broken(VaultGuard):
+        def call(self, fn):
+            raise OSError("vault に書けない")
+
+    def announced(table: str, role: str) -> list[str]:
+        api = Api()
+        (row,) = conn.execute(
+            f"SELECT id FROM {table} WHERE published_at IS NULL AND note_name LIKE ?", (f"{role}%",)
+        )
+        made = deepdive._Made(table, row["id"], "保存できませんでした")
+        deepdive._publish_and_send(conn, config, api, logger, None, Broken(), made=made)
+        return [text for text in api.sent if text == made.unsaved_notice]
+
+    target = seed_unfinished(conn, TARGET)
+    seed_unfinished(conn, CONTROL)
+    withdraw(conn, "item", target.item)
+    for table in ("dig_results", "news_investigations"):
+        assert (announced(table, TARGET), len(announced(table, CONTROL))) == ([], 1)
 
 
 # poller と調査段が、仕事を始めるかを決める合図
@@ -388,8 +493,11 @@ def test_a_withdrawn_investigation_is_neither_saved_nor_sent(conn, config) -> No
     withdraw(conn, "investigation", *rows)
     assert not has_unsent_investigations(conn)
     assert has_unsent_cards(conn)
-    assert _published(conn, config) == [f"{CONTROL} 未公開"]
-    assert _cards(conn, config) == [f"{CONTROL} 未公開 カード", f"{CONTROL} 未送信 カード"]
+    assert _published(conn, config, lambda: None) == [f"{CONTROL} 未公開"]
+    assert _cards(conn, config, lambda: None) == [
+        f"{CONTROL} 未公開 カード",
+        f"{CONTROL} 未送信 カード",
+    ]
 
 
 # --- 受け付け ---
@@ -423,44 +531,90 @@ def reply(conn, config, text: str, message_id: int) -> list[str]:
     return api.sent
 
 
-NO_ITEM = "⚠️ この番号の記事が見つかりません"
-NO_CARD = "⚠️ このカードには対応できません"
-NO_REPLY = "⚠️ 取り下げた記事なので、感想と質問は受け付けません"
-ENTRIES: dict[str, tuple[Callable, str]] = {
-    "記事の今すぐ": (lambda c, g, i: press(c, g, f"g:{i.item}:n", i.message), NO_ITEM),
-    "追い掛けの今すぐ": (lambda c, g, i: press(c, g, f"f:{i.item}:w", 5), NO_ITEM),
-    "記事の和訳": (
-        lambda c, g, i: press(c, g, f"g:{i.item}:j", i.message),
-        "⚠️ この記事は和訳できません(本文の保存の期間が過ぎました)",
-    ),
-    "追い掛けの詳しく": (
-        lambda c, g, i: press(c, g, f"f:{i.item}:m", 5),
-        "⚠️ この記事の要約が見つかりません",
-    ),
-    "出来事の調査": (
-        lambda c, g, i: press(c, g, "e:1:1", i.message + 2),
-        "⚠️ 1 件目には材料の記事がありません",
-    ),
-    "カードの詳しく": (lambda c, g, i: press(c, g, f"d:{i.dig}:m", i.card), NO_CARD),
-    "カードの話す": (lambda c, g, i: press(c, g, f"d:{i.dig}:t", i.card), NO_CARD),
-    "カードの読んだ": (lambda c, g, i: press(c, g, f"d:{i.dig}:r", i.card), NO_CARD),
-    "記事への感想": (lambda c, g, i: reply(c, g, "面白い", i.message), NO_REPLY),
-    "カードへの質問": (lambda c, g, i: reply(c, g, "なぜ?", i.card), NO_REPLY),
+# 依頼を受け付けて、行を書く入口
+REQUESTS: dict[str, Callable[[sqlite3.Connection, Config, Ids], list[str | None]]] = {
+    "記事の今すぐ": lambda c, g, i: press(c, g, f"g:{i.item}:n", i.message),
+    "追い掛けの今すぐ": lambda c, g, i: press(c, g, f"f:{i.item}:w", 5),
+    "記事の和訳": lambda c, g, i: press(c, g, f"g:{i.item}:j", i.message),
+    "追い掛けの和訳": lambda c, g, i: press(c, g, f"f:{i.item}:j", 5),
+    "出来事の調査": lambda c, g, i: press(c, g, "e:1:1", i.message + 2),
+    "カードの要約": lambda c, g, i: press(c, g, f"d:{i.dig}:s", i.card),
+    "カードの詳しく": lambda c, g, i: press(c, g, f"d:{i.dig}:m", i.card),
+    "カードの話す": lambda c, g, i: press(c, g, f"d:{i.dig}:t", i.card),
+    "記事への感想": lambda c, g, i: reply(c, g, "面白い", i.message),
+    "カードへの質問": lambda c, g, i: reply(c, g, "なぜ?", i.card),
+}
+REPLIES = ("記事への感想", "カードへの質問")
+# 保存してある文を、すぐに送る入口
+SENDS = {
+    "追い掛けの詳しく": lambda c, g, i: press(c, g, f"f:{i.item}:m", 5),
+    "カードの和訳": lambda c, g, i: press(c, g, f"d:{i.dig}:j", i.card),
+}
+# 文を作らず、送りもしない操作
+SIGNS = {
+    "カードの読んだ": lambda c, g, i: press(c, g, f"d:{i.dig}:r", i.card),
+    "カードの不要": lambda c, g, i: press(c, g, f"d:{i.dig}:x", i.card),
+    "カードの保存版": lambda c, g, i: press(c, g, f"d:{i.dig}:k", i.card),
+    "記事の保存版": lambda c, g, i: press(c, g, f"g:{i.item}:k", i.message),
 }
 
 
-@pytest.mark.parametrize("name", ENTRIES)
+@pytest.mark.parametrize("name", REQUESTS | SENDS)
 def test_requests_for_withdrawn_items_are_refused(conn, config, name) -> None:
-    enter, refusal = ENTRIES[name]
+    enter = (REQUESTS | SENDS)[name]
     target, control = seed_item(conn, TARGET), seed_item(conn, CONTROL)
     add_card(conn, target, TARGET)
     add_card(conn, control, CONTROL)
     withdraw(conn, "item", target.item)
     before = list(conn.iterdump())
-    assert enter(conn, config, target) == [refusal]
+    (answer,) = enter(conn, config, target)
+    assert "取り下げた記事" in answer
     assert list(conn.iterdump()) == before  # 何も書かない
 
-    assert refusal not in enter(conn, config, control)
+    assert not any("取り下げた記事" in text for text in enter(conn, config, control))
+    assert list(conn.iterdump()) != before
+
+
+@pytest.mark.parametrize("name", [n for n in REQUESTS | SENDS if n not in REPLIES])
+def test_refusals_that_cannot_be_answered_are_failures(conn, config, monkeypatch, name) -> None:
+    """断った依頼は残らないので、応答できなければ、処理できなかった操作として後で知らせる。"""
+
+    def fail(self, callback_query_id, *, text=None) -> None:
+        raise DeliveryError("応答できない")
+
+    monkeypatch.setattr(Api, "answer_callback_query", fail)
+    target = seed_item(conn, TARGET)
+    add_card(conn, target, TARGET)
+    withdraw(conn, "item", target.item)
+    with pytest.raises(DeliveryError):
+        (REQUESTS | SENDS)[name](conn, config, target)
+
+
+@pytest.mark.parametrize("name", REQUESTS)
+def test_items_withdrawn_just_before_the_request_is_written(conn, racing, config, name) -> None:
+    """ボタンや返信を調べた後、書き込みを始めるまでに取り下げても、書かずに断る。"""
+    target = seed_item(conn, TARGET)
+    add_card(conn, target, TARGET)
+    before: list[str] = []
+
+    def withdraw_now() -> None:
+        withdraw(conn, "item", target.item)
+        before.extend(conn.iterdump())
+
+    racing.before = withdraw_now
+    (answer,) = REQUESTS[name](racing, config, target)
+    assert before and "取り下げた記事" in answer
+    assert list(conn.iterdump()) == before
+
+
+@pytest.mark.parametrize("name", SIGNS)
+def test_marks_on_withdrawn_items_are_still_accepted(conn, config, name) -> None:
+    target = seed_item(conn, TARGET)
+    add_card(conn, target, TARGET)
+    withdraw(conn, "item", target.item)
+    before = list(conn.iterdump())
+    (answer,) = SIGNS[name](conn, config, target)
+    assert "⚠️" not in answer
     assert list(conn.iterdump()) != before
 
 
@@ -475,7 +629,7 @@ def test_closed_requests_of_withdrawn_items_are_not_reopened(conn, config) -> No
         insert(conn, "dig_queue", item_id=target.item, status=status, source="request")
         before = list(conn.iterdump())
         outcome = request_dig_now(conn, config, target.item, DAY, "cb", from_backlog=True)
-        assert (status, outcome) == (status, "no_item")
+        assert (status, outcome) == (status, "withdrawn")
         assert list(conn.iterdump()) == before
 
     insert(
@@ -486,7 +640,7 @@ def test_closed_requests_of_withdrawn_items_are_not_reopened(conn, config) -> No
         status="done",
         translation_ja="和訳",
     )
-    assert request_translation(conn, config, target.item, target.message) == "unavailable"
+    assert request_translation(conn, config, target.item, target.message) == "withdrawn"
 
     key = (1, f"header:{target.header}", 1)
     insert(
@@ -499,7 +653,7 @@ def test_closed_requests_of_withdrawn_items_are_not_reopened(conn, config) -> No
         status="failed",
     )
     before = list(conn.iterdump())
-    assert request_investigation(conn, *key, target.event, callback_id="cb") == "no_sources"
+    assert request_investigation(conn, *key, target.event, callback_id="cb") == "withdrawn"
     assert list(conn.iterdump()) == before
 
 
@@ -511,7 +665,7 @@ def test_a_withdrawn_investigation_is_not_requested_again(conn) -> None:
     (row,) = conn.execute("SELECT id FROM news_investigations").fetchall()
     conn.execute("UPDATE news_investigations SET status = 'failed'")
     withdraw(conn, "investigation", row["id"])
-    assert request_investigation(conn, 1, key, 1, item.event) == "no_sources"
+    assert request_investigation(conn, 1, key, 1, item.event) == "withdrawn"
     assert request_investigation(conn, 1, key, 2, item.event) == "accepted"
 
 
@@ -520,9 +674,37 @@ def test_digging_again_does_not_queue_a_withdrawn_item(conn) -> None:
     target, control = seed_item(conn, TARGET), seed_item(conn, CONTROL)
     withdraw(conn, "item", target.item)
     ids = (target.item, control.item)
-    apply_instructions(conn, [DigInstruction(i, "request", angle="観点") for i in ids])
+    requests = [DigInstruction(i, "request", angle="観点") for i in ids]
+    assert apply_instructions(conn, requests) == {target.item}
     rows = conn.execute("SELECT item_id, status FROM dig_queue ORDER BY item_id").fetchall()
     assert [tuple(row) for row in rows] == [(control.item, "queued")]
-    apply_instructions(conn, [DigInstruction(i, "pass") for i in ids])
+    assert apply_instructions(conn, [DigInstruction(i, "pass") for i in ids]) == set()
     rows = conn.execute("SELECT item_id, status FROM dig_queue ORDER BY item_id").fetchall()
     assert [tuple(row) for row in rows] == [(i, "passed") for i in ids]
+
+
+@pytest.mark.parametrize("withdrawn", [True, False])
+def test_answers_promise_to_dig_again_only_when_queued(conn, withdrawn) -> None:
+    """返事を作っている間に取り下げた記事の返事に、調べ直すと書かない。"""
+    target = seed_item(conn, TARGET)
+    add_card(conn, target, TARGET)
+    add_question(conn, target, "別の観点で調べて", 11)
+    row = dig_answer._next_pending(conn)
+    if withdrawn:
+        withdraw(conn, "item", target.item)
+    before = list(conn.iterdump())
+    recorded = dig_answer._record_answer_with_redig(conn, row, "question", "返事", logger, {})
+    assert recorded is not withdrawn
+    assert (list(conn.iterdump()) == before) is withdrawn
+
+
+def test_reply_to_the_backlog_does_not_claim_to_have_queued_it(conn, racing, config) -> None:
+    """番号を読んだ後に取り下げた記事を、登録したと答えない。"""
+    target = seed_item(conn, TARGET)
+    insert(conn, "signals", kind="reaction", item_id=target.item, value="dig", signal_date=DAY)
+    insert(conn, "dig_backlog_messages", message_id=640, sent_date=DAY)
+    racing.before = lambda: withdraw(conn, "item", target.item)
+    assert reply(racing, config, f"{target.item} を別の観点で", 640) == [
+        f"⚠️ {target.item} は取り下げた記事のため登録できません"
+    ]
+    assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0

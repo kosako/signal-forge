@@ -15,6 +15,7 @@ from app.config import Config
 from app.delivery.answer_worker import DigNowWorker, TranslateWorker
 from app.delivery.poller_backlog import _accept_dig_now
 from app.delivery.poller_common import (
+    WITHDRAWN_ANSWER,
     _answer_best_effort,
     _edit_markup_best_effort,
     _mark_processed_callback,
@@ -165,13 +166,15 @@ def _send_followup_detail(
         if _processed_callback_exists(conn, callback_id):
             logger.info("詳しくは送ってある(再配達)", extra=log_extra)
             return False, "📖 返信で送ってあります"
-        # 取り下げた記事の文は送らない(設計 07 §7)
-        text = None if is_withdrawn_item(conn, item_id) else item_card_text(conn, item_id)
+        if is_withdrawn_item(conn, item_id):
+            logger.info("取り下げた記事の詳しくを破棄", extra=log_extra)
+            return True, WITHDRAWN_ANSWER
+        text = item_card_text(conn, item_id)
     except sqlite3.Error as e:
         logger.error(f"詳しくの本文を読めなかった: {type(e).__name__}: {e}", extra=log_extra)
         return True, "⚠️ 読み込みに失敗、もう一度押してください"
     if text is None:
-        logger.warning("分析の無い記事か、取り下げた記事の詳しくを破棄", extra=log_extra)
+        logger.warning("分析の無い記事の詳しくを破棄", extra=log_extra)
         return True, "⚠️ この記事の要約が見つかりません"
     try:
         api.send_message(config.telegram.owner_chat_id, text, reply_to_message_id=message_id)
