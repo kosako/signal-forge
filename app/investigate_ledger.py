@@ -17,7 +17,15 @@ from app.models import NewsEntry, parse_news_json
 from app.withdrawals import withdrawn_investigation
 
 RequestOutcome = Literal[
-    "accepted", "requested", "running", "unsent", "done", "no_sources", "withdrawn", "failed"
+    "accepted",
+    "requested",
+    "running",
+    "unsent",
+    "done",
+    "no_sources",
+    "withdrawn",
+    "repeated",
+    "failed",
 ]
 
 
@@ -35,6 +43,7 @@ def request_investigation(
     戻り値は accepted(受け付けた)・requested / running(受け付け済みで、待っている / 作っている)・
     unsent(作り終えたが、公開か送信がまだ)・done(カードを送った)・no_sources(材料の記事が無い)・
     withdrawn(材料の記事か、その出来事の調査を取り下げた。設計 07 §7)・
+    repeated(取り下げる前に受け付けた callback の再配達。カードはもう送らない)・
     failed(同じ callback の再配達で、その依頼は失敗して閉じている)。失敗した依頼は、もう一度押せば
     受け付け直す。unsent は作り直さず、台帳から公開・送信を進める。
 
@@ -57,9 +66,8 @@ def request_investigation(
         (item_ids, row and row["id"]),
     ).fetchone()
     if row is not None and callback_id is not None and row["request_callback_id"] == callback_id:
-        # 同じ callback の再配達。受け付け直さない。取り下げた調査のカードは、送り直すと答えない
-        outcome = _current_outcome(row)
-        return "withdrawn" if withdrawn and outcome == "unsent" else outcome
+        # 同じ callback の再配達。受け付け直さない
+        return "repeated" if withdrawn else _current_outcome(row)
     if withdrawn:
         return "withdrawn"
     if row is None:

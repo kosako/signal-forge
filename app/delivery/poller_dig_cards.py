@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from app.config import Config
 from app.delivery.answer_worker import AnswerWorker
 from app.delivery.poller_common import (
+    ACCEPTED_BEFORE_WITHDRAWAL_ANSWER,
     WITHDRAWN_ANSWER,
     _answer_best_effort,
     _edit_markup_best_effort,
@@ -95,7 +96,8 @@ def _record_dig_request(
                 "SELECT 1 FROM dig_questions WHERE dig_result_id = ? AND request = ?",
                 (dig_result_id, request),
             ).fetchone()
-            if requested is None and is_withdrawn_item(conn, card["item_id"]):
+            withdrawn = is_withdrawn_item(conn, card["item_id"])
+            if requested is None and withdrawn:
                 conn.execute("ROLLBACK")
                 logger.info("取り下げた記事の深掘りのボタンを破棄", extra=log_extra)
                 api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
@@ -121,7 +123,9 @@ def _record_dig_request(
         return False
     if not accepted:
         logger.info("受け付け済みの深掘りのボタン(再配達・二重押し)", extra=log_extra)
-        repeated_text = _DIG_REQUEST_REPEATED[failed_notice]
+        repeated_text = (
+            ACCEPTED_BEFORE_WITHDRAWAL_ANSWER if withdrawn else _DIG_REQUEST_REPEATED[failed_notice]
+        )
         _answer_best_effort(api, callback_id, repeated_text, logger, log_extra)
         return True
     logger.info("深掘りのボタンを受け付けた", extra=log_extra)
@@ -224,7 +228,8 @@ def _record_dig_discuss(
         conn.execute("BEGIN IMMEDIATE")
         try:
             started = start_discussion(conn, dig_result_id)
-            if started and is_withdrawn_item(conn, card["item_id"]):
+            withdrawn = is_withdrawn_item(conn, card["item_id"])
+            if started and withdrawn:
                 conn.execute("ROLLBACK")
                 logger.info("取り下げた記事の話すのボタンを破棄", extra=log_extra)
                 api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
@@ -239,7 +244,8 @@ def _record_dig_discuss(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info("議論を開いた" if started else "議論は開いている(書かない)", extra=log_extra)
-    _answer_best_effort(api, callback_id, _DIG_DISCUSS_ANSWERS[started], logger, log_extra)
+    answer = ACCEPTED_BEFORE_WITHDRAWAL_ANSWER if withdrawn else _DIG_DISCUSS_ANSWERS[started]
+    _answer_best_effort(api, callback_id, answer, logger, log_extra)
 
 
 # 深掘りカードの読んだのボタン(GH#398)の code → 読んだにするか(False = 取り消す)

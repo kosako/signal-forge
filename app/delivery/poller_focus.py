@@ -29,6 +29,7 @@ _INVESTIGATE_ANSWERS: dict[RequestOutcome, str] = {
     "done": "🔎 {n} 件目は調べ終えています(カードを送りました)",
     "no_sources": "⚠️ {n} 件目には材料の記事がありません",
     "withdrawn": "⚠️ {n} 件目は、取り下げた記事か調査のため調べられません",
+    "repeated": "🔎 {n} 件目は受け付け済みです",
     "failed": "⚠️ {n} 件目は調べられませんでした。もう一度押してください",
 }
 _INVESTIGATE_KICK = frozenset({"accepted", "unsent"})  # dig-now を起動する答え

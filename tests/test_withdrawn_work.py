@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
@@ -743,18 +744,33 @@ def test_requests_accepted_before_the_withdrawal_are_not_refused(conn, config, n
     before = list(conn.iterdump())
     answers = request(conn, config, target)
     assert len(answers) == (0 if name in REPLIES else 1)  # ボタンの答えだけ
-    assert not any("取り下げた記事" in answer for answer in answers)
+    # 待つことも、続きの操作も案内しない
+    for answer in answers:
+        assert re.search("受け付け済みです$|送ってあります|^返事をしない設定です$", answer)
     assert list(conn.iterdump()) == before
 
 
-def test_withdrawn_investigation_is_not_said_to_be_sent_again(conn) -> None:
-    """カードを送る前に取り下げた調査は、再配達でも、送り直すと答えない(dig-now も起動しない)。"""
+@pytest.mark.parametrize("status", ["requested", "running", "failed", "done"])
+def test_redelivered_investigation_is_only_said_to_be_accepted(conn, status) -> None:
+    """取り下げた調査は、カードを送り直すとも、もう一度押せとも答えない(dig-now も起動しない)。"""
     target = seed_item(conn, TARGET)
     request = partial(
         request_investigation, conn, 1, "header:1", 9, target.event, callback_id="前の押下"
     )
     assert request() == "accepted"
-    conn.execute("UPDATE news_investigations SET status = 'done'")
-    assert request() == "unsent"
+    conn.execute("UPDATE news_investigations SET status = ?", (status,))
+    assert request() == {"done": "unsent"}.get(status, status)
     withdraw(conn, "item", target.item)
-    assert request() == "withdrawn"
+    assert request() == "repeated"
+
+
+@pytest.mark.parametrize("name", ["カードの要約", "カードの詳しく"])
+def test_failed_request_is_not_said_to_be_retried_after_the_withdrawal(conn, config, name) -> None:
+    target = seed_item(conn, TARGET)
+    add_card(conn, target, TARGET)
+    REQUESTS[name](conn, config, target)
+    conn.execute("UPDATE dig_questions SET status = 'failed'")
+    [answer] = REQUESTS[name](conn, config, target)
+    assert "作り直します" in answer
+    withdraw(conn, "item", target.item)
+    assert REQUESTS[name](conn, config, target) == ["受け付け済みです"]
