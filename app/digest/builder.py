@@ -372,6 +372,11 @@ def _all_degraded_candidates(
     ]
 
 
+# 本文の決まった 1 行。app/withdraw_mixed.py が、本文を先頭から読むときにも使う
+DEGRADED_LINE = "> ⚠️ LLM 分析が失敗したため、タイトルのみの degraded 配信です。"
+NO_ITEMS_LINE = "本日は基準(min_score)を満たすアイテムがありませんでした。"
+
+
 def _md_link(title: str, url: str) -> str:
     """Markdown リンクを安全に組む(外部由来 title の []・URL の () で構造を壊さない)。"""
     safe_title = title.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
@@ -401,7 +406,7 @@ def _render_markdown(
 ) -> str:
     lines = [f"# 朝のダイジェスト {digest_date}", ""]
     if degraded:
-        lines.append("> ⚠️ LLM 分析が失敗したため、タイトルのみの degraded 配信です。")
+        lines.append(DEGRADED_LINE)
         lines.append("")
     names = focus_names(focus or [])
     # 今の重点(GH#433)。今日の IT ニュースの見出しと同じく、vault に書く前に neutralize する
@@ -422,7 +427,7 @@ def _render_markdown(
             )
         lines.append("")
     if not items:
-        lines.append("本日は基準(min_score)を満たすアイテムがありませんでした。")
+        lines.append(NO_ITEMS_LINE)
         return "\n".join(lines)
 
     for position, item in enumerate(items, start=1):

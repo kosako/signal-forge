@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from app import focus as focus_stage
 from app import weekly
 from app.config import Config, FocusConfig
 from app.db import apply_migrations, connect
-from app.digest.builder import BOOKMARK_SECTION_MAX, _render_markdown
+from app.digest.builder import (
+    BOOKMARK_SECTION_MAX,
+    DEGRADED_LINE,
+    NO_ITEMS_LINE,
+    _render_markdown,
+)
 from app.models import (
     FocusEntry,
     NewsEvent,
@@ -26,16 +34,28 @@ from app.ranking.ranker import RankedItem
 from app.withdraw import (
     MIXED_COLUMNS,
     Mixed,
+    _unsure_weeks,
     find_targets,
     mixed_rows,
     render_withdraw,
 )
-from app.withdraw_mixed import ERASED, erase_events, erase_markdown, erase_topics
+from app.withdraw_mixed import (
+    ERASED,
+    Unreadable,
+    erase_events,
+    erase_markdown,
+    erase_topics,
+    unsure_events,
+)
 
 # --- 配信の本文 ---
 
+URLS = {i: f"https://a.example/{i}" for i in range(40)} | {21: "https://a.example/(21)"}
 
-def card(item_id: int, *, summary: str = "要約", title: str | None = None) -> RankedItem:
+
+def card(
+    item_id: int, *, summary: str = "要約", title: str | None = None, url: str | None = None
+) -> RankedItem:
     name = f"記事{item_id}。"
     return RankedItem(
         item_id=item_id,
@@ -43,7 +63,7 @@ def card(item_id: int, *, summary: str = "要約", title: str | None = None) -> 
         source_id=1,
         source_label=f"ソース {name}",
         title=None,
-        canonical_url=f"https://a.example/{item_id}",
+        canonical_url=url or URLS[item_id],
         score=80,
         summary=f"{summary} {name}",
         category="課題直結",
@@ -61,7 +81,7 @@ def news_of(*sources: tuple[int, ...], summary: str = "要約") -> NewsSection:
             NewsEvent(
                 label="出来事 " + "".join(f"記事{i}。" for i in ids),
                 summary=f"{summary} " + "".join(f"記事{i}。" for i in ids),
-                links=(NewsLink(ids[0], f"https://a.example/{ids[0]}"),),
+                links=(NewsLink(ids[0], URLS[ids[0]]),),
                 sources=ids,
             )
             for ids in sources
@@ -69,11 +89,19 @@ def news_of(*sources: tuple[int, ...], summary: str = "要約") -> NewsSection:
     )
 
 
+def erased_body(markdown: str, **ledger) -> str | None:
+    """文を除いた本文。読めなければ None。"""
+    try:
+        return erase_markdown(markdown, **ledger)
+    except Unreadable:
+        return None
+
+
 def bookmark(item_id: int) -> dict[str, str | None]:
     return {
         "title_ja": f"保存 記事{item_id}。",
         "title": None,
-        "canonical_url": f"https://a.example/{item_id}",
+        "canonical_url": URLS[item_id],
     }
 
 
@@ -101,11 +129,13 @@ def test_only_the_lines_of_the_target_leave_the_digest(news, focus, saved, cards
     )
 
     def erase(text: str, items: set[int], topics: set[int]) -> str | None:
-        return erase_markdown(
+        return erased_body(
             text,
             listed=listed,
             bookmarks=bookmarks,
+            urls=URLS,
             news=news and news.to_json(),
+            trend=news and news.plain_text(),
             focus=focus_json(focus),
             items=items,
             topics=topics,
@@ -180,17 +210,176 @@ def test_a_digest_that_does_not_match_its_ledger_is_not_touched(broken) -> None:
     } | broken
     markdown = _render_markdown("2026-12-20", parts.pop("cards"), degraded=False, **parts)
     assert (
-        erase_markdown(
+        erased_body(
             markdown,
             listed=[1, 2],
             bookmarks=[1, 8],
+            urls=URLS,
             news=news_of((1,), (3,)).to_json(),
+            trend=None,
             focus=focus_json(FOCUS),
             items={1},
             topics={1},
         )
         is None
     )
+
+
+# 本文の決まった行と同じ形の行。外部の文に改行が入っていれば、どれも本文に現れうる
+HOSTILE = [
+    "続き",
+    "",
+    "- 続き",
+    "  続き",
+    "🎯 今の重点: 偽",
+    "## 📰 今日の IT ニュース",
+    "## 🔖 保存(2件)",
+    "## 🔖 保存(9件)",
+    "- [偽](https://a.example/1)",
+    "- URL: https://a.example/1",
+    "## 1. 偽",
+    "## 2. 偽",
+    "## 3. 偽",
+    f"## 1. {ERASED}",
+    DEGRADED_LINE,
+    NO_ITEMS_LINE,
+]
+
+
+def _tangled(field: str, text: str, cards: int) -> tuple[str, dict]:
+    """field の文に text を続けた本文と、その台帳。記事 1 が対象。"""
+    more = {name: f"{name} 記事2。{text if name == field else ''}" for name in FIELDS}
+    events = news_of((1,), (2,)).events
+    events = (events[0], NewsEvent(more["label"], more["summary"], events[1].links, (2,)))
+    saved = [bookmark(2) | {"title_ja": more["saved"]}, bookmark(1)]
+    listed = [2, 1][:cards]
+    items = [card(2, title=more["title"], summary=more["body"]), card(1)][:cards]
+    news = NewsSection(events)
+    markdown = _render_markdown(
+        "2026-12-20", items, degraded=False, news=news, bookmarks=saved, focus=FOCUS
+    )
+    ledger = {
+        "listed": listed,
+        "bookmarks": [2, 1],
+        "urls": URLS,
+        "news": news.to_json(),
+        "trend": news.plain_text(),
+        "focus": focus_json(FOCUS),
+        "items": {1},
+        "topics": {1},
+    }
+    return markdown, ledger
+
+
+FIELDS = ("label", "summary", "saved", "title", "body")
+
+
+@pytest.mark.parametrize(
+    ("field", "cards"),
+    [(field, cards) for field in FIELDS for cards in (0, 2) if cards or field in FIELDS[:3]],
+)
+def test_line_breaks_in_the_text_of_others_never_move_the_cut(field, cards) -> None:
+    read = 0
+    for size in (1, 2, 3):
+        for lines in itertools.product(HOSTILE, repeat=size):
+            markdown, ledger = _tangled(field, "\n" + "\n".join(lines), cards)
+            left = erased_body(markdown, **ledger)
+            if left is None:
+                continue
+            read += 1
+            # 記事 2 の文は、改行の後も含めて 1 行も変わらない。対象の文は残らない
+            assert [line for line in markdown.split("\n") if "記事1。" in line or "話題1。" in line]
+            assert "記事1。" not in left and "話題1。" not in left
+            clean, _ = _tangled(field, "", cards)
+            expected = erased_body(clean, **_tangled(field, "", cards)[1])
+            tail = "\n" + "\n".join(lines)
+            mark = f"{field} 記事2。"
+            assert left == expected.replace(mark, mark + tail)
+    # 行の数が決まっている節に改行が入れば、どれも読めない。カードの中は、見出しと紛れなければ読める
+    assert (read > 0) == (field in ("title", "body"))
+
+
+@pytest.mark.parametrize("cards", [0, 2])
+def test_a_line_more_or_less_never_moves_the_cut(cards) -> None:
+    markdown, ledger = _tangled("", "", cards)
+    lines = markdown.split("\n")
+    assert erased_body(markdown, **ledger) is not None
+    broken = [lines[:i] + lines[i + 1 :] for i in range(len(lines))]
+    broken += [[*lines[:i], more, *lines[i:]] for i in range(len(lines) + 1) for more in HOSTILE]
+    for changed in broken:
+        left = erased_body("\n".join(changed), **ledger)
+        if left is not None:
+            others = [line for line in changed if "記事2。" in line or "話題2。" in line]
+            kept = [line.replace("話題1。・", "") for line in others]
+            assert [line for line in left.split("\n") if line in kept] == kept
+            assert "記事1。" not in left
+    # カードより前は、値の入る行のほかが 1 行でも違えば読まない。途中で切れた本文も読まない
+    end = lines.index("## 1. title 記事2。") if cards else len(lines)
+    free = {i for i, line in enumerate(lines) if line.startswith(("# ", "🎯", "- ", "  "))}
+    broken = [lines[:i] for i in range(end)]
+    broken += [lines[:i] + lines[i + 1 :] for i in range(end)]
+    broken += [[*lines[:i], more, *lines[i:]] for i in range(end) for more in HOSTILE]
+    broken += [
+        [*lines[:i], more, *lines[i + 1 :]]
+        for i in range(end)
+        for more in ("別の行", *HOSTILE)
+        if i not in free - {0} and more != lines[i]
+    ]
+    assert [b for b in broken if erased_body("\n".join(b), **ledger) is not None] == []
+    # 台帳に無い節がある本文も読まない
+    for missing in ({"focus": None}, {"news": None, "trend": None}, {"bookmarks": []}):
+        assert erased_body(markdown, **ledger | missing) is None
+
+
+def test_a_section_is_read_only_where_the_builder_puts_it() -> None:
+    # 保存の 2 件目が対象で、間の空行が無い
+    lines = [
+        "# 朝のダイジェスト 2026-12-20",
+        "",
+        "## 🔖 保存(2件)",
+        "- [別の記事",
+        "- 続き](https://a.example/2)",
+        "- [対象](https://a.example/1)",
+    ]
+    ledger = {"urls": URLS, "news": None, "trend": None, "focus": None, "items": {1}}
+    for listed, end in (([3], ["## 1. 記事", "- URL: https://a.example/3", ""]), ([], [])):
+        for tail in (end or [NO_ITEMS_LINE], ["", *(end or [NO_ITEMS_LINE])]):
+            text = "\n".join(lines + tail)
+            args = ledger | {"listed": listed, "bookmarks": [2, 1], "topics": set()}
+            assert erased_body(text, **args) is None
+    # 🎯 の行が無い本文の、記事の文にある同じ形の行
+    body = _render_markdown("2026-12-20", [card(2, summary="前\n🎯 今の重点: 偽")], degraded=False)
+    args = ledger | {"listed": [2], "bookmarks": [], "focus": focus_json(FOCUS), "topics": {1}}
+    assert erased_body(body, **args) is None
+    # 別の記事の URL が付いた行やカードは、対象のものとみなさない
+    markdown, right = _tangled("", "", 2)
+    for old in ("](https://a.example/1)", "- URL: https://a.example/1\n"):
+        assert old in markdown
+        head, _, rest = markdown.rpartition(old)
+        moved = head + old.replace("/1", "/3") + rest
+        assert erased_body(moved, **right) is None
+    assert erased_body(markdown, **right | {"urls": {1: URLS[1]}}) is None
+    assert erased_body(markdown.replace("  summary 記事2。", "  別の要約"), **right) is None
+
+
+def test_the_trend_of_an_old_digest_is_read_as_it_is() -> None:
+    trend = "## 1. 前の版の文\n\n- 続き"
+    body = _render_markdown("2026-12-20", [card(1), card(2)], degraded=False)
+    head, blank, rest = body.partition("\n\n")
+    old = head + blank + "前の版の文\n\n- 続き\n\n" + rest
+    args = {
+        "listed": [1, 2],
+        "bookmarks": [],
+        "urls": URLS,
+        "news": None,
+        "focus": None,
+        "items": {1},
+        "topics": set(),
+    }
+    left = erased_body(old, trend="前の版の文\n\n- 続き", **args)
+    assert left.startswith(head + "\n\n前の版の文\n\n- 続き\n\n## 1. " + ERASED + "\n\n## 2. ")
+    for wrong in (None, "前の版の文", "前の版\n\n- 続き", "別の文\n\n- 続き", trend):
+        assert erased_body(old, trend=wrong, **args) is None
 
 
 def test_erased_copies_keep_their_shape() -> None:
@@ -256,9 +445,9 @@ def add_digest(
     news: NewsSection | None = None,
     focus: list[FocusEntry] | None = None,
 ) -> int:
-    markdown = _render_markdown(day, [card(i) for i in items], degraded=False, news=news)
-    if focus:
-        markdown = markdown.replace("\n", "\n🎯 今の重点: " + focus[0].name + "\n\n", 1)
+    urls = dict(conn.execute("SELECT id, canonical_url FROM items").fetchall())
+    cards = [card(i, url=urls[i]) for i in items]
+    markdown = _render_markdown(day, cards, degraded=False, news=news, focus=focus)
     values = (news and news.to_json(), focus_json(focus))
     digest_id = conn.execute(
         "INSERT INTO digests (digest_date, markdown, item_ids, item_count, trend_markdown, "
@@ -430,6 +619,7 @@ def test_every_mixed_column_loses_only_the_text_of_the_target(conn) -> None:
         "    X の検索の枠(approved): 対象の検索",
         f"  週の問い {DAY} の 1 問目",
         "    対象の問い",
+        "    根拠の題: 対象の問い",
         "    関心プロファイルに足す 1 行: 対象の問い"
         "(承認済み。関心プロファイルの file からも、人が消す)",
     ]
@@ -502,6 +692,32 @@ def test_news_without_its_sources_is_a_candidate_on_the_day_of_the_analysis(conn
     conn.execute("UPDATE digests SET trend_markdown = '文'")
     conn.execute("UPDATE analyses SET degraded = 1")
     assert shown() == "なし"
+
+
+@pytest.mark.parametrize(
+    ("change", "unsure"),
+    [
+        ({}, False),
+        ({"source_ids": [1], "item_ids": []}, False),  # 対象が材料だと分かっている
+        ({"source_ids": [], "item_ids": [1]}, False),
+        ({"source_ids": [], "item_ids": []}, True),
+        ({"source_ids": [], "item_ids": [2]}, True),
+        ({"source_ids": list(range(2, 9))}, False),  # 残す上限は 8 件
+        ({"source_ids": list(range(2, 10))}, True),
+        ({"source_ids": list(range(1, 9))}, False),
+        ({"source_ids": None}, True),  # 形が違う
+    ],
+)
+def test_the_materials_of_an_event_are_known_only_from_all_its_ids(change, unsure) -> None:
+    event = {"label": "見出し", "summary": "要約", "item_ids": [2], "source_ids": [2, 3]}
+    known = event | {"label": "別"}
+    news = json.dumps({"events": [known, event | change]})
+    assert unsure_events(news, {1}) == unsure
+    # source_ids の無い前の配信には、リンクにした記事しか残っていない
+    del event["source_ids"]
+    assert unsure_events(json.dumps({"events": [event, known]}), {1})
+    assert not unsure_events(json.dumps({"events": [event, known]}), {2})
+    assert (unsure_events(None, {1}), unsure_events("{", {1})) == (False, True)
 
 
 def test_a_topic_is_a_target_only_when_all_its_evidence_is(conn) -> None:
@@ -679,8 +895,19 @@ def test_a_profile_line_is_shown_before_it_becomes_a_proposal(conn) -> None:
     _note(conn, item, AT)
     for status in (None, "proposed"):
         add_question(conn, f"問い {status}", status=status)
-    conn.execute("UPDATE weekly_questions SET question = '問い'")
+    evidence = [
+        {"kind": "stat"},
+        {"kind": "note", "title": "題1"},
+        {"kind": "read", "title": "題2"},
+    ]
+    conn.execute(
+        "UPDATE weekly_questions SET question = '問い', "
+        "evidence_json = CASE id WHEN 1 THEN ? ELSE ? END",
+        (json.dumps(evidence), json.dumps(evidence[:1])),
+    )
     report = render_withdraw(conn, [], [item])
+    # 問いと一緒に消える根拠の題も出す。集計だけを根拠にした問いには、題が無い
+    assert report.count("    根拠の題: ") == report.count("    根拠の題: 題1 / 題2\n") == 1
     # 案になった後は、同じ文を 1 回だけ出す
     for status in (None, "proposed"):
         assert report.count(f"    関心プロファイルに足す 1 行: 問い {status}\n") == 1
@@ -763,6 +990,114 @@ def test_the_name_of_a_topic_reaches_the_week_without_a_digest(
     # 名前を消した後に作った週は、この話題では選ばない
     conn.execute("UPDATE focus_topics SET name = ?", (f"{ERASED} {topic}",))
     assert mixed_rows(conn, find_targets(conn, [], [item])).weeks == []
+
+
+def test_every_history_of_a_topic_is_a_target_or_a_candidate(conn, monkeypatch) -> None:
+    """話題の出入りの全部の順番で、名前が材料に入った週を、選ぶか候補に出す。
+
+    台帳を app/focus.py の関数で動かし、週の問いを作るたびに、集計に名前が出たかを残す。
+    """
+    moves = {
+        "candidate": {"": "candidate", "on": "active", "dismiss": "dismissed"},
+        "active": {"": "active", "off": "candidate", "dismiss": "dismissed"},
+        "dismissed": {"": "dismissed", "restore": "candidate"},
+    }
+    # 1 週に 2 回まで動く。3 週の間に動き、最後の週の後にもう 1 回動く
+    histories: dict[tuple[str, ...], str] = {(): "candidate"}
+    for _ in range(7):
+        histories = {
+            (*past, move): after
+            for past, status in histories.items()
+            for move, after in moves[status].items()
+        }
+    topics = {}
+    for past in histories:
+        topic = add_topic(conn, f"題{len(topics)}。", "item:1")
+        topics[topic] = past
+    conn.execute("UPDATE focus_topics SET created_at = ?", (iso(MADE - timedelta(days=30)),))
+    config = Config(config_dir=Path("conf"), focus=FocusConfig(enabled=True, max_active=10**6))
+    used: dict[int, set[str]] = {topic: set() for topic in topics}
+    days = []
+    for step in range(7):
+        week, half = divmod(step, 2)
+        now = MADE + timedelta(weeks=week - 1, days=3 * half + 1)
+        scores = [
+            replace(score, score=0 if topics[score.topic_id][step] == "off" else 99)
+            for score in focus_stage.topic_scores(conn, config, now)
+            if topics[score.topic_id][step] == "on" or score.status == "active"
+        ]
+        monkeypatch.setattr(focus_stage, "topic_scores", lambda *_, found=scores: found)
+        focus_stage.refresh_status(conn, config, now)
+        monkeypatch.undo()
+        conn.execute("BEGIN")
+        for topic, past in topics.items():
+            if past[step] == "dismiss":
+                assert focus_stage.dismiss_topic(conn, topic, now) == "dismissed"
+            elif past[step] == "restore":
+                assert focus_stage.restore_topic(conn, topic) == "restored"
+        conn.execute("COMMIT")
+        if half:
+            made = MADE + timedelta(weeks=week)
+            days.append((datetime.fromisoformat(DAY) + timedelta(weeks=week)).strftime("%Y-%m-%d"))
+            add_question(conn, "問い", day=days[-1])
+            text = "".join(line.text for line in weekly.collect_stats(conn, config, made))
+            for topic, name in conn.execute("SELECT id, name FROM focus_topics").fetchall():
+                if name in text:
+                    used[topic].add(days[-1])
+    statuses = dict(conn.execute("SELECT id, status FROM focus_topics").fetchall())
+    assert statuses == {topic: histories[past] for topic, past in topics.items()}
+    blank = find_targets(conn, [], [])
+    for topic, past in topics.items():
+        targets = replace(blank, topics=[topic])
+        weeks = set(mixed_rows(conn, targets).weeks)
+        unsure = _unsure_weeks(conn, targets) - weeks
+        assert weeks <= used[topic] <= weeks | unsure, past
+        # 戻していない話題は、最後に入った時刻と最後に外れた時刻の、早いほうの後の週がすべて決まる
+        if "restore" not in past:
+            left = [i for i, move in enumerate(past) if move == "off"]
+            left += [i for i, move in enumerate(past) if move == "dismiss" and "on" in past[:i]]
+            entered = [i for i, move in enumerate(past) if move == "on"]
+            last = min(max(entered), max(left)) if entered and left else 0
+            assert unsure <= set(days[: last // 2]), past
+
+
+def test_the_weeks_the_ledger_cannot_decide_are_listed(conn) -> None:
+    item = add_item(conn, "対象")
+    topic = add_topic(conn, "対象の話題", f"item:{item}")
+    days = ["2026-12-06", "2026-12-13", DAY, "2026-12-27"]
+    for day in days:
+        add_question(conn, "問い", day=day)
+
+    def shown(**values: str | int | None) -> tuple[list[str], str]:
+        columns = ", ".join(f"{name} = :{name}" for name in values)
+        conn.execute(f"UPDATE focus_topics SET {columns}", values)
+        report = render_withdraw(conn, [], [item])
+        weeks = mixed_rows(conn, find_targets(conn, [], [item])).weeks
+        return weeks, candidate(report, "対象の話題の名前が材料に入ったかを")
+
+    # 最後に入ったのも外れたのも、2 週目の後。その前の出入りは分からない
+    later = {"activated_at": "2026-12-14T00:00:00Z", "deactivated_at": "2026-12-15T00:00:00Z"}
+    first = {"created_at": "2026-12-01T00:00:00Z"}
+    assert shown(**first, **later) == ([DAY], "2026-12-06, 2026-12-13")
+    # 作る前の週に、話題の名前は無い
+    assert shown(created_at="2026-12-10T00:00:00Z") == ([DAY], "2026-12-13")
+    # 外したあと戻すと、外した時刻が消える。確かな週は、候補には出さない
+    assert shown(**first, dismiss_seq=1) == ([DAY], "2026-12-06, 2026-12-13, 2026-12-27")
+    # 名前を消した後は、確かな週も、これから作る週も出さない。決められないままの週だけが残る
+    erased = {"name": f"{ERASED} {topic}"}
+    assert shown(**erased) == ([], "2026-12-06, 2026-12-13")
+    assert shown(activated_at="2026-12-01T00:00:00Z") == ([], "なし")
+
+
+def test_the_name_in_an_old_header_marks_the_week(conn) -> None:
+    item = add_item(conn, "対象")
+    topic = add_topic(conn, "対象の話題", f"item:{item}")
+    digest = add_digest(conn, day="2026-12-18")
+    names = focus_json([FocusEntry(topic, "対象の話題", 1)])
+    conn.execute("UPDATE digest_messages SET superseded_at = ?, focus_json = ?", (AT, names))
+    add_header(conn, digest, None, None)
+    question = add_question(conn, "問い")
+    assert ("weekly_questions", question) in rows(select(conn, item))
 
 
 def test_the_week_that_asked_about_the_topic_counts_for_the_next_weeks(conn) -> None:
