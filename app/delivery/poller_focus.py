@@ -8,7 +8,7 @@ from datetime import datetime
 
 from app.config import Config
 from app.delivery.answer_worker import DigNowWorker
-from app.delivery.poller_common import _edit_markup_best_effort
+from app.delivery.poller_common import _answer_best_effort, _edit_markup_best_effort
 from app.delivery.surveys import (
     focus_x_keyboard,
 )
@@ -106,7 +106,11 @@ def _record_investigation(
     logger.info(f"調査のボタン: {outcome}", extra=log_extra)
     if outcome in _INVESTIGATE_KICK and dig_now_worker is not None:
         dig_now_worker.kick(logger)  # 答えが期限切れで失敗しても起動する(GH#730)
-    api.answer_callback_query(callback_id, text=_INVESTIGATE_ANSWERS[outcome].format(n=number))
+    answer = _INVESTIGATE_ANSWERS[outcome].format(n=number)
+    if outcome == "repeated":  # 応答に失敗しても、もう一度押すよう知らせない
+        _answer_best_effort(api, callback_id, answer, logger, log_extra)
+    else:
+        api.answer_callback_query(callback_id, text=answer)
     # 今の重点のボタン(GH#433)を消さないよう、盤面は両方のボタンで作り直す
     keyboard = header_keyboard(
         digest_id, entries, focus_entries, marked=marked, dismissed=dismissed

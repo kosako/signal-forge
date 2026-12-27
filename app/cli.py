@@ -316,7 +316,7 @@ def investigate(
     if outcome == "no_sources":
         typer.echo("出来事に材料の記事が無いため、調べられない", err=True)
         raise typer.Exit(code=1)
-    if outcome == "withdrawn":
+    if outcome in ("withdrawn", "repeated"):
         typer.echo("取り下げた記事か調査のため、調べられない", err=True)
         raise typer.Exit(code=1)
     if outcome == "done":
@@ -449,7 +449,7 @@ def translate(
         if outcome == "unavailable":
             typer.echo("和訳しない記事(日本語の記事・X の投稿・本文が無いか短い記事)", err=True)
             raise typer.Exit(code=1)
-        if outcome == "withdrawn":
+        if outcome in ("withdrawn", "repeated"):
             typer.echo("取り下げた記事のため、和訳できない", err=True)
             raise typer.Exit(code=1)
         if outcome == "capped":

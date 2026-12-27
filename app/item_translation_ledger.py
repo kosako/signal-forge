@@ -20,7 +20,15 @@ from app.normalize import is_x_url
 from app.withdrawals import is_withdrawn_item, withdrawn_item
 
 RequestOutcome = Literal[
-    "accepted", "requested", "running", "unsent", "done", "unavailable", "withdrawn", "capped"
+    "accepted",
+    "requested",
+    "running",
+    "unsent",
+    "done",
+    "unavailable",
+    "withdrawn",
+    "repeated",
+    "capped",
 ]
 
 # 送り終えていない行(訳した和訳か、作れなかった知らせ)。purge が和訳を消した行も含める(送る側が
@@ -109,20 +117,21 @@ def request_translation(
 
     戻り値は accepted(受け付けた)・requested / running(受け付け済みで、待っている / 作っている)・
     unsent(作り終えたが、送り終えていない)・done(送った)・unavailable(和訳しない記事か、本文の保存の
-    期間が過ぎた)・withdrawn(取り下げた記事。設計 07 §7)・capped(1 日の上限に達した)。失敗した
-    依頼は、もう一度頼めば受け付け直す。
+    期間が過ぎた)・withdrawn(取り下げた記事。設計 07 §7)・repeated(取り下げる前に受け付け、まだ
+    閉じていない依頼の押し直し)・capped(1 日の上限に達した)。失敗した依頼は、もう一度頼めば
+    受け付け直す。
     呼び出し側はトランザクションの中で呼ぶ(状態の確認と反映の間に別の実行が書かない)。受け付けた
     時刻はここで 1 回だけ決め、上限の数え方と記帳に使う(ロックを待つ間に JST の日付が変わっても、
     数えた日と記帳した日がずれない)。now は test が時刻を決めるときだけ渡す。
     """
     now = now or datetime.now(UTC)
-    if is_withdrawn_item(conn, item_id):  # 前に受け付けた依頼が残っていても断る
-        return "withdrawn"
     row = conn.execute(
         "SELECT status, sent_at FROM item_translations "
         "WHERE item_id = ? AND reply_to_message_id = ? AND status <> 'failed'",
         (item_id, message_id),
     ).fetchone()
+    if is_withdrawn_item(conn, item_id):
+        return "repeated" if row is not None and row["status"] != "done" else "withdrawn"
     if row is not None:
         if row["status"] != "done":
             return row["status"]

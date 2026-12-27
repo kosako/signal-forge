@@ -28,6 +28,7 @@ _ANSWERS = {
     "done": "🇯🇵 和訳は送ってあります",
     "unavailable": "⚠️ この記事は和訳できません(本文の保存の期間が過ぎました)",
     "withdrawn": "⚠️ 取り下げた記事のため、和訳できません",
+    "repeated": "🇯🇵 受け付け済みです",
     "capped": "⚠️ 今日の和訳の上限({cap} 件)に達しました。明日また押してください",
 }
 _KICK = frozenset({"accepted", "unsent"})  # intel translate を起動する答え
@@ -96,7 +97,7 @@ def _accept_translation(
         conn.execute("BEGIN IMMEDIATE")
         try:
             if _processed_callback_exists(conn, callback_id):
-                outcome = None
+                outcome = "repeated"
             else:
                 outcome = request_translation(conn, config, item_id, message_id)
                 if outcome in _RECORDED:
@@ -110,14 +111,10 @@ def _accept_translation(
         logger.error(f"和訳のボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 受け付けに失敗、もう一度押してください")
         return False
-    logger.info(f"和訳のボタン: {outcome or '再配達'}", extra=log_extra)
+    logger.info(f"和訳のボタン: {outcome}", extra=log_extra)
     if outcome in _KICK and translate_worker is not None:
         translate_worker.kick(logger)
-    text = (
-        "🇯🇵 受け付け済みです"
-        if outcome is None
-        else _ANSWERS[outcome].format(cap=config.dig.translation_daily_cap)
-    )
+    text = _ANSWERS[outcome].format(cap=config.dig.translation_daily_cap)
     if outcome in _REFUSED:
         # 依頼が残らないので、応答に失敗したら、処理できなかった操作として後で知らせる
         api.answer_callback_query(callback_id, text=text)

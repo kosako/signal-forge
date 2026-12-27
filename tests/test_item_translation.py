@@ -589,5 +589,9 @@ def test_translate_command_requests_item_and_runs(tmp_path, monkeypatch) -> None
     assert (row["item_id"], row["reply_to_message_id"], row["status"]) == (sent, 55, "requested")
     result = invoke()
     assert result.exit_code == 0 and "別の実行" in result.output
+    conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', ?)", (sent,))
+    result = invoke("--item", str(sent))  # 受け付けた後に取り下げた
+    assert result.exit_code == 1 and "取り下げた記事" in result.output
+    assert len(ran) == 2
     assert (tmp_path / "logs" / "translate.log").exists()
     conn.close()

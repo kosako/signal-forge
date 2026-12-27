@@ -506,15 +506,15 @@ def test_a_withdrawn_investigation_is_neither_saved_nor_sent(conn, config) -> No
 # --- 受け付け ---
 
 
-def press(conn, config, data: str, message_id: int) -> list[str | None]:
-    """ボタンを 1 回押し、答えた文を返す。"""
+def press(conn, config, data: str, message_id: int, *, again: str = "") -> list[str | None]:
+    """ボタンを 1 回押し、答えた文を返す。again を渡すと、再配達でなく押し直しになる。"""
     api = Api()
     message = {
         "message_id": message_id,
         "chat": {"id": CHAT},
         "reply_markup": {"inline_keyboard": [[{"text": "ボタン", "callback_data": data}]]},
     }
-    callback = {"id": f"cb:{data}", "from": {"id": OWNER}, "data": data, "message": message}
+    callback = {"id": f"cb:{data}{again}", "from": {"id": OWNER}, "data": data, "message": message}
     handle_update(conn, config, api, {"callback_query": callback}, logger, now_fn=lambda: NOW)
     assert len(api.answers) == 1
     return [*api.answers, *api.sent]
@@ -750,18 +750,51 @@ def test_requests_accepted_before_the_withdrawal_are_not_refused(conn, config, n
     assert list(conn.iterdump()) == before
 
 
+@pytest.mark.parametrize("name", [n for n in REQUESTS if n not in REPLIES])
+def test_pressing_again_while_waiting_is_not_refused(conn, config, monkeypatch, name) -> None:
+    """作り終える前に取り下げた依頼は、押し直しにも、受け付け済みとだけ答える。"""
+    target = seed_item(conn, TARGET)
+    add_card(conn, target, TARGET)
+    REQUESTS[name](conn, config, target)
+    withdraw(conn, "item", target.item)
+    before = list(conn.iterdump())
+    monkeypatch.setitem(globals(), "press", partial(press, again="2 回目"))
+    [answer] = REQUESTS[name](conn, config, target)
+    assert re.search("受け付け済みです$", answer)
+    assert list(conn.iterdump()) == before
+
+
+@pytest.mark.parametrize("name", [n for n in REQUESTS | SENDS if n not in REPLIES])
+def test_accepted_requests_that_cannot_be_answered_are_not_failures(
+    conn, config, monkeypatch, name
+) -> None:
+    """応答できなくても、処理できなかった操作として、もう一度押すよう知らせない。"""
+
+    def fail(self, callback_query_id, *, text=None) -> None:
+        self.answers.append(text)
+        raise DeliveryError("応答できない")
+
+    target = seed_item(conn, TARGET)
+    add_card(conn, target, TARGET)
+    (REQUESTS | SENDS)[name](conn, config, target)
+    withdraw(conn, "item", target.item)
+    monkeypatch.setattr(Api, "answer_callback_query", fail)
+    (REQUESTS | SENDS)[name](conn, config, target)
+
+
 @pytest.mark.parametrize("status", ["requested", "running", "failed", "done"])
 def test_redelivered_investigation_is_only_said_to_be_accepted(conn, status) -> None:
     """取り下げた調査は、カードを送り直すとも、もう一度押せとも答えない(dig-now も起動しない)。"""
     target = seed_item(conn, TARGET)
-    request = partial(
-        request_investigation, conn, 1, "header:1", 9, target.event, callback_id="前の押下"
-    )
+    request = partial(request_investigation, conn, 1, "header:1", 9, target.event)
+    again = partial(request, callback_id="押し直し")
+    request = partial(request, callback_id="前の押下")
     assert request() == "accepted"
     conn.execute("UPDATE news_investigations SET status = ?", (status,))
     assert request() == {"done": "unsent"}.get(status, status)
     withdraw(conn, "item", target.item)
     assert request() == "repeated"
+    assert again() == ("repeated" if status in ("requested", "running") else "withdrawn")
 
 
 @pytest.mark.parametrize("name", ["カードの要約", "カードの詳しく"])

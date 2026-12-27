@@ -619,15 +619,16 @@ def request_dig_now(
         (item_id,),
     ).fetchone()
     status = queue["status"] if queue is not None else None
+    waiting = queue is not None and (
+        queue["now_started_at"] is not None or queue["now_requested_at"] is not None
+    )
     if queue is not None and queue["now_callback_id"] == callback_id:
         return "duplicate"
     if is_withdrawn_item(conn, item_id):
-        return "withdrawn"
+        return "duplicate" if waiting else "withdrawn"
     if status == "done":
         return "unsent" if has_unsent_cards(conn, item_id) else "done"
-    if queue is not None and (
-        queue["now_started_at"] is not None or queue["now_requested_at"] is not None
-    ):
+    if waiting:
         # 受け付け済み・作成中と答えた callback の id も残す。残さないと、その callback の再配達が
         # 先の依頼を閉じた後に届いたとき、新しい依頼になる
         conn.execute(

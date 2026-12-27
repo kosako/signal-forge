@@ -812,11 +812,18 @@ def test_investigate_rejects_missing_event_and_bad_date(tmp_path, monkeypatch, a
     assert message in result.output
 
 
-def test_investigate_refuses_withdrawn_items(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("accepted", [False, True])
+def test_investigate_refuses_withdrawn_items(tmp_path, monkeypatch, accepted) -> None:
     from app import run
 
     _answer_config(tmp_path, telegram=True)
     conn = _investigate_db(tmp_path)
+    if accepted:  # 作り終える前に取り下げた依頼
+        conn.execute(
+            "INSERT INTO news_investigations "
+            "(digest_id, generation_key, event_index, label, summary, item_ids) "
+            "VALUES (1, 'header:1', 1, 'A', 'a。', '[1]')"
+        )
     conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 1)")
     conn.close()
     monkeypatch.setattr(run, "dig_now_stage", lambda *a, **k: pytest.fail("作らない"))
