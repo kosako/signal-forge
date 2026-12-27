@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from app.config import Config
 from app.deliver_lock import delivery_lock
@@ -372,12 +372,10 @@ def _all_degraded_candidates(
     ]
 
 
-# 本文の決まった 1 行。app/withdraw_mixed.py が、本文を先頭から読むときにも使う
-DEGRADED_LINE = "> ⚠️ LLM 分析が失敗したため、タイトルのみの degraded 配信です。"
 NO_ITEMS_LINE = "本日は基準(min_score)を満たすアイテムがありませんでした。"
 
 
-def _md_link(title: str, url: str) -> str:
+def md_link(title: str, url: str) -> str:
     """Markdown リンクを安全に組む(外部由来 title の []・URL の () で構造を壊さない)。"""
     safe_title = title.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
     safe_url = url.replace("(", "%28").replace(")", "%29")
@@ -390,9 +388,45 @@ def _render_news_markdown(news: NewsSection) -> list[str]:
     for event in news.events:
         lines.append(f"- {event.label}")
         lines.append(f"  {event.summary}")
-        links = " / ".join(_md_link(link_label(link.url), link.url) for link in event.links)
+        links = " / ".join(md_link(link_label(link.url), link.url) for link in event.links)
         lines.append(f"  {links}")
     return lines
+
+
+def render_head(
+    digest_date: str,
+    *,
+    degraded: bool,
+    news: NewsSection | None = None,
+    focus: list[FocusEntry] | None = None,
+) -> list[str]:
+    """本文の、🔖 の節より前の行。取り下げ(app/withdraw_mixed.py)が、台帳との照合にも使う。"""
+    lines = [f"# 朝のダイジェスト {digest_date}", ""]
+    if degraded:
+        lines.append("> ⚠️ LLM 分析が失敗したため、タイトルのみの degraded 配信です。")
+        lines.append("")
+    names = focus_names(focus or [])
+    # 今の重点(GH#433)。今日の IT ニュースの見出しと同じく、vault に書く前に neutralize する
+    if names:
+        lines.append(f"{FOCUS_HEADING}: " + "・".join(names))
+        lines.append("")
+    if news:  # 「今日の IT ニュース」節を全体感として冒頭に(GH#75・GH#413)
+        lines.extend(_render_news_markdown(news))
+        lines.append("")
+    return lines
+
+
+def render_bookmarks(bookmarks: Sequence[sqlite3.Row | Mapping[str, str | None]]) -> list[str]:
+    """🔖 保存節の行(must-include の別枠。GH#99)。無ければ空。"""
+    if not bookmarks:
+        return []
+    lines = [f"## 🔖 保存({len(bookmarks)}件)"]
+    for row in bookmarks[:BOOKMARK_SECTION_MAX]:
+        title = row["title_ja"] or row["title"] or row["canonical_url"]
+        lines.append(f"- {md_link(title, row['canonical_url'])}")
+    if len(bookmarks) > BOOKMARK_SECTION_MAX:
+        lines.append(f"- …他 {len(bookmarks) - BOOKMARK_SECTION_MAX} 件(Items ノートに保存済み)")
+    return [*lines, ""]
 
 
 def _render_markdown(
@@ -404,28 +438,8 @@ def _render_markdown(
     bookmarks: list[sqlite3.Row] = (),
     focus: list[FocusEntry] | None = None,
 ) -> str:
-    lines = [f"# 朝のダイジェスト {digest_date}", ""]
-    if degraded:
-        lines.append(DEGRADED_LINE)
-        lines.append("")
-    names = focus_names(focus or [])
-    # 今の重点(GH#433)。今日の IT ニュースの見出しと同じく、vault に書く前に neutralize する
-    if names:
-        lines.append(f"{FOCUS_HEADING}: " + "・".join(names))
-        lines.append("")
-    if news:  # 「今日の IT ニュース」節を全体感として冒頭に(GH#75・GH#413)
-        lines.extend(_render_news_markdown(news))
-        lines.append("")
-    if bookmarks:  # 🔖 保存節(must-include の別枠。GH#99)
-        lines.append(f"## 🔖 保存({len(bookmarks)}件)")
-        for row in bookmarks[:BOOKMARK_SECTION_MAX]:
-            title = row["title_ja"] or row["title"] or row["canonical_url"]
-            lines.append(f"- {_md_link(title, row['canonical_url'])}")
-        if len(bookmarks) > BOOKMARK_SECTION_MAX:
-            lines.append(
-                f"- …他 {len(bookmarks) - BOOKMARK_SECTION_MAX} 件(Items ノートに保存済み)"
-            )
-        lines.append("")
+    lines = render_head(digest_date, degraded=degraded, news=news, focus=focus)
+    lines += render_bookmarks(bookmarks)
     if not items:
         lines.append(NO_ITEMS_LINE)
         return "\n".join(lines)

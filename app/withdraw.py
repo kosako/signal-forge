@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -21,8 +21,8 @@ from app.weekly import PATROL_FALLBACK, PREVIOUS_WEEKS, WINDOW_DAYS
 from app.withdraw_mixed import (
     ERASED,
     Unreadable,
+    erase_digest,
     erase_events,
-    erase_markdown,
     erase_topics,
     event_hits,
     topic_hits,
@@ -97,7 +97,7 @@ MIXED_COLUMNS: dict[str, tuple[str, ...]] = {
 }
 
 # 週の問いの材料(app/weekly.py の collect_signals)のうち、対象のもの。(table、時刻の列、対象の条件、
-# 作ったときにはもう取り下げ済みで、材料に入らなかった条件)。week.began は _weeks が作る
+# 作ったときにはもう取り下げ済みで、材料に入らなかった条件)。week の列は、下の _SURE と _MAYBE
 _WEEKLY_MATERIALS = (
     (
         "signals",
@@ -107,27 +107,32 @@ _WEEKLY_MATERIALS = (
         " AND m.value = 'yes' AND NOT EXISTS (SELECT 1 FROM signals AS later"
         " WHERE later.kind = m.kind AND later.item_id = m.item_id"
         " AND (later.created_at, later.id) > (m.created_at, m.id)"
-        " AND later.created_at < week.began)))",
-        withdrawn_item("m.item_id", "week.began"),
+        " AND later.created_at < week.judged)))",
+        withdrawn_item("m.item_id", "week.judged"),
     ),
     (
         "item_notes",
         "created_at",
         f"m.item_id {_ITEMS}",
-        withdrawn_item("m.item_id", "week.began"),
+        withdrawn_item("m.item_id", "week.judged"),
     ),
     (
         "dig_dismissals",
         "dismissed_at",
         f"m.item_id {_ITEMS}",
-        withdrawn_item("m.item_id", "week.began"),
+        withdrawn_item("m.item_id", "week.judged"),
     ),
-    ("x_signals", "observed_at", TEXT_COLUMNS["x_signals"][0], withdrawn_signal("m", "week.began")),
+    (
+        "x_signals",
+        "observed_at",
+        TEXT_COLUMNS["x_signals"][0],
+        withdrawn_signal("m", "week.judged"),
+    ),
     (
         "news_investigations",
         "requested_at",
         f"m.id {_INVESTIGATIONS}",
-        withdrawn_investigation("m", "week.began"),
+        withdrawn_investigation("m", "week.judged"),
     ),
 )
 
@@ -165,28 +170,27 @@ class Targets:
         }
 
 
-# 週の問いの材料を集めた期間。集めた時刻は残っていない。問いを書いた時刻より LLM を待った分だけ
-# 前なので、始まりを 1 時間早める(待つのは長くて 10 分ほど)
-_WEEK = (
-    "SELECT week_date, min(created_at) AS ended,"
-    " strftime('%Y-%m-%dT%H:%M:%SZ', min(created_at), '-1 hour') AS began,"
-    f" strftime('%Y-%m-%dT%H:%M:%SZ', min(created_at), '-1 hour', '-{WINDOW_DAYS} days') AS since"
-    " FROM weekly_questions GROUP BY week_date"
-)
-_NOT_ERASED = f"t.name <> '{ERASED} ' || t.id"
-# 週の集計に、話題 t の名前が確かに入った週。期間のどこかで重点だったか、外すを押したか、その週に
-# 続けるかを聞いた話題の名前が入る(app/weekly.py の collect_stats と focus_questions)
+# 週の問いの材料は、集めた時刻から 7 日前までの分。集めた時刻は残っていないので、問いを書いた時刻
+# (written)より長くて 1 時間前とみる(LLM を待つのは、長くて 10 分ほど)。集めたのがその間のいつでも
+# 入る期間と、いつかなら入る期間の 2 つを使う。judged は、取り下げと答え直しが済んでいたかを見る時刻
+_WINDOW = f"'-{WINDOW_DAYS} days'"
+_SURE = (f"written, {_WINDOW}", "written, '-1 hour'", "written")
+_MAYBE = (f"written, '-1 hour', {_WINDOW}", "written", "written, '-1 hour'")
+_NOT_ERASED = f"t.name <> '{ERASED} ' || t.id"  # 名前を消した後に作った週は選ばない
+# 週の集計に話題 t の名前が入った週。期間のどこかで重点だったか、外すを押したか、その週に続けるかを
+# 聞いた話題の名前が入る(app/weekly.py の collect_stats と focus_questions)
 _NAMED = (
-    "((t.activated_at < week.ended AND (t.status = 'active' OR t.deactivated_at >= week.since))"
-    " OR (t.deactivated_at >= week.since AND t.deactivated_at < week.ended)"
-    " OR (t.dismissed_at >= week.since AND t.dismissed_at < week.ended)"
+    f"{_NOT_ERASED} AND ("
+    "(t.activated_at <= week.last AND (t.status = 'active' OR t.deactivated_at > week.last))"
+    " OR t.deactivated_at BETWEEN week.first AND week.last"
+    " OR t.dismissed_at BETWEEN week.first AND week.last"
     " OR EXISTS (SELECT 1 FROM weekly_questions AS q"
     " WHERE q.week_date = week.week_date AND q.focus_topic_id = t.id))"
 )
 # 台帳に残るのは、最後に入った・外れた・外した時刻だけ。どちらの時刻も週より後の話題は、その前の
 # 出入りが分からない。戻した話題は、外した時刻が消えている
-_UNSURE = (
-    "((t.activated_at >= week.ended AND t.deactivated_at >= week.ended)"
+_LOST = (
+    "t.created_at <= week.last AND ((t.activated_at > week.last AND t.deactivated_at > week.last)"
     f" OR (t.dismiss_seq > (t.dismissed_at IS NOT NULL) AND {_NOT_ERASED}))"
 )
 
@@ -205,7 +209,8 @@ class Change:
 class Mixed(NamedTuple):
     changes: list[Change]
     weeks: list[str]  # 対象を材料にして作った週の問いの、作った日
-    unreadable: list[str]  # 本文の形が読めず、対象の文だけを除けない配信の日付
+    unsure: list[str]  # 対象を材料にしたかを、台帳から決められない週の問いの、作った日
+    unreadable: list[str]  # 本文がほかの列と合わず、どちらも変えない配信の日付
 
 
 def render_withdraw(
@@ -343,13 +348,13 @@ def text_rows(
 
 def mixed_rows(conn: sqlite3.Connection, targets: Targets) -> Mixed:
     """MIXED_COLUMNS のうち対象の文が残っている行と、文を除いた後の値。DB は読むだけ。"""
-    weeks, unreadable = _weeks(conn, targets), []
+    (weeks, unsure), unreadable = _weeks(conn, targets), []
     changes = [
         *_digest_changes(conn, set(targets.items), set(targets.topics), unreadable),
         *_topic_changes(conn, targets),
         *_question_changes(conn, targets, weeks),
     ]
-    return Mixed(changes, weeks, unreadable)
+    return Mixed(changes, weeks, unsure, unreadable)
 
 
 def _changed(
@@ -362,34 +367,18 @@ def _changed(
 def _digest_changes(
     conn: sqlite3.Connection, items: set[int], topics: set[int], unreadable: list[str]
 ) -> Iterator[Change]:
-    urls = dict(conn.execute("SELECT id, canonical_url FROM items").fetchall())
+    # 行の無い id は空の URL とみなす。本文と合わないので、変えずに候補に出る
+    urls = defaultdict(str, conn.execute("SELECT id, canonical_url FROM items").fetchall())
     for row in conn.execute("SELECT * FROM digests ORDER BY id"):
-        listed = json.loads(row["item_ids"])
-        bookmarks = json.loads(row["bookmark_item_ids"] or "[]")
+        listed = {*json.loads(row["item_ids"]), *json.loads(row["bookmark_item_ids"] or "[]")}
         events = event_hits(row["trend_json"], items)
-        # 文を除いた後も id は残るので、本文だけに文が残っていても見つかる
-        if not (events or topic_hits(row["focus_json"], topics) or items & {*listed, *bookmarks}):
+        if not (events or topic_hits(row["focus_json"], topics) or items & listed):
             continue
-        new = {
-            "trend_json": erase_events(row["trend_json"], items),
-            "focus_json": erase_topics(row["focus_json"], topics),
-            # trend_json と同じ中身のコピー。読むのは、trend_json の無い前の配信だけ
-            "trend_markdown": None if events else row["trend_markdown"],
-        }
         try:
-            new["markdown"] = erase_markdown(
-                row["markdown"],
-                listed=listed,
-                bookmarks=bookmarks,
-                urls=urls,
-                news=row["trend_json"],
-                trend=row["trend_markdown"],
-                focus=row["focus_json"],
-                items=items,
-                topics=topics,
-            )
+            new = erase_digest(row, urls=urls, items=items, topics=topics)
         except Unreadable:
             unreadable.append(row["digest_date"])
+            continue
         where = f"配信 {row['digest_date']}"
         yield from _changed("digests", row, new, where, *_events(row["trend_json"], events))
     # ヘッダのコピー。--force で作り直す前の世代は、digests と中身が違う
@@ -451,9 +440,8 @@ def _question_changes(
         texts = [row["question"]]
         if row["profile_line"] and row["profile_line"] != row["line"]:
             texts.append(added + row["profile_line"])  # 案の行は、そう と答えたときに作る
-        titles = [str(entry["title"]) for entry in _entries(row["evidence_json"])]
-        if titles:
-            texts.append("根拠の題: " + " / ".join(titles))
+        if evidence := _evidence(row["evidence_json"]):
+            texts.append(evidence)
         yield from _changed("weekly_questions", row, new, where, *texts)
         if row["proposal_id"] is not None and row["line"] != ERASED:
             kept = "(承認済み。関心プロファイルの file からも、人が消す)"
@@ -463,65 +451,66 @@ def _question_changes(
             )
 
 
-def _entries(evidence: str) -> list[dict]:
-    """問いの根拠のうち、題のあるもの(集計の根拠に題は無い)。"""
-    entries = json.loads(evidence)
-    return [e for e in entries if isinstance(e, dict) and e.get("title")]
+def _evidence(text: str) -> str | None:
+    """問いと一緒に消える根拠の文。集計だけが根拠なら None(題が無い)。"""
+    try:
+        entries = json.loads(text)
+    except ValueError:
+        entries = None
+    if not isinstance(entries, list):
+        return f"根拠(題に分けられない): {text}"
+    titles = [str(e["title"]) for e in entries if isinstance(e, dict) and e.get("title")]
+    return "根拠の題: " + " / ".join(titles) if titles else None
 
 
-def _weeks(conn: sqlite3.Connection, targets: Targets) -> list[str]:
-    """対象を材料にして作った週の問いの、作った日(week_date)。
+def _weeks(conn: sqlite3.Connection, targets: Targets) -> tuple[list[str], list[str]]:
+    """対象を材料にして作った週の問いの、作った日(week_date)。確かな週と、決められない週に分ける。
 
     根拠の欄には題しか残らないので、対象の反応や感想が材料の期間にある週を選ぶ。LLM は週の材料の
     全部を読んで書くので、その週に LLM が書いた問いは、どれにも対象の文が入りうる。
     """
     parts = [
         f"SELECT week.week_date FROM week JOIN {table} AS m"
-        f" ON m.{at} >= week.since AND m.{at} < week.ended WHERE ({scope}) AND NOT {withdrawn}"
+        f" ON m.{at} >= week.first AND m.{at} < week.last WHERE ({scope}) AND NOT {withdrawn}"
         for table, at, scope, withdrawn in _WEEKLY_MATERIALS
     ]
-    # 名前を消した後に作った週は選ばない
-    parts.append(
-        f"SELECT week.week_date FROM week JOIN focus_topics AS t ON {_NAMED}"
-        f" WHERE t.id {_TOPICS} AND {_NOT_ERASED}"
-    )
-    weeks = _week_dates(conn, " UNION ".join(parts), targets)
-    # 配信に名前を出した話題は、その日に重点だった。--force で作り直す前のヘッダの名前も見る
-    named = {
-        row["digest_date"]
+    topics = f"SELECT week.week_date FROM week JOIN focus_topics AS t ON t.id {_TOPICS} AND "
+    parts.append(topics + _NAMED)
+    # 配信に名前を出した話題は、配信を作る前に重点を読んだときに、重点だった。読んだ時刻は残って
+    # いないので、作った時刻の 1 時間前から作った時刻までが、全部期間に入る週だけを選ぶ。
+    # 作り直す前のヘッダには作った時刻も無いので、配信の日の始まりから送った時刻までで見る
+    shown = [
+        (row["first"], row["last"])
         for row in conn.execute(
-            "SELECT digest_date, focus_json FROM digests UNION ALL"
-            " SELECT d.digest_date, m.focus_json FROM digest_messages AS m"
+            "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', generated_at, '-1 hour') AS first,"
+            " generated_at AS last, focus_json FROM digests"
+            " UNION ALL SELECT strftime('%Y-%m-%dT%H:%M:%SZ', d.digest_date, '-9 hours'),"
+            " m.sent_at, m.focus_json FROM digest_messages AS m"
             " JOIN digests AS d ON d.id = m.digest_id"
         )
         if erase_topics(row["focus_json"], targets.topics) != row["focus_json"]
-    }
-    weeks |= {
-        row["week_date"]
-        for row in conn.execute(
-            "SELECT DISTINCT week_date FROM weekly_questions AS q JOIN json_each(?) AS day"
-            f" ON day.value BETWEEN date(q.week_date, '-{WINDOW_DAYS} days') AND q.week_date",
-            (json.dumps(sorted(named)),),
-        )
-    }
-    return sorted(weeks)
-
-
-def _unsure_weeks(conn: sqlite3.Connection, targets: Targets) -> set[str]:
-    """選んだ話題の名前が材料に入ったかを、台帳から決められない週。"""
-    return _week_dates(
-        conn,
-        f"SELECT week.week_date FROM week JOIN focus_topics AS t ON {_UNSURE}"
-        f" WHERE t.id {_TOPICS} AND t.created_at < week.ended",
-        targets,
+    ]
+    in_digest = (
+        "SELECT week.week_date FROM week JOIN json_each(:shown) AS shown"
+        " ON shown.value ->> 0 >= week.first AND shown.value ->> 1 <= week.last"
     )
+    params = targets.params() | {"shown": json.dumps(shown)}
+    sure = _week_dates(conn, _SURE, [*parts, in_digest], params)
+    maybe = _week_dates(conn, _MAYBE, [*parts, topics + _LOST], params)
+    return sorted(sure), sorted(maybe - sure)
 
 
-def _week_dates(conn: sqlite3.Connection, query: str, targets: Targets) -> set[str]:
-    return {
-        row["week_date"]
-        for row in conn.execute(f"WITH week AS ({_WEEK}) {query}", targets.params())
-    }
+def _week_dates(
+    conn: sqlite3.Connection, window: tuple[str, str, str], parts: list[str], params: dict[str, str]
+) -> set[str]:
+    columns = ", ".join(
+        f"strftime('%Y-%m-%dT%H:%M:%SZ', {at}) AS {name}"
+        for name, at in zip(("first", "last", "judged"), window, strict=True)
+    )
+    week = f"SELECT week_date, {columns} FROM (SELECT week_date, min(created_at) AS written"
+    query = f"WITH week AS ({week} FROM weekly_questions GROUP BY week_date)) "
+    rows = conn.execute(query + " UNION ".join(parts), params)
+    return {row["week_date"] for row in rows}
 
 
 def _post_id(url: str) -> str | None:
@@ -614,6 +603,7 @@ def _candidates(
         params,
     ).fetchall()
     materials = {row["id"]: _material_urls(row["note_markdown"]) for row in investigations}
+    used = mixed.weeks + mixed.unsure
     return [
         (
             "対象の投稿がリンクした先の記事(本文を読み切れなかった記事は、投稿の文も分析に使っている)",
@@ -678,11 +668,11 @@ def _candidates(
             ),
         ),
         (
-            "本文の形が読めず、対象の文だけを除けない配信",
+            "本文がほかの列と合わず、どちらも変えない配信(対象の文が残っている)",
             mixed.unreadable,
         ),
         (
-            f"対象の週の問いを読んで作った、続く {PREVIOUS_WEEKS} 週の問い(作った日)",
+            f"対象の週(決められない週を含む)の問いを読んで作った、続く {PREVIOUS_WEEKS} 週の問い",
             [
                 row["week_date"]
                 for row in conn.execute(
@@ -690,14 +680,14 @@ def _candidates(
                     " ON w.value < q.week_date"
                     f" AND w.value >= date(q.week_date, '-{7 * PREVIOUS_WEEKS} days')"
                     " ORDER BY q.week_date",
-                    (json.dumps(mixed.weeks),),
+                    (json.dumps(used),),
                 )
-                if row["week_date"] not in mixed.weeks
+                if row["week_date"] not in used
             ],
         ),
         (
-            "対象の話題の名前が材料に入ったかを、台帳から決められない週の問い",
-            sorted(_unsure_weeks(conn, targets) - set(mixed.weeks)),
+            "対象が材料に入ったかを、台帳から決められない週の問い(作った日)",
+            mixed.unsure,
         ),
         (
             "対象のほかにも証拠がある、今の重点の話題(名前は残す)",

@@ -9,22 +9,27 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping
+from typing import Any
 
-from app.digest.builder import BOOKMARK_SECTION_MAX, DEGRADED_LINE, NO_ITEMS_LINE
+from app.digest.builder import (
+    BOOKMARK_SECTION_MAX,
+    NO_ITEMS_LINE,
+    md_link,
+    render_bookmarks,
+    render_head,
+)
 from app.models import (
-    FOCUS_HEADING,
-    NEWS_HEADING,
     NEWS_MAX_SOURCES,
-    focus_names,
+    NewsEvent,
+    NewsLink,
+    NewsSection,
     parse_focus_json,
     parse_news_json,
 )
-from app.note_body import md_url
 
 ERASED = "(取り下げ)"
 _CARD = re.compile(r"## ([0-9]+)\. ")
-_ERASED_EVENT = [f"- {ERASED}", "  ", "  "]
 
 
 def event_hits(news: str | None, items: Collection[int]) -> list[int]:
@@ -83,90 +88,83 @@ class Unreadable(Exception):
     """本文が台帳と合わず、どこが対象の文かを決められない。"""
 
 
-def erase_markdown(
-    markdown: str,
+def erase_digest(
+    row: Mapping[str, Any],
     *,
-    listed: Sequence[int],
-    bookmarks: Sequence[int],
     urls: Mapping[int, str],
-    news: str | None,
-    trend: str | None,
-    focus: str | None,
     items: Collection[int],
     topics: Collection[int],
-) -> str:
-    """digests.markdown から、対象の話題の名前・出来事・🔖 の行・記事のカードを除く。
+) -> dict[str, str | None]:
+    """digests の 1 行から対象の文を除いた、本文と、本文と同じ文の入る列の値。
 
-    app/digest/builder.py の _render_markdown が並べた順に、先頭から全部の行を読む。台帳(同じ行の
-    ほかの列と、記事の URL)と 1 か所でも合わなければ Unreadable。カードの点数は DB に残っていない
-    ので、組み立て直さずに切り取る。本文と台帳は、片方だけ対象の文を除いた後でもよい。
+    読むのは、app/digest/builder.py が 1 回で書いた行と、その行をここで作った値に書き換えた行。
+    どちらも、カードより前の行は、ほかの列から組み立て直した行と全部同じになる。違えば Unreadable
+    にして、本文もほかの列も変えない。🔖 の題とカードの文は、ほかの列に残っていないので、リンクの
+    宛先、見出しの番号、URL の行だけを比べる。
     """
-    lines = markdown.split("\n")
-    if not urls.keys() >= {*listed, *bookmarks}:
+    listed, saved = json.loads(row["item_ids"]), json.loads(row["bookmark_item_ids"] or "[]")
+    new = {
+        "trend_json": erase_events(row["trend_json"], items),
+        "trend_markdown": row["trend_markdown"],
+        "focus_json": erase_topics(row["focus_json"], topics),
+    }
+    if new["trend_json"] != row["trend_json"]:
+        new["trend_markdown"] = None  # 同じ出来事のコピー。読むのは、trend_json の無い前の配信だけ
+    lines = row["markdown"].split("\n")
+    head = _head(row, urls)
+    if lines[: len(head)] != head:
         raise Unreadable
-    at = 0  # 次に読む行
 
-    def block(*heads: str) -> int:
-        """heads で始まる行が 1 行ずつ続き、空行で終わる部分を読む。返すのは始まりの行。
+    marks = render_bookmarks(
+        [{"title_ja": None, "title": None, "canonical_url": urls[i]} for i in saved]
+    )
+    found = lines[len(head) : len(head) + len(marks)]
+    shown = list(enumerate(saved[:BOOKMARK_SECTION_MAX], start=1))
+    for (index, item), line in zip(shown, found[1:], strict=False):
+        link = md_link("", urls[item])[1:]
+        if line == f"- {ERASED}" or (line.startswith("- [") and line.endswith(link)):
+            marks[index] = line
+    if found != marks:
+        raise Unreadable
+    for index, item in shown:
+        if item in items:
+            marks[index] = f"- {ERASED}"
 
-        改行で終わる head は、行の全体と比べる。値に改行が入っていると、行の数が合わなくなる。
-        """
-        nonlocal at
-        start, at = at, at + len(heads) + 1
-        found = [f"{line}\n" for line in lines[start:at]]
-        if len(found) != len(heads) + 1 or not all(map(str.startswith, found, (*heads, "\n"))):
-            raise Unreadable
-        return start
-
-    block("# 朝のダイジェスト ")
-    if lines[at : at + 1] == [DEGRADED_LINE]:
-        block(DEGRADED_LINE)
-    entries = parse_focus_json(focus) or []
-    if entries and "".join(lines[at : at + 1]).startswith(f"{FOCUS_HEADING}: "):
-        start = block(f"{FOCUS_HEADING}: ")
-        if topic_hits(focus, topics):
-            names = focus_names(parse_focus_json(erase_topics(focus, topics)) or [])
-            lines[start] = f"{FOCUS_HEADING}: " + ("・".join(names) or ERASED)
-    elif focus_names(entries):
+    cards = lines[len(head) + len(marks) :]
+    heads = [(index, match[0]) for index, line in enumerate(cards) if (match := _CARD.match(line))]
+    starts = [index for index, _ in heads]
+    numbers = [f"## {number}. " for number in range(1, len(listed) + 1)]
+    # 記事の文に見出しと同じ形の行があれば、番号が余る
+    if [number for _, number in heads] != numbers:
         raise Unreadable
-    if events := parse_news_json(news):
-        # 出来事 1 つは、見出し・要約・リンクの 3 行
-        start = block(f"## {NEWS_HEADING}\n", *["- ", "  ", "  "] * len(events)) + 1
-        hits = event_hits(news, items)
-        for index, event in enumerate(events):
-            row = slice(start + 3 * index, start + 3 * index + 3)
-            known = [f"- {event.label}", f"  {event.summary}"]
-            if event.label != ERASED and lines[row] != _ERASED_EVENT and lines[row][:2] != known:
-                raise Unreadable
-            if index in hits:
-                lines[row] = _ERASED_EVENT
-    elif trend:  # 出来事に分けていない前の配信は、文がそのまま入っている
-        block(*(f"{line}\n" for line in trend.split("\n")))
-    if bookmarks:
-        shown = bookmarks[:BOOKMARK_SECTION_MAX]
-        size = len(shown) + (len(bookmarks) > len(shown))  # 上限を超えた分は「他 N 件」の 1 行
-        start = block(f"## 🔖 保存({len(bookmarks)}件)\n", *["- "] * size) + 1
-        for row, item in enumerate(shown, start):
-            if lines[row] == f"- {ERASED}":
-                continue
-            if not lines[row].endswith(f"]({md_url(urls[item])})"):
-                raise Unreadable
-            if item in items:
-                lines[row] = f"- {ERASED}"
-    if not listed:
-        if lines[at:] != [NO_ITEMS_LINE]:
-            raise Unreadable
-        return "\n".join(lines)
-    cards = [(i, m[1]) for i, line in enumerate(lines) if (m := _CARD.match(line))]
-    if [number for _, number in cards] != [str(n) for n in range(1, len(listed) + 1)]:
+    if (starts[0] != 0) if listed else (cards != [NO_ITEMS_LINE]):
         raise Unreadable
-    starts = [start for start, _ in cards] + [len(lines)]
-    if starts[0] != at:
-        raise Unreadable
-    for index in reversed(range(len(listed))):  # 後ろから切れば、前の位置がずれない
-        row, erased = slice(*starts[index : index + 2]), [f"## {index + 1}. {ERASED}", ""]
-        if lines[row] != erased and f"- URL: {urls[listed[index]]}" not in lines[row]:
+    for index in reversed(range(len(listed))):  # 後ろから替えれば、前の位置がずれない
+        place = slice(starts[index], [*starts, len(cards)][index + 1])
+        erased = [numbers[index] + ERASED, ""]
+        url = f"- URL: {urls[listed[index]]}"
+        if cards[place] != erased and cards[place][2:3] != [url]:
             raise Unreadable
         if listed[index] in items:
-            lines[row] = erased
-    return "\n".join(lines)
+            cards[place] = erased
+    return new | {"markdown": "\n".join([*_head(dict(row) | new, urls), *marks, *cards])}
+
+
+def _head(row: Mapping[str, Any], urls: Mapping[int, str]) -> list[str]:
+    """🔖 の節より前の行。builder と同じ関数で、同じ行のほかの列から組み立てる。"""
+    events = [
+        # 文を除いた出来事には、リンクも出さない
+        NewsEvent(label, summary, ())
+        if (label, summary) == (ERASED, "")
+        else NewsEvent(label, summary, tuple(NewsLink(i, urls[i]) for i in linked))
+        for label, summary, linked, _ in parse_news_json(row["trend_json"]) or []
+    ]
+    lines = render_head(
+        row["digest_date"],
+        degraded=row["status"] == "degraded",
+        news=NewsSection(tuple(events)) if events else None,
+        focus=parse_focus_json(row["focus_json"]),
+    )
+    if not events and row["trend_markdown"]:  # 出来事に分けていない前の配信は、文がそのまま入る
+        lines += [row["trend_markdown"], ""]
+    return "\n".join(lines).split("\n")  # 値に改行があっても、本文と同じ数の行にする
