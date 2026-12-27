@@ -14,6 +14,7 @@ import sqlite3
 from typing import Literal
 
 from app.models import NewsEntry, parse_news_json
+from app.withdrawals import withdrawn_investigation
 
 RequestOutcome = Literal[
     "accepted", "requested", "running", "unsent", "done", "no_sources", "failed"
@@ -32,7 +33,8 @@ def request_investigation(
     """出来事の調査を依頼する。同じ世代の同じ番号の出来事は 1 回だけ作る。
 
     戻り値は accepted(受け付けた)・requested / running(受け付け済みで、待っている / 作っている)・
-    unsent(作り終えたが、公開か送信がまだ)・done(カードを送った)・no_sources(材料の記事が無い)・
+    unsent(作り終えたが、公開か送信がまだ)・done(カードを送った)・no_sources(材料の記事が無いか、
+    材料の記事かその出来事の調査を取り下げた。設計 07 §7)・
     failed(同じ callback の再配達で、その依頼は失敗して閉じている)。失敗した依頼は、もう一度押せば
     受け付け直す。unsent は作り直さず、台帳から公開・送信を進める。
 
@@ -42,6 +44,14 @@ def request_investigation(
     呼び出し側はトランザクションの中で呼ぶ(状態の確認と反映の間に別の実行が書かない)。
     """
     if not entry.source_ids:
+        return "no_sources"
+    withdrawn = conn.execute(
+        "SELECT 1 FROM (SELECT ? AS item_ids, (SELECT id FROM news_investigations"
+        " WHERE digest_id = ? AND generation_key = ? AND event_index = ?) AS id) AS event"
+        f" WHERE {withdrawn_investigation('event')}",
+        (json.dumps(entry.source_ids), digest_id, generation_key, event_index),
+    ).fetchone()
+    if withdrawn is not None:
         return "no_sources"
     inserted = conn.execute(
         "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, "
@@ -147,7 +157,9 @@ def has_unsent_investigations(conn: sqlite3.Connection) -> bool:
     """作り終えて、公開か送信がまだの調査があるか(中断した分の再開の合図)。"""
     return (
         conn.execute(
-            "SELECT 1 FROM news_investigations WHERE status = 'done' AND message_id IS NULL LIMIT 1"
+            "SELECT 1 FROM news_investigations AS v"
+            " WHERE v.status = 'done' AND v.message_id IS NULL"
+            f" AND NOT {withdrawn_investigation('v')} LIMIT 1"
         ).fetchone()
         is not None
     )

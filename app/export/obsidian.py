@@ -45,6 +45,7 @@ from app.vault_dir import (
     open_regular,
 )
 from app.vault_guard import VAULT_TIMEOUT_S, VaultGuard, VaultStalled, VaultWriteLock
+from app.withdrawals import withdrawn_item
 
 GENERATED_BEGIN = "<!-- GENERATED:BEGIN -->"
 GENERATED_END = "<!-- GENERATED:END -->"
@@ -150,14 +151,15 @@ def note_projection_date(conn: sqlite3.Connection, item_id: int) -> str | None:
     追いパス(export_pending_notes)が感想を投影するのは、digest に記事メッセージとして送った
     item だけ(台帳 digest_messages の記事の行が手がかり。--force の置換で印を付けた前の世代の
     行も含む。GH#190)。🔖 保存節にだけ載った X ブックマークや digest に載っていない item への
-    感想は item_notes に残るが、ノートには出ない(設計 04 §5)。日付は最初に送った digest の日で、
+    感想は item_notes に残るが、ノートには出ない(設計 04 §5)。取り下げた記事の感想も出さない
+    (人が消したノートを作り直さない。設計 07 §7)。日付は最初に送った digest の日で、
     実際の出力先は _item_note_target が item の既存のノートを優先して決める(GH#242)。
     poller の受け付けの案内も、この判定で Obsidian への反映を約束するかを決める(GH#229)。
     """
     row = conn.execute(
         "SELECT MIN(digests.digest_date) AS digest_date FROM digest_messages "
         "JOIN digests ON digests.id = digest_messages.digest_id "
-        "WHERE digest_messages.item_id = ?",
+        f"WHERE digest_messages.item_id = ? AND NOT {withdrawn_item('digest_messages.item_id')}",
         (item_id,),
     ).fetchone()
     return row["digest_date"]
@@ -191,7 +193,8 @@ def export_pending_notes(
             "SELECT 1 FROM item_notes "
             "JOIN digest_messages ON digest_messages.item_id = item_notes.item_id "
             "JOIN digests ON digests.id = digest_messages.digest_id "
-            "WHERE item_notes.exported_at IS NULL LIMIT 1"
+            "WHERE item_notes.exported_at IS NULL "
+            f"AND NOT {withdrawn_item('item_notes.item_id')} LIMIT 1"
         ).fetchone()
         and not conn.execute(
             "SELECT 1 FROM digest_notes "
@@ -527,6 +530,7 @@ def _jst_date(created_at: str) -> str:
 
 
 def _load_items(conn: sqlite3.Connection, item_ids: list[int]) -> list[sqlite3.Row]:
+    """Items ノートにする記事。取り下げた記事は、人が消したノートを作り直さないよう除く。"""
     placeholders = ",".join("?" * len(item_ids))
     rows = conn.execute(
         f"""
@@ -544,7 +548,7 @@ def _load_items(conn: sqlite3.Connection, item_ids: list[int]) -> list[sqlite3.R
             ORDER BY analyzed_at DESC, id DESC LIMIT 1
         )
         LEFT JOIN documents ON documents.item_id = items.id
-        WHERE items.id IN ({placeholders})
+        WHERE items.id IN ({placeholders}) AND NOT {withdrawn_item("items.id")}
         """,
         [EXCERPT_MAX_CHARS, *item_ids],
     ).fetchall()

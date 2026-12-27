@@ -39,6 +39,7 @@ from app.dig_take import (
 )
 from app.item_keep import is_kept
 from app.jst import JST
+from app.withdrawals import withdrawn_item
 
 # 深掘りカードのボタン(GH#141)の code → 台帳の request と、受け付けたときの知らせ
 _DIG_REQUESTS = {
@@ -129,7 +130,8 @@ def _pressed_dig_card(
 ) -> sqlite3.Row | None:
     """押されたメッセージが、その深掘りカードとして owner の chat に送ったメッセージなら、その行。
 
-    callback_data だけを信じない(GH#141)。行は item_id と、盤面を作り直すための canonical_url と
+    callback_data だけを信じない(GH#141)。取り下げた記事のカードのボタンは受け付けない
+    (設計 07 §7)。行は item_id と、盤面を作り直すための canonical_url と
     has_translation(🇯🇵 和訳を付けるか。GH#708)。
     """
     message = callback.get("message")
@@ -141,7 +143,7 @@ def _pressed_dig_card(
     return conn.execute(
         "SELECT r.item_id, i.canonical_url, r.translation_ja IS NOT NULL AS has_translation"
         " FROM dig_results r JOIN items i ON i.id = r.item_id"
-        " WHERE r.id = ? AND r.message_id = ?",
+        f" WHERE r.id = ? AND r.message_id = ? AND NOT {withdrawn_item('r.item_id')}",
         (dig_result_id, message_id if type(message_id) is int else None),
     ).fetchone()
 

@@ -17,6 +17,7 @@ from app.dig import has_material
 from app.jst import JST, jst_day_bounds_utc
 from app.language import detect_language
 from app.normalize import is_x_url
+from app.withdrawals import is_withdrawn_item, withdrawn_item
 
 RequestOutcome = Literal[
     "accepted", "requested", "running", "unsent", "done", "unavailable", "capped"
@@ -24,14 +25,15 @@ RequestOutcome = Literal[
 
 # 送り終えていない行(訳した和訳か、作れなかった知らせ)。purge が和訳を消した行も含める(送る側が
 # 期限切れとして閉じ、知らせる)。同じメッセージで頼み直された後の知らせは
-# 送らない(新しい依頼の和訳より後に、古い失敗の知らせが届かないように)
-UNSENT = """
+# 送らない(新しい依頼の和訳より後に、古い失敗の知らせが届かないように)。取り下げた記事の和訳と
+# 知らせも送らない(設計 07 §7)
+UNSENT = f"""
     sent_at IS NULL AND (status = 'done' OR (status = 'failed' AND NOT EXISTS (
       SELECT 1 FROM item_translations AS newer
       WHERE newer.item_id = item_translations.item_id
         AND newer.reply_to_message_id = item_translations.reply_to_message_id
         AND newer.id > item_translations.id
-    )))
+    ))) AND NOT {withdrawn_item("item_translations.item_id")}
 """
 
 
@@ -46,7 +48,7 @@ class TranslationSource(NamedTuple):
 def translation_source(
     conn: sqlite3.Connection, config: Config, item_id: int
 ) -> TranslationSource | None:
-    """その記事の和訳の材料。和訳しない記事なら None。
+    """その記事の和訳の材料。和訳しない記事と、取り下げた記事(設計 07 §7)なら None。
 
     ボタンを付けるとき・依頼を受けるとき・作るときの 3 か所が、この 1 つの判定を使う。
     - X の投稿は和訳しない(2026-12-22 のユーザーの判断)。X の本文は 7 日で消す決まり(GH#2)だが、
@@ -61,7 +63,8 @@ def translation_source(
     """
     row = conn.execute(
         "SELECT items.canonical_url, documents.extracted_text FROM items "
-        "LEFT JOIN documents ON documents.item_id = items.id WHERE items.id = ?",
+        "LEFT JOIN documents ON documents.item_id = items.id "
+        f"WHERE items.id = ? AND NOT {withdrawn_item('items.id')}",
         (item_id,),
     ).fetchone()
     if row is None or is_x_url(row["canonical_url"]):
@@ -106,12 +109,15 @@ def request_translation(
 
     戻り値は accepted(受け付けた)・requested / running(受け付け済みで、待っている / 作っている)・
     unsent(作り終えたが、送り終えていない)・done(送った)・unavailable(和訳しない記事か、本文の保存の
-    期間が過ぎた)・capped(1 日の上限に達した)。失敗した依頼は、もう一度頼めば受け付け直す。
+    期間が過ぎた。取り下げた記事も含む)・capped(1 日の上限に達した)。失敗した依頼は、もう一度頼めば
+    受け付け直す。
     呼び出し側はトランザクションの中で呼ぶ(状態の確認と反映の間に別の実行が書かない)。受け付けた
     時刻はここで 1 回だけ決め、上限の数え方と記帳に使う(ロックを待つ間に JST の日付が変わっても、
     数えた日と記帳した日がずれない)。now は test が時刻を決めるときだけ渡す。
     """
     now = now or datetime.now(UTC)
+    if is_withdrawn_item(conn, item_id):  # 前に受け付けた依頼が残っていても断る
+        return "unavailable"
     row = conn.execute(
         "SELECT status, sent_at FROM item_translations "
         "WHERE item_id = ? AND reply_to_message_id = ? AND status <> 'failed'",

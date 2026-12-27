@@ -147,7 +147,7 @@ from app.note_body import BILINGUAL_LEAD, EXPLAINER_TAIL
 from app.prompting import fill_template, sanitize, sanitize_body
 from app.vault_dir import DEEPDIVE_FOLDER
 from app.vault_guard import VaultGuard
-from app.withdrawals import is_withdrawn_url
+from app.withdrawals import is_withdrawn_url, withdrawn_item
 
 # レビューには手引きを入れない(GH#381)。元記事との食い違いだけを見る役で、文の書き方を指摘の
 # 対象にしない(手引きを渡すと、書き方の好みが事実の指摘に混ざりうる)
@@ -409,7 +409,8 @@ def _run_dig_stage_locked(
         failures.extend(_send_pending_cards(conn, config, api, logger, run_id))
     else:
         pending = conn.execute(
-            "SELECT count(*) AS n FROM dig_results WHERE message_id IS NULL"
+            "SELECT count(*) AS n FROM dig_results AS r WHERE r.message_id IS NULL"
+            f" AND NOT {withdrawn_item('r.item_id')}"
         ).fetchone()["n"]
         if pending:
             logger.warning(

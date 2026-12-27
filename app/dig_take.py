@@ -46,8 +46,15 @@ from collections.abc import Iterable, Mapping
 from app.config import Config
 from app.vault_dir import DEEPDIVE_FOLDER, VaultPathError, folder_dir
 from app.vault_guard import VaultGuard, VaultStalled
+from app.withdrawals import withdrawn_item
 
 _NOW_UTC = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+# カードへの質問・感想と、そのカード。返事を作る・送る・ノートに記録する段が使う。取り下げた記事の
+# カードの行は選ばない(設計 07 §7)
+LIVE_QUESTIONS = (
+    "dig_questions q JOIN dig_results r"
+    f" ON r.id = q.dig_result_id AND NOT {withdrawn_item('r.item_id')}"
+)
 
 
 class _NoteMissing(Exception):
@@ -57,9 +64,9 @@ class _NoteMissing(Exception):
 def has_unrecorded_take(conn: sqlite3.Connection) -> bool:
     return (
         conn.execute(
-            "SELECT 1 FROM dig_questions WHERE status = 'answered' "
-            "AND kind IN ('take', 'both') AND answer_message_id IS NOT NULL "
-            "AND take_recorded_at IS NULL LIMIT 1"
+            f"SELECT 1 FROM {LIVE_QUESTIONS} WHERE q.status = 'answered' "
+            "AND q.kind IN ('take', 'both') AND q.answer_message_id IS NOT NULL "
+            "AND q.take_recorded_at IS NULL LIMIT 1"
         ).fetchone()
         is not None
     )
@@ -74,12 +81,12 @@ def record_takes(
     """未記録の take を古い順に記録し、記録した件数を返す(1 件の失敗は他を止めない)。"""
     vault = vault or VaultGuard()
     rows = conn.execute(
-        """
+        f"""
         SELECT q.id, q.question, date(q.created_at, '+9 hours') AS take_date,
                strftime('%Y-%m-%d %H:%M', q.created_at, '+9 hours') AS take_time,
                q.received_signal_id, q.discussion_id, q.discussion_wrap,
                r.item_id, r.note_name
-        FROM dig_questions q JOIN dig_results r ON r.id = q.dig_result_id
+        FROM {LIVE_QUESTIONS}
         WHERE q.status = 'answered' AND q.kind IN ('take', 'both')
           AND q.answer_message_id IS NOT NULL AND q.take_recorded_at IS NULL
         ORDER BY q.id

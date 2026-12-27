@@ -25,6 +25,7 @@ from app.item_keep import is_kept
 from app.normalize import is_x_url
 from app.vault_dir import DEEPDIVE_FOLDER, VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VAULT_TIMEOUT_S, VaultGuard, VaultStalled
+from app.withdrawals import withdrawn_investigation, withdrawn_item
 
 # ノートの公開を実行どうしで 1 つに絞るロック(台帳の DB と同じ置き場。GH#234)。
 # 別の実行が握っていたら、この時間だけ待って諦める(ふだんの公開は数ミリ秒で終わる)
@@ -65,17 +66,21 @@ def _publish_pending_notes(
     先へ進む(公開済みの件のカードは送り、未公開の件は次の実行で公開し直す)。止まった
     スレッドは後から書き終えうるので、それが終わるまで公開のロック(_PublishLock)を握り、
     別の実行に同じノートを公開させない。
+
+    取り下げた記事と調査のノートは公開しない(設計 07 §7)。
     """
     failures: list[str] = []
     rows = conn.execute(
         "SELECT r.id, r.item_id, r.note_name, r.source_note_name, r.note_markdown,"
         " r.source_note_markdown, r.bilingual_language, i.canonical_url FROM dig_results r"
-        " JOIN items i ON i.id = r.item_id WHERE r.published_at IS NULL ORDER BY r.id"
+        " JOIN items i ON i.id = r.item_id"
+        f" WHERE r.published_at IS NULL AND NOT {withdrawn_item('r.item_id')} ORDER BY r.id"
     ).fetchall()
     # 出来事の調査(GH#415)の未公開のノートも、同じロック・同じ時間の上限で書き出す
     investigations = conn.execute(
-        "SELECT id, note_name, note_markdown FROM news_investigations"
-        " WHERE status = 'done' AND published_at IS NULL ORDER BY id"
+        "SELECT v.id, v.note_name, v.note_markdown FROM news_investigations AS v"
+        " WHERE v.status = 'done' AND v.published_at IS NULL"
+        f" AND NOT {withdrawn_investigation('v')} ORDER BY v.id"
     ).fetchall()
     units = [_dig_note_unit(conn, config, row, logger, run_id) for row in rows] + [
         _investigation_note_unit(conn, config, row, logger, run_id) for row in investigations
@@ -326,7 +331,8 @@ def _send_pending_cards(
         "SELECT r.id, r.item_id, r.card_text, i.canonical_url,"
         " r.translation_ja IS NOT NULL AS has_translation FROM dig_results r "
         "JOIN items i ON i.id = r.item_id "
-        "WHERE r.message_id IS NULL AND r.published_at IS NOT NULL ORDER BY r.id"
+        "WHERE r.message_id IS NULL AND r.published_at IS NOT NULL "
+        f"AND NOT {withdrawn_item('r.item_id')} ORDER BY r.id"
     ).fetchall()
     for row in rows:
         # 🔗 元記事 / 📖 詳しく(GH#141。スマホの Telegram で完結させる)と ✅ 読んだ(GH#398)。
@@ -376,8 +382,9 @@ def _send_pending_investigation_cards(
     """
     failures: list[str] = []
     rows = conn.execute(
-        "SELECT id, card_text FROM news_investigations WHERE status = 'done'"
-        " AND message_id IS NULL AND published_at IS NOT NULL ORDER BY id"
+        "SELECT v.id, v.card_text FROM news_investigations AS v WHERE v.status = 'done'"
+        " AND v.message_id IS NULL AND v.published_at IS NOT NULL"
+        f" AND NOT {withdrawn_investigation('v')} ORDER BY v.id"
     ).fetchall()
     for row in rows:
         try:

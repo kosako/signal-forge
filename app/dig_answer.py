@@ -39,7 +39,7 @@ from app.analysis.llm import LLMEngine, complete_with_retry
 from app.analysis.profile import load_interest_profile
 from app.config import Config
 from app.dig import DigInstruction, apply_instructions, item_has_material
-from app.dig_take import discussion_turns
+from app.dig_take import LIVE_QUESTIONS, discussion_turns
 from app.note_body import DISCUSSION_FOOTER
 from app.prompting import fill_template, load_writing_guide, sanitize_body
 from app.vault_dir import DEEPDIVE_FOLDER, VaultDir, folder_dir, open_regular
@@ -323,7 +323,9 @@ def questions_on(conn: sqlite3.Connection, day: str) -> int:
 
 def has_pending(conn: sqlite3.Connection) -> bool:
     return (
-        conn.execute("SELECT 1 FROM dig_questions WHERE status = 'pending' LIMIT 1").fetchone()
+        conn.execute(
+            f"SELECT 1 FROM {LIVE_QUESTIONS} WHERE q.status = 'pending' LIMIT 1"
+        ).fetchone()
         is not None
     )
 
@@ -332,8 +334,8 @@ def has_unsent(conn: sqlite3.Connection) -> bool:
     """返事(または失敗の知らせ)を作ったが送れていない行があるか。"""
     return (
         conn.execute(
-            "SELECT 1 FROM dig_questions "
-            "WHERE status <> 'pending' AND answer_message_id IS NULL LIMIT 1"
+            f"SELECT 1 FROM {LIVE_QUESTIONS} "
+            "WHERE q.status <> 'pending' AND q.answer_message_id IS NULL LIMIT 1"
         ).fetchone()
         is not None
     )
@@ -363,11 +365,11 @@ def answer_pending(
 
 def _next_pending(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute(
-        """
+        f"""
         SELECT q.id, q.dig_result_id, q.question, q.request, q.retry_of,
                q.discussion_id, q.discussion_wrap,
                r.item_id, r.note_name, r.source_note_name, r.card_text
-        FROM dig_questions q JOIN dig_results r ON r.id = q.dig_result_id
+        FROM {LIVE_QUESTIONS}
         WHERE q.status = 'pending'
         ORDER BY q.id LIMIT 1
         """
@@ -594,10 +596,10 @@ class _Sender:
             return
         # 返信先: 質問は本人のリプライ、ボタンからの依頼はカード(GH#141)
         rows = self._conn.execute(
-            """
+            f"""
             SELECT q.id, q.status, q.answer,
                    coalesce(q.question_message_id, r.message_id) AS reply_to
-            FROM dig_questions q JOIN dig_results r ON r.id = q.dig_result_id
+            FROM {LIVE_QUESTIONS}
             WHERE q.status <> 'pending' AND q.answer_message_id IS NULL
             ORDER BY q.id
             """
