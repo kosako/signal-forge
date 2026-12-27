@@ -31,6 +31,20 @@ X_SIGNALS_BACKFILL_MAX_LIMIT = 200
 X_SIGNALS_BACKFILL_DEFAULT_LIMIT = 100
 
 
+def _open_db(ctx: typer.Context, config: Config) -> sqlite3.Connection:
+    """DB に書く command の接続。DB が無ければ作り、未適用の migration を適用する(設計 01 §10)。
+
+    command が終わるまで共有ロックを持つ(app.db_lock.db_in_use。設計 05 §1.4)。
+    """
+    from app.db import apply_migrations, connect
+    from app.db_lock import db_in_use
+
+    conn = connect(config.db_path)
+    ctx.with_resource(db_in_use(conn))
+    apply_migrations(conn, config.db_path)
+    return conn
+
+
 def _build_connectors(config, env: dict[str, str], http, conn, logger=None) -> dict:
     """有効なソース種別のコネクタを組み立てる(合成点)。X は config で有効なときだけ配線。
 
@@ -74,19 +88,18 @@ def _build_connectors(config, env: dict[str, str], http, conn, logger=None) -> d
 
 @app.command()
 def collect(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
 ) -> None:
     """全ソース(X・RSS)から items を取り込む。"""
     from app.collect import collect_all
     from app.config import load_config, load_env
-    from app.db import apply_migrations, connect
     from app.http import HttpClient
     from app.logs import DEFAULT_LOG_DIR, setup_logging
 
     config = load_config(config_dir)
     env = load_env(config_dir)
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)  # CLI 起動時に自動適用(設計 01 §10)
+    conn = _open_db(ctx, config)
     logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
     http = HttpClient()
     collect_all(
@@ -100,36 +113,34 @@ def collect(
 
 @app.command()
 def extract(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
 ) -> None:
     """items から本文を抽出して documents を生成する。"""
     from app.config import load_config
-    from app.db import apply_migrations, connect
     from app.extraction import extract_pending
     from app.http import HttpClient
     from app.logs import DEFAULT_LOG_DIR, setup_logging
 
     config = load_config(config_dir)
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)
+    conn = _open_db(ctx, config)
     logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
     extract_pending(conn, config, HttpClient(), logger)
 
 
 @app.command()
 def analyze(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
 ) -> None:
     """事前選別+LLM 本分析で analyses を生成する。"""
     from app.config import load_config, load_env
-    from app.db import apply_migrations, connect
     from app.logs import DEFAULT_LOG_DIR, setup_logging
     from app.run import analyze_stage
 
     config = load_config(config_dir)
     env = load_env(config_dir)
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)
+    conn = _open_db(ctx, config)
     logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
     counts = analyze_stage(conn, config, env, logger)  # 朝バッチと同じ段の組み立て(GH#206)
     typer.echo(f"analyzed={counts['analyzed']} degraded={counts['degraded']}")
@@ -137,19 +148,18 @@ def analyze(
 
 @app.command()
 def digest(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
     force: bool = typer.Option(False, "--force", help="生成済みでも当日分を置換する"),
 ) -> None:
     """ランキングして日本語ダイジェスト(digests)を生成する。"""
     from app.config import load_config, load_env
-    from app.db import apply_migrations, connect
     from app.logs import DEFAULT_LOG_DIR, setup_logging
     from app.run import digest_stage
 
     config = load_config(config_dir)
     env = load_env(config_dir)
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)
+    conn = _open_db(ctx, config)
     logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
     # 朝バッチと同じ段の組み立て(トレンドの省略・生成済みの skip を含む。GH#206)
     digest_id = digest_stage(conn, config, env, logger, force=force)
@@ -158,6 +168,7 @@ def digest(
 
 @app.command()
 def deliver(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
     digest_date: str | None = typer.Option(
         None,
@@ -170,7 +181,6 @@ def deliver(
     from datetime import datetime
 
     from app.config import load_config, load_env
-    from app.db import apply_migrations, connect
     from app.delivery.telegram import create_api, deliver_digest
     from app.jst import today_jst
     from app.logs import DEFAULT_LOG_DIR, setup_logging
@@ -185,8 +195,7 @@ def deliver(
             raise typer.Exit(code=1) from None
     config = load_config(config_dir)
     env = load_env(config_dir)
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)
+    conn = _open_db(ctx, config)
     logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
     row = conn.execute(
         "SELECT id FROM digests WHERE digest_date = ?", (digest_date or today_jst(),)
@@ -203,18 +212,17 @@ def deliver(
 
 @app.command()
 def dig(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
 ) -> None:
     """深掘りキューから本日分を調査し、DeepDive ノート生成+概要カード送信(GH#105)。"""
     from app.config import load_config, load_env
-    from app.db import apply_migrations, connect
     from app.logs import DEFAULT_LOG_DIR, setup_logging
     from app.run import dig_stage
 
     config = load_config(config_dir)
     env = load_env(config_dir)
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)
+    conn = _open_db(ctx, config)
     logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
     if config.dig.daily_cap <= 0:
         typer.echo("[dig].daily_cap = 0(調査段は無効)")
@@ -228,21 +236,20 @@ def dig(
 
 @app.command(name="dig-now")
 def dig_now(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
 ) -> None:
     """今すぐの深掘りの依頼を作り、ノート生成+概要カード送信(GH#388)。poller が起動する。"""
     from ulid import ULID
 
     from app.config import load_config, load_env
-    from app.db import apply_migrations, connect
     from app.deepdive import DigError
     from app.logs import DEFAULT_LOG_DIR, setup_logging
     from app.run import dig_now_stage
 
     config = load_config(config_dir)
     env = load_env(config_dir)
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)
+    conn = _open_db(ctx, config)
     # 朝バッチ・poller・answer とはプロセスが別なので、日次ローテーションが競合しないよう分ける
     logger = setup_logging(DEFAULT_LOG_DIR, "dig-now.log")
     if config.dig.daily_cap <= 0:
@@ -261,6 +268,7 @@ def dig_now(
 
 @app.command()
 def investigate(
+    ctx: typer.Context,
     event: int = typer.Option(
         ..., "--event", min=1, help="今日の IT ニュースの出来事の番号(上から 1, 2, …)"
     ),
@@ -278,7 +286,6 @@ def investigate(
     from ulid import ULID
 
     from app.config import load_config, load_env
-    from app.db import apply_migrations, connect
     from app.deepdive import DigError
     from app.investigate_ledger import cli_investigation_event, request_investigation
     from app.jst import today_jst
@@ -293,8 +300,7 @@ def investigate(
             raise typer.Exit(code=1) from None
     config = load_config(config_dir)
     env = load_env(config_dir)
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)
+    conn = _open_db(ctx, config)
     logger = setup_logging(DEFAULT_LOG_DIR, "dig-now.log")
     if config.dig.daily_cap <= 0:
         typer.echo("[dig].daily_cap = 0(調査段は無効)")
@@ -327,6 +333,7 @@ def investigate(
 
 @app.command()
 def answer(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
 ) -> None:
     """深掘りカードへの質問に答え、Telegram で返事を送る(GH#126)。take は記録する(GH#106)。"""
@@ -335,7 +342,6 @@ def answer(
 
     from app.analysis.fallback import fallback_engine_factory
     from app.config import load_config, load_env
-    from app.db import apply_migrations, connect
     from app.delivery.telegram import (
         ANSWER_TEXT_MAX_CHARS,
         create_api,
@@ -366,8 +372,7 @@ def answer(
         # vault が止まると、中断できないスレッドが残って後から追記を終えうる。正常の終わりでも
         # 中断(例外)でも、その間に次の answer が同じ take を書かないため(GH#145)
         os.dup(lock.fileno())
-        conn = connect(config.db_path)
-        apply_migrations(conn, config.db_path)
+        conn = _open_db(ctx, config)
         logger = setup_logging(DEFAULT_LOG_DIR, "answer.log")  # poller.log とはプロセスを分ける
         api = create_api(env)
         # vault へのアクセスは時間の上限つき。止まったら、この実行では vault に触れない(GH#145)
@@ -396,6 +401,7 @@ def answer(
 
 @app.command()
 def translate(
+    ctx: typer.Context,
     item: int | None = typer.Option(
         None, "--item", min=1, help="和訳を頼む記事の番号(ダイジェストで送った記事)"
     ),
@@ -404,7 +410,6 @@ def translate(
     """頼まれた記事の和訳を作り、Telegram の記事のメッセージへの返信で送る(GH#719)。"""
     from app.analysis.fallback import fallback_engine_factory
     from app.config import load_config, load_env
-    from app.db import apply_migrations, connect
     from app.delivery.telegram import DeliveryError, create_api
     from app.item_translation import run_translations
     from app.item_translation_ledger import latest_digest_message, request_translation
@@ -421,8 +426,7 @@ def translate(
     except DeliveryError as e:
         typer.echo(f"和訳を送れない: {e}", err=True)
         raise typer.Exit(code=1) from None
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)
+    conn = _open_db(ctx, config)
     if item is not None:
         message_id = latest_digest_message(conn, item)
         if message_id is None:
@@ -512,6 +516,7 @@ def x_auth(
 
 @app.command(name="x-signals")
 def x_signals(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
     backfill: bool = typer.Option(
         False, "--backfill", help="cold start: kind ごと直近 --limit 件を種に取り込む"
@@ -551,7 +556,6 @@ def x_signals(
             err=True,
         )
         raise typer.Exit(code=1)
-    from app.db import apply_migrations, connect
     from app.logs import DEFAULT_LOG_DIR, setup_logging
 
     config = load_config(config_dir)
@@ -566,8 +570,7 @@ def x_signals(
             err=True,
         )
         raise typer.Exit(code=1)
-    conn = connect(config.db_path)
-    apply_migrations(conn, config.db_path)
+    conn = _open_db(ctx, config)
     logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
     with httpx.Client() as client:
         session = XOAuth2Session.load(
@@ -733,12 +736,12 @@ def _echo_reader_json(
 
 @app.command(name="import-explainers")
 def import_explainers_command(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
     write: bool = typer.Option(False, "--write", help="DB に書き込む(既定は件数を出すだけ)"),
 ) -> None:
     """これまでの深掘りの解説を vault から DB へ取り込む(1 回だけ。GH#764・runbook §23)。"""
     from app.config import load_config
-    from app.db import apply_migrations, connect
     from app.note_import import import_explainers
     from app.vault_guard import VaultGuard
 
@@ -746,11 +749,7 @@ def import_explainers_command(
     if config.obsidian.vault_path is None:
         typer.echo("[obsidian].vault_path が未設定", err=True)
         raise typer.Exit(code=1)
-    if write:
-        conn = connect(config.db_path)
-        apply_migrations(conn, config.db_path)
-    else:
-        conn = _open_readonly(config.db_path)
+    conn = _open_db(ctx, config) if write else _open_readonly(config.db_path)
     try:
         report = import_explainers(conn, config, VaultGuard(), write=write)
     finally:
@@ -764,6 +763,7 @@ def import_explainers_command(
 
 @app.command()
 def focus(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
     update: bool = typer.Option(
         False,
@@ -777,12 +777,10 @@ def focus(
 
     config = load_config(config_dir)
     if update:
-        from app.db import apply_migrations, connect
         from app.logs import DEFAULT_LOG_DIR, setup_logging
         from app.run import focus_stage
 
-        conn = connect(config.db_path)
-        apply_migrations(conn, config.db_path)
+        conn = _open_db(ctx, config)
         logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
         result = focus_stage(conn, config, logger)  # 朝バッチと同じ段の組み立て(GH#206)
         typer.echo(
@@ -807,6 +805,7 @@ def focus(
 
 @app.command()
 def weekly(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
     preview: bool = typer.Option(
         False,
@@ -820,12 +819,10 @@ def weekly(
 
     config = load_config(config_dir)
     if preview:
-        from app.db import apply_migrations, connect
         from app.logs import DEFAULT_LOG_DIR, setup_logging
         from app.run import weekly_stage
 
-        conn = connect(config.db_path)
-        apply_migrations(conn, config.db_path)
+        conn = _open_db(ctx, config)
         logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
         try:
             result, questions = weekly_stage(conn, config, logger, store=False)
@@ -893,6 +890,7 @@ def poll(
 
 @app.command()
 def run(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
     force_digest: bool = typer.Option(False, "--force", help="当日 digest を置換再生成する"),
 ) -> None:
@@ -905,7 +903,6 @@ def run(
 
     from app.analysis.llm import create_engine
     from app.config import load_config, load_env
-    from app.db import apply_migrations, connect
     from app.http import HttpClient
     from app.logs import DEFAULT_LOG_DIR, rotate_launchd_log, setup_logging
     from app.run import (
@@ -921,8 +918,7 @@ def run(
     config = load_config(config_dir)
     env = load_env(config_dir)
     try:
-        conn = connect(config.db_path)
-        apply_migrations(conn, config.db_path)
+        conn = _open_db(ctx, config)
         logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
     except Exception as e:
         # 段の失敗の通知は全部の段の後に DB を使って送るので、ここで落ちた朝には届かない(GH#751)
@@ -992,6 +988,7 @@ def run(
 
 @app.command()
 def doctor(
+    ctx: typer.Context,
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
     purge: bool = typer.Option(False, "--purge", help="期限切れ削除の単独実行"),
     cost: bool = typer.Option(False, "--cost", help="コスト集計の単発表示"),
@@ -1003,12 +1000,10 @@ def doctor(
     from app.logs import DEFAULT_LOG_DIR, setup_logging
 
     if purge or cost:
-        from app.db import apply_migrations, connect
         from app.purge import purge_expired
 
         config = load_config(config_dir)
-        conn = connect(config.db_path)
-        apply_migrations(conn, config.db_path)
+        conn = _open_db(ctx, config)
         if purge:
             logger = setup_logging(DEFAULT_LOG_DIR, "morning.log")
             counts = purge_expired(conn, config, logger)

@@ -697,7 +697,7 @@ def test_cli_options_reach_collection(tmp_path, monkeypatch, args, cap, expected
         x_oauth2=XOAuth2Config(client_id="test-client"),
         x_signals=XSignalsConfig(daily_read_cap=cap),
     )
-    conn = object()
+    conn = sqlite3.connect(":memory:")
     calls = []
     monkeypatch.setattr(config_module, "load_config", lambda _: config)
     monkeypatch.setattr(config_module, "load_env", lambda _: {})
