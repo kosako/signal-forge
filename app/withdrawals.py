@@ -8,9 +8,6 @@
 
 引数は SQL の式かテーブルの別名で、値は渡さない。scripts/kpi/05-spot-check.sql は sqlite3 で
 直接流すので、同じ条件をそこにも書いてある。
-
-by は時刻を表す SQL の式で、その時刻までに記録したものだけを見る。過去のある時点で、材料から
-外れていたかを調べるときに渡す(app/withdraw.py)。
 """
 
 from __future__ import annotations
@@ -20,30 +17,26 @@ import sqlite3
 
 # normalize_url が X の投稿をそろえる形。そろえる前の www つきの行は、本番に残っていない(設計 01 §4)
 POST_URL = "https://x.com/i/web/status/"
-_EVER = "w.withdrawn_at"  # by の既定。いつ記録したかを問わない
 # path が無いか、root の / だけの URL
 _ROOT_URL = re.compile(r"([^/?#]+://[^/?#]+)/?((?:[?#].*)?)", re.S)
 
 
-def withdrawn_item(item_id: str, by: str = _EVER) -> str:
+def withdrawn_item(item_id: str) -> str:
     """item_id(items.id を表す式)の記事が取り下げ済み。"""
-    return (
-        "EXISTS (SELECT 1 FROM withdrawals AS w"
-        f" WHERE w.kind = 'item' AND w.ref_id = {item_id} AND w.withdrawn_at <= {by})"
-    )
+    return f"EXISTS (SELECT 1 FROM withdrawals AS w WHERE w.kind = 'item' AND w.ref_id = {item_id})"
 
 
-def withdrawn_investigation(table: str, by: str = _EVER) -> str:
+def withdrawn_investigation(table: str) -> str:
     """news_investigations(別名 table)の調査が取り下げ済みか、取り下げた記事を材料にしている。"""
     return (
-        f"EXISTS (SELECT 1 FROM withdrawals AS w WHERE w.withdrawn_at <= {by}"
-        f" AND ((w.kind = 'investigation' AND w.ref_id = {table}.id)"
+        "EXISTS (SELECT 1 FROM withdrawals AS w"
+        f" WHERE (w.kind = 'investigation' AND w.ref_id = {table}.id)"
         " OR (w.kind = 'item' AND w.ref_id IN"
-        f" (SELECT material.value FROM json_each({table}.item_ids) AS material))))"
+        f" (SELECT material.value FROM json_each({table}.item_ids) AS material)))"
     )
 
 
-def withdrawn_signal(table: str, by: str = _EVER) -> str:
+def withdrawn_signal(table: str) -> str:
     """x_signals(別名 table)の投稿か、その投稿のブックマークが指す記事が取り下げ済み。
 
     取り下げた記事が X のソースの行なら、external_id も投稿の id として見る。リンク付きの投稿を
@@ -52,8 +45,7 @@ def withdrawn_signal(table: str, by: str = _EVER) -> str:
     """
     return (
         "EXISTS (SELECT 1 FROM withdrawals AS w JOIN items AS wi ON wi.id = w.ref_id"
-        " JOIN sources AS ws ON ws.id = wi.source_id"
-        f" WHERE w.kind = 'item' AND w.withdrawn_at <= {by} AND ("
+        " JOIN sources AS ws ON ws.id = wi.source_id WHERE w.kind = 'item' AND ("
         f"wi.canonical_url = '{POST_URL}' || {table}.tweet_id"
         f" OR (ws.type = 'x' AND wi.external_id = {table}.tweet_id)"
         " OR wi.id IN (SELECT same.item_id FROM x_signals AS same"

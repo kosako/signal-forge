@@ -12,15 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from app import focus as focus_stage
 from app import weekly
-from app.config import Config, FocusConfig
 from app.db import apply_migrations, connect
 from app.digest.builder import (
     BOOKMARK_SECTION_MAX,
     NO_ITEMS_LINE,
     _render_markdown,
 )
+from app.focus import clean_name
 from app.models import (
     FocusEntry,
     NewsEvent,
@@ -33,9 +32,9 @@ from app.ranking.ranker import RankedItem
 from app.withdraw import (
     MIXED_COLUMNS,
     Mixed,
-    _weeks,
     find_targets,
     mixed_rows,
+    question_weeks,
     render_withdraw,
 )
 from app.withdraw_mixed import (
@@ -431,9 +430,9 @@ def iso(at: datetime) -> str:
 def add_item(conn, name: str, url: str | None = None, *, at: str = AT) -> int:
     url = url or f"https://a.example/{name}"
     item_id = conn.execute(
-        "INSERT INTO items (source_id, url, canonical_url, title, content_hash, status) "
-        "VALUES (1, ?, ?, ?, ?, 'analyzed')",
-        (url, url, name, f"sha256:{name}"),
+        "INSERT INTO items (source_id, url, canonical_url, title, content_hash, status, "
+        "fetched_at) VALUES (1, ?, ?, ?, ?, 'analyzed', ?)",
+        (url, url, name, f"sha256:{name}", at),
     ).lastrowid
     conn.execute(
         "INSERT INTO analyses (item_id, title_ja, summary, category, topic, relevance_score, "
@@ -492,8 +491,8 @@ def add_header(conn, digest_id: int, news: str | None, focus: str | None, *, at:
 
 def add_topic(conn, name: str, *subjects: str) -> int:
     topic = conn.execute(
-        "INSERT INTO focus_topics (name, terms) VALUES (?, ?)",
-        (name, json.dumps([name], ensure_ascii=False)),
+        "INSERT INTO focus_topics (name, terms, created_at) VALUES (?, ?, ?)",
+        (name, json.dumps([name], ensure_ascii=False), AT),
     ).lastrowid
     for subject in subjects:
         conn.execute(
@@ -512,7 +511,7 @@ def add_question(
         "INSERT INTO weekly_questions (week_date, position, kind, question, evidence_json, "
         "prompt_version, created_at, focus_topic_id, profile_line) SELECT ?, count(*) + 1, "
         "'other', ?, ?, 'v', ?, ?, ? FROM weekly_questions WHERE week_date = ?",
-        (day, text, json.dumps([{"title": text}]), made, topic, text, day),
+        (day, text, json.dumps([{"kind": "note", "title": text}]), made, topic, text, day),
     ).lastrowid
     if status:
         conn.execute(
@@ -542,13 +541,16 @@ def withdraw(conn, items: list[int]) -> None:
     )
 
 
-def select(conn, *items: int) -> Mixed:
-    """対象の行。取り下げの記録を先に入れても変わらず、除いた値を書くと 0 行になる。"""
-    targets = find_targets(conn, [], list(items))
-    mixed = mixed_rows(conn, targets)
+def select(conn, *items: int, weeks: tuple[str, ...] = ()) -> Mixed:
+    """対象の行。取り下げの記録を先に入れても変わらず、除いた値を書くと 0 行になる。
+
+    候補の週は、どちらでも変わらない。
+    """
+    targets = find_targets(conn, [], list(items), weeks=weeks)
+    mixed, candidates = mixed_rows(conn, targets), question_weeks(conn, targets)
     conn.execute("BEGIN")
     withdraw(conn, targets.items)
-    assert mixed_rows(conn, targets) == mixed
+    assert (mixed_rows(conn, targets), question_weeks(conn, targets)) == (mixed, candidates)
     for change in mixed.changes:
         columns = ", ".join(f"{column} = ?" for column in change.values)
         conn.execute(
@@ -556,6 +558,9 @@ def select(conn, *items: int) -> Mixed:
             (*change.values.values(), change.id),
         )
     assert mixed_rows(conn, targets).changes == []
+    assert question_weeks(conn, targets) == candidates
+    # 文を消した週は、--week を付けなくても、もう候補に出ない
+    assert question_weeks(conn, replace(targets, weeks=[])) == candidates
     conn.execute("ROLLBACK")
     return mixed
 
@@ -605,11 +610,7 @@ def test_every_mixed_column_loses_only_the_text_of_the_target(conn) -> None:
             "weekly_questions": question,
             "weekly_profile_proposals": question,
         }
-    conn.execute(
-        "INSERT INTO item_notes (item_id, note, created_at) VALUES (?, '感想', ?)",
-        (ids["対象"], AT),
-    )
-    mixed = select(conn, ids["対象"])
+    mixed = select(conn, ids["対象"], weeks=(DAY,))
     assert dict(rows(mixed)) == found["対象"]
     assert {c.table: set(c.values) for c in mixed.changes} == {
         table: set(columns) for table, columns in MIXED_COLUMNS.items()
@@ -621,7 +622,7 @@ def test_every_mixed_column_loses_only_the_text_of_the_target(conn) -> None:
 
     # 丸ごと消える文は、消す前に人が見られるように出す
     written = conn.total_changes
-    report = render_withdraw(conn, [], [ids["対象"]])
+    report = render_withdraw(conn, [], [ids["対象"]], (), [DAY])
     assert (conn.total_changes, conn.in_transaction) == (written, False)
     assert "対照" not in report
     start = report.index("ほかの記事の文と混ざっている所")
@@ -831,397 +832,228 @@ MATERIALS = {
 }
 
 
+LATER = "2026-12-27"  # DAY の次の週
+
+
+def add_weeks(conn, *days: str) -> None:
+    for day in days:
+        add_question(conn, f"{day} の問い", day=day)
+
+
 @pytest.mark.parametrize("kind", weekly.SIGNAL_LABELS)
-def test_a_week_that_used_the_target_loses_its_questions(conn, kind) -> None:
-    """週の材料の種類を足したら、その種類の行も、週を選ぶ条件に入れる。"""
-    item = add_item(conn, "対象", f"{POST}1234")
-    other = add_item(conn, "ほか")
+def test_the_week_that_used_the_target_is_listed_first(conn, kind) -> None:
+    """週の材料の種類を足したら、その種類の行も、先に見る週の条件に入れる。"""
+    item = add_item(conn, "対象", f"{POST}1234", at="2026-12-12T00:00:00Z")
     MATERIALS[kind](conn, item, AT)
-    _note(conn, other, "2026-12-11T02:00:00Z")
-    used = add_question(conn, "使った週")
-    add_question(conn, "使っていない週", day="2026-12-13")
-    # 対象を選ぶ条件は、週の問いの材料を集める所と別に書いてある。種類ごとに、同じ行を見ている
+    # 対象の条件は、週の問いの材料を集める所と別に書いてある。種類ごとに、同じ行を見ている
     assert [material.kind for material in weekly.collect_signals(conn, MADE)] == [kind]
-    assert rows(select(conn, item)) == [("weekly_questions", used)]
-    # 取り下げてから作った週は、対象を材料にしていない
-    withdraw(conn, [item])
-    assert weekly.collect_signals(conn, MADE) == []
-    conn.execute("UPDATE withdrawals SET withdrawn_at = ?", (iso(MADE - timedelta(hours=2)),))
-    assert mixed_rows(conn, find_targets(conn, [], [item])).changes == []
-    # 集めている間に取り下げた週は、使ったかを決められない
-    conn.execute("UPDATE withdrawals SET withdrawn_at = ?", (iso(MADE - timedelta(minutes=5)),))
-    mixed = mixed_rows(conn, find_targets(conn, [], [item]))
-    assert (mixed.changes, mixed.weeks, mixed.unsure) == ([], [], [DAY])
+    add_weeks(conn, "2026-12-13", DAY, LATER, "2027-01-03")
+    # 記録があっても、LLM が読んだとは限らないので、自動では選ばない
+    assert rows(select(conn, item)) == []
+    assert question_weeks(conn, find_targets(conn, [], [item])) == (
+        [DAY],
+        ["2026-12-13", LATER, "2027-01-03"],
+    )
+    report = render_withdraw(conn, [], [item])
+    assert candidate(report, "週の問いのうち、作る前に") == DAY
+    assert candidate(report, "ほかの、対象が DB に") == f"2026-12-13, {LATER}, 2027-01-03"
 
 
 @pytest.mark.parametrize(
-    ("before", "used"),
+    ("kind", "later"),
     [
-        (timedelta(days=7, hours=1, seconds=1), "no"),
-        (timedelta(days=7, hours=1), "unsure"),  # 集めた時刻は、作った時刻より 1 時間前まで
-        (timedelta(days=7, seconds=1), "unsure"),
-        (timedelta(days=7), "sure"),
-        (timedelta(hours=1, seconds=1), "sure"),
-        (timedelta(hours=1), "unsure"),
-        (timedelta(seconds=1), "unsure"),
-        (timedelta(0), "no"),
+        # 外のアプリへの取り下げを記録した
+        ("note", "INSERT INTO withdrawals (kind, ref_id, withdrawn_at) VALUES ('item', 1, :at)"),
+        # 同じ種類の新しい材料が、上限より多く入った
+        (
+            "note",
+            "INSERT INTO item_notes (item_id, note, created_at) WITH RECURSIVE n(i) AS"
+            f" (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {weekly.MAX_PER_KIND})"
+            " SELECT 2, '感想', '2026-12-19T00:00:00Z' FROM n",
+        ),
+        # 読んだを取り消した
+        (
+            "read",
+            "INSERT INTO signals (kind, item_id, value, signal_date, created_at)"
+            " VALUES ('followup_dig', 1, 'no', '2026-12-19', '2026-12-19T00:00:00Z')",
+        ),
+        # 「不要」を戻した
+        ("dismissed", "DELETE FROM dig_dismissals"),
+        # 抜粋の期限が切れた
+        ("x_like", "UPDATE x_signals SET text_excerpt = NULL"),
+        # 失敗した調査を頼み直した
+        ("investigation", "UPDATE news_investigations SET requested_at = '2026-12-25T00:00:00Z'"),
     ],
 )
-def test_the_week_is_the_time_the_materials_were_read(conn, before, used) -> None:
+def test_a_week_that_used_the_target_never_leaves_the_candidates(conn, kind, later) -> None:
+    """材料に入ったかを後から決められなくなる動きがあっても、その週は候補に残る。"""
+    item, _ = add_item(conn, "対象", f"{POST}1234"), add_item(conn, "ほか")
+    MATERIALS[kind](conn, item, AT)
+    [used] = weekly.collect_signals(conn, MADE)
+    add_weeks(conn, DAY)
+    conn.execute(later, {"at": iso(MADE - timedelta(days=2))} if ":at" in later else {})
+    # 今の DB から材料を集め直しても、対象は出てこない
+    assert used.at not in [material.at for material in weekly.collect_signals(conn, MADE)]
+    near, others = question_weeks(conn, find_targets(conn, [], [item]))
+    assert near + others == [DAY]
+
+
+def test_a_like_stays_with_the_week_after_its_bookmark_is_linked_to_a_withdrawn_article(
+    conn,
+) -> None:
     item = add_item(conn, "対象")
-    question = add_question(conn, "問い")
+    conn.execute(
+        "INSERT INTO withdrawals (kind, ref_id, withdrawn_at) VALUES ('item', ?, ?)", (item, AT)
+    )
+    _x_signal("like")(conn, item, AT)
+    assert [material.kind for material in weekly.collect_signals(conn, MADE)] == ["x_like"]
+    add_weeks(conn, DAY)
+    _x_signal("bookmark")(conn, item, "2026-12-25T00:00:00Z")  # 記事との対応が、後から分かった
+    assert weekly.collect_signals(conn, MADE) == []
+    assert question_weeks(conn, find_targets(conn, [], [item])) == ([DAY], [])
+
+
+@pytest.mark.parametrize("entered", ["item", "x_signal", "investigation", "topic"])
+def test_only_the_weeks_before_the_target_entered_are_left_out(conn, entered) -> None:
+    """対象が DB に入った時刻は、一番早い行で決まる。同じ秒に作った週は、候補に残す。"""
+    late = "2027-06-01T00:00:00Z"
+    item = add_item(conn, "対象", at=late)
+    days = ["2026-12-06", "2026-12-13", DAY, LATER]
+    add_weeks(conn, *days)
+
+    def weeks(at: datetime) -> list[str]:
+        if entered == "item":
+            conn.execute("UPDATE items SET fetched_at = ?", (iso(at),))
+        elif entered == "x_signal":  # いいねの後に、同じ投稿のブックマークが記事を指した
+            _x_signal("like")(conn, item, iso(at))
+            _x_signal("bookmark")(conn, item, late)
+        elif entered == "investigation":
+            add_investigation(conn, [item], at=late)
+            day = (at + timedelta(hours=9)).strftime("%Y-%m-%d")
+            conn.execute("UPDATE digests SET digest_date = ?", (day,))
+        else:  # 証拠の一部が消えて、話題が記事より古く見える
+            add_topic(conn, "対象の話題", f"item:{item}")
+            conn.execute("UPDATE focus_topics SET created_at = ?", (iso(at),))
+        near, others = question_weeks(conn, find_targets(conn, [], [item]))
+        conn.execute("DELETE FROM x_signals")
+        conn.execute("DELETE FROM news_investigations")
+        conn.execute("DELETE FROM focus_evidence")
+        conn.execute("DELETE FROM focus_topics")
+        return sorted(near + others)
+
+    made = MADE - timedelta(weeks=1)  # 2026-12-13 の問いを作った時刻
+    if entered == "investigation":  # 日付しか見ないので、その日の始まりから
+        assert weeks(made) == days[1:]
+        assert weeks(made + timedelta(days=1)) == days[2:]
+    else:
+        assert weeks(made) == days[1:]
+        assert weeks(made + timedelta(seconds=1)) == days[2:]
+    assert weeks(MADE + timedelta(weeks=8)) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "near"),
+    [
+        (timedelta(days=8, seconds=1), False),
+        (timedelta(days=8), True),
+        (timedelta(0), True),
+        (timedelta(seconds=-1), False),
+    ],
+)
+def test_the_weeks_to_read_first_are_wider_than_the_materials(conn, before, near) -> None:
+    item = add_item(conn, "対象", at="2026-12-01T00:00:00Z")
+    add_weeks(conn, DAY)
     _note(conn, item, iso(MADE - before))
-    mixed = select(conn, item)
-    assert (mixed.weeks, mixed.unsure) == ([DAY] * (used == "sure"), [DAY] * (used == "unsure"))
-    assert rows(mixed) == [("weekly_questions", question)] * (used == "sure")
-    # 作った時刻から 1 時間前までの、いつ集めたとしても、同じ答えになる週だけを決めている
-    collected = {
-        bool(weekly.collect_signals(conn, MADE - timedelta(minutes=minutes))) for minutes in (0, 60)
-    }
-    assert collected == {"no": {False}, "sure": {True}, "unsure": {False, True}}[used]
+    expected = ([DAY], []) if near else ([], [DAY])
+    assert question_weeks(conn, find_targets(conn, [], [item])) == expected
+    # 集めた時刻は、作った時刻より長くて 1 時間前
+    for minutes in (0, 60):
+        assert near or not weekly.collect_signals(conn, MADE - timedelta(minutes=minutes))
 
 
-def test_questions_written_by_the_code_stay(conn) -> None:
+def test_the_question_about_the_topic_is_the_only_one_selected_by_itself(conn) -> None:
     item, other = add_item(conn, "対象"), add_item(conn, "ほか")
-    _note(conn, item, AT)
     topics = [
         add_topic(conn, name, f"item:{i}") for name, i in (("対象の話題", item), ("別", other))
     ]
-    mine = [
-        add_question(conn, "LLM の問い", status="proposed"),
-        add_question(conn, "対象の話題を来週も", topic=topics[0]),
-    ]
+    add_question(conn, "LLM の問い", status="proposed")
+    mine = add_question(conn, "対象の話題を来週も", topic=topics[0])
     add_question(conn, "別の話題を来週も", topic=topics[1])
     fixed = add_question(conn, weekly.PATROL_FALLBACK)
     conn.execute(
         "UPDATE weekly_questions SET kind = 'patrol', evidence_json = '[]' WHERE id = ?", (fixed,)
     )
-    # 話題の名前は、材料が期間に無い週の問いにも入る
-    mine.append(add_question(conn, "対象の話題を来週も", day="2026-11-01", topic=topics[0]))
-    mixed = select(conn, item)
-    assert sorted(i for table, i in rows(mixed) if table == "weekly_questions") == mine
-    assert "(承認済み" not in render_withdraw(conn, [], [item])
+    add_question(conn, "LLM の問い", day=LATER)
+    # LLM の問いの無い週
+    add_question(conn, "別の話題を来週も", day="2027-01-03", topic=topics[1])
+
+    def questions(*weeks: str) -> list[int]:
+        changes = rows(select(conn, item, weeks=weeks))
+        return [row for table, row in changes if table == "weekly_questions"]
+
+    assert questions() == [mine]
+    assert question_weeks(conn, find_targets(conn, [], [item])) == ([DAY], [LATER])
+    # 週を選んでも、コードが書いた、ほかの話題の問いと決まった問いは残る
+    assert questions(DAY) == [1, mine]
+    report = render_withdraw(conn, [], [item], (), [DAY])
+    assert f"LLM の問いを消す週(--week で足したもの): {DAY}\n" in report
+    assert candidate(report, "週の問いのうち、作る前に") == "なし"
+    assert "(承認済み" not in report
 
 
-def test_a_question_that_repeats_the_fixed_text_with_evidence_is_a_target(conn) -> None:
+def test_a_question_that_repeats_the_fixed_text_with_evidence_is_by_the_llm(conn) -> None:
     item = add_item(conn, "対象")
-    _note(conn, item, AT)
     question = add_question(conn, weekly.PATROL_FALLBACK)
     conn.execute("UPDATE weekly_questions SET kind = 'patrol', profile_line = NULL")
-    assert rows(select(conn, item)) == [("weekly_questions", question)]
+    assert rows(select(conn, item, weeks=(DAY,))) == [("weekly_questions", question)]
+    assert question_weeks(conn, find_targets(conn, [], [item])) == ([], [DAY])
     conn.execute("UPDATE weekly_questions SET evidence_json = '[]'")
-    assert rows(select(conn, item)) == []
+    assert rows(select(conn, item, weeks=(DAY,))) == []
+    assert question_weeks(conn, find_targets(conn, [], [item])) == ([], [])
+
+
+def test_a_week_with_only_its_profile_line_left_is_a_candidate(conn) -> None:
+    item = add_item(conn, "対象")
+    add_question(conn, "問い", status="proposed")
+    conn.execute("UPDATE weekly_questions SET question = ?", (ERASED,))
+    assert question_weeks(conn, find_targets(conn, [], [item])) == ([], [DAY])
+    conn.execute("UPDATE weekly_profile_proposals SET line = ?", (ERASED,))
+    assert question_weeks(conn, find_targets(conn, [], [item])) == ([], [])
 
 
 def test_a_profile_line_is_shown_before_it_becomes_a_proposal(conn) -> None:
-    item = add_item(conn, "対象")
-    _note(conn, item, AT)
     for status in (None, "proposed"):
         add_question(conn, f"問い {status}", status=status)
     evidence = [
         {"kind": "stat"},
+        {"kind": "x_like", "title": None},  # 見出しの無い投稿
         {"kind": "note", "title": "題1"},
         {"kind": "read", "title": "題2"},
     ]
     conn.execute(
         "UPDATE weekly_questions SET question = '問い', "
         "evidence_json = CASE id WHEN 1 THEN ? ELSE ? END",
-        (json.dumps(evidence), json.dumps(evidence[:1])),
+        (json.dumps(evidence), json.dumps(evidence[:2])),
     )
-    report = render_withdraw(conn, [], [item])
-    # 問いと一緒に消える根拠の題も出す。集計だけを根拠にした問いには、題が無い
+    report = render_withdraw(conn, [], weeks=[DAY])
+    # 問いと一緒に消える根拠の題も出す。集計や投稿だけを根拠にした問いには、題が無い
     assert report.count("    根拠の題: ") == report.count("    根拠の題: 題1 / 題2\n") == 1
     # 読めない根拠は、そのまま出す
-    for broken in ("null", "{", '"題1"'):
+    for broken in ("null", "{", '"題1"', '["題1"]', '[{"title": "題1"}, {"note": "文"}]'):
         conn.execute("UPDATE weekly_questions SET evidence_json = ? WHERE id = 1", (broken,))
-        assert f"    根拠(題に分けられない): {broken}\n" in render_withdraw(conn, [], [item])
-        assert len(rows(select(conn, item))) == 3
+        report_of_broken = render_withdraw(conn, [], weeks=[DAY])
+        assert f"    根拠(題に分けられない): {broken}\n" in report_of_broken
+        assert len(rows(select(conn, weeks=(DAY,)))) == 3
     # 案になった後は、同じ文を 1 回だけ出す
     for status in (None, "proposed"):
         assert report.count(f"    関心プロファイルに足す 1 行: 問い {status}\n") == 1
 
 
-@pytest.mark.parametrize(
-    ("answers", "used"),
-    [
-        ([("yes", 5), ("no", 4)], []),  # 作るより前に、読んだを取り消した
-        ([("no", 5), ("yes", 4)], [True]),
-        ([("yes", 5), ("no", 4), ("yes", 3)], [True]),
-        ([("yes", 5), ("no", 0.01)], [False]),  # 集めている間に取り消したかは、決められない
-        ([("yes", 9), ("no", 4)], []),
-        ([("no", 4)], []),
-    ],
-)
-def test_only_the_last_answer_makes_an_article_read(conn, answers, used) -> None:
-    item = add_item(conn, "対象")
-    add_question(conn, "問い")
-    for value, days in answers:
-        _signal("followup_dig", value)(conn, item, iso(MADE - timedelta(days=days)))
-    _signal("followup_dig", "no")(conn, add_item(conn, "ほか"), iso(MADE - timedelta(days=1)))
-    collected = weekly.collect_signals(conn, MADE - timedelta(minutes=30))
-    assert [material.kind for material in collected] == ["read"] * len(used)
-    mixed = mixed_rows(conn, find_targets(conn, [], [item]))
-    assert (mixed.weeks, mixed.unsure) == ([DAY] * (used == [True]), [DAY] * (used == [False]))
-
-
-@pytest.mark.parametrize(
-    ("status", "activated", "deactivated", "dismissed", "used"),
-    [
-        ("active", 30, None, None, "sure"),
-        ("active", 30, 40, None, "sure"),  # 外れた後に入り直した
-        ("active", -1, None, None, "no"),
-        ("active", -1, 40, None, "no"),
-        ("active", -1, 3, None, "sure"),
-        ("active", -1, -0.5, None, "unsure"),  # 前にいつ重点だったかは、残っていない
-        ("active", 0.02, None, None, "unsure"),
-        ("active", 0, None, None, "unsure"),
-        ("candidate", 30, 3, None, "sure"),
-        ("candidate", 30, 7, None, "sure"),
-        ("candidate", 30, 7.02, None, "unsure"),
-        ("candidate", 30, 9, None, "no"),
-        ("candidate", None, None, None, "no"),
-        ("dismissed", 30, 3, 3, "sure"),
-        ("dismissed", None, None, 3, "sure"),
-        ("dismissed", None, None, 0, "unsure"),  # 同じ秒の前後は、決められない
-        ("dismissed", None, None, 7.02, "unsure"),
-        ("dismissed", 30, 9, 9, "no"),
-        ("dismissed", None, None, -1, "no"),
-    ],
-)
-def test_the_name_of_a_topic_reaches_the_week_without_a_digest(
-    conn, status, activated, deactivated, dismissed, used
-) -> None:
-    """週の集計は、配信に出なかった話題の名前も、台帳から直接読む。"""
+def test_the_name_left_in_an_erased_topic_never_belongs_to_another_topic(conn) -> None:
+    """LLM が同じ名前の話題を作っても、名前の UNIQUE にも、文の残りの判定にも当たらない。"""
     item = add_item(conn, "対象")
     topic = add_topic(conn, "対象の話題", f"item:{item}")
-    times = [
-        None if days is None else iso(MADE - timedelta(days=days))
-        for days in (activated, deactivated, dismissed)
-    ]
-    conn.execute(
-        "UPDATE focus_topics SET status = ?, activated_at = ?, deactivated_at = ?, "
-        "dismissed_at = ?, created_at = '2026-11-01T00:00:00Z'",
-        (status, *times),
-    )
-    question = add_question(conn, "問い")
-    found = select(conn, item)
-    assert (found.weeks, found.unsure) == ([DAY] * (used == "sure"), [DAY] * (used == "unsure"))
-    assert (("weekly_questions", question) in rows(found)) == (used == "sure")
-    # 名前を消した後に作った週は、この話題では選ばない
-    conn.execute("UPDATE focus_topics SET name = ?", (f"{ERASED} {topic}",))
-    assert mixed_rows(conn, find_targets(conn, [], [item])).weeks == []
-
-
-def test_every_history_of_a_topic_is_a_target_or_a_candidate(conn, monkeypatch) -> None:
-    """話題の出入りの全部の順番で、名前が材料に入った週を選び、決められない週を候補に出す。
-
-    台帳を app/focus.py の関数で動かし、そのつど配信を作る。週の問いは、材料を集めた時刻が、書いた
-    時刻の 1 時間前から同じ秒までのどこでもありうるので、その間のいつでも名前が出た週だけを選び、
-    いつかなら出た週は候補に出す。
-    """
-    moves = {
-        "candidate": {"": "candidate", "on": "active", "dismiss": "dismissed"},
-        "active": {"": "active", "off": "candidate", "dismiss": "dismissed"},
-        "dismissed": {"": "dismissed", "restore": "candidate"},
-    }
-    hour, second = MADE - timedelta(minutes=30), MADE
-    # 2 つの週の、週の途中・集めている間・書いたのと同じ秒と、最後の週の後に動く
-    times = [
-        MADE - timedelta(days=3),
-        hour,
-        second,
-        MADE + timedelta(days=3),
-        hour + timedelta(weeks=1),
-        second + timedelta(weeks=1),
-        MADE + timedelta(days=9),
-    ]
-    days = [DAY, "2026-12-27"]
-    histories: dict[tuple[str, ...], str] = {(): "candidate"}
-    for _ in times:
-        histories = {
-            (*past, move): after
-            for past, status in histories.items()
-            for move, after in moves[status].items()
-        }
-    topics = {add_topic(conn, f"題{n}。", "item:1"): past for n, past in enumerate(histories)}
-    conn.execute("UPDATE focus_topics SET created_at = ?", (iso(MADE - timedelta(days=30)),))
-    config = Config(config_dir=Path("conf"), focus=FocusConfig(enabled=True, max_active=10**6))
-    always = {day: set(topics) for day in days}
-    ever: dict[str, set[int]] = {day: set() for day in days}
-
-    def collect(day: str, at: datetime) -> None:
-        text = "".join(line.text for line in weekly.collect_stats(conn, config, at))
-        names = conn.execute("SELECT id, name FROM focus_topics").fetchall()
-        used = {topic for topic, name in names if name in text}
-        always[day] &= used
-        ever[day] |= used
-
-    shown = []
-    for step, now in enumerate(times):
-        day, part = days[min(step // 3, 1)], step % 3
-        if part == 1:
-            collect(day, now - timedelta(minutes=30))
-        elif part == 2:
-            collect(day, now - timedelta(minutes=1))
-            collect(day, now)
-        scores = [
-            replace(score, score=0 if topics[score.topic_id][step] == "off" else 99)
-            for score in focus_stage.topic_scores(conn, config, now)
-            if topics[score.topic_id][step] == "on" or score.status == "active"
-        ]
-        monkeypatch.setattr(focus_stage, "topic_scores", lambda *_, found=scores: found)
-        focus_stage.refresh_status(conn, config, now)
-        monkeypatch.undo()
-        conn.execute("BEGIN")
-        for topic, past in topics.items():
-            if past[step] == "dismiss":
-                assert focus_stage.dismiss_topic(conn, topic, now) == "dismissed"
-            elif past[step] == "restore":
-                assert focus_stage.restore_topic(conn, topic) == "restored"
-        conn.execute("COMMIT")
-        active = conn.execute("SELECT id FROM focus_topics WHERE status = 'active'").fetchall()
-        shown.append((iso(now), {row["id"] for row in active}))
-        if part == 2:
-            collect(day, now)
-            add_question(conn, "問い", day=day)
-    statuses = dict(conn.execute("SELECT id, status FROM focus_topics").fetchall())
-    assert statuses == {topic: histories[past] for topic, past in topics.items()}
-
-    blank = find_targets(conn, [], [])
-    ends = {day: MADE + timedelta(weeks=n) for n, day in enumerate(days)}
-    rescued = 0
-    for topic, past in topics.items():
-        targets = replace(blank, topics=[topic])
-        conn.execute("BEGIN")
-        plain = _weeks(conn, targets)
-        for n, (at, names) in enumerate(shown):
-            if topic in names:
-                conn.execute(
-                    "INSERT INTO digests (digest_date, generated_at, markdown, item_ids, "
-                    "item_count, focus_json) VALUES (?, ?, '', '[]', 0, ?)",
-                    (f"2026-01-0{n + 1}", at, focus_json([FocusEntry(topic, "題", 1)])),
-                )
-        sure, unsure = _weeks(conn, targets)
-        conn.execute("ROLLBACK")
-        # 配信に残る名前は、候補の週を確かな週にするだけ
-        assert set(plain[0]) <= set(sure) and {*plain[0], *plain[1]} == {*sure, *unsure}
-        rescued += plain != (sure, unsure)
-        for day in days:
-            assert (day in sure) <= (topic in always[day]), past
-            assert (topic in ever[day]) <= (day in sure + unsure), past
-            # 候補にするのは、期間の端で動いたか、最後の出入りがどちらも週より後か、戻した話題だけ
-            moved = [at for at, move in zip(times, past, strict=True) if move]
-            edges = (ends[day], ends[day] - timedelta(weeks=1))
-            at_edge = any(end - timedelta(hours=1) <= at <= end for at in moved for end in edges)
-            lost = sum(at > ends[day] for at in moved) >= 2
-            assert day not in unsure or at_edge or lost or "restore" in past, past
-    assert rescued
-
-
-def test_the_weeks_the_ledger_cannot_decide_are_listed(conn) -> None:
-    item = add_item(conn, "対象")
-    topic = add_topic(conn, "対象の話題", f"item:{item}")
-    days = ["2026-12-06", "2026-12-13", DAY, "2026-12-27"]
-    for day in days:
-        add_question(conn, "問い", day=day)
-
-    def shown(**values: str | int | None) -> tuple[list[str], str]:
-        columns = ", ".join(f"{name} = :{name}" for name in values)
-        conn.execute(f"UPDATE focus_topics SET {columns}", values)
-        report = render_withdraw(conn, [], [item])
-        weeks = mixed_rows(conn, find_targets(conn, [], [item])).weeks
-        return weeks, candidate(report, "対象が材料に入ったかを")
-
-    # 最後に入ったのも外れたのも、2 週目の後。その前の出入りは分からない
-    later = {"activated_at": "2026-12-14T00:00:00Z", "deactivated_at": "2026-12-15T00:00:00Z"}
-    first = {"created_at": "2026-12-01T00:00:00Z"}
-    assert shown(**first, **later) == ([DAY], "2026-12-06, 2026-12-13")
-    # 作る前の週に、話題の名前は無い
-    assert shown(created_at="2026-12-10T00:00:00Z") == ([DAY], "2026-12-13")
-    # 外したあと戻すと、外した時刻が消える。確かな週は、候補には出さない
-    assert shown(**first, dismiss_seq=1) == ([DAY], "2026-12-06, 2026-12-13, 2026-12-27")
-    # 名前を消した後は、確かな週も、これから作る週も出さない。決められないままの週だけが残る
-    erased = {"name": f"{ERASED} {topic}"}
-    assert shown(**erased) == ([], "2026-12-06, 2026-12-13")
-    assert shown(activated_at="2026-12-01T00:00:00Z") == ([], "なし")
-
-
-@pytest.mark.parametrize("old", [False, True])
-@pytest.mark.parametrize(
-    ("before", "used"),
-    [
-        (timedelta(days=7, seconds=1), False),
-        (timedelta(days=6, hours=23, seconds=1), False),  # 重点を読んだのは、作るより前
-        (timedelta(days=6, hours=23), True),
-        (timedelta(days=3), True),
-        (timedelta(hours=1), True),
-        (timedelta(minutes=59), False),
-    ],
-)
-def test_the_name_in_a_digest_decides_the_week(conn, before, used, old) -> None:
-    """配信に名前を出したころに重点だったので、台帳で決められない週も確かになる。"""
-    item = add_item(conn, "対象")
-    topic = add_topic(conn, "対象の話題", f"item:{item}")
-    conn.execute(
-        "UPDATE focus_topics SET created_at = '2026-11-01T00:00:00Z', "
-        "activated_at = '2026-12-22T00:00:00Z', deactivated_at = '2026-12-23T00:00:00Z'"
-    )
-    at, shown = MADE - before, [FocusEntry(topic, "対象の話題", 1)]
-    day = (at + timedelta(hours=9)).strftime("%Y-%m-%d")
-    if old:
-        # --force で作り直す前のヘッダには、送った時刻しか残っていない。作ったのは、その日のどこか
-        add_digest(conn, day=day, at="2026-12-26T00:00:00Z")
-        conn.execute(
-            "UPDATE digest_messages SET superseded_at = :at, sent_at = :at, focus_json = :names",
-            {"at": iso(at), "names": focus_json(shown)},
-        )
-        used = used and before < timedelta(days=6)
-    else:
-        add_digest(conn, day=day, focus=shown, at=iso(at))
-    question = add_question(conn, "問い")
-    mixed = select(conn, item)
-    assert (mixed.weeks, mixed.unsure) == ([DAY] * used, [DAY] * (not used))
-    assert (("weekly_questions", question) in rows(mixed)) == used
-    # 期間より前に外れたと分かっていれば、選ばず、候補にも出さない
-    # (その後の配信に名前があるなら、台帳のほうが古い)
-    left = iso(MADE - timedelta(days=7, hours=1, seconds=1))
-    conn.execute("UPDATE focus_topics SET activated_at = ?, deactivated_at = ?", (left, left))
-    assert mixed_rows(conn, find_targets(conn, [], [item]))[1:3] == ([DAY] * used, [])
-
-
-def test_the_week_that_asked_about_the_topic_counts_for_the_next_weeks(conn) -> None:
-    item = add_item(conn, "対象")
-    topic = add_topic(conn, "対象の話題", f"item:{item}")  # 重点だった時刻は、もう残っていない
-    add_question(conn, "対象の話題を来週も", topic=topic)
-    add_question(conn, "問い", day="2026-12-27")
-    assert select(conn, item).weeks == [DAY]
-    report = render_withdraw(conn, [], [item])
-    assert candidate(report, "対象の週(") == "2026-12-27"
-
-
-def test_the_weeks_after_an_undecided_week_are_candidates(conn) -> None:
-    item = add_item(conn, "対象")
-    add_topic(conn, "対象の話題", f"item:{item}")
-    conn.execute(
-        "UPDATE focus_topics SET created_at = '2026-12-14T00:00:00Z', "
-        "activated_at = '2026-12-21T00:00:00Z', deactivated_at = '2026-12-22T00:00:00Z'"
-    )
-    for day in (DAY, "2027-01-03"):  # 間の週の問いは無い
-        add_question(conn, "問い", day=day)
-    mixed = select(conn, item)
-    assert (mixed.weeks, mixed.unsure) == ([], [DAY])
-    assert candidate(render_withdraw(conn, [], [item]), "対象の週(") == "2027-01-03"
-
-
-def test_the_next_weeks_are_candidates(conn) -> None:
-    item = add_item(conn, "対象")
-    _note(conn, item, AT)
-    for weeks in (-1, 0, 1, 2, 4, 5):
-        day = datetime.fromisoformat(DAY) + timedelta(weeks=weeks)
-        add_question(conn, "問い", day=day.strftime("%Y-%m-%d"))
-    report = render_withdraw(conn, [], [item])
-    assert candidate(report, "対象の週(") == "2026-12-27, 2027-01-03, 2027-01-17"
-    # 続く週も対象になれば、候補からは外れ、その週から 4 週を数え直す
-    _note(conn, item, "2026-12-25T02:00:00Z")
-    report = render_withdraw(conn, [], [item])
-    assert candidate(report, "対象の週(") == "2027-01-03, 2027-01-17, 2027-01-24"
+    [name] = [c.values["name"] for c in select(conn, item).changes if c.table == "focus_topics"]
+    assert ERASED in name and clean_name(name) != name
+    add_topic(conn, clean_name(name))
+    assert ("focus_topics", topic) in rows(select(conn, item))

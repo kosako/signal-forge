@@ -644,6 +644,7 @@ def test_what_is_not_in_the_db_is_reported(conn) -> None:
         ((["not a url"],), UrlError),
         (([], [5]), ValueError),
         (([], [], [5]), ValueError),
+        (([], [], [], ["2026-12-20"]), ValueError),
     ],
 )
 def test_wrong_arguments_are_refused(conn, args, error) -> None:
@@ -665,8 +666,13 @@ def run(tmp_path: Path, *args: str):
 
 def test_command_only_reads_the_db(conn, tmp_path) -> None:
     item, investigation = seed_texts(conn, "対象", "1234")
+    conn.execute(
+        "INSERT INTO weekly_questions (week_date, position, kind, question, evidence_json, "
+        "prompt_version) VALUES ('2026-12-20', 1, 'other', '選んだ週の問い', '[]', 'v')"
+    )
     conn.close()
     before = (tmp_path / "intel.db").read_bytes()
+    assert "選んだ週の問い" in run(tmp_path, "--week", "2026-12-20").output
     result = run(tmp_path, "1234", "--item", str(item), "--investigation", str(investigation))
     assert result.exit_code == 0, result.output
     assert "取り下げの対象(DB には書いていない)" in result.output
@@ -684,7 +690,10 @@ def test_command_never_migrates_the_db(tmp_path) -> None:
     assert "DB が読めない" in result.output
 
 
-@pytest.mark.parametrize("args", [(), ("not a url",), ("--item", "5"), ("--investigation", "5")])
+@pytest.mark.parametrize(
+    "args",
+    [(), ("not a url",), ("--item", "5"), ("--investigation", "5"), ("--week", "2026-12-20")],
+)
 def test_command_explains_wrong_arguments(conn, tmp_path, args) -> None:
     result = run(tmp_path, *args)
     assert result.exit_code == 2
