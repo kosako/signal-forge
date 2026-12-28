@@ -32,7 +32,7 @@ import secrets
 import sqlite3
 import unicodedata
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -298,34 +298,40 @@ def receive_outside_comment(
     """外のアプリから届いた、深掘りへの質問か感想を受け付ける(GH#829・設計 07 §11)。
 
     accepted のほかは何も残さない(相手が後で送り直しても、感想が二重にならない)。
-    同じ深掘りの作れなかった質問と同じ文なら、そのやり直しとみなし、感想は足さない。
-    Telegram で議論を開いていても、その一手にはしない(返事が議論の相手に届かないため)。
+    同じ深掘りに同じ文が前にあれば、最後のものを見る。返事を待っていれば何も足さず、作れなかった
+    ものならやり直しとみなして感想を足さない(1 つの感想を、解説ノートに 2 回書かない)。
+    Telegram で議論を開いていても、その一手にはせず、議論の中の発言とも比べない(議論の発言は、
+    まとめたときに別の take になる)。
     呼び出し側のトランザクションの中で呼ぶ。
     """
     cap = config.dig.answer_daily_cap
     if cap <= 0:
         return "disabled"
-    if questions_on(conn, now.astimezone(JST).date().isoformat()) >= cap:
-        return "capped"
     item_id = conn.execute(
         "SELECT item_id FROM dig_results WHERE id = ?", (dig_result_id,)
     ).fetchone()["item_id"]
     if is_withdrawn_item(conn, item_id):
         return "withdrawn"
-    again = conn.execute(
-        "SELECT 1 FROM dig_questions "
-        "WHERE dig_result_id = ? AND question = ? AND status = 'failed' AND request IS NULL",
+    same = conn.execute(
+        "SELECT status FROM dig_questions WHERE dig_result_id = ? AND question = ? "
+        "AND request IS NULL AND discussion_id IS NULL ORDER BY id DESC LIMIT 1",
         (dig_result_id, text),
     ).fetchone()
+    status = same["status"] if same is not None else None
+    if status == "pending":
+        return "accepted"
+    if questions_on(conn, now.astimezone(JST).date().isoformat()) >= cap:
+        return "capped"
     note_id = None
-    if again is None:
+    if status != "failed":
         record_item_note(conn, item_id, text)
         note_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    # 上限の判定と同じ時刻で残す(まとめて実行している間に日付が変わっても、数え漏らさない)
     conn.execute(
         "INSERT INTO dig_questions "
-        "(dig_result_id, question, telegram, item_note_id, received_signal_id) "
-        f"VALUES (?, ?, 0, ?, {_RECEIVED_SIGNAL_MARK})",
-        (dig_result_id, text, note_id),
+        "(dig_result_id, question, telegram, item_note_id, created_at, received_signal_id) "
+        f"VALUES (?, ?, 0, ?, ?, {_RECEIVED_SIGNAL_MARK})",
+        (dig_result_id, text, note_id, now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")),
     )
     return "accepted"
 
@@ -577,7 +583,7 @@ def _answer_one(
     answer = result.answer
     # 調べ直しは深掘りの段が動いているときだけ受ける(daily_cap = 0 では翌朝に掘られない)
     redig = intent.redig and config.dig.daily_cap > 0
-    if redig and not row["telegram"]:
+    if intent.redig and not row["telegram"]:  # 深掘りの段が止まっていても伝える
         redig = False
         answer += REDIG_OUTSIDE_NOTICE
         logger.info("外のアプリからの調べ直しは積まない(返事に添える)", extra=log_extra)

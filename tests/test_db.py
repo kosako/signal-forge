@@ -1656,7 +1656,12 @@ def test_outside_question_migration_keeps_rows_and_references(tmp_path: Path) ->
     assert [tuple(row)[:-2] for row in after] == rows
     assert {tuple(row)[-2:] for row in after} == {(1, None)}
     assert [tuple(row) for row in conn.execute(shape)][:-2] == columns
-    assert {row[0] for row in conn.execute(names)} == indexes
+    assert {row[0] for row in conn.execute(names)} == indexes | {"ix_dig_questions_item_note"}
+    plan = conn.execute(
+        "EXPLAIN QUERY PLAN SELECT 1 FROM item_notes n WHERE NOT EXISTS (SELECT 1 FROM"
+        " dig_questions q WHERE q.question_message_id = n.message_id OR q.item_note_id = n.id)"
+    )
+    assert not [row["detail"] for row in plan if row["detail"].startswith("SCAN q")]
     keys = conn.execute("PRAGMA foreign_key_list(dig_questions)").fetchall()
     assert {(key["from"], key["table"]) for key in keys} == {
         ("dig_result_id", "dig_results"),

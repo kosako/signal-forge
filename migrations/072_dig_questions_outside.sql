@@ -65,3 +65,6 @@ CREATE UNIQUE INDEX ux_dig_questions_request ON dig_questions(dig_result_id, req
   WHERE request IS NOT NULL;
 CREATE INDEX ix_dig_questions_discussion ON dig_questions(discussion_id)
   WHERE discussion_id IS NOT NULL;
+-- 感想の一覧から、質問として出したものを除くときの照合(ほかの行は NULL)
+CREATE INDEX ix_dig_questions_item_note ON dig_questions(item_note_id)
+  WHERE item_note_id IS NOT NULL;

@@ -215,15 +215,14 @@ def _clean_text(raw: object) -> tuple[str, str | None]:
     """ひとことの、残す文と、断る理由。前後の空白を除き、改行を \\n にそろえる。"""
     if not isinstance(raw, str):
         return "", "invalid"
-    text = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if len(text) > TEXT_MAX_CHARS:
-        return "", "too_long"
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
     # 片方だけのサロゲートは UTF-8 にできず、DB に書けない。1 件で、残りの操作まで止まる
     if not has_visible_text(text) or any(
         unicodedata.category(c) in ("Cc", "Cs") and c not in "\n\t" for c in text
     ):
         return "", "invalid"
-    return text, None
+    text = text.strip()  # 制御文字の一部も空白として除くので、上の判定より後にする
+    return ("", "too_long") if len(text) > TEXT_MAX_CHARS else (text, None)
 
 
 def reader_apply(

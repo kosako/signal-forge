@@ -188,11 +188,33 @@ def test_failed_question_can_be_sent_again(conn, config, dig) -> None:
     assert notes(conn) == ["これは何?"] and listed == []
     assert explainer(config).count("これは何?") == 1
 
-    # 作れた後は、同じ文でも作れなかった質問のやり直しとして扱い、感想を増やさない
+    # 作れた後は、同じ文でも新しく書いたものとして残す
     assert say(conn, config, "これは何?") == OK
-    assert notes(conn) == ["これは何?"]
-    assert say(conn, config, "別の質問") == OK
-    assert notes(conn) == ["これは何?", "別の質問"]
+    work(conn, config, answers.Engine(kind="take"))
+    assert notes(conn) == ["これは何?"] * 2 and explainer(config).count("これは何?") == 2
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_same_text_is_not_added_while_it_waits(conn, config, dig, failed) -> None:
+    config = replace(config, dig=DigConfig(answer_daily_cap=2 if failed else 1))
+    assert say(conn, config, "良い") == OK
+    if failed:
+        work(conn, config, answers.Engine(fail_on={1, 2}))
+        assert say(conn, config, "良い") == OK
+    assert say(conn, config, "良い") == OK  # 足さないので、上限にも当たらない
+    assert say(conn, config, "別の文") == ("refused", "capped")
+    work(conn, config, answers.Engine(kind="take"))
+    assert notes(conn) == ["良い"] and explainer(config).count("良い") == 1
+
+
+def test_text_in_a_discussion_is_separate(conn, config, dig) -> None:
+    start_discussion(conn, 1)
+    assert reply(conn, config, "面白い", 700) == "accepted"
+    assert say(conn, config, "面白い") == OK  # 議論の返事を待っていても、別に受け付ける
+    assert notes(conn) == ["面白い"] * 2
+    work(conn, config, answers.Engine(fail_on={1, 2}))
+    states = [state for _, state, _ in shown(conn, config)[1]]
+    assert states == ["failed", "answered"]
 
 
 def test_question_failed_in_telegram_can_be_sent_again(conn, config, dig) -> None:
@@ -206,15 +228,14 @@ def test_question_failed_in_telegram_can_be_sent_again(conn, config, dig) -> Non
 
 def test_same_text_is_a_new_note_unless_it_failed(conn, config, dig) -> None:
     assert say(conn, config, "続きは?") == OK
-    assert say(conn, config, "続きは?") == OK  # まだ作っている
     work(conn, config)
     assert say(conn, config, "続きは?") == OK
-    assert notes(conn) == ["続きは?"] * 3
+    assert notes(conn) == ["続きは?"] * 2
     # ボタンの依頼は本人の文ではなく、感想として残っていない
     assert enqueue_request(conn, 1, "summary")
     conn.execute("UPDATE dig_questions SET status = 'failed' WHERE request = 'summary'")
     assert say(conn, config, answers.REQUESTS["summary"]) == OK
-    assert notes(conn)[3:] == [answers.REQUESTS["summary"]]
+    assert notes(conn)[2:] == [answers.REQUESTS["summary"]]
 
 
 def test_later_no_is_not_replaced_by_a_late_take(conn, config, dig) -> None:
@@ -260,6 +281,16 @@ def test_daily_cap_counts_both_and_a_refusal_leaves_nothing(conn, config, dig) -
     assert say(conn, config, "3 件目", now=datetime(2026, 12, 26, 15, tzinfo=UTC)) == OK
 
 
+def test_daily_cap_holds_when_the_day_changes_in_the_middle(conn, config, dig) -> None:
+    config = replace(config, dig=DigConfig(answer_daily_cap=1))
+    operations = [op(str(n), "comment", "dig:1", text=f"質問 {n}") for n in range(2)]
+    started = datetime(2026, 12, 26, 14, 59, 59, tzinfo=UTC)
+    results = reader_apply(conn, config, parse_operations(body(*operations)), now=started)
+    assert [row["reason"] for row in results["results"]] == [None, "capped"]
+    created = conn.execute("SELECT created_at FROM dig_questions").fetchall()
+    assert [row[0] for row in created] == ["2026-12-26T14:59:59Z"]
+
+
 def test_no_answers_by_the_settings(conn, config, dig) -> None:
     config = replace(config, dig=DigConfig(answer_daily_cap=0))
     assert say(conn, config, "質問") == ("refused", "disabled")
@@ -273,6 +304,13 @@ def test_open_discussion_is_left_alone(conn, config, dig) -> None:
     assert open_discussion(conn, 1) is not None
     row = conn.execute("SELECT discussion_id, discussion_wrap FROM dig_questions").fetchone()
     assert tuple(row) == (None, 0)
+
+
+def test_digging_again_is_refused_even_if_digging_is_off(conn, config, dig) -> None:
+    config = replace(config, dig=DigConfig(daily_cap=0))
+    assert say(conn, config, "調べ直して") == OK
+    work(conn, config, answers.Engine(redig_on={1}))
+    assert shown(conn, config)[1][0][2] == "返事1" + REDIG_OUTSIDE_NOTICE
 
 
 def test_digging_again_is_not_queued(conn, config, dig) -> None:
@@ -328,7 +366,20 @@ def test_length_limit(conn, config, dig, target) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["", " \n", chr(0x200B), chr(0x3164), "a" + chr(0xD800), "a" + chr(0), 5, None, ["a"]]
+    "text",
+    [
+        "",
+        " \n",
+        chr(0x200B),
+        chr(0x3164),
+        "a" + chr(0xD800),
+        "a" + chr(0),
+        "a" + chr(0x1F),
+        chr(0x85) + "a",
+        5,
+        None,
+        ["a"],
+    ],
 )
 def test_unusable_text_is_refused_and_the_rest_goes_on(conn, config, dig, text) -> None:
     operations = [
