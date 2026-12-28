@@ -22,7 +22,8 @@ app = typer.Typer(
 )
 
 reader_app = typer.Typer(
-    help="外のアプリへ渡す JSON を出す(読取専用。ADR 0008)。", no_args_is_help=True
+    help="外のアプリと JSON をやり取りする(list と get は読取専用、apply は DB に書く。ADR 0008)。",
+    no_args_is_help=True,
 )
 app.add_typer(reader_app, name="reader")
 

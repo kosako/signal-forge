@@ -69,7 +69,7 @@ _ACTIONS: dict[str, Callable[[sqlite3.Connection, int, str], str | None]] = {
 def parse_operations(text: str) -> list[Operation]:
     """入力の JSON。全体の形か操作の id が違えば ValueError(1 件も実行しない)。"""
     try:
-        data = json.loads(text)
+        data = json.loads(text, parse_constant=_no_constant, parse_int=_small_int)
     except RecursionError:
         raise ValueError("入れ子が深すぎる") from None
     if not isinstance(data, dict) or data.keys() != {"version", "operations"}:
@@ -79,6 +79,15 @@ def parse_operations(text: str) -> list[Operation]:
     if not isinstance(data["operations"], list):
         raise ValueError("operations が配列ではない")
     return [_operation(number, raw) for number, raw in enumerate(data["operations"], start=1)]
+
+
+def _no_constant(name: str) -> None:
+    raise ValueError(f"{name} は JSON の値ではない")
+
+
+def _small_int(digits: str) -> int | None:
+    """長い整数は値にしない(桁の多い整数の変換は ValueError になり、ほかの操作まで断ってしまう)。"""
+    return int(digits) if len(digits) < 20 else None
 
 
 def _operation(number: int, raw: object) -> Operation:
@@ -113,7 +122,7 @@ def reader_apply(
     return {
         "version": VERSION,
         "results": [
-            _result(operation.id, operation.invalid or _apply(conn, operation, unlisted, day))
+            _result(operation.id, _apply(conn, operation, unlisted, day))
             for operation in operations
         ],
     }
@@ -130,7 +139,10 @@ def _result(operation_id: str, refused: str | None) -> dict:
 def _apply(
     conn: sqlite3.Connection, operation: Operation, unlisted: dict[str, str], day: str
 ) -> str | None:
-    """1 件を実行して結果を残す。断ったなら、その理由を返す。"""
+    """1 件を実行して結果を残す。断ったなら、その理由を返す。
+
+    同じ id の結果があれば、中身を見ずにそれを返す。無くて形が違う操作は、断るだけで残さない。
+    """
     conn.execute("BEGIN IMMEDIATE")
     try:
         done = conn.execute(
@@ -138,6 +150,8 @@ def _apply(
         ).fetchone()
         if done is not None:
             refused = done["refused_reason"]
+        elif operation.invalid is not None:
+            refused = operation.invalid
         else:
             refused = unlisted.get(operation.target)
             if refused is None:

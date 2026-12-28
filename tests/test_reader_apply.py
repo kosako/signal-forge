@@ -108,6 +108,22 @@ def test_a_refusal_is_returned_again(conn, config, items) -> None:
     assert send(conn, config, op("2", "read", "article:3")) == [OK]
 
 
+@pytest.mark.parametrize(
+    "later",
+    [op("1", "keep", "article:01"), op("1", "unknown"), op("1", "keep", more=1), op("1", "unkeep")],
+)
+def test_a_used_id_returns_the_first_result_whatever_follows(conn, config, items, later) -> None:
+    first = op("1", "keep", "article:3")
+    assert send(conn, config, first, later) == [("refused", "gone")] * 2
+    assert send(conn, config, later) == [("refused", "gone")]
+
+
+def test_a_malformed_operation_does_not_use_up_its_id(conn, config, items) -> None:
+    broken = op("1", "keep", "article:01")
+    assert send(conn, config, broken, op("1", "keep")) == [("refused", "invalid"), OK]
+    assert send(conn, config, broken) == [OK]
+
+
 def test_one_refusal_does_not_stop_the_others(conn, config, items) -> None:
     conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 2)")
     assert send(
@@ -131,6 +147,7 @@ def test_one_refusal_does_not_stop_the_others(conn, config, items) -> None:
         op("1", "keep", "article:-1"),
         op("1", "keep", "digest:1"),
         op("1", "keep", "article:" + "9" * 19),
+        op("1", "keep", 10**19),
         op("1", "keep", note="文"),
         {"id": "1", "kind": "keep"},
     ],
@@ -161,6 +178,16 @@ def test_useful_needs_a_delivered_article(conn, config, items) -> None:
     assert reactions(conn) == []
 
 
+@pytest.mark.parametrize("value", ["useful", "dig"])
+def test_useful_is_refused_after_the_article_left_the_digest(conn, config, items, value) -> None:
+    # 配信の作り直しで外れても、保存版なので一覧に残る
+    react(conn, value)
+    conn.execute("INSERT INTO item_keeps (item_id) VALUES (1)")
+    conn.execute("UPDATE digests SET item_ids = '[]'")
+    assert send(conn, config, op("1", "useful")) == [("refused", "not_delivered")]
+    assert [row[1] for row in reactions(conn)] == [value]
+
+
 @pytest.mark.parametrize(
     ("before", "written"), [("useful", False), ("dig", False), ("known", True), ("noise", True)]
 )
@@ -178,6 +205,20 @@ def test_article_listed_only_as_kept_can_be_kept_again(conn, config, items) -> N
     operations = [op("1", "unkeep", "article:3"), op("2", "keep", "article:3")]
     assert send(conn, config, *operations) == [OK, OK]
     assert is_kept(conn, 3)
+
+
+def test_the_rest_is_judged_again_by_the_new_list(conn, config, items, monkeypatch) -> None:
+    conn.execute("INSERT INTO item_keeps (item_id) VALUES (3)")
+    operations = [op("1", "unkeep", "article:3"), op("2", "keep", "article:3")]
+
+    def locked(*args) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setitem(module._ACTIONS, "keep", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            send(conn, config, *operations)
+    assert send(conn, config, *operations) == [OK, ("refused", "gone")]
 
 
 def test_a_stop_in_the_middle_can_be_resumed(conn, config, items, monkeypatch) -> None:
@@ -227,6 +268,10 @@ def test_command_prints_results_in_ascii(conn, config, items, tmp_path) -> None:
         '{"operations": []}',
         '{"version": 1, "operations": {}}',
         '{"version": 1, "operations": [], "more": 1}',
+        *(
+            body(op("ok", "keep"), op("2", "keep", float(value)))
+            for value in ("nan", "inf", "-inf")
+        ),
         body(version=2),
         body(version=True),
         body(version="1"),
@@ -250,6 +295,15 @@ def test_command_runs_nothing_on_a_broken_input(conn, config, items, text) -> No
     assert (result.exit_code, result.stdout) == (2, "")
     assert "操作の一覧を読めない" in result.stderr
     assert not is_kept(conn, 1)
+
+
+def test_command_refuses_only_the_operation_with_a_huge_number(conn, config, items) -> None:
+    huge = body(op("ok", "keep"), op("2", "keep", 0)).replace(
+        '"target": 0', f'"target": {"9" * 5000}'
+    )
+    result = run(config, huge)
+    assert [row["reason"] for row in json.loads(result.stdout)["results"]] == [None, "invalid"]
+    assert is_kept(conn, 1)
 
 
 def test_command_tells_that_it_can_be_resumed(conn, config, items, monkeypatch) -> None:
