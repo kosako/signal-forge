@@ -91,8 +91,12 @@ def _record_dig_request(
             outcome = receive_request(
                 conn, config, dig_result_id, card["item_id"], request, now=now
             )
-            withdrawn = is_withdrawn_item(conn, card["item_id"])
-            failed_notice = failed_request_notice(conn, dig_result_id, request)
+            if outcome == "repeated":
+                repeated_text = (
+                    ACCEPTED_BEFORE_WITHDRAWAL_ANSWER
+                    if is_withdrawn_item(conn, card["item_id"])
+                    else _DIG_REQUEST_REPEATED[failed_request_notice(conn, dig_result_id, request)]
+                )
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -115,9 +119,6 @@ def _record_dig_request(
         return False
     if outcome == "repeated":
         logger.info("受け付け済みの深掘りのボタン(再配達・二重押し)", extra=log_extra)
-        repeated_text = (
-            ACCEPTED_BEFORE_WITHDRAWAL_ANSWER if withdrawn else _DIG_REQUEST_REPEATED[failed_notice]
-        )
         _answer_best_effort(api, callback_id, repeated_text, logger, log_extra)
         return True
     logger.info("深掘りのボタンを受け付けた", extra=log_extra)

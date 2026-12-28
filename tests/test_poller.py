@@ -1,3 +1,4 @@
+import contextlib
 import json
 import logging
 import sqlite3
@@ -8,10 +9,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app import dig_answer
+from app import dig_answer, item_feedback
 from app.config import Config, DigConfig, ObsidianConfig, TelegramConfig
 from app.db import apply_migrations, connect
-from app.delivery import poller_messages
+from app.delivery import poller_dig_cards, poller_messages
 from app.delivery.poller import (
     NO_URL_GUIDE,
     OFFSET_KEY,
@@ -832,6 +833,22 @@ def test_insert_failure_answers_warning(conn, tmp_path) -> None:
         ]
         == "2"
     )  # offset は進む
+
+
+def test_unreadable_delivery_date_answers_warning(conn, tmp_path, monkeypatch) -> None:
+    a = add_item(conn, "https://a/1")
+    add_digest(conn, [a])
+
+    def unreadable(*_args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(item_feedback, "_digest_date_of_item", unreadable)
+    api = FakeApi([[make_callback_update(a, "up")]])
+
+    poll_once(conn, make_config(tmp_path), api, logger)
+
+    assert api.answered == [("cb1", "⚠️ 記録失敗、もう一度")]
+    assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 0
 
 
 def test_survey_insert_failure_answers_warning(conn, tmp_path) -> None:
@@ -2600,6 +2617,46 @@ def test_card_button_over_daily_cap_or_disabled_is_not_queued(conn, tmp_path) ->
     assert worker.kicks == 0
 
 
+def test_card_button_when_disabled_and_locked_asks_to_press_again(conn, tmp_path) -> None:
+    _item_id, dig_id = add_dig_card(conn)
+    conn.execute("PRAGMA busy_timeout=0")
+    api = FakeApi([[dig_button(dig_id, "s")]])
+    with contextlib.closing(connect(tmp_path / "intel.db")) as other:
+        other.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):  # offset の保存も待つ
+            poll_once(conn, answer_config(tmp_path, cap=0), api, logger)
+    assert api.answered == [("cb1", "⚠️ 受け付けに失敗、もう一度")]
+
+
+@pytest.mark.parametrize(
+    ("cap", "withdrawn", "answer"),
+    [
+        (0, False, "返事をしない設定です"),
+        (1, False, "今日の返事の上限(1 件)に達しました"),
+        (1, True, "⚠️ 取り下げた記事のため、対応できません"),
+    ],
+)
+def test_refused_card_button_does_not_look_up_the_past_request(
+    conn, tmp_path, monkeypatch, cap, withdrawn, answer
+) -> None:
+    # 断る理由が決まった後の照会で失敗して、理由の代わりに押し直しを頼まない
+    item_id, dig_id = add_dig_card(conn)
+    enqueue = "INSERT INTO dig_questions (dig_result_id, question, question_message_id)"
+    conn.execute(f"{enqueue} VALUES (?, '今日の 1 件目', 80)", (dig_id,))
+    if withdrawn:
+        conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', ?)", (item_id,))
+
+    def unreadable(*_args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(poller_dig_cards, "failed_request_notice", unreadable)
+    api = FakeApi([[dig_button(dig_id, "s")]])
+
+    poll_once(conn, answer_config(tmp_path, cap=cap), api, logger)
+
+    assert api.answered == [("cb1", answer)]
+
+
 @pytest.mark.parametrize(
     ("card_message_id", "chat_id"),
     [(701, CHAT_ID), (700, 999)],  # 別のメッセージ / owner の chat 以外
@@ -2808,7 +2865,6 @@ def test_translation_is_sent_even_if_the_answer_fails(conn, tmp_path) -> None:
 
 def test_translation_mark_failure_is_retried_without_resending(conn, tmp_path, monkeypatch) -> None:
     # 送り終えた後の記帳が DB のロック競合で失敗しても、次の押下では送り直さず印だけを書き直す
-    from app.delivery import poller_dig_cards
 
     original = poller_dig_cards._mark_processed_callback
     calls = []
