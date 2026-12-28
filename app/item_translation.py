@@ -52,7 +52,8 @@ def run_translations(
     """未処理の依頼を古い順に訳して送る。別の実行が動いていれば、待たずに何もしないで False。
 
     作り始めた印(running)の残った依頼は、ロックを取れた時点で前の実行が途中で止まったものと分かる。
-    作り直さずに失敗として閉じて知らせる(同じ記事で止まり続けても、LLM を繰り返し呼ばない)。
+    作り直さずに失敗として閉じて知らせる(同じ記事で止まり続けても、LLM を繰り返し呼ばない)。同じ
+    記事を待っている依頼も一緒に閉じる(_close_requests と同じ)。
 
     最後の依頼を終えてからロックを放すまでの間に頼まれた分は、頼んだ側の実行がロックを取れずに
     終わっている。放した後に台帳を見直し、残っていればもう一度回る。
@@ -66,7 +67,8 @@ def run_translations(
             ran = True
             interrupted = conn.execute(
                 f"UPDATE item_translations SET status = 'failed', failure = ?, "
-                f"finished_at = {_NOW_UTC} WHERE status = 'running'",
+                f"finished_at = {_NOW_UTC} WHERE status = 'running' OR (status = 'requested' AND "
+                "item_id IN (SELECT item_id FROM item_translations WHERE status = 'running'))",
                 (_INTERRUPTED,),
             ).rowcount
             if interrupted:
@@ -105,7 +107,7 @@ def _translate_one(
     try:
         source = _take_source(conn, config, row)
         if source is None:
-            _close_failed(conn, row["id"], _NO_SOURCE)
+            _close_requests(conn, row["item_id"], _NO_SOURCE)
             logger.warning("和訳できる本文が無くなった(消えたか、条件に合わない)", extra=extra)
             return
         if source.ready_text is not None:
@@ -113,11 +115,11 @@ def _translate_one(
             return
         text = translate_body(config, engine_factory, source.body).japanese
     except Exception as e:
-        _close_failed(conn, row["id"], type(e).__name__)
+        _close_requests(conn, row["item_id"], type(e).__name__)
         logger.error(f"和訳を作れなかった: {type(e).__name__}: {e}", extra=extra)
         return
     if not translation_messages(text, cut_note=CUT_NOTE):
-        _close_failed(conn, row["id"], _EMPTY)
+        _close_requests(conn, row["item_id"], _EMPTY)
         logger.error("和訳の文が空だった", extra=extra)
         return
     _close_done(conn, row["id"], text, None)
@@ -152,6 +154,19 @@ def _close_done(
         f"UPDATE item_translations SET status = 'done', finished_at = {_NOW_UTC}, "
         f"translation_ja = ?, translated_at = coalesce(?, {_NOW_UTC}) WHERE id = ?",
         (text, translated_at, translation_id),
+    )
+
+
+def _close_requests(conn: sqlite3.Connection, item_id: int, failure: str) -> None:
+    """作れなかった依頼を、同じ記事の和訳を待っている依頼と一緒に閉じる。
+
+    ほかのメッセージや外のアプリから頼まれた分も、同じ 1 回の結果を待っている。残すと、続けて
+    同じ本文を LLM に渡すことになる。作り直すのは、失敗の後にまた頼まれたときだけ。
+    """
+    conn.execute(
+        f"UPDATE item_translations SET status = 'failed', failure = ?, finished_at = {_NOW_UTC} "
+        "WHERE item_id = ? AND status IN ('requested', 'running')",
+        (failure, item_id),
     )
 
 

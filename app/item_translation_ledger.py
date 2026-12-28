@@ -68,13 +68,14 @@ def translation_source(
       出す「🌐 英語」の印と同じ判定(detect_language)で決め、決まらない本文(短い日本語の記事、
       取り出しに失敗した PDF の中身など)は訳さない
     - 同じ記事の和訳が残っていれば(ほかのメッセージで作ったもの・深掘りの対訳)、訳さずにそれを
-      使う。本文が先に消えていても使える。保存の期間を過ぎた和訳は、purge が消す前でも使わない
-      (一覧に出さない文と同じ数え方。GH#826)。深掘りの対訳は、その本文の言語が日本語以外と決まった
+      使う。本文が先に消えていても使える。保存の期間を過ぎた本文と和訳は、purge が消す前でも
+      使わない(GH#826)。深掘りの対訳は、その本文の言語が日本語以外と決まった
       ものだけを使う(上と同じ条件。GH#765)
     """
     row = conn.execute(
         "SELECT items.canonical_url, documents.extracted_text FROM items "
         "LEFT JOIN documents ON documents.item_id = items.id "
+        "AND documents.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now') "
         f"WHERE items.id = ? AND NOT {withdrawn_item('items.id')}",
         (item_id,),
     ).fetchone()

@@ -218,18 +218,19 @@ def test_another_message_of_same_item_reuses_the_translation(conn, config) -> No
 
 def test_deepdive_translation_is_reused_without_llm(conn, config) -> None:
     item = add_item(conn, body=None)  # 本文が消えていても、残っている和訳は送れる
+    made_at = (datetime.now(UTC) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, translation_ja, created_at,"
         " bilingual_language)"
-        " VALUES (?, 'n', 'カード', '深掘りの和訳', '2026-12-20T00:00:00Z', 'en')",
-        (item,),
+        " VALUES (?, 'n', 'カード', '深掘りの和訳', ?, 'en')",
+        (item, made_at),
     )
     engine, replies = Engine(), Replies()
     assert request(conn, config, item) == "accepted"
     run(conn, config, engine, replies)
     assert engine.calls == 0
     assert replies.sent == [(100, "<b>🇯🇵 和訳 1/1</b>\n\n深掘りの和訳")]
-    assert only_row(conn)["translated_at"] == "2026-12-20T00:00:00Z"
+    assert only_row(conn)["translated_at"] == made_at
 
 
 def test_daily_cap_counts_failed_requests_and_resets_next_day(conn, config) -> None:
@@ -657,6 +658,57 @@ def test_requests_from_both_sides_are_translated_once(conn, config, telegram_fir
     run(conn, config, engine, replies)
     assert engine.calls == 1
     assert [reply_to for reply_to, _ in replies.sent] == [100]
+
+
+@pytest.mark.parametrize("telegram_first", [True, False])
+@pytest.mark.parametrize("broken", ["llm", "empty", "interrupted"])
+def test_one_failure_closes_the_requests_from_both_sides(
+    conn, config, monkeypatch, telegram_first, broken
+) -> None:
+    item, other = add_item(conn), add_item(conn, "https://a.example/2")
+    sides = [100, None] if telegram_first else [None, 100]
+    for message_id in sides:
+        request_translation(conn, config, item, message_id)
+    if broken == "interrupted":
+        conn.execute("UPDATE item_translations SET status = 'running' WHERE id = 1")
+    engine = Engine(error=RuntimeError("x") if broken == "llm" else None)
+    if broken == "empty":  # 送れる文が残らない訳
+        monkeypatch.setattr(item_translation, "translation_messages", lambda *_a, **_k: [])
+    replies = Replies()
+    run(conn, config, engine, replies)
+    assert engine.calls == (0 if broken == "interrupted" else 1)
+    assert replies.sent == [(100, FAILED_NOTICE)]
+    states = conn.execute("SELECT DISTINCT status FROM item_translations").fetchall()
+    assert [row[0] for row in states] == ["failed"]
+
+    monkeypatch.undo()
+    outside(conn, config, other)  # ほかの記事と、失敗の後の頼み直しは止めない
+    assert outside(conn, config, item) == "accepted"
+    run(conn, config, Engine(), replies)
+    done = conn.execute("SELECT count(*) FROM item_translations WHERE status = 'done'")
+    assert done.fetchone()[0] == 2
+
+
+def test_failure_of_one_article_does_not_close_the_others(conn, config) -> None:
+    first, second = add_item(conn), add_item(conn, "https://a.example/2")
+    outside(conn, config, first)
+    outside(conn, config, second)
+    conn.execute("UPDATE item_translations SET status = 'running' WHERE item_id = ?", (first,))
+    run(conn, config, Engine(), Replies())
+    rows = conn.execute("SELECT item_id, status FROM item_translations ORDER BY id").fetchall()
+    assert [tuple(row) for row in rows] == [(first, "failed"), (second, "done")]
+
+
+def test_expired_body_is_not_translated_before_purge(conn, config) -> None:
+    item, waiting = add_item(conn), add_item(conn, "https://a.example/2")
+    assert outside(conn, config, waiting) == "accepted"
+    conn.execute(
+        "UPDATE documents SET expires_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 seconds')"
+    )
+    assert outside(conn, config, item) == request(conn, config, item) == "unavailable"
+    engine = Engine()
+    run(conn, config, engine, Replies())
+    assert (engine.calls, only_row(conn)["failure"]) == (0, "no_source")
 
 
 def test_outside_request_waits_for_the_running_one(conn, config) -> None:
