@@ -807,7 +807,7 @@ def test_a_topic_is_a_target_only_when_all_its_evidence_is(conn) -> None:
         )
     assert [i for table, i in rows(select(conn, item)) if table == "focus_matches"] == [1, 3]
     report = render_withdraw(conn, [], [item])
-    assert candidate(report, "対象のほかにも証拠がある") == f"{shared}(半分\\u000a続き)"
+    assert candidate(report, "対象のほかにも証拠がある") == f"{shared}(半分\\n続き)"
     assert f"    記事 {other} を当てた理由({DAY}): 話題 {alone[0]} の理由\\u001b\n" in report
     assert f"記事 {item} を当てた理由({DAY}): 話題 {shared} の理由" in report
     assert f"記事 {other} を当てた理由(2026-12-19)" not in report

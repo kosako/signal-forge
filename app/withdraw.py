@@ -144,7 +144,6 @@ _BY_LLM = (
 # `]` は `\]` と書かれるので、リンクの終わりとして読まない
 _MATERIAL_COUNT = re.compile(r"^materials: ([0-9]+)$", re.M)
 _MATERIAL = re.compile(r"[0-9]+\. \[.*(?<!\\)\]\((https?://(?:(?!&lt;|&#)[^\s()\\`])+)\)\(.*\)")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # 端末の制御に使われる文字(C0・DEL・C1)
 # 文の無い記事と、URL を読めなかった記事(app/collect.py)の hash。どの記事とも同じ文ではない
 _NO_TEXT_HASHES = f"('', '{content_hash('')}')"
 # 投稿の URL。host は英数字と `.` と `-` に限り、userinfo・ポート・角括弧の付いた URL は読まない。
@@ -598,13 +597,16 @@ def report(conn: sqlite3.Connection, targets: Targets) -> str:
 
 
 def _urls(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
-    """id だけでは、どの記事かが人にも、書く前の照合(app/withdraw_write.py)にも分からない。"""
+    """id だけでは、どの記事かが人にも、書く前の照合(app/withdraw_write.py)にも分からない。
+
+    見た目の似た文字も区別できるように、ASCII 以外の文字をすべて `\\u3042` の形で出す。
+    """
     rows = conn.execute(
         "SELECT id, canonical_url FROM items WHERE id IN (SELECT value FROM json_each(?))"
         " ORDER BY id",
         (json.dumps(ids),),
     )
-    return [f"    {row['id']}: {_visible(row['canonical_url'])}" for row in rows]
+    return [f"    {row['id']}: {json.dumps(row['canonical_url'])[1:-1]}" for row in rows]
 
 
 def _stopped(conn: sqlite3.Connection, targets: Targets) -> list[int]:
@@ -818,12 +820,13 @@ def _material_urls(note: str | None) -> set[str] | None:
 
 
 def _visible(text: str) -> str:
-    """制御文字を `\\u001b` の形にした文。
+    """見えない文字と、普通の空白と見分けにくい文字を、`\\u001b` の形にした文。
 
-    違う文が同じ表示になると、書く前の照合(app/withdraw_write.py)が変化を見落とす。
+    違う文が同じ表示になると、人も、書く前の照合(app/withdraw_write.py)も、違いを見落とす。
     """
-    escaped = text.replace("\\", "\\\\")
-    return _CONTROL.sub(lambda match: f"\\u{ord(match[0]):04x}", escaped)
+    return "".join(
+        char if char.isprintable() and char != "\\" else json.dumps(char)[1:-1] for char in text
+    )
 
 
 def _join(values: Iterable[object]) -> str:
