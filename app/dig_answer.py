@@ -186,6 +186,12 @@ class DigIntent(BaseModel):
     redig: bool
 
 
+def _received_at(now: datetime | None) -> str:
+    """台帳に残す受付の時刻。上限の判定と同じ now を渡す(判定と記録の間に日付が変わっても、
+    その日の分として数える)。"""
+    return (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def enqueue_question(
     conn: sqlite3.Connection,
     dig_result_id: int,
@@ -195,6 +201,7 @@ def enqueue_question(
     *,
     discussion_id: int | None = None,
     wrap: bool = False,
+    now: datetime | None = None,
 ) -> int:
     """質問を台帳に積む(返事は answer_pending が作る)。トランザクションは呼び出し側が張る。
 
@@ -206,10 +213,10 @@ def enqueue_question(
     question_id = conn.execute(
         "INSERT INTO dig_questions "
         "(dig_result_id, question, question_message_id, retry_of, received_signal_id, "
-        "discussion_id, discussion_wrap) "
+        "discussion_id, discussion_wrap, created_at) "
         "VALUES (?, ?, ?, (SELECT id FROM dig_questions "
         "WHERE dig_result_id = ? AND answer_message_id = ? AND status = 'failed'), "
-        f"{_RECEIVED_SIGNAL_MARK}, ?, ?)",
+        f"{_RECEIVED_SIGNAL_MARK}, ?, ?, ?)",
         (
             dig_result_id,
             question,
@@ -218,6 +225,7 @@ def enqueue_question(
             replied_message_id,
             discussion_id,
             int(wrap),
+            _received_at(now),
         ),
     ).lastrowid
     if wrap and discussion_id is not None:
@@ -283,6 +291,7 @@ def receive_question(
             replied_message_id,
             discussion_id=discussion_id,
             wrap=wrap,
+            now=now,
         )
     return QuestionReceipt(outcome, discussion=discussion is not None, wrap=wrap)
 
@@ -331,7 +340,7 @@ def receive_outside_comment(
         "INSERT INTO dig_questions "
         "(dig_result_id, question, telegram, item_note_id, created_at, received_signal_id) "
         f"VALUES (?, ?, 0, ?, ?, {_RECEIVED_SIGNAL_MARK})",
-        (dig_result_id, text, note_id, now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")),
+        (dig_result_id, text, note_id, _received_at(now)),
     )
     return "accepted"
 
@@ -366,7 +375,7 @@ def receive_request(
         return "withdrawn"
     if questions_on(conn, now.astimezone(JST).date().isoformat()) >= cap:
         return "capped"
-    return "accepted" if enqueue_request(conn, dig_result_id, request) else "repeated"
+    return "accepted" if enqueue_request(conn, dig_result_id, request, now=now) else "repeated"
 
 
 def start_discussion(conn: sqlite3.Connection, dig_result_id: int) -> bool:
@@ -421,14 +430,16 @@ def discussion_of_reply(
     return discussion_id, text.strip(_WRAP_STRIP) in WRAP_WORDS
 
 
-def enqueue_request(conn: sqlite3.Connection, dig_result_id: int, request: str) -> bool:
+def enqueue_request(
+    conn: sqlite3.Connection, dig_result_id: int, request: str, *, now: datetime | None = None
+) -> bool:
     """カードのボタンからの依頼を台帳に積む(GH#141)。同じカードの同じボタンが既にあれば
     積まずに False を返す(再配達・二重押し。migration 014 の部分 UNIQUE)。"""
     cursor = conn.execute(
         "INSERT OR IGNORE INTO dig_questions "
-        "(dig_result_id, question, request, received_signal_id) "
-        f"VALUES (?, ?, ?, {_RECEIVED_SIGNAL_MARK})",
-        (dig_result_id, REQUESTS[request], request),
+        "(dig_result_id, question, request, received_signal_id, created_at) "
+        f"VALUES (?, ?, ?, {_RECEIVED_SIGNAL_MARK}, ?)",
+        (dig_result_id, REQUESTS[request], request, _received_at(now)),
     )
     return cursor.rowcount == 1
 

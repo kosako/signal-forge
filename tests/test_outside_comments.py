@@ -21,6 +21,7 @@ from app.dig_answer import (
     has_unsent,
     open_discussion,
     receive_question,
+    receive_request,
     start_discussion,
 )
 from app.dig_take import has_unrecorded_take, record_takes
@@ -47,14 +48,14 @@ def say(conn, config, text: object, *, target: str = "dig:1", now: datetime | No
     return result["status"], result["reason"]
 
 
-def reply(conn, config, text: str, message_id: int) -> str:
+def reply(conn, config, text: str, message_id: int, *, now: datetime | None = None) -> str:
     return receive_question(
         conn,
         config,
         1,
         1,
         text,
-        now=datetime.now(UTC),
+        now=now or datetime.now(UTC),
         chat_id=10,
         message_id=message_id,
         replied_message_id=501,
@@ -289,6 +290,21 @@ def test_daily_cap_holds_when_the_day_changes_in_the_middle(conn, config, dig) -
     assert [row["reason"] for row in results["results"]] == [None, "capped"]
     created = conn.execute("SELECT created_at FROM dig_questions").fetchall()
     assert [row[0] for row in created] == ["2026-12-26T14:59:59Z"]
+
+
+@pytest.mark.parametrize("first", ["reply", "button"])
+def test_daily_cap_counts_telegram_on_the_day_it_was_received(conn, config, dig, first) -> None:
+    # Telegram の受付も、上限を見た時刻の日で数える(書いた時刻だと、日付が変わる間際に漏れる)
+    config = replace(config, dig=DigConfig(answer_daily_cap=1))
+    started = datetime(2026, 12, 26, 14, 59, 59, tzinfo=UTC)
+    if first == "reply":
+        assert reply(conn, config, "1 件目", 700, now=started) == "accepted"
+    else:
+        assert receive_request(conn, config, 1, 1, "summary", now=started) == "accepted"
+    assert say(conn, config, "2 件目", now=started) == ("refused", "capped")
+    assert reply(conn, config, "3 件目", 701, now=started) == "capped"
+    next_day = datetime(2026, 12, 26, 15, tzinfo=UTC)
+    assert say(conn, config, "2 件目", now=next_day) == OK
 
 
 def test_no_answers_by_the_settings(conn, config, dig) -> None:
