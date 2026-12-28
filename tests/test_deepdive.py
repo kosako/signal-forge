@@ -5228,6 +5228,23 @@ def test_press_after_a_new_angle_and_a_pass_digs_with_the_angle(conn, config) ->
     assert "観点「別の観点」" in card
 
 
+@pytest.mark.parametrize("from_backlog", [True, False])
+def test_press_that_undoes_a_pass_keeps_the_order_of_operations(conn, config, from_backlog) -> None:
+    """未消化一覧の ⚡ なら、その前に受け付けた調べ直しの依頼で、キューへ戻さない(GH#235)。"""
+    item = ja_item(conn)
+    request_outside(conn, config, item)
+    run_dig_now(conn, config, make_factory({}), FakeApi(), logger)
+    conn.execute("UPDATE dig_results SET dig_date = '2026-01-01', message_id = NULL")
+    apply_instructions(conn, [DigInstruction(item, "pass")])
+    question = conn.execute(
+        "INSERT INTO dig_questions (dig_result_id, question, question_message_id)"
+        " SELECT id, '調べ直して', 1 FROM dig_results"
+    ).lastrowid
+    outcome = request_dig_now(conn, config, item, today_jst(), "cb", from_backlog=from_backlog)
+    mark = conn.execute("SELECT backlog_op_question_id FROM dig_queue").fetchone()[0]
+    assert (outcome, mark) == ("unsent", question if from_backlog else 0)
+
+
 def test_press_twice_after_passing_a_dug_item(conn, config) -> None:
     item = ja_item(conn)
     request_outside(conn, config, item)
@@ -5302,6 +5319,11 @@ def test_pass_during_an_outside_dig_does_not_send_the_card(conn, config, angle) 
     engine = DuringDig(act)
     run_dig_now(conn, config, lambda _effort: engine, api, logger)
     assert api.sent == [] and queue_state(conn, item)["status"] == "done"
+    # できた後に押せば、作り直さずにカードを送る
+    made = len(engine.prompts)
+    assert press_now(conn, config, item) == "unsent"
+    run_dig_now(conn, config, lambda _effort: engine, api, logger)
+    assert len(api.sent) == 1 and len(engine.prompts) == made
 
 
 def test_redelivered_press_after_passing_a_dug_item(conn, config) -> None:

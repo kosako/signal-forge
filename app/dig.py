@@ -657,7 +657,9 @@ def request_dig_now(
         telegram
         and status != "queued"
         and not joins
-        and _send_outside_card(conn, item_id, callback_id, same_angle=True)
+        and _send_outside_card(
+            conn, item_id, callback_id, unpass=status == "passed", from_backlog=from_backlog
+        )
     ):
         return "unsent"
     if status == "done":
@@ -670,7 +672,7 @@ def request_dig_now(
         )
         return "running" if queue["now_started_at"] is not None else "pending"
     if dug_on(conn, item_id, day):
-        sent = telegram and _send_outside_card(conn, item_id, callback_id, same_angle=False)
+        sent = telegram and _send_outside_card(conn, item_id, callback_id)
         return "unsent" if sent else "dug_today"
     # 本文が消えた記事も、リンク先から取り直せるなら受け付ける(`intel dig-now` が取り直す。GH#446)
     # 作っている途中の記事なら、本文がその間に消えていても、できたもので依頼に応える(GH#828)
@@ -708,27 +710,34 @@ def request_dig_now(
 
 
 def _send_outside_card(
-    conn: sqlite3.Connection, item_id: int, callback_id: str | None, *, same_angle: bool
+    conn: sqlite3.Connection,
+    item_id: int,
+    callback_id: str | None,
+    *,
+    unpass: bool = False,
+    from_backlog: bool = False,
 ) -> bool:
     """最後の深掘りが外のアプリの依頼だけで作ったものなら、カードを送る側に変える。
 
-    same_angle なら、キューの行と同じ観点で掘ったものだけを送る(後から別の観点を指定した記事は、
-    その観点で掘る)。このときパス済みの行は done にする(⚡ でパスは取り消され、このカードで
-    満たされる)。今日もう掘った記事では、観点が違っても今日のカードを送り、行の状態は変えない。
+    unpass(パス済みの行)なら、行と同じ観点で掘ったものだけを送り(後から別の観点を指定した
+    記事は、その観点で掘る)、行を done にする(⚡ でパスは取り消され、このカードで満たされる)。
+    未消化一覧のボタンなら、受付の順序の印も残す(request_dig_now と同じ)。それ以外(掘り終えた
+    記事と、今日もう掘った記事)は、観点を問わずに送り、行の状態は変えない。
     押した callback の id も残し、再配達を新しい依頼にしない。
     """
     changed = conn.execute(
         "UPDATE dig_results SET telegram = 1 WHERE telegram = 0 "
         "AND id = (SELECT max(id) FROM dig_results WHERE item_id = ?) "
         "AND (NOT ? OR angle IS (SELECT angle FROM dig_queue WHERE item_id = dig_results.item_id))",
-        (item_id, same_angle),
+        (item_id, unpass),
     ).rowcount
     if changed == 0:
         return False
     conn.execute(
-        "UPDATE dig_queue SET now_callback_id = ?, status = iif(?, 'done', status) "
+        "UPDATE dig_queue SET now_callback_id = ?, status = iif(?, 'done', status), "
+        f"backlog_op_question_id = COALESCE({_BACKLOG_MARK}, backlog_op_question_id) "
         "WHERE item_id = ?",
-        (callback_id, same_angle, item_id),
+        (callback_id, unpass, int(unpass and from_backlog), item_id),
     )
     return True
 
