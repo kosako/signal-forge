@@ -3,19 +3,30 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from app import item_feedback
 from app import reader_apply as module
 from app.cli import app
+from app.config import TelegramConfig
+from app.delivery.poller import poll_once
 from app.delivery.surveys import pending_dig_items
 from app.dig_take import is_read
+from app.item_feedback import record_reaction
 from app.item_keep import is_kept
+from app.models import NewsEntry
+from app.news_choice import event_key
 from app.reader_apply import parse_operations, reader_apply
+from app.reader_list import reader_list
 from tests import test_reader_list as listed
 from tests.test_delivery import add_digest, add_item
+from tests.test_poller import CHAT_ID, OWNER_ID, FakeApi, make_callback_update
 
 db_path, conn, config = listed.db_path, listed.conn, listed.config
 NOW = listed.NOW
@@ -149,6 +160,13 @@ def test_one_refusal_does_not_stop_the_others(conn, config, items) -> None:
         op("1", "keep", "article:" + "9" * 19),
         op("1", "keep", 10**19),
         op("1", "keep", note="文"),
+        op("1", "keep", "article:1:1"),
+        op("1", "skip", event="0123456789abcdef"),
+        op("1", "skip", "news:1", event="0123456789abcdef"),
+        op("1", "skip", "news:1:0", event="0123456789abcdef"),
+        op("1", "skip", "news:1:1"),
+        op("1", "skip", "news:1:1", event=None),
+        op("1", "keep", "news:1:1", event="0123456789abcdef"),
         {"id": "1", "kind": "keep"},
     ],
 )
@@ -215,30 +233,169 @@ def test_the_rest_is_judged_again_by_the_new_list(conn, config, items, monkeypat
         raise sqlite3.OperationalError("database is locked")
 
     with monkeypatch.context() as patch:
-        patch.setitem(module._ACTIONS, "keep", locked)
+        patch.setitem(module._ACTIONS["article"], "keep", locked)
         with pytest.raises(sqlite3.OperationalError):
             send(conn, config, *operations)
     assert send(conn, config, *operations) == [OK, ("refused", "gone")]
 
 
 def test_a_stop_in_the_middle_can_be_resumed(conn, config, items, monkeypatch) -> None:
-    real = module._ACTIONS["read"]
+    articles = module._ACTIONS["article"]
+    real = articles["read"]
 
     def written_then_locked(*args) -> None:
         real(*args)
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setitem(module._ACTIONS, "read", written_then_locked)
+    monkeypatch.setitem(articles, "read", written_then_locked)
     operations = [op("1", "keep"), op("2", "read"), op("3", "useful")]
     with pytest.raises(sqlite3.OperationalError):
         send(conn, config, *operations)
     assert not conn.in_transaction
     assert is_kept(conn, 1) and not is_read(conn, 1) and reactions(conn) == []
 
-    monkeypatch.setitem(module._ACTIONS, "read", real)
+    monkeypatch.setitem(articles, "read", real)
     conn.execute("DELETE FROM item_keeps")  # もう一度実行すれば、また入る
     assert send(conn, config, *operations) == [OK] * 3
     assert not is_kept(conn, 1) and is_read(conn, 1) and len(reactions(conn)) == 1
+
+
+# --- 見送ると、ニュースの振り分け(GH#825)---
+
+
+def article(conn, config, number: int = 1) -> dict:
+    return entry(conn, config, f"article:{number}")
+
+
+def entry(conn, config, key: str) -> dict:
+    [found] = [e for e in reader_list(conn, config, now=NOW)["entries"] if e["id"] == key]
+    return found
+
+
+@pytest.fixture
+def news(conn, items) -> None:
+    write_news(conn, ("一つ目", [1]), ("二つ目", [1, 2]))
+
+
+def write_news(conn, *events: tuple[str, list[int]]) -> None:
+    rows = [{"label": label, "summary": "要約", "item_ids": ids} for label, ids in events]
+    conn.execute("UPDATE digests SET trend_json = ?", (json.dumps({"events": rows}),))
+
+
+def sort_news(conn, config, operation_id: str, kind: str, position: int = 1) -> dict:
+    target = f"news:1:{position}"
+    return op(operation_id, kind, target, event=entry(conn, config, target)["event"])
+
+
+def test_the_later_of_useful_and_skip_is_the_state(conn, config, items) -> None:
+    assert send(conn, config, op("1", "skip")) == [OK]
+    assert article(conn, config)["skipped"] and reactions(conn) == []
+
+    assert send(conn, config, op("2", "useful")) == [OK]
+    assert not article(conn, config)["skipped"]
+
+    assert send(conn, config, op("3", "skip"), op("4", "skip")) == [OK] * 2
+    found = article(conn, config)
+    assert (found["skipped"], found["reaction"]) == (True, "useful")  # 付けた反応は残る
+
+    assert send(conn, config, op("5", "useful")) == [OK]  # 👍 は重ねないが、見送りは消える
+    assert not article(conn, config)["skipped"] and len(reactions(conn)) == 1
+
+
+@pytest.mark.parametrize("value", ["useful", "dig", "known", "noise"])
+def test_a_later_reaction_in_telegram_replaces_skip(conn, config, items, value) -> None:
+    send(conn, config, op("1", "skip"))
+    assert record_reaction(conn, 1, value, "callback").outcome == "recorded"
+    assert not article(conn, config)["skipped"]
+    send(conn, config, op("2", "skip"))
+    record_reaction(conn, 1, value, "callback")  # 前の反応の再配達では、見送りを消さない
+    assert article(conn, config)["skipped"]
+
+
+def test_reaction_in_telegram_and_the_end_of_skip_are_one_change(
+    conn, config, items, monkeypatch
+) -> None:
+    send(conn, config, op("1", "skip"))
+
+    def stopped(*_args) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(item_feedback, "_unskip", stopped)
+    owned = replace(config, telegram=TelegramConfig(owner_user_id=OWNER_ID, owner_chat_id=CHAT_ID))
+    api = FakeApi([[make_callback_update(1, "up")]])
+    poll_once(conn, owned, api, logging.getLogger("test"))
+    assert api.answered == [("cb1", "⚠️ 記録失敗、もう一度")]
+    assert reactions(conn) == [] and article(conn, config)["skipped"]
+
+
+def test_undelivered_article_can_be_skipped(conn, config, items) -> None:
+    assert send(conn, config, op("1", "skip", "article:2")) == [OK]
+    assert article(conn, config, 2)["skipped"]
+
+
+def test_news_choice_is_one_per_event(conn, config, news) -> None:
+    first = sort_news(conn, config, "1", "useful")
+    second = sort_news(conn, config, "2", "skip", 2)
+    assert send(conn, config, first, second) == [OK] * 2
+    choices = [entry(conn, config, f"news:1:{n}")["choice"] for n in (1, 2)]
+    assert choices == ["useful", "skip"]
+
+    conn.execute("UPDATE news_choices SET chosen_at = '2026-01-01T00:00:00Z'")
+    assert send(conn, config, sort_news(conn, config, "3", "skip")) == [OK]
+    assert entry(conn, config, "news:1:1")["choice"] == "skip"
+    changed = "SELECT count(*) FROM news_choices WHERE chosen_at > '2026-01-01T00:00:00Z'"
+    assert conn.execute(changed).fetchone()[0] == 1  # 選び直した出来事だけ
+    assert conn.execute("SELECT count(*) FROM news_choices").fetchone()[0] == 2
+    # 材料の記事が 1 件だけの出来事でも、記事には何も付かない
+    assert reactions(conn) == [] and not article(conn, config)["skipped"]
+
+
+def test_news_operation_does_not_move_to_another_event(conn, config, news) -> None:
+    late = sort_news(conn, config, "1", "useful")
+    write_news(conn, ("作り直した一つ目", [1]), ("一つ目", [1]))
+    assert send(conn, config, late) == [("refused", "changed")]
+    # 今の値を付ければ通る。番号が変わっても、同じ中身の出来事の値は同じ
+    moved = sort_news(conn, config, "2", "useful", 2)
+    assert moved["event"] == late["event"]
+    assert send(conn, config, moved) == [OK]
+    assert entry(conn, config, "news:1:1")["choice"] is None
+
+
+def test_news_remade_after_the_list_was_read(conn, config, news, monkeypatch) -> None:
+    operation = sort_news(conn, config, "1", "skip", 2)
+    real = module.not_listed
+
+    def remade(*args, **kwargs):
+        listed_before = real(*args, **kwargs)
+        write_news(conn, ("一つ目", [1]))
+        return listed_before
+
+    monkeypatch.setattr(module, "not_listed", remade)
+    assert send(conn, config, operation) == [("refused", "changed")]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [("別の題", "要約", [1], [1]), ("題", "別", [1], [1]), ("題", "要約", [1], [1, 2])],
+)
+def test_event_key_follows_the_contents(change) -> None:
+    before = NewsEntry("題", "要約", [1], [1])
+    assert event_key(before) == event_key(NewsEntry("題", "要約", [1], [1]))
+    assert event_key(before) != event_key(NewsEntry(*change))
+
+
+def test_choices_are_read_only_by_the_reader() -> None:
+    """見送りとニュースの振り分けは、集計にも記事選びにも使わない(ADR 0008 の決定 7)。"""
+    root = Path(module.__file__).parent.parent
+    files = [*root.glob("app/**/*.py"), *root.glob("scripts/**/*")]
+    users = {
+        path.relative_to(root).as_posix()
+        for path in files
+        if path.is_file()
+        and path.suffix in (".py", ".sql", ".sh")
+        and any(name in path.read_text() for name in ("item_skips", "news_choices"))
+    }
+    assert users == {"app/item_feedback.py", "app/news_choice.py", "app/reader_list.py"}
 
 
 # --- command ---
@@ -310,7 +467,7 @@ def test_command_tells_that_it_can_be_resumed(conn, config, items, monkeypatch) 
     def locked(*args) -> None:
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setitem(module._ACTIONS, "read", locked)
+    monkeypatch.setitem(module._ACTIONS["article"], "read", locked)
     result = run(config, body(op("1", "keep"), op("2", "read")))
     assert (result.exit_code, result.stdout) == (1, "")
     assert "同じ入力でやり直せば" in result.stderr

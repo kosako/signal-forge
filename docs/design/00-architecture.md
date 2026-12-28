@@ -121,7 +121,8 @@ app/
   item_translation.py    # 記事の和訳(GH#719。設計 06 §10)。intel translate が動かす
   item_translation_ledger.py  # 記事の和訳の依頼の台帳の受け付けと、和訳する記事かの判定
   item_keep.py    # ⭐ 保存版の台帳(GH#757。設計 06 §11)
-  item_feedback.py  # 記事への反応と感想の受け付け(GH#823。DB だけを使う)
+  item_feedback.py  # 記事への反応・感想・見送りの受け付け(GH#823・GH#825。DB だけを使う)
+  news_choice.py  # ニュースの出来事の振り分けの台帳(GH#825。設計 07 §11)
   keep_list.py    # ⭐ 保存版の一覧(intel kept。読み取りだけ)
   reader_list.py  # 外のアプリへ渡す一覧と全文の JSON(intel reader。読み取りだけ。設計 07)
   reader_apply.py  # 外のアプリの操作の受け付け(intel reader apply。GH#824。設計 07 §11)

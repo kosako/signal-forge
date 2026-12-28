@@ -25,6 +25,7 @@ sources 1 ──< items ──1 documents              (本文キャッシュ、
                 │ ├──< dig_results ──< dig_questions (深掘りの実行結果 / カードへの質問と返事。GH#105・#126)
                 │ ├──< item_translations       (記事の和訳の依頼と結果。GH#719)
                 │ ├──1 item_keeps              (⭐ 保存版にした記事。GH#757)
+                │ ├──1 item_skips              (外のアプリで見送った記事。GH#825)
                 │ └── dup_of_item_id ──> items (自己参照: 24h dedup の親)
 signals(kind='survey_*') … item_id NULL(日単位の回答)
 x_signals ──> items(item_id NULL 可)          (X の興味シグナル。🔖 だけ items に紐付く。GH#58・#99)
@@ -38,6 +39,7 @@ reader_operations                              (外のアプリから受け取�
 dig_discussions ──> dig_results                (深掘りカードの 💬 話す で開いた議論。GH#407)
 digests ──(item_ids JSON)──> items             (結合表なし。json_each で展開)
 digests 1 ──< digest_messages >── items        (送信済み Telegram message_id。部分再送・リプライの帰属用)
+digests 1 ──< news_choices                     (ニュースの出来事の振り分け。GH#825)
 digests 1 ──< digest_notes                     (日次感想 = ヘッダへのリプライ。GH#96)
 telegram_state                                 (getUpdates offset 等の単一行KV)
 failed_updates                                (処理できなかった update の通知台帳。migration 051)
@@ -501,6 +503,9 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
   - `translated_at` は訳した時刻。同じ記事のほかの依頼や深掘りの対訳を使い回したときは、元の時刻を写す。使い回しで、§6 の削除ジョブが消す時期を延ばさないため
 - `item_keeps`(migration 060。GH#757)= 「⭐ 保存版」にした記事(設計 06 §11)。`item_id`(主キー。1 つの記事に 1 行)と `kept_at`(保存版にした時刻)を持つ。朝の記事・深掘りカード・追い掛けのどのメッセージから押しても同じ行になり、外すと行を消す。`signals` には書かないので、KPI、ソースの健康診断、今の重点、週の仮説の問いには影響しない。期限は無く、削除ジョブ(§6)の対象にしない
 - `reader_operations`(migration 067。GH#824)= 外のアプリから受け取った操作の結果(設計 07 §11)。`operation_id`(主キー。相手が付けた id)・`kind`(操作の種類)・`refused_reason`(断った理由。受け付けたなら NULL)・`processed_at` を持つ。操作の書き込みと同じトランザクションで入れ、同じ id が 2 度届いたら、実行せずにこの結果を返す。どの記事への操作かと、利用者の文は入れない。期限は無く、削除ジョブ(§6)の対象にしない。消すと、遅れて届いた同じ操作をもう一度実行するため
+- `item_skips`(migration 068。GH#825)= 外のアプリで「見送る」にした記事。`item_id`(主キー)と `skipped_at` を持つ。後から反応(`signals` の `reaction`)が付くと、同じトランザクションで行を消す
+- `news_choices`(migration 068。GH#825)= 今日の IT ニュースの出来事の「気になる」と「見送る」。`digest_id` と `event_key`(見出し・要約・材料の記事から作る hash)の組が主キーで、`choice`(`useful` か `skip`)と `chosen_at` を持つ。番号ではなく中身で持つのは、配信を作り直すと同じ番号が別の出来事を指しうるため。前の中身に付けた行は残り、一覧には出ない
+  - 2 つの表は `intel reader` だけが読む。`signals` に書かないので、KPI・ソースの健康診断・今の重点・週の問い・記事選びには影響しない。期限は無く、削除ジョブ(§6)の対象にしない
 - sources の行 `hn:focus`(GH#433 の 5 本目)= 今の重点の検索の語で Hacker News を検索した記事の帰属先(設計 02 §6)。type は rss(本文の抽出・保存の期間・ノートへの書き出しが RSS の記事と同じ)、config は `{"mode": "hn_focus"}`、enabled=0(collect の段では回さない。`x:bookmark` と同じ)。migration は無く、focus_collect 段が初めて走るときに作る。同じ名前で別の形の行があれば、記事を混ぜずに段の失敗にする
 
 ## 8. digests

@@ -50,6 +50,7 @@ KEYS = {
     "collect_runs": "error",
     "x_signal_runs": "error",
     "documents": "extraction_error",
+    "news_choices": "event_key",
 }
 # 決まった語・id・件数・設定。記事の文は入らない
 NO_TEXT = {
@@ -75,6 +76,7 @@ NO_TEXT = {
     "item_translations": "status failure",
     "items": "status skip_reason",
     "llm_fallback_calls": "run_id stage model primary_error",
+    "news_choices": "choice",
     "news_investigations": "generation_key item_ids status failure request_callback_id",
     "processed_callbacks": "callback_id kind",
     "read_confirm_messages": "item_ids",

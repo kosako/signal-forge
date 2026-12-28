@@ -49,7 +49,14 @@ def _record_reaction(
     log_extra = {"stage": "poll", "item_id": item_id}
     value = _REACTION_VALUES[code]
     try:
-        reaction = record_reaction(conn, item_id, value, callback_id)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            reaction = record_reaction(conn, item_id, value, callback_id)
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
     except sqlite3.Error as e:
         logger.error(f"reaction を記録できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")

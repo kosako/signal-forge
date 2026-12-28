@@ -15,6 +15,8 @@ from app.cli import app
 from app.config import Config
 from app.db import apply_migrations, connect
 from app.item_translation import run_translations
+from app.models import NewsEntry
+from app.news_choice import event_key
 from app.purge import purge_expired
 from app.reader_list import reader_list
 from tests.test_delivery import add_digest, add_item
@@ -29,6 +31,9 @@ DIG_CARD = {
     "for_world": "世の中",
     "quotes": [{"text": "引用", "why": "一言"}],
 }
+
+
+EVENT = event_key(NewsEntry("出来事", "起きたこと", [1, 3], [1, 3]))
 
 
 @pytest.fixture
@@ -190,6 +195,7 @@ def test_format_is_fixed(conn, config) -> None:
         "reaction": None,
         "read": False,
         "dismissed": False,
+        "skipped": False,
         "kept_at": LATER,
         "notes": 0,
         "dig_request": None,
@@ -212,6 +218,8 @@ def test_format_is_fixed(conn, config) -> None:
             {"url": "https://a.example/1", "host": "a.example"},
             {"url": "https://a.example/3", "host": "a.example"},
         ],
+        "event": EVENT,
+        "choice": None,
         "investigation": {"id": "investigation:1", "state": "done"},
     }
     assert found["dig:1"] == {
@@ -269,6 +277,13 @@ CHANGES = [
     ("DELETE FROM item_keeps", {"article:2"}),
     ("INSERT INTO dig_dismissals (item_id) VALUES (2)", {"article:2"}),
     ("DELETE FROM dig_dismissals", {"article:2"}),
+    ("INSERT INTO item_skips (item_id) VALUES (2)", {"article:2"}),
+    ("DELETE FROM item_skips", {"article:2"}),
+    (
+        f"INSERT INTO news_choices (digest_id, event_key, choice) VALUES (1, '{EVENT}', 'skip')",
+        {"news:1:1"},
+    ),
+    ("UPDATE news_choices SET choice = 'useful'", {"news:1:1"}),
     ("INSERT INTO item_notes (item_id, note) VALUES (1, 'ひとこと')", {"article:1"}),
     ("INSERT INTO digest_notes (digest_id, note) VALUES (1, 'ひとこと')", {"digest:1"}),
     # 🔖 で並んだだけの記事は、依頼に数えない
