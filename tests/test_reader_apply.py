@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
@@ -15,6 +16,7 @@ from app import item_feedback
 from app import reader_apply as module
 from app.cli import app
 from app.config import TelegramConfig
+from app.db import connect
 from app.delivery.poller import poll_once
 from app.delivery.surveys import pending_dig_items
 from app.dig_take import is_read
@@ -326,6 +328,22 @@ def test_reaction_in_telegram_and_the_end_of_skip_are_one_change(
     poll_once(conn, owned, api, logging.getLogger("test"))
     assert api.answered == [("cb1", "⚠️ 記録失敗、もう一度")]
     assert reactions(conn) == [] and article(conn, config)["skipped"]
+
+
+def test_redelivered_reaction_is_answered_while_the_db_is_locked(conn, config, items) -> None:
+    owned = replace(config, telegram=TelegramConfig(owner_user_id=OWNER_ID, owner_chat_id=CHAT_ID))
+    press = make_callback_update(1, "up")
+    record_reaction(conn, 1, "useful", press["callback_query"]["id"])
+    send(conn, config, op("1", "skip"))
+    conn.execute("PRAGMA busy_timeout=0")
+    file = conn.execute("SELECT file FROM pragma_database_list WHERE name = 'main'").fetchone()[0]
+    api = FakeApi([[press]])
+    with contextlib.closing(connect(Path(file))) as other:
+        other.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):  # offset の保存
+            poll_once(conn, owned, api, logging.getLogger("test"))
+    assert api.answered == [("cb1", "👍 記録しました")] and len(api.edited) == 1
+    assert len(reactions(conn)) == 1 and article(conn, config)["skipped"]
 
 
 def test_undelivered_article_can_be_skipped(conn, config, items) -> None:

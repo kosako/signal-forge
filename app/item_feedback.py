@@ -26,6 +26,12 @@ class Reaction(NamedTuple):
     digest_date: str | None = None
 
 
+def reaction_recorded(conn: sqlite3.Connection, callback_id: str) -> bool:
+    """同じ callback を記録してあるか(再配達。GH#633)。読むだけ。"""
+    row = conn.execute("SELECT 1 FROM signals WHERE callback_id = ?", (callback_id,)).fetchone()
+    return row is not None
+
+
 def record_reaction(
     conn: sqlite3.Connection, item_id: int, value: str, callback_id: str | None = None
 ) -> Reaction:
@@ -35,11 +41,7 @@ def record_reaction(
     記録する(文を作らず、送りもしないため。設計 07 §7)。記録したら、見送り(skip_item)を消す。
     呼び出し側のトランザクションの中で呼ぶ(再配達の確認と記録の間に、別の記録が入らない)。
     """
-    if (
-        callback_id is not None
-        and conn.execute("SELECT 1 FROM signals WHERE callback_id = ?", (callback_id,)).fetchone()
-        is not None
-    ):
+    if callback_id is not None and reaction_recorded(conn, callback_id):
         return Reaction("repeated")
     digest_date = _digest_date_of_item(conn, item_id)
     if digest_date is None:
