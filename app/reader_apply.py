@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import NamedTuple
 
 from app.config import Config
+from app.dig import request_dig_now
 from app.dig_take import mark_read
 from app.investigate_ledger import delivered_event_generation, request_investigation
 from app.item_feedback import mark_useful, skip_item
@@ -86,6 +87,16 @@ def _translate(
     return "withdrawn" if outcome in ("withdrawn", "repeated") else None
 
 
+def _dig(conn: sqlite3.Connection, numbers: list[int], _op: Operation, call: _Call) -> str | None:
+    """作るのは intel dig-now(受信のデーモンが台帳を見て起動する)。Telegram には送らない。"""
+    if call.config.dig.daily_cap <= 0:
+        return "disabled"
+    outcome = request_dig_now(
+        conn, call.config, numbers[0], call.day, None, from_backlog=False, telegram=False
+    )
+    return {"no_body": "unavailable", "withdrawn": "withdrawn"}.get(outcome)
+
+
 def _choose(
     conn: sqlite3.Connection, numbers: list[int], op: Operation, _call: _Call
 ) -> str | None:
@@ -121,6 +132,7 @@ _ACTIONS: dict[str, dict[str, _Action]] = {
         "read": _read,
         "unread": _read,
         "translate": _translate,
+        "dig": _dig,
     },
     "news": {"useful": _choose, "skip": _choose, "investigate": _investigate},
 }

@@ -86,16 +86,25 @@ from app.delivery.telegram import (
 from app.dig import (
     DigCandidate,
     claim_now_request,
+    claim_outside_request,
+    close_failed_dig,
     close_now_request,
     dug_on,
+    finish_outside_request,
+    has_cards_to_send,
     has_material,
     has_now_requests,
+    has_outside_requests,
     has_unsent_cards,
     interrupted_now_requests,
+    interrupted_outside_requests,
+    making_outside_dig_to_send,
     next_morning_plan,
+    outside_running,
     refetchable,
     save_refetched_document,
     select_from_queue,
+    settle_outside_dig,
 )
 from app.dig_prompt import (
     _CARD_TITLE_MAX,
@@ -117,6 +126,7 @@ from app.dig_publish import (
     _publish_pending_notes,
     _send_pending_cards,
     awaits_publishing,
+    for_telegram,
 )
 from app.dig_publish import (
     _PublishLock as _PublishLock,
@@ -141,7 +151,6 @@ from app.investigate import (
     search_x,
 )
 from app.investigate import close_failed as close_investigation_failed
-from app.investigate import to_telegram as investigation_to_telegram
 from app.investigate_ledger import has_unsent_investigations
 from app.jst import today_jst
 from app.language import detect_language, has_kana
@@ -400,8 +409,9 @@ def _run_dig_stage_locked(
         api is not None
         and remaining > 0
         and not selected
-        and not has_unsent_cards(conn)
+        and not has_cards_to_send(conn)
         and not has_now_requests(conn)
+        and not making_outside_dig_to_send(conn)
     )
 
     # 未公開ノートの書出(過去の中断分を含む)
@@ -413,6 +423,7 @@ def _run_dig_stage_locked(
     else:
         pending = conn.execute(
             "SELECT count(*) AS n FROM dig_results AS r WHERE r.message_id IS NULL"
+            " AND r.telegram = 1"
             f" AND NOT {withdrawn_item('r.item_id')}"
         ).fetchone()["n"]
         if pending:
@@ -569,26 +580,46 @@ def _run_dig_now_locked(
     failures: list[str] = []
     # dig-now のロックの中なので、作り始めた印の残った依頼を作っている実行は無い
     for item_id, started_at in interrupted_now_requests(conn):
-        if close_now_request(conn, item_id, started_at, to_morning=True):
+        if close_failed_dig(conn, item_id, started_at, "interrupted", to_morning=True):
             logger.warning(
                 f"前の実行が途中で止まった今すぐの依頼を、明朝の深掘りに回した item={item_id}",
                 extra={"run_id": run_id, "stage": "dig-now", "item_id": item_id},
             )
             _notify_now(config, api, logger, run_id, _NOW_FAILED.format(item_id=item_id))
             failures.append(f"item {item_id}: 前の実行が途中で止まった(明朝に回した)")
-        else:
-            # 作っている間に本人がパスした(依頼は取り消し済み)。作り始めた印だけを消す。残すと、
-            # 指定し直しても朝の選定がこの行を選ばない
-            close_now_request(conn, item_id, started_at, to_morning=False)
+    for item_id in interrupted_outside_requests(conn):
+        # 作っている間に押された ⚡ も、作り直さずに明朝へ回す
+        pressed = close_failed_dig(conn, item_id, None, "interrupted", to_morning=True)
+        logger.warning(
+            f"前の実行が途中で止まった外のアプリの依頼を、作り直さずに閉じた item={item_id}",
+            extra={"run_id": run_id, "stage": "dig-now", "item_id": item_id},
+        )
+        failures.append(f"item {item_id}: 前の実行が途中で止まった(外のアプリの依頼)")
+        if pressed:
+            _notify_now(config, api, logger, run_id, _NOW_FAILED.format(item_id=item_id))
     # 前の実行が公開・送信できなかった分(送信の失敗など)を先に進める。依頼はもう閉じているので、
     # 下のループだけでは進まない。出来事の調査(GH#415)の分も同じ流れで進める
     if has_unsent_cards(conn) or has_unsent_investigations(conn):
         failures.extend(_publish_and_send(conn, config, api, logger, run_id, vault))
 
+    def give_up(candidate: DigCandidate, failure: str, notice: str, *, to_morning: bool) -> bool:
+        """作れなかった依頼を閉じ、Telegram の依頼なら知らせる。明朝へ回したら True。
+
+        同じ記事を待っている、もう片方の依頼も、作り直さずに一緒に閉じる(GH#828)。外のアプリの
+        依頼だけなら、明朝へ回さず、知らせない。
+        """
+        closed = close_failed_dig(
+            conn, candidate.item_id, candidate.now_started_at, failure, to_morning=to_morning
+        )
+        if closed or (candidate.now_started_at is not None and not to_morning):
+            _notify_now(config, api, logger, run_id, notice.format(item_id=candidate.item_id))
+        return closed and to_morning
+
     completed = True
     review_ledger_failed = False
     deferred_after_ledger_failure = 0
-    while has_now_requests(conn):  # 無ければ dig.lock を取りに行かない(朝の段と競わない)
+    # 依頼が無ければ dig.lock を取りに行かない(朝の段と競わない)
+    while has_now_requests(conn) or has_outside_requests(conn):
         with _dig_lock(conn, "dig-now") as acquired:
             if not acquired:
                 if review_ledger_failed:
@@ -608,7 +639,7 @@ def _run_dig_now_locked(
             day = today_jst()  # 1 件ごとの暦日(ノートの名前と、同じ日に 2 回掘らない判定)
             conn.execute("BEGIN IMMEDIATE")
             try:
-                candidate = claim_now_request(conn)
+                candidate = claim_now_request(conn) or claim_outside_request(conn)
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
@@ -620,19 +651,17 @@ def _run_dig_now_locked(
             )
         if candidate is None:
             break
-        assert candidate.now_started_at is not None  # claim_now_request が付けた印
         log_extra = {"run_id": run_id, "stage": "dig-now", "item_id": candidate.item_id}
         if review_ledger_failed:
-            if close_now_request(
-                conn, candidate.item_id, candidate.now_started_at, to_morning=True
-            ):
+            if give_up(candidate, "review_ledger", _NOW_FAILED, to_morning=True):
                 deferred_after_ledger_failure += 1
-                _notify_now(
-                    config, api, logger, run_id, _NOW_FAILED.format(item_id=candidate.item_id)
-                )
             continue
         if dug_today:
-            close_now_request(conn, candidate.item_id, candidate.now_started_at, to_morning=False)
+            finish_outside_request(conn, candidate.item_id)
+            if candidate.now_started_at is not None:
+                close_now_request(
+                    conn, candidate.item_id, candidate.now_started_at, to_morning=False
+                )
             logger.info("今日もう掘った item の今すぐの依頼を、作らずに閉じた", extra=log_extra)
             continue
         if not has_material(candidate.body, config) and refetchable(candidate.canonical_url):
@@ -641,22 +670,12 @@ def _run_dig_now_locked(
                 http = HttpClient()
             refetched = _refetch_body(conn, config, http, candidate, logger, log_extra)
             if refetched is None:
-                close_now_request(
-                    conn, candidate.item_id, candidate.now_started_at, to_morning=False
-                )
-                _notify_now(
-                    config,
-                    api,
-                    logger,
-                    run_id,
-                    _NOW_REFETCH_FAILED.format(item_id=candidate.item_id),
-                )
+                give_up(candidate, "refetch_failed", _NOW_REFETCH_FAILED, to_morning=False)
                 continue
             candidate = refetched
         if not has_material(candidate.body, config):
-            close_now_request(conn, candidate.item_id, candidate.now_started_at, to_morning=False)
             logger.warning("本文が無いため、今すぐの依頼を作らずに閉じた", extra=log_extra)
-            _notify_now(config, api, logger, run_id, _NOW_NO_BODY.format(item_id=candidate.item_id))
+            give_up(candidate, "no_body", _NOW_NO_BODY, to_morning=False)
             continue
         try:
             result_id = _dig_one(
@@ -676,12 +695,7 @@ def _run_dig_now_locked(
                 exc_info=True,
             )
             failures.append(f"item {candidate.item_id}: {type(e).__name__}")
-            if close_now_request(
-                conn, candidate.item_id, candidate.now_started_at, to_morning=True
-            ):
-                _notify_now(
-                    config, api, logger, run_id, _NOW_FAILED.format(item_id=candidate.item_id)
-                )
+            give_up(candidate, type(e).__name__, _NOW_FAILED, to_morning=True)
             if isinstance(e, _ReviewLedgerError):
                 review_ledger_failed = True
             continue
@@ -700,7 +714,7 @@ def _run_dig_now_locked(
         _run_investigations(conn, config, engine_factory, api, logger, run_id, vault, http, x_read)
     )
 
-    if api is None and (has_unsent_cards(conn) or has_unsent_investigations(conn)):
+    if api is None and (has_cards_to_send(conn) or has_unsent_investigations(conn)):
         logger.warning(
             "Telegram 未設定のため、概要カードは未送信のまま",
             extra={"run_id": run_id, "stage": "dig-now"},
@@ -840,7 +854,7 @@ def _publish_and_send(
     if (
         made is not None
         and awaits_publishing(conn, made.table, made.id)
-        and (made.table == "dig_results" or investigation_to_telegram(conn, made.id))
+        and for_telegram(conn, made.table, made.id)
     ):
         _notify_now(config, api, logger, run_id, made.unsaved_notice)
     return failures
@@ -978,7 +992,7 @@ def _select_from_digest(
     積まない(行は生成物の記帳と同じトランザクションで足す。_record_digest_pick)。
     """
     rows = conn.execute(
-        """
+        f"""
         SELECT i.id AS item_id,
                i.title, i.author, i.published_at, i.canonical_url,
                d.extracted_text, d.language,
@@ -995,6 +1009,7 @@ def _select_from_digest(
         WHERE g.digest_date = ? AND g.delivery_status = 'sent'
           AND NOT EXISTS (SELECT 1 FROM dig_queue q WHERE q.item_id = i.id)
           AND NOT EXISTS (SELECT 1 FROM dig_results r WHERE r.item_id = i.id)
+          AND NOT {outside_running("i.id")}
         ORDER BY listed.key
         """,
         (day,),
@@ -1167,14 +1182,17 @@ def _dig_one(
     # 接続は autocommit のため、台帳とキューの原子性は明示トランザクションで作る
     conn.execute("BEGIN IMMEDIATE")
     try:
+        telegram, settled = True, False
+        if candidate.outside:  # 作っている間に、Telegram からも頼まれていれば送る(GH#828)
+            telegram, settled = settle_outside_dig(conn, candidate.item_id, candidate.angle)
         result_id = conn.execute(
             """
             INSERT INTO dig_results
               (item_id, run_id, note_name, source_note_name, angle, card_text,
                card_json, note_markdown, kept_note_markdown, source_note_markdown,
                translation_ja, bilingual_language, review_status, review_findings,
-               review_cost_usd, on_demand, dig_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               review_cost_usd, on_demand, dig_date, telegram)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 candidate.item_id,
@@ -1194,9 +1212,13 @@ def _dig_one(
                 review.cost_usd if review is not None else 0.0,
                 int(candidate.on_demand),
                 day,
+                int(telegram),
             ),
         ).lastrowid
-        if candidate.from_digest:
+        finish_outside_request(conn, candidate.item_id)
+        if candidate.outside:
+            done = int(settled)
+        elif candidate.from_digest:
             done = _record_digest_pick(conn, candidate.item_id)
         else:
             # compare-and-set: 生成中(分オーダー)に poller がこの行を更新していたら

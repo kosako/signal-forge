@@ -172,6 +172,16 @@ def awaits_publishing(
     return conn.execute(query, (row_id,)).fetchone() is not None
 
 
+def for_telegram(
+    conn: sqlite3.Connection,
+    table: Literal["dig_results", "news_investigations"],
+    row_id: int,
+) -> bool:
+    """その件を Telegram に送るか。外のアプリからだけ頼まれた件は送らない(GH#827・GH#828)。"""
+    query = f"SELECT telegram FROM {table} WHERE id = ?"
+    return bool(conn.execute(query, (row_id,)).fetchone()[0])
+
+
 def _dig_note_unit(
     conn: sqlite3.Connection,
     config: Config,
@@ -357,7 +367,7 @@ def _send_pending_cards(
         "SELECT r.id, r.item_id, r.card_text, i.canonical_url,"
         " r.translation_ja IS NOT NULL AS has_translation FROM dig_results r "
         "JOIN items i ON i.id = r.item_id "
-        "WHERE r.message_id IS NULL AND r.published_at IS NOT NULL "
+        "WHERE r.message_id IS NULL AND r.published_at IS NOT NULL AND r.telegram = 1 "
         f"AND NOT {withdrawn_item('r.item_id')} AND r.id > :after ORDER BY r.id LIMIT 1",
     ):
         # 🔗 元記事 / 📖 詳しく(GH#141。スマホの Telegram で完結させる)と ✅ 読んだ(GH#398)。

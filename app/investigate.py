@@ -317,14 +317,6 @@ def close_failed(conn: sqlite3.Connection, investigation_id: int, failure: str) 
     return any(row["telegram"] for row in closed)
 
 
-def to_telegram(conn: sqlite3.Connection, investigation_id: int) -> bool:
-    """作り終えた調査を Telegram に送るか(GH#827)。"""
-    row = conn.execute(
-        "SELECT telegram FROM news_investigations WHERE id = ?", (investigation_id,)
-    ).fetchone()
-    return bool(row["telegram"])
-
-
 def record_generated(
     conn: sqlite3.Connection, investigation_id: int, generated: GeneratedInvestigation
 ) -> None:

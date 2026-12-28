@@ -95,6 +95,8 @@ OPEN_WORK: dict[str, str] = {
     " AND skip_reason IS NOT 'withdrawn'",
     "dig_queue": f"(item_id {_ITEMS} OR item_id {_LINKED})"
     " AND (status = 'queued' OR coalesce(now_requested_at, now_started_at) IS NOT NULL)",
+    "dig_outside_requests": f"(item_id {_ITEMS} OR item_id {_LINKED})"
+    " AND status IN ('requested', 'running')",
     "news_investigations": "status IN ('requested', 'running')"
     f" AND (id {_INVESTIGATIONS} OR EXISTS"
     f" (SELECT 1 FROM json_each(item_ids) AS material WHERE material.value {_LINKED}))",
