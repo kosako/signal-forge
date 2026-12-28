@@ -640,3 +640,69 @@ def test_command_tells_that_it_can_be_resumed(conn, config, items, monkeypatch) 
     assert (result.exit_code, result.stdout) == (1, "")
     assert "同じ入力でやり直せば" in result.stderr
     assert is_kept(conn, 1)
+
+
+# --- 深掘り(GH#828)---
+
+
+def outside_digs(conn) -> list[tuple]:
+    return [tuple(row) for row in conn.execute("SELECT item_id, status FROM dig_outside_requests")]
+
+
+def add_body(conn, item_id: int = 1) -> None:
+    conn.execute(
+        "INSERT INTO documents (item_id, extracted_text, language, extraction_status, expires_at)"
+        " VALUES (?, ?, 'ja', 'ok', '2099-01-01T00:00:00Z')",
+        (item_id, "本文。" * 100),
+    )
+
+
+def test_dig_is_requested_without_touching_the_telegram_queue(conn, config, items) -> None:
+    add_body(conn)
+    assert send(conn, config, op("1", "dig"), op("2", "dig")) == [OK] * 2
+    assert outside_digs(conn) == [(1, "requested")]
+    assert conn.execute("SELECT count(*) FROM dig_queue").fetchone()[0] == 0
+    assert entry(conn, config, "article:1")["dig_request"]["state"] == "accepted"
+
+    conn.execute("UPDATE dig_outside_requests SET status = 'failed', failure = 'x'")
+    assert send(conn, config, op("1", "dig")) == [OK]  # 送り直しは、前の結果だけを返す
+    assert outside_digs(conn) == [(1, "failed")]
+    assert send(conn, config, op("3", "dig")) == [OK]
+    assert outside_digs(conn) == [(1, "requested")]
+
+
+@pytest.mark.parametrize("queue", ["done", "queued"])
+def test_dig_of_an_article_already_dug_is_accepted_without_a_request(
+    conn, config, items, queue
+) -> None:
+    add_body(conn)
+    conn.execute(
+        "INSERT INTO dig_queue (item_id, status, source) VALUES (1, ?, 'bookmark')", (queue,)
+    )
+    day = NOW.astimezone(module.JST).date().isoformat()
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text, dig_date, telegram)"
+        " VALUES (1, 'n', 'カード', ?, 0)",
+        (day,),
+    )
+    assert send(conn, config, op("1", "dig")) == [OK]
+    assert outside_digs(conn) == []
+    assert conn.execute("SELECT telegram FROM dig_results").fetchone()[0] == 0
+
+
+def test_dig_is_refused_with_the_reason(conn, config, items, monkeypatch) -> None:
+    off = replace(config, dig=DigConfig(daily_cap=0))
+    assert send(conn, off, op("1", "dig")) == [("refused", "disabled")]
+    conn.execute("UPDATE items SET canonical_url = 'https://x.com/i/web/status/42' WHERE id = 1")
+    assert send(conn, config, op("2", "dig")) == [("refused", "unavailable")]
+    add_body(conn)
+    real = module.not_listed
+
+    def withdrawn(*args, **kwargs):
+        listed_before = real(*args, **kwargs)
+        conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 1)")
+        return listed_before
+
+    monkeypatch.setattr(module, "not_listed", withdrawn)
+    assert send(conn, config, op("3", "dig")) == [("refused", "withdrawn")]
+    assert outside_digs(conn) == []

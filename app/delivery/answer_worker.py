@@ -26,7 +26,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
 
-from app.dig import has_now_requests, has_unsent_cards
+from app.dig import has_now_requests, has_outside_requests, has_unsent_cards
 from app.dig_answer import has_pending, has_unsent
 from app.dig_take import has_unrecorded_take
 from app.investigate_ledger import has_investigation_requests, has_unsent_investigations
@@ -149,7 +149,9 @@ class DigNowWorker(_ChildWorker):
     subcommand = "dig-now"
 
     def _has_pending(self, conn: sqlite3.Connection) -> bool:
-        return has_now_requests(conn) or has_investigation_requests(conn)
+        return (
+            has_now_requests(conn) or has_outside_requests(conn) or has_investigation_requests(conn)
+        )
 
     def _has_unsent(self, conn: sqlite3.Connection) -> bool:
         return has_unsent_cards(conn) or has_unsent_investigations(conn)

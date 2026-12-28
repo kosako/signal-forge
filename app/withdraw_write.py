@@ -31,6 +31,8 @@ _CLOSED = {
     "dig_queue": "status = CASE status WHEN 'queued' THEN 'passed' ELSE status END,"
     " now_requested_at = NULL, now_started_at = NULL,"
     " updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
+    "dig_outside_requests": "status = 'failed', failure = 'withdrawn',"
+    " finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
     "news_investigations": "status = 'failed', failure = 'withdrawn',"
     " finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
     # 証拠が無ければ、「↩️ 戻す」を押しても重みが 0 のままで、LLM にも名前を渡さない

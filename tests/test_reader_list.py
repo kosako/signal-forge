@@ -287,6 +287,9 @@ CHANGES = [
     ("INSERT INTO item_notes (item_id, note) VALUES (1, 'ひとこと')", {"article:1"}),
     ("INSERT INTO digest_notes (digest_id, note) VALUES (1, 'ひとこと')", {"digest:1"}),
     # 🔖 で並んだだけの記事は、依頼に数えない
+    ("INSERT INTO dig_outside_requests (item_id) VALUES (2)", {"article:2"}),
+    ("UPDATE dig_outside_requests SET status = 'failed'", {"article:2"}),
+    ("UPDATE dig_outside_requests SET status = 'done'", {"article:2"}),
     ("INSERT INTO dig_queue (item_id, source) VALUES (2, 'digest')", set()),
     ("UPDATE dig_queue SET now_requested_at = '2026-12-26T01:00:00Z'", {"article:2"}),
     ("UPDATE dig_queue SET now_started_at = '2026-12-26T01:01:00Z'", {"article:2"}),
@@ -738,6 +741,24 @@ def test_request_states(conn, config) -> None:
     assert requests()[0] == state("accepted", "2026-12-25T13:05:00Z")
     conn.execute("UPDATE dig_queue SET status = 'done'")
     assert requests()[0] is None
+
+    # 外のアプリからの深掘り。Telegram でも頼んであれば、作り始めた方か、Telegram の依頼を出す
+    outside, queued = "2026-12-25T13:20:00Z", "2026-12-25T13:21:00Z"
+    conn.execute(
+        "INSERT INTO dig_outside_requests (item_id, requested_at) VALUES (2, ?)", (outside,)
+    )
+    expected = {
+        "requested": ("accepted", "accepted"),
+        "running": ("making", "making"),
+        "failed": ("failed", "accepted"),
+        "done": (None, "accepted"),
+    }
+    for status, (alone, both) in expected.items():
+        conn.execute("UPDATE dig_outside_requests SET status = ?", (status,))
+        assert requests()[0] == (alone and state(alone, outside))
+        conn.execute("UPDATE dig_queue SET status = 'queued', requested_at = ?", (queued,))
+        assert requests()[0] == state(both, outside if status == "running" else queued)
+        conn.execute("UPDATE dig_queue SET status = 'done'")
 
     # 和訳: 頼み直したら、前の失敗ではなく新しい依頼の状態になる
     ask = (

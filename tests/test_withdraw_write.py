@@ -443,6 +443,19 @@ def test_the_request_to_dig_is_closed(conn, queue, after) -> None:
 
 
 @pytest.mark.parametrize("status", ["requested", "running", "done", "failed"])
+def test_an_unfinished_dig_for_the_outside_app_is_closed(conn, status) -> None:
+    items = [mixed.add_item(conn, TARGET), mixed.add_item(conn, CONTROL)]
+    conn.executemany(
+        "INSERT INTO dig_outside_requests (item_id, status) VALUES (?, ?)",
+        [(item, status) for item in items],
+    )
+    write(conn, items=items[:1])
+    found = conn.execute("SELECT status, failure FROM dig_outside_requests ORDER BY item_id")
+    closed = ("failed", "withdrawn") if status in ("requested", "running") else (status, None)
+    assert [tuple(row) for row in found] == [closed, (status, None)]
+
+
+@pytest.mark.parametrize("status", ["requested", "running", "done", "failed"])
 def test_an_unfinished_investigation_is_closed(conn, status) -> None:
     item, other = mixed.add_item(conn, TARGET), mixed.add_item(conn, CONTROL)
     for used in (item, other):

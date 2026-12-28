@@ -249,6 +249,7 @@ class _Reader:
                 " UNION SELECT item_id FROM dig_queue"
                 " WHERE status = 'queued'"
                 " AND (requested_at IS NOT NULL OR now_requested_at IS NOT NULL)"
+                " UNION SELECT item_id FROM dig_outside_requests WHERE status <> 'done'"
             )
         }
         rows = self._conn.execute(
@@ -386,8 +387,20 @@ class _Reader:
     # --- 依頼の状態 ---
 
     def _dig_requests(self) -> dict[int, dict]:
-        """終わっていない深掘りの依頼。🔖 で自動で並んだだけの記事は、依頼に数えない。"""
-        return {
+        """終わっていない深掘りの依頼と、作れなかった外のアプリからの依頼(GH#828)。
+
+        🔖 で自動で並んだだけの記事は、依頼に数えない。両方から頼んであれば、作り始めた方を出し、
+        どちらもまだなら Telegram の依頼を出す。
+        """
+        outside = {
+            row["item_id"]: {"state": _STATES[row["status"]], "requested_at": row["requested_at"]}
+            for row in self._conn.execute(
+                "SELECT item_id, status, requested_at FROM dig_outside_requests"
+                " WHERE status <> 'done'"
+            )
+        }
+        making = {i: request for i, request in outside.items() if request["state"] == "making"}
+        queued = {
             row["item_id"]: {
                 # 今すぐの作成中にパスして頼み直すと、前の作り始めの印だけが残る
                 "state": "making"
@@ -401,6 +414,7 @@ class _Reader:
                 " AND (requested_at IS NOT NULL OR now_requested_at IS NOT NULL)"
             )
         }
+        return outside | queued | making
 
     def _translation_requests(self) -> dict[int, dict]:
         """記事ごとの最新の和訳の依頼。

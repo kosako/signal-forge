@@ -263,11 +263,14 @@ class DigCandidate:
     # ときに、その印のままの依頼だけを閉じる照合に使う
     on_demand: bool = False
     now_started_at: str | None = None
+    # 外のアプリからの依頼(GH#828。dig_outside_requests)。待っているキューの行が無ければ、
+    # キューの値は None
+    outside: bool = False
 
 
 # キューの候補の列(朝の選定と、今すぐの依頼の取り出しが共用する。GH#349・GH#388)。
 # 続けて WHERE と ORDER BY を書く
-_QUEUE_CANDIDATE_SELECT = """
+_CANDIDATE_SELECT = """
     SELECT q.item_id, q.angle, q.requested_at, q.updated_at,
            i.title, i.author, i.published_at, i.canonical_url,
            d.extracted_text, d.language,
@@ -276,7 +279,7 @@ _QUEUE_CANDIDATE_SELECT = """
            (SELECT r.note_name FROM dig_results r
             WHERE r.item_id = q.item_id AND r.published_at IS NOT NULL
             ORDER BY r.id DESC LIMIT 1) AS previous_note_name
-    FROM dig_queue q
+    FROM {source} q
     JOIN items i ON i.id = q.item_id
     LEFT JOIN documents d ON d.item_id = q.item_id
     LEFT JOIN analyses a ON a.id = (
@@ -284,6 +287,15 @@ _QUEUE_CANDIDATE_SELECT = """
         WHERE item_id = q.item_id AND degraded = 0
     )
 """
+_QUEUE_CANDIDATE_SELECT = _CANDIDATE_SELECT.format(source="dig_queue")
+# 外のアプリからの依頼(GH#828)。待っているキューの行があれば、その観点で掘り、一緒に終わらせる
+_OUTSIDE_CANDIDATE_SELECT = _CANDIDATE_SELECT.format(
+    source="""(
+        SELECT o.id, o.item_id, o.status, w.angle, w.requested_at, w.updated_at
+        FROM dig_outside_requests o
+        LEFT JOIN dig_queue w ON w.item_id = o.item_id AND w.status = 'queued'
+    )"""
+)
 
 # その item をその JST の暦日に掘ったか(同じ日に 2 回掘らない。ノートの名前が日付と item で
 # 決まり、衝突するため。Codex P2)。q.item_id と暦日の ? を使う
@@ -295,8 +307,10 @@ _DUG_ON_DAY = """
 """
 
 
-def _queue_candidate(row: sqlite3.Row, *, now_started_at: str | None = None) -> DigCandidate:
-    """_QUEUE_CANDIDATE_SELECT の 1 行から候補を作る。now_started_at があれば今すぐの依頼。"""
+def _queue_candidate(
+    row: sqlite3.Row, *, now_started_at: str | None = None, outside: bool = False
+) -> DigCandidate:
+    """_CANDIDATE_SELECT の 1 行から候補を作る。now_started_at があれば今すぐの依頼。"""
     return DigCandidate(
         item_id=row["item_id"],
         angle=row["angle"],
@@ -313,8 +327,9 @@ def _queue_candidate(row: sqlite3.Row, *, now_started_at: str | None = None) -> 
         summary=row["summary"],
         previous_note_name=row["previous_note_name"],
         fetched_date=row["fetched_date"],
-        on_demand=now_started_at is not None,
+        on_demand=outside or now_started_at is not None,
         now_started_at=now_started_at,
+        outside=outside,
     )
 
 
@@ -444,12 +459,14 @@ def select_from_queue(
     「夜選ぶ → 朝届く」のリズム通り)。
     朝の調査段と夜の未消化一覧の「明朝の予定」が共用する(GH#349。next_morning_plan)。
     `intel dig-now` が取り出した今すぐの依頼(作り始めた印のある行)は選ばない(GH#388。2 回
-    作らない。途中で止まった依頼は、次の `intel dig-now` が明朝へ回してから選ばれる)。
+    作らない。途中で止まった依頼は、次の `intel dig-now` が明朝へ回してから選ばれる)。外のアプリの
+    依頼で作っている途中の item も同じ(GH#828)。
     """
     rows = conn.execute(
         _QUEUE_CANDIDATE_SELECT
         + f"""
         WHERE q.status = 'queued' AND q.now_started_at IS NULL AND NOT {_DUG_ON_DAY}
+          AND NOT {outside_running("q.item_id")}
         ORDER BY (q.requested_at IS NULL), q.requested_at DESC, q.enqueued_at DESC
         """,
         (day,),
@@ -580,11 +597,16 @@ def request_dig_now(
     config: Config,
     item_id: int,
     day: str,
-    callback_id: str,
+    callback_id: str | None,
     *,
     from_backlog: bool,
+    telegram: bool = True,
 ) -> NowRequestOutcome:
     """今すぐの依頼を受け付ける(GH#388。設計 06 §3)。day は押した日(JST の暦日)。
+
+    telegram=False は外のアプリからの依頼(GH#828。設計 07 §11。callback_id は None)。判定は同じで、
+    キューには積まず dig_outside_requests に残す。キューの依頼が待っていても残し、どちらかが
+    作った結果で一緒に閉じる。
 
     callback_id は押した callback の id。受け付けたとき(受け付け済み・作成中と答えたときも)に行に
     残し(依頼を閉じても消さない)、同じ callback の再配達(答えた後、offset を保存する前に poller が
@@ -598,8 +620,9 @@ def request_dig_now(
     - queued: 依頼の印だけを付け、updated_at・観点・requested_at は変えない。朝の生成中にその
       item を掘っていても、done 化の compare-and-set を外さない(朝のカードで依頼が満たされ、
       done 化が依頼の印も閉じる)
-    - done: 掘り直さない(書かない)。送れていないカードがあれば unsent と答え、呼び出し側が
-      `intel dig-now` を起動して公開・送信を進める(GH#730)
+    - done: 掘り直さない。送れていないカードがあれば unsent と答え、呼び出し側が
+      `intel dig-now` を起動して公開・送信を進める(GH#730)。外のアプリの依頼だけで掘ったカードは、
+      ここで送る側に変えて unsent にする(passed と、今日もう掘った item も同じ)
     requested_at は付けない。作れなかったときに `intel dig-now` が付けて、明朝の深掘りの
     ①(リプライ指定)へ回す(close_now_request)。
     from_backlog = 未消化一覧のボタンか。そうなら、状態を変える操作(足す・passed から戻す)に
@@ -622,13 +645,15 @@ def request_dig_now(
     waiting = queue is not None and (
         queue["now_started_at"] is not None or queue["now_requested_at"] is not None
     )
-    if queue is not None and queue["now_callback_id"] == callback_id:
+    if telegram and queue is not None and queue["now_callback_id"] == callback_id:
         return "duplicate"
     if is_withdrawn_item(conn, item_id):
-        return "duplicate" if waiting else "withdrawn"
+        return "duplicate" if telegram and waiting else "withdrawn"
+    if telegram and status != "queued" and _send_outside_card(conn, item_id):
+        return "unsent"
     if status == "done":
         return "unsent" if has_unsent_cards(conn, item_id) else "done"
-    if waiting:
+    if telegram and waiting:
         # 受け付け済み・作成中と答えた callback の id も残す。残さないと、その callback の再配達が
         # 先の依頼を閉じた後に届いたとき、新しい依頼になる
         conn.execute(
@@ -636,10 +661,12 @@ def request_dig_now(
         )
         return "running" if queue["now_started_at"] is not None else "pending"
     if dug_on(conn, item_id, day):
-        return "dug_today"
+        return "unsent" if telegram and _send_outside_card(conn, item_id) else "dug_today"
     # 本文が消えた記事も、リンク先から取り直せるなら受け付ける(`intel dig-now` が取り直す。GH#446)
     if not has_material(item["extracted_text"], config) and not refetchable(item["canonical_url"]):
         return "no_body"
+    if not telegram:
+        return _request_outside(conn, item_id)
     if queue is None:
         conn.execute(
             "INSERT INTO dig_queue (item_id, status, source, now_requested_at, now_callback_id,"
@@ -664,6 +691,115 @@ def request_dig_now(
     return "accepted"
 
 
+def _send_outside_card(conn: sqlite3.Connection, item_id: int) -> bool:
+    """最後の深掘りが外のアプリの依頼だけで作ったものなら、カードを送る側に変える。"""
+    return (
+        conn.execute(
+            "UPDATE dig_results SET telegram = 1 WHERE telegram = 0 "
+            "AND id = (SELECT max(id) FROM dig_results WHERE item_id = ?)",
+            (item_id,),
+        ).rowcount
+        == 1
+    )
+
+
+def _request_outside(conn: sqlite3.Connection, item_id: int) -> NowRequestOutcome:
+    """外のアプリからの依頼を残す。終わった依頼(作れなかったものなど)は、同じ行で受け付け直す。"""
+    row = conn.execute(
+        "SELECT status FROM dig_outside_requests WHERE item_id = ?", (item_id,)
+    ).fetchone()
+    if row is not None and row["status"] in ("requested", "running"):
+        return "pending" if row["status"] == "requested" else "running"
+    conn.execute(
+        "INSERT INTO dig_outside_requests (item_id) VALUES (?) "
+        f"ON CONFLICT (item_id) DO UPDATE SET status = 'requested', requested_at = {_NOW}, "
+        "started_at = NULL, finished_at = NULL, failure = NULL",
+        (item_id,),
+    )
+    return "accepted"
+
+
+def outside_running(item: str) -> str:
+    """item の列の記事を、外のアプリの依頼で作っている途中かを見る SQL の条件。"""
+    return (
+        "EXISTS (SELECT 1 FROM dig_outside_requests AS outside"
+        f" WHERE outside.item_id = {item} AND outside.status = 'running')"
+    )
+
+
+def has_outside_requests(conn: sqlite3.Connection) -> bool:
+    """外のアプリからの依頼で、作っていないものか、作り始めた印の残ったものがあるか(GH#828)。
+
+    has_now_requests と同じく `intel dig-now` を起動する合図。取り下げた記事の依頼は作らない。
+    """
+    return (
+        conn.execute(
+            "SELECT 1 FROM dig_outside_requests WHERE status = 'running' OR "
+            f"(status = 'requested' AND NOT {withdrawn_item('dig_outside_requests.item_id')}) "
+            "LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
+def claim_outside_request(conn: sqlite3.Connection) -> DigCandidate | None:
+    """最も早く受け付けた外のアプリからの依頼を 1 件取り出し、作り始めた印を付ける(GH#828)。
+
+    claim_now_request と同じ約束で呼ぶ。
+    """
+    row = conn.execute(
+        _OUTSIDE_CANDIDATE_SELECT
+        + f"WHERE q.status = 'requested' AND NOT {withdrawn_item('q.item_id')} "
+        "ORDER BY (SELECT requested_at FROM dig_outside_requests WHERE id = q.id), q.id LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return None
+    conn.execute(
+        f"UPDATE dig_outside_requests SET status = 'running', started_at = {_NOW} "
+        "WHERE item_id = ?",
+        (row["item_id"],),
+    )
+    return _queue_candidate(row, outside=True)
+
+
+def interrupted_outside_requests(conn: sqlite3.Connection) -> list[int]:
+    """作り始めた印が残った、外のアプリからの依頼の item id(interrupted_now_requests と同じ)。"""
+    rows = conn.execute(
+        "SELECT item_id FROM dig_outside_requests WHERE status = 'running' ORDER BY id"
+    )
+    return [row["item_id"] for row in rows]
+
+
+def fail_outside_request(conn: sqlite3.Connection, item_id: int, failure: str) -> None:
+    """作れなかった記事を待っている、外のアプリからの依頼を閉じる。明朝には回さない(GH#828)。"""
+    conn.execute(
+        "UPDATE dig_outside_requests SET status = 'failed', failure = ?, "
+        f"finished_at = {_NOW} WHERE item_id = ? AND status IN ('requested', 'running')",
+        (failure[:200], item_id),
+    )
+
+
+def finish_outside_request(conn: sqlite3.Connection, item_id: int) -> None:
+    """掘り終えた記事の、外のアプリからの依頼を閉じる。どの経路で掘っても満たされる(GH#828)。"""
+    conn.execute(
+        "UPDATE dig_outside_requests SET status = 'done', failure = NULL, "
+        f"finished_at = {_NOW} WHERE item_id = ? AND status <> 'done'",
+        (item_id,),
+    )
+
+
+def asked_on_telegram(conn: sqlite3.Connection, item_id: int) -> bool:
+    """Telegram からの依頼(リプライ指定か ⚡)が待っているか。🔖 で自動で並んだだけなら False。"""
+    return (
+        conn.execute(
+            "SELECT 1 FROM dig_queue WHERE item_id = ? AND status = 'queued' "
+            "AND (requested_at IS NOT NULL OR now_requested_at IS NOT NULL)",
+            (item_id,),
+        ).fetchone()
+        is not None
+    )
+
+
 def has_now_requests(conn: sqlite3.Connection) -> bool:
     """作っていない今すぐの依頼か、作り始めた印の残った行があるか。
 
@@ -686,6 +822,7 @@ def now_requests_ahead(conn: sqlite3.Connection, item_id: int) -> int:
     今すぐの深掘りは 1 件ずつ順に作る(claim_now_request)ので、後ろの依頼は前の件の分だけ待つ。
     数える順は claim_now_request と同じ(受け付けた時刻、同じ秒は行の id)。待っている依頼の無い
     item(作り始めた・閉じた)は 0。受け付けの状態の確認と同じトランザクションの中で呼ぶ。
+    外のアプリの依頼(GH#828)は後に作るので、作っている途中の 1 件だけを数える。
     """
     row = conn.execute(
         "SELECT id, now_requested_at FROM dig_queue "
@@ -696,11 +833,12 @@ def now_requests_ahead(conn: sqlite3.Connection, item_id: int) -> int:
     if row is None:
         return 0
     return conn.execute(
-        "SELECT count(*) FROM dig_queue WHERE item_id != ? AND ("
+        "SELECT count(*) + (SELECT count(*) FROM dig_outside_requests"
+        "   WHERE status = 'running' AND item_id != ?) FROM dig_queue WHERE item_id != ? AND ("
         "  now_started_at IS NOT NULL"
         "  OR (status = 'queued' AND now_requested_at IS NOT NULL"
         "      AND (now_requested_at < ? OR (now_requested_at = ? AND id < ?))))",
-        (item_id, row["now_requested_at"], row["now_requested_at"], row["id"]),
+        (item_id, item_id, row["now_requested_at"], row["now_requested_at"], row["id"]),
     ).fetchone()[0]
 
 
@@ -710,10 +848,12 @@ def has_unsent_cards(conn: sqlite3.Connection, item_id: int | None = None) -> bo
     朝の調査段と今すぐの深掘りが再開を決めるのに使い、poller は `intel dig-now` を起動して送り
     直す合図にする(GH#388)。今すぐの依頼を朝の段が引き受けて作った分(on_demand = 0)も、
     送れなかったら朝を待たずに送り直すため、作った経路を問わない。取り下げた記事の分は送らない。
+    外のアプリの依頼だけで作った分(telegram = 0。GH#828)は、ノートを公開するまでを数える。
     """
     return (
         conn.execute(
             "SELECT 1 FROM dig_results WHERE message_id IS NULL "
+            "AND (telegram = 1 OR published_at IS NULL) "
             f"AND item_id = coalesce(?, item_id) AND NOT {withdrawn_item('dig_results.item_id')} "
             "LIMIT 1",
             (item_id,),
@@ -786,7 +926,10 @@ def close_now_request(
 
 
 def dig_now_marked(conn: sqlite3.Connection, item_ids: Iterable[int]) -> set[int]:
-    """今すぐのボタンに ✓ を付ける item(依頼を受け付けた・作っている・掘り終えた。GH#388)。"""
+    """今すぐのボタンに ✓ を付ける item(依頼を受け付けた・作っている・掘り終えた。GH#388)。
+
+    最後の深掘りが外のアプリの依頼だけで作ったものなら付けない(押せばカードが届く。GH#828)。
+    """
     ids = list(dict.fromkeys(item_ids))
     if not ids:
         return set()
@@ -796,7 +939,9 @@ def dig_now_marked(conn: sqlite3.Connection, item_ids: Iterable[int]) -> set[int
         for row in conn.execute(
             "SELECT item_id FROM dig_queue "
             f"WHERE item_id IN ({placeholders}) "
-            "  AND (now_requested_at IS NOT NULL OR status = 'done')",
+            "  AND (now_requested_at IS NOT NULL OR (status = 'done' AND coalesce("
+            "    (SELECT telegram FROM dig_results WHERE item_id = dig_queue.item_id"
+            "     ORDER BY id DESC LIMIT 1), 1) = 1))",
             ids,
         )
     }

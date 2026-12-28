@@ -62,6 +62,7 @@ NO_TEXT = {
     "collect_runs": "status",
     "dig_backlog_messages": "old_item_ids",
     "dig_questions": "request status kind",
+    "dig_outside_requests": "status failure",
     "dig_queue": "status source now_callback_id",
     "dig_results": "run_id review_status bilingual_language",
     "dig_review_calls": "run_id model",

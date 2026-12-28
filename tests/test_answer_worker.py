@@ -276,6 +276,35 @@ def test_dig_now_worker_sweeps_pending_requests(conn, tmp_path, started, status,
     assert len(popen.calls) == int(starts)
 
 
+@pytest.mark.parametrize(
+    ("status", "starts"),
+    [("requested", True), ("running", True), ("done", False), ("failed", False)],
+)
+def test_dig_now_worker_sweeps_outside_requests(conn, tmp_path, status, starts) -> None:
+    popen = FakePopen()
+    conn.execute("INSERT INTO dig_outside_requests (item_id, status) VALUES (1, ?)", (status,))
+    conn.commit()
+
+    DigNowWorker(tmp_path, popen=popen).sweep(conn, logger)
+
+    assert len(popen.calls) == int(starts)
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_dig_now_worker_stops_after_a_dig_not_for_telegram(conn, tmp_path, published) -> None:
+    popen = FakePopen()
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, card_text, telegram, published_at)"
+        " VALUES (1, 'n', 'カード', 0, ?)",
+        ("2026-12-29T00:00:00Z" if published else None,),
+    )
+    conn.commit()
+
+    DigNowWorker(tmp_path, popen=popen).sweep(conn, logger)
+
+    assert len(popen.calls) == int(not published)  # ノートの保存は続け、送る分は待たない
+
+
 def test_dig_now_worker_restarts_after_child_exits_while_requests_remain(conn, tmp_path) -> None:
     # 朝バッチの dig 段の間に起動した子は何もせず終わり、依頼が残る。次の周期に起動し直す
     popen = FakePopen()
