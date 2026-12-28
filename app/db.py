@@ -73,6 +73,18 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def each_row(conn: sqlite3.Connection, sql: str) -> Iterator[sqlite3.Row]:
+    """1 行を処理するたびに、次の行を選び直して返す。
+
+    前の行の送信や書き出しを待つ間に、sql の条件から外れた行(取り下げた記事など)を返さないため。
+    sql は id の列を持ち、id が :after より大きい行を id の順に選ぶ(使うのは最初の 1 行)。
+    """
+    after = 0
+    while (row := conn.execute(sql, {"after": after}).fetchone()) is not None:
+        yield row
+        after = row["id"]
+
+
 def is_transient_db_error(e: BaseException) -> bool:
     """DB のロック競合(busy_timeout 超過の "database is locked" など)か。待てば解ける。
 

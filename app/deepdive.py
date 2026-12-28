@@ -116,6 +116,7 @@ from app.dig_publish import (
     DigError,
     _publish_pending_notes,
     _send_pending_cards,
+    awaits_publishing,
 )
 from app.dig_publish import (
     _PublishLock as _PublishLock,
@@ -147,7 +148,7 @@ from app.note_body import BILINGUAL_LEAD, EXPLAINER_TAIL
 from app.prompting import fill_template, sanitize, sanitize_body
 from app.vault_dir import DEEPDIVE_FOLDER
 from app.vault_guard import VaultGuard
-from app.withdrawals import is_withdrawn_url
+from app.withdrawals import is_withdrawn_url, withdrawn_item
 
 # レビューには手引きを入れない(GH#381)。元記事との食い違いだけを見る役で、文の書き方を指摘の
 # 対象にしない(手引きを渡すと、書き方の好みが事実の指摘に混ざりうる)
@@ -409,7 +410,8 @@ def _run_dig_stage_locked(
         failures.extend(_send_pending_cards(conn, config, api, logger, run_id))
     else:
         pending = conn.execute(
-            "SELECT count(*) AS n FROM dig_results WHERE message_id IS NULL"
+            "SELECT count(*) AS n FROM dig_results AS r WHERE r.message_id IS NULL"
+            f" AND NOT {withdrawn_item('r.item_id')}"
         ).fetchone()["n"]
         if pending:
             logger.warning(
@@ -843,19 +845,10 @@ def _publish_and_send(
         failures = _publish_pending_notes(conn, config, logger, run_id, vault)
         if api is not None:
             failures.extend(_send_pending_cards(conn, config, api, logger, run_id))
-    if made is not None and _unpublished(conn, made):
+    # カードの送信だけの失敗と、作っている間に取り下げた件は知らせない
+    if made is not None and awaits_publishing(conn, made.table, made.id):
         _notify_now(config, api, logger, run_id, made.unsaved_notice)
     return failures
-
-
-def _unpublished(conn: sqlite3.Connection, made: _Made) -> bool:
-    """その件のノートが未公開のままか(カードの送信だけの失敗は含まない)。"""
-    return (
-        conn.execute(
-            f"SELECT 1 FROM {made.table} WHERE id = ? AND published_at IS NULL", (made.id,)
-        ).fetchone()
-        is not None
-    )
 
 
 def _notify_now(

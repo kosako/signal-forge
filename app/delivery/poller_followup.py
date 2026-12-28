@@ -15,6 +15,7 @@ from app.config import Config
 from app.delivery.answer_worker import DigNowWorker, TranslateWorker
 from app.delivery.poller_backlog import _accept_dig_now
 from app.delivery.poller_common import (
+    WITHDRAWN_ANSWER,
     _answer_best_effort,
     _edit_markup_best_effort,
     _mark_processed_callback,
@@ -28,6 +29,7 @@ from app.delivery.telegram import DeliveryError, TelegramApi, item_card_text
 from app.dig import dig_now_marked
 from app.item_keep import is_kept
 from app.item_translation_ledger import translation_accepted
+from app.withdrawals import is_withdrawn_item
 
 
 def _pressed_followup(config: Config, callback: dict, item_id: int, code: str) -> int | None:
@@ -164,6 +166,9 @@ def _send_followup_detail(
         if _processed_callback_exists(conn, callback_id):
             logger.info("詳しくは送ってある(再配達)", extra=log_extra)
             return False, "📖 返信で送ってあります"
+        if is_withdrawn_item(conn, item_id):
+            logger.info("取り下げた記事の詳しくを破棄", extra=log_extra)
+            return True, WITHDRAWN_ANSWER
         text = item_card_text(conn, item_id)
     except sqlite3.Error as e:
         logger.error(f"詳しくの本文を読めなかった: {type(e).__name__}: {e}", extra=log_extra)

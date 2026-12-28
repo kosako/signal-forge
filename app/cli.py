@@ -305,9 +305,19 @@ def investigate(
         typer.echo(f"{day} の digest に {event} 件目の出来事が無い", err=True)
         raise typer.Exit(code=1)
     digest_id, generation_key, entry = found
-    outcome = request_investigation(conn, digest_id, generation_key, event, entry)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        outcome = request_investigation(conn, digest_id, generation_key, event, entry)
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
     if outcome == "no_sources":
         typer.echo("出来事に材料の記事が無いため、調べられない", err=True)
+        raise typer.Exit(code=1)
+    if outcome in ("withdrawn", "repeated"):
+        typer.echo("取り下げた記事か調査のため、調べられない", err=True)
         raise typer.Exit(code=1)
     if outcome == "done":
         typer.echo("この出来事は調査済み(カードは送ってある)")
@@ -438,6 +448,9 @@ def translate(
             raise
         if outcome == "unavailable":
             typer.echo("和訳しない記事(日本語の記事・X の投稿・本文が無いか短い記事)", err=True)
+            raise typer.Exit(code=1)
+        if outcome in ("withdrawn", "repeated"):
+            typer.echo("取り下げた記事のため、和訳できない", err=True)
             raise typer.Exit(code=1)
         if outcome == "capped":
             typer.echo(

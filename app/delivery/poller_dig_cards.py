@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from app.config import Config
 from app.delivery.answer_worker import AnswerWorker
 from app.delivery.poller_common import (
+    ACCEPTED_BEFORE_WITHDRAWAL_ANSWER,
+    WITHDRAWN_ANSWER,
     _answer_best_effort,
     _edit_markup_best_effort,
     _mark_processed_callback,
@@ -39,6 +41,7 @@ from app.dig_take import (
 )
 from app.item_keep import is_kept
 from app.jst import JST
+from app.withdrawals import is_withdrawn_item
 
 # 深掘りカードのボタン(GH#141)の code → 台帳の request と、受け付けたときの知らせ
 _DIG_REQUESTS = {
@@ -93,6 +96,12 @@ def _record_dig_request(
                 "SELECT 1 FROM dig_questions WHERE dig_result_id = ? AND request = ?",
                 (dig_result_id, request),
             ).fetchone()
+            withdrawn = is_withdrawn_item(conn, card["item_id"])
+            if requested is None and withdrawn:
+                conn.execute("ROLLBACK")
+                logger.info("取り下げた記事の深掘りのボタンを破棄", extra=log_extra)
+                api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
+                return False
             today = now.astimezone(JST).date().isoformat()
             if requested is None and questions_on(conn, today) >= cap:
                 conn.execute("ROLLBACK")
@@ -114,7 +123,9 @@ def _record_dig_request(
         return False
     if not accepted:
         logger.info("受け付け済みの深掘りのボタン(再配達・二重押し)", extra=log_extra)
-        repeated_text = _DIG_REQUEST_REPEATED[failed_notice]
+        repeated_text = (
+            ACCEPTED_BEFORE_WITHDRAWAL_ANSWER if withdrawn else _DIG_REQUEST_REPEATED[failed_notice]
+        )
         _answer_best_effort(api, callback_id, repeated_text, logger, log_extra)
         return True
     logger.info("深掘りのボタンを受け付けた", extra=log_extra)
@@ -130,7 +141,8 @@ def _pressed_dig_card(
     """押されたメッセージが、その深掘りカードとして owner の chat に送ったメッセージなら、その行。
 
     callback_data だけを信じない(GH#141)。行は item_id と、盤面を作り直すための canonical_url と
-    has_translation(🇯🇵 和訳を付けるか。GH#708)。
+    has_translation(🇯🇵 和訳を付けるか。GH#708)。取り下げた記事のカードでも返す。文を作る・送る
+    ボタンを断るのは、受け付ける側が行う(設計 07 §7)。
     """
     message = callback.get("message")
     message_id = message.get("message_id") if isinstance(message, dict) else None
@@ -216,6 +228,12 @@ def _record_dig_discuss(
         conn.execute("BEGIN IMMEDIATE")
         try:
             started = start_discussion(conn, dig_result_id)
+            withdrawn = is_withdrawn_item(conn, card["item_id"])
+            if started and withdrawn:
+                conn.execute("ROLLBACK")
+                logger.info("取り下げた記事の話すのボタンを破棄", extra=log_extra)
+                api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
+                return
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -226,7 +244,8 @@ def _record_dig_discuss(
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
         return
     logger.info("議論を開いた" if started else "議論は開いている(書かない)", extra=log_extra)
-    _answer_best_effort(api, callback_id, _DIG_DISCUSS_ANSWERS[started], logger, log_extra)
+    answer = ACCEPTED_BEFORE_WITHDRAWAL_ANSWER if withdrawn else _DIG_DISCUSS_ANSWERS[started]
+    _answer_best_effort(api, callback_id, answer, logger, log_extra)
 
 
 # 深掘りカードの読んだのボタン(GH#398)の code → 読んだにするか(False = 取り消す)
@@ -458,6 +477,7 @@ def _record_dig_translation(
             (dig_result_id,),
         ).fetchone()
         duplicate = _processed_callback_exists(conn, callback_id)
+        withdrawn = is_withdrawn_item(conn, card["item_id"])
     except sqlite3.Error as e:
         logger.error(f"和訳を読めなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 読み込みに失敗、もう一度")
@@ -466,6 +486,10 @@ def _record_dig_translation(
         logger.info("和訳は送ってある(送らない)", extra=log_extra)
         _answer_best_effort(api, callback_id, _DIG_TRANSLATION_ANSWERS["sent"], logger, log_extra)
         return True
+    if withdrawn:
+        logger.info("取り下げた記事の和訳のボタンを破棄", extra=log_extra)
+        api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
+        return False
     messages = translation_messages(row["translation_ja"] or "")
     if not messages:
         logger.info("和訳の文が無い(保存の期間を過ぎた)", extra=log_extra)

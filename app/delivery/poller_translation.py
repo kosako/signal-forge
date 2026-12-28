@@ -18,6 +18,7 @@ from app.delivery.poller_common import (
 )
 from app.delivery.telegram import TelegramApi
 from app.item_translation_ledger import request_translation
+from app.withdrawals import is_withdrawn_item
 
 # ボタンの答え。固定の文言だけ(記事の題名などを入れない)
 _ANSWERS = {
@@ -27,12 +28,14 @@ _ANSWERS = {
     "unsent": "🇯🇵 和訳を送り直します",
     "done": "🇯🇵 和訳は送ってあります",
     "unavailable": "⚠️ この記事は和訳できません(本文の保存の期間が過ぎました)",
+    "withdrawn": "⚠️ 取り下げた記事のため、和訳できません",
+    "repeated": "🇯🇵 受け付け済みです",
     "capped": "⚠️ 今日の和訳の上限({cap} 件)に達しました。明日また押してください",
 }
 _KICK = frozenset({"accepted", "unsent"})  # intel translate を起動する答え
 # 今ある依頼に当てて答えた callback。その依頼が後で失敗して閉じても、再配達で受け付け直さない
 _RECORDED = frozenset({"accepted", "requested", "running", "unsent"})
-_REFUSED = frozenset({"unavailable", "capped"})  # 断った。依頼は残らない
+_REFUSED = frozenset({"unavailable", "withdrawn", "capped"})  # 断った。依頼は残らない
 
 
 def _record_digest_translation(
@@ -95,11 +98,12 @@ def _accept_translation(
         conn.execute("BEGIN IMMEDIATE")
         try:
             if _processed_callback_exists(conn, callback_id):
-                outcome = None
+                outcome = "repeated"
             else:
                 outcome = request_translation(conn, config, item_id, message_id)
                 if outcome in _RECORDED:
                     _mark_processed_callback(conn, callback_id, "item_translation")
+            withdrawn = is_withdrawn_item(conn, item_id)
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -109,17 +113,13 @@ def _accept_translation(
         logger.error(f"和訳のボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 受け付けに失敗、もう一度押してください")
         return False
-    logger.info(f"和訳のボタン: {outcome or '再配達'}", extra=log_extra)
+    logger.info(f"和訳のボタン: {outcome}", extra=log_extra)
     if outcome in _KICK and translate_worker is not None:
         translate_worker.kick(logger)
-    text = (
-        "🇯🇵 受け付け済みです"
-        if outcome is None
-        else _ANSWERS[outcome].format(cap=config.dig.translation_daily_cap)
-    )
+    text = _ANSWERS[outcome].format(cap=config.dig.translation_daily_cap)
     if outcome in _REFUSED:
         # 依頼が残らないので、応答に失敗したら、処理できなかった操作として後で知らせる
         api.answer_callback_query(callback_id, text=text)
     else:
         _answer_best_effort(api, callback_id, text, logger, log_extra)
-    return True
+    return not withdrawn  # 盤面を差し替えられない失敗で、もう一度押すよう知らせない

@@ -14,9 +14,18 @@ import sqlite3
 from typing import Literal
 
 from app.models import NewsEntry, parse_news_json
+from app.withdrawals import withdrawn_investigation
 
 RequestOutcome = Literal[
-    "accepted", "requested", "running", "unsent", "done", "no_sources", "failed"
+    "accepted",
+    "requested",
+    "running",
+    "unsent",
+    "done",
+    "no_sources",
+    "withdrawn",
+    "repeated",
+    "failed",
 ]
 
 
@@ -33,6 +42,9 @@ def request_investigation(
 
     戻り値は accepted(受け付けた)・requested / running(受け付け済みで、待っている / 作っている)・
     unsent(作り終えたが、公開か送信がまだ)・done(カードを送った)・no_sources(材料の記事が無い)・
+    withdrawn(材料の記事か、その出来事の調査を取り下げた。設計 07 §7)・
+    repeated(取り下げる前に受け付けた依頼の、callback の再配達か、待っている・作っている間の
+    押し直し。カードはもう送らない)・
     failed(同じ callback の再配達で、その依頼は失敗して閉じている)。失敗した依頼は、もう一度押せば
     受け付け直す。unsent は作り直さず、台帳から公開・送信を進める。
 
@@ -43,29 +55,38 @@ def request_investigation(
     """
     if not entry.source_ids:
         return "no_sources"
-    inserted = conn.execute(
-        "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, "
-        "summary, item_ids, request_callback_id) VALUES (?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT (digest_id, generation_key, event_index) DO NOTHING",
-        (
-            digest_id,
-            generation_key,
-            event_index,
-            entry.label,
-            entry.summary,
-            json.dumps(entry.source_ids),
-            callback_id,
-        ),
-    ).rowcount
-    if inserted:
-        return "accepted"
+    item_ids = json.dumps(entry.source_ids)
     row = conn.execute(
         "SELECT id, status, message_id, request_callback_id FROM news_investigations"
         " WHERE digest_id = ? AND generation_key = ? AND event_index = ?",
         (digest_id, generation_key, event_index),
     ).fetchone()
-    if callback_id is not None and row["request_callback_id"] == callback_id:
-        return _current_outcome(row)  # 同じ callback の再配達。受け付け直さない
+    withdrawn = conn.execute(
+        "SELECT 1 FROM (SELECT ? AS item_ids, ? AS id) AS event"
+        f" WHERE {withdrawn_investigation('event')}",
+        (item_ids, row and row["id"]),
+    ).fetchone()
+    redelivered = row and callback_id is not None and row["request_callback_id"] == callback_id
+    if withdrawn:
+        waiting = row and row["status"] in ("requested", "running")
+        return "repeated" if redelivered or waiting else "withdrawn"
+    if redelivered:  # 受け付け直さない
+        return _current_outcome(row)
+    if row is None:
+        conn.execute(
+            "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, "
+            "summary, item_ids, request_callback_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                digest_id,
+                generation_key,
+                event_index,
+                entry.label,
+                entry.summary,
+                item_ids,
+                callback_id,
+            ),
+        )
+        return "accepted"
     if callback_id is not None:
         conn.execute(
             "UPDATE news_investigations SET request_callback_id = ? WHERE id = ?",
@@ -147,7 +168,9 @@ def has_unsent_investigations(conn: sqlite3.Connection) -> bool:
     """作り終えて、公開か送信がまだの調査があるか(中断した分の再開の合図)。"""
     return (
         conn.execute(
-            "SELECT 1 FROM news_investigations WHERE status = 'done' AND message_id IS NULL LIMIT 1"
+            "SELECT 1 FROM news_investigations AS v"
+            " WHERE v.status = 'done' AND v.message_id IS NULL"
+            f" AND NOT {withdrawn_investigation('v')} LIMIT 1"
         ).fetchone()
         is not None
     )

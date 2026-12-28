@@ -1,8 +1,16 @@
 """取り下げた記事と調査(withdrawals。migration 063)を見分ける SQL の条件(GH#763・GH#768)。
 
-取り下げた記事の行は、文を消した後も残す(id が別の記事に使われるため)。反応・感想・分析の行から毎回
-計算し直す一覧は、文を消しただけでは同じ記事をまた選ぶので、この条件で除く。記事やキューの status で
-仕事を選ぶ段には使わない(文を消すときに status を閉じる)。対象の一覧は設計 07 §7。
+取り下げた記事の行は、文を消した後も残す(id が別の記事に使われるため)。次の 3 つは、文を消した
+だけでは同じ記事をまた選ぶので、この条件で除く。対象の一覧は設計 07 §7。
+
+- 反応・感想・分析の行から、毎回計算し直す一覧
+- Telegram のボタンと返信の受け付け(閉じた依頼も、押し直すと受け付け直すため)
+- 作り終えたものの書き出しと送信(済んだ印の無い行を選ぶため。送っていないものに印は付けない)
+
+受け付けでは、書くのと同じトランザクションの中で調べる。書き出しと送信では、1 件ごとに選び直す
+(app.db.each_row)。先にまとめて調べると、その後に取り下げた記事を書くか送ってしまうため。
+
+記事・キュー・依頼の status で仕事を選ぶ段には使わない(文を消すときに status を閉じる)。
 
 記録を消せば戻るので、広く取る。文を消す対象は app/withdraw.py が狭く決める。
 
@@ -24,6 +32,12 @@ _ROOT_URL = re.compile(r"([^/?#]+://[^/?#]+)/?((?:[?#].*)?)", re.S)
 def withdrawn_item(item_id: str) -> str:
     """item_id(items.id を表す式)の記事が取り下げ済み。"""
     return f"EXISTS (SELECT 1 FROM withdrawals AS w WHERE w.kind = 'item' AND w.ref_id = {item_id})"
+
+
+def is_withdrawn_item(conn: sqlite3.Connection, item_id: int) -> bool:
+    """items.id の記事が取り下げ済みか。"""
+    row = conn.execute(f"SELECT {withdrawn_item('?')} AS found", (item_id,)).fetchone()
+    return bool(row["found"])
 
 
 def withdrawn_investigation(table: str) -> str:

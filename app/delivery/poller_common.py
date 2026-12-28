@@ -19,6 +19,11 @@ from app.item_translation_ledger import translation_accepted
 
 # callback_data の code → signals.value(設計 04 §3 / 01 §7)
 _REACTION_VALUES = {"up": "useful", "dig": "dig", "knw": "known", "no": "noise"}
+# 取り下げた記事の文を作る・送るボタンの answer(設計 07 §7)
+WITHDRAWN_ANSWER = "⚠️ 取り下げた記事のため、対応できません"
+# 取り下げる前に受け付けたボタンを、取り下げた後に押し直したとき(再配達を含む)の answer。返事や
+# 知らせはもう届かないので、待つことも、続きの操作も案内しない
+ACCEPTED_BEFORE_WITHDRAWAL_ANSWER = "受け付け済みです"
 
 
 def _processed_callback_exists(conn: sqlite3.Connection, callback_id: str) -> bool:

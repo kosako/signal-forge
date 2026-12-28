@@ -45,6 +45,7 @@ from app.vault_dir import (
     open_regular,
 )
 from app.vault_guard import VAULT_TIMEOUT_S, VaultGuard, VaultStalled, VaultWriteLock
+from app.withdrawals import withdrawn_item
 
 GENERATED_BEGIN = "<!-- GENERATED:BEGIN -->"
 GENERATED_END = "<!-- GENERATED:END -->"
@@ -96,15 +97,15 @@ def export_digest(
         if digest is None:
             raise ExportError(f"digests.id={digest_id} がない")
         # 🔖 保存節の item(GH#99)も配信 item と同様に Items ノート化する(=「保存」の実体)
-        item_ids = _digest_item_ids(digest)
-        rows = _load_items(conn, item_ids) if item_ids else []
+        # 1 件ずつ読む(前のノートを書いている間に取り下げた記事を書かない。設計 07 §7)
+        rows = (row for i in _digest_item_ids(digest) for row in _load_items(conn, [i]))
         # 既にある Items ノートを item ごとに使う(後日の保存節への再掲で別日付を作らない。GH#242)
         existing_notes = io.call(partial(_prepare_dirs, items_dir, daily_dir))
-        wikilinks = []
+        items = 0
         conflicts = 0
         for row in rows:
             note_name, note_date = _item_note_target(existing_notes, row, digest["digest_date"])
-            wikilinks.append(f"[[{note_name}]]")
+            items += 1
             if not io.call(
                 partial(
                     _write_note,
@@ -118,7 +119,9 @@ def export_digest(
             ):
                 conflicts += 1
 
-        daily_front, daily_body = _daily_note_content(conn, digest, wikilinks)
+        daily_front, daily_body = _daily_note_content(
+            conn, digest, _daily_wikilinks(conn, digest, existing_notes)
+        )
         if not io.call(
             partial(
                 _write_note,
@@ -140,7 +143,7 @@ def export_digest(
         )
     logger.info(
         "export 完了",
-        extra={"run_id": run_id, "stage": "export", "extra": {"items": len(rows)}},
+        extra={"run_id": run_id, "stage": "export", "extra": {"items": items}},
     )
 
 
@@ -150,14 +153,15 @@ def note_projection_date(conn: sqlite3.Connection, item_id: int) -> str | None:
     追いパス(export_pending_notes)が感想を投影するのは、digest に記事メッセージとして送った
     item だけ(台帳 digest_messages の記事の行が手がかり。--force の置換で印を付けた前の世代の
     行も含む。GH#190)。🔖 保存節にだけ載った X ブックマークや digest に載っていない item への
-    感想は item_notes に残るが、ノートには出ない(設計 04 §5)。日付は最初に送った digest の日で、
+    感想は item_notes に残るが、ノートには出ない(設計 04 §5)。取り下げた記事の感想も出さない
+    (人が消したノートを作り直さない。設計 07 §7)。日付は最初に送った digest の日で、
     実際の出力先は _item_note_target が item の既存のノートを優先して決める(GH#242)。
     poller の受け付けの案内も、この判定で Obsidian への反映を約束するかを決める(GH#229)。
     """
     row = conn.execute(
         "SELECT MIN(digests.digest_date) AS digest_date FROM digest_messages "
         "JOIN digests ON digests.id = digest_messages.digest_id "
-        "WHERE digest_messages.item_id = ?",
+        f"WHERE digest_messages.item_id = ? AND NOT {withdrawn_item('digest_messages.item_id')}",
         (item_id,),
     ).fetchone()
     return row["digest_date"]
@@ -191,7 +195,8 @@ def export_pending_notes(
             "SELECT 1 FROM item_notes "
             "JOIN digest_messages ON digest_messages.item_id = item_notes.item_id "
             "JOIN digests ON digests.id = digest_messages.digest_id "
-            "WHERE item_notes.exported_at IS NULL LIMIT 1"
+            "WHERE item_notes.exported_at IS NULL "
+            f"AND NOT {withdrawn_item('item_notes.item_id')} LIMIT 1"
         ).fetchone()
         and not conn.execute(
             "SELECT 1 FROM digest_notes "
@@ -212,7 +217,8 @@ def export_pending_notes(
         for entry in pending:
             rows = _load_items(conn, [entry["item_id"]])
             if not rows:
-                # 分析行が無い item は投影できない(通常経路では起きない)。翌 run で再試行
+                # 分析行が無い item(通常経路では起きない)か、前のノートを書いている間に
+                # 取り下げた記事。分析行が無いだけなら、翌 run で再試行
                 logger.warning(
                     "感想の投影先 item が解決できない",
                     extra={"run_id": run_id, "stage": "export", "item_id": entry["item_id"]},
@@ -471,7 +477,7 @@ def _daily_note_content(
 def _daily_wikilinks(
     conn: sqlite3.Connection, digest: sqlite3.Row, existing_notes: dict[str, list[str]]
 ) -> list[str]:
-    """digest の item_ids から wikilink 一覧を再計算する(追いパス用。配信順を維持)。"""
+    """digest の item_ids から wikilink 一覧を計算する(配信順を維持)。"""
     item_ids = _digest_item_ids(digest)
     rows = _load_items(conn, item_ids) if item_ids else []
     return [
@@ -527,6 +533,7 @@ def _jst_date(created_at: str) -> str:
 
 
 def _load_items(conn: sqlite3.Connection, item_ids: list[int]) -> list[sqlite3.Row]:
+    """Items ノートにする記事。取り下げた記事は、人が消したノートを作り直さないよう除く。"""
     placeholders = ",".join("?" * len(item_ids))
     rows = conn.execute(
         f"""
@@ -544,7 +551,7 @@ def _load_items(conn: sqlite3.Connection, item_ids: list[int]) -> list[sqlite3.R
             ORDER BY analyzed_at DESC, id DESC LIMIT 1
         )
         LEFT JOIN documents ON documents.item_id = items.id
-        WHERE items.id IN ({placeholders})
+        WHERE items.id IN ({placeholders}) AND NOT {withdrawn_item("items.id")}
         """,
         [EXCERPT_MAX_CHARS, *item_ids],
     ).fetchall()

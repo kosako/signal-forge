@@ -38,8 +38,9 @@ from pydantic import BaseModel, Field, field_validator
 from app.analysis.llm import LLMEngine, complete_with_retry
 from app.analysis.profile import load_interest_profile
 from app.config import Config
+from app.db import each_row
 from app.dig import DigInstruction, apply_instructions, item_has_material
-from app.dig_take import discussion_turns
+from app.dig_take import LIVE_QUESTIONS, discussion_turns
 from app.note_body import DISCUSSION_FOOTER
 from app.prompting import fill_template, load_writing_guide, sanitize_body
 from app.vault_dir import DEEPDIVE_FOLDER, VaultDir, folder_dir, open_regular
@@ -323,7 +324,9 @@ def questions_on(conn: sqlite3.Connection, day: str) -> int:
 
 def has_pending(conn: sqlite3.Connection) -> bool:
     return (
-        conn.execute("SELECT 1 FROM dig_questions WHERE status = 'pending' LIMIT 1").fetchone()
+        conn.execute(
+            f"SELECT 1 FROM {LIVE_QUESTIONS} WHERE q.status = 'pending' LIMIT 1"
+        ).fetchone()
         is not None
     )
 
@@ -332,8 +335,8 @@ def has_unsent(conn: sqlite3.Connection) -> bool:
     """返事(または失敗の知らせ)を作ったが送れていない行があるか。"""
     return (
         conn.execute(
-            "SELECT 1 FROM dig_questions "
-            "WHERE status <> 'pending' AND answer_message_id IS NULL LIMIT 1"
+            f"SELECT 1 FROM {LIVE_QUESTIONS} "
+            "WHERE q.status <> 'pending' AND q.answer_message_id IS NULL LIMIT 1"
         ).fetchone()
         is not None
     )
@@ -363,11 +366,11 @@ def answer_pending(
 
 def _next_pending(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute(
-        """
+        f"""
         SELECT q.id, q.dig_result_id, q.question, q.request, q.retry_of,
                q.discussion_id, q.discussion_wrap,
                r.item_id, r.note_name, r.source_note_name, r.card_text
-        FROM dig_questions q JOIN dig_results r ON r.id = q.dig_result_id
+        FROM {LIVE_QUESTIONS}
         WHERE q.status = 'pending'
         ORDER BY q.id LIMIT 1
         """
@@ -528,7 +531,8 @@ def _record_answer_with_redig(
     キューへの積み方は未消化一覧へのリプライ指定と同じ(dig.apply_instructions: queued へ戻し、
     requested_at を更新して優先し、観点を上書きする。source は変えない)。
     質問を受け付けた後に本人がそのアイテムをパス・指定し直していたら(返事を作る数分の間の
-    未消化一覧への操作)、古い依頼で上書きせず、積まずに False を返す(GH#235)。
+    未消化一覧への操作)、古い依頼で上書きせず、積まずに False を返す(GH#235)。その間に
+    取り下げた記事も積まない(設計 07 §7)。
     """
     angle = row["question"].strip()[:REDIG_ANGLE_MAX_CHARS] or None
     try:
@@ -540,12 +544,16 @@ def _record_answer_with_redig(
                 extra=log_extra,
             )
             return False
-        _record_answer(conn, row["id"], kind, answer + REDIG_NOTICE, redig=True)
-        apply_instructions(
+        refused = apply_instructions(
             conn,
             [DigInstruction(row["item_id"], "request", angle=angle)],
             from_backlog=False,
         )
+        if refused:
+            conn.execute("ROLLBACK")
+            logger.info("取り下げた記事のため、調べ直しを積まない", extra=log_extra)
+            return False
+        _record_answer(conn, row["id"], kind, answer + REDIG_NOTICE, redig=True)
         conn.execute("COMMIT")
     except sqlite3.Error as e:
         if conn.in_transaction:
@@ -593,16 +601,16 @@ class _Sender:
         if self._broken:
             return
         # 返信先: 質問は本人のリプライ、ボタンからの依頼はカード(GH#141)
-        rows = self._conn.execute(
-            """
+        for row in each_row(
+            self._conn,
+            f"""
             SELECT q.id, q.status, q.answer,
                    coalesce(q.question_message_id, r.message_id) AS reply_to
-            FROM dig_questions q JOIN dig_results r ON r.id = q.dig_result_id
-            WHERE q.status <> 'pending' AND q.answer_message_id IS NULL
-            ORDER BY q.id
-            """
-        ).fetchall()
-        for row in rows:
+            FROM {LIVE_QUESTIONS}
+            WHERE q.status <> 'pending' AND q.answer_message_id IS NULL AND q.id > :after
+            ORDER BY q.id LIMIT 1
+            """,
+        ):
             text = row["answer"] if row["status"] == "answered" else FAILURE_TEXT
             try:
                 message_id = self._send_reply(row["reply_to"], text)

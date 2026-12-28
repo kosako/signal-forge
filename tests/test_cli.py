@@ -812,6 +812,40 @@ def test_investigate_rejects_missing_event_and_bad_date(tmp_path, monkeypatch, a
     assert message in result.output
 
 
+@pytest.mark.parametrize("accepted", [False, True])
+def test_investigate_refuses_withdrawn_items(tmp_path, monkeypatch, accepted) -> None:
+    from app import run
+
+    _answer_config(tmp_path, telegram=True)
+    conn = _investigate_db(tmp_path)
+    if accepted:  # 作り終える前に取り下げた依頼
+        conn.execute(
+            "INSERT INTO news_investigations "
+            "(digest_id, generation_key, event_index, label, summary, item_ids) "
+            "VALUES (1, 'header:1', 1, 'A', 'a。', '[1]')"
+        )
+    conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 1)")
+    conn.close()
+    monkeypatch.setattr(run, "dig_now_stage", lambda *a, **k: pytest.fail("作らない"))
+    result = runner.invoke(app, ["investigate", "--event", "1", "--config-dir", str(tmp_path)])
+    assert result.exit_code == 1 and "取り下げた記事" in result.output
+
+
+def test_investigate_is_requested_in_a_transaction(tmp_path, monkeypatch) -> None:
+    """取り下げを調べてから依頼を書くまでに、別の接続の取り下げが割り込まない。"""
+    from app import investigate_ledger
+
+    def request(conn, *args) -> str:
+        assert conn.in_transaction
+        return "withdrawn"
+
+    _answer_config(tmp_path, telegram=True)
+    _investigate_db(tmp_path).close()
+    monkeypatch.setattr(investigate_ledger, "request_investigation", request)
+    result = runner.invoke(app, ["investigate", "--event", "1", "--config-dir", str(tmp_path)])
+    assert result.exit_code == 1 and "取り下げた記事" in result.output
+
+
 def test_investigate_uses_latest_header_generation(tmp_path, monkeypatch) -> None:
     import json
 

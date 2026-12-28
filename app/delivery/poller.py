@@ -79,12 +79,12 @@ from app.delivery.poller_keep import (
 )
 from app.delivery.poller_messages import (
     _DIGEST_NOTE_SQL,
-    _ITEM_NOTE_SQL,
     _WEEKLY_NOTE_SQL,
     NO_URL_GUIDE,
     _extract_urls,
     _handle_dig_card_reply,
     _handle_dig_reply,
+    _handle_item_note,
     _ingest_manual_urls,
     _insert_note,
     _replied_dig_backlog,
@@ -877,20 +877,7 @@ def _handle_message(
             return
         note_item_id = _replied_item_id(conn, message.get("reply_to_message"))
         if note_item_id is not None:
-            recorded = _insert_note(
-                conn, _ITEM_NOTE_SQL, note_item_id, text.strip(), chat_id, message
-            )
-            conn.commit()
-            if not recorded:
-                logger.info(
-                    "記録済みの感想の再配達を破棄", extra={"stage": "poll", "item_id": note_item_id}
-                )
-                return
-            logger.info(
-                "感想を記録",
-                extra={"stage": "poll", "item_id": note_item_id},
-            )
-            reply("📝 感想を記録しました。明朝の export で Obsidian ノートに反映します")
+            _handle_item_note(conn, note_item_id, message, chat_id, text.strip(), reply, logger)
             return
         note_digest_id = _replied_digest_id(conn, message.get("reply_to_message"))
         if note_digest_id is not None:

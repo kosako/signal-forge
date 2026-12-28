@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 from app.config import Config
 from app.http import is_slow_host
 from app.normalize import is_x_url
-from app.withdrawals import withdrawn_item
+from app.withdrawals import is_withdrawn_item, withdrawn_item
 
 # パス判定: 番号の直後の残りが「(助詞)+ パス語 (+軽い述語)」だけのとき除外。
 # 観点の文中に現れるパス語(「クリティカルパスの観点で」)は除外にしない
@@ -148,12 +148,13 @@ def apply_instructions(
     instructions: list[DigInstruction],
     *,
     from_backlog: bool = True,
-) -> None:
-    """命令列をキューへ反映する(commit は呼び出し側)。
+) -> set[int]:
+    """命令列をキューへ反映する(commit は呼び出し側)。戻り値は、取り下げたため積まなかった item id。
 
     - request: status を queued に戻し(passed / done からの復帰を含む)、
       requested_at を現在時刻に(調査段の優先順位①)。観点は指定があれば上書き、
-      なければ既存を保持(「3664 も」= 優先度だけ上げる)
+      なければ既存を保持(「3664 も」= 優先度だけ上げる)。取り下げた記事は積まない
+      (返事を作っている間に取り下げた記事への、調べ直しの依頼など。設計 07 §7)
     - pass: status を passed に。観点・requested_at は保持する(後で request 復帰した
       とき前回の観点が生きる)。今すぐの依頼(GH#388)は取り消す。作っている途中なら、
       作り始めた印は残し(作り終えるまで朝の選定がこの行を選ばない)、作り終えた
@@ -165,6 +166,7 @@ def apply_instructions(
       深掘りカードへの調べ直しの依頼(dig_answer)は False で、印を変えない。返事を作る間の
       未消化一覧への操作を、作り終えた古い依頼で上書きしないための照合に使う(GH#235)
     """
+    refused = set()
     for instruction in instructions:
         if instruction.action == "pass":
             conn.execute(
@@ -179,6 +181,8 @@ def apply_instructions(
                 """,
                 (instruction.item_id, int(from_backlog)),
             )
+        elif is_withdrawn_item(conn, instruction.item_id):
+            refused.add(instruction.item_id)
         else:
             conn.execute(
                 f"""
@@ -195,6 +199,7 @@ def apply_instructions(
                 """,
                 (instruction.item_id, instruction.angle, int(from_backlog)),
             )
+    return refused
 
 
 def dismiss_from_queue(conn: sqlite3.Connection, item_id: int) -> bool:
@@ -536,6 +541,7 @@ NowRequestOutcome = Literal[
     "dug_today",  # 今日もう掘った(同じ日に 2 回は掘らない。_DUG_ON_DAY)
     "no_body",  # 本文が無く、リンク先から取り直せもしない(has_material・refetchable)
     "no_item",  # item が無い(偽造か壊れた data)
+    "withdrawn",  # 取り下げた記事(設計 07 §7)
 ]
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -601,7 +607,8 @@ def request_dig_now(
     """
     item = conn.execute(
         "SELECT d.extracted_text, i.canonical_url FROM items i "
-        "LEFT JOIN documents d ON d.item_id = i.id WHERE i.id = ?",
+        "LEFT JOIN documents d ON d.item_id = i.id "
+        "WHERE i.id = ?",
         (item_id,),
     ).fetchone()
     if item is None:
@@ -612,13 +619,16 @@ def request_dig_now(
         (item_id,),
     ).fetchone()
     status = queue["status"] if queue is not None else None
+    waiting = queue is not None and (
+        queue["now_started_at"] is not None or queue["now_requested_at"] is not None
+    )
     if queue is not None and queue["now_callback_id"] == callback_id:
         return "duplicate"
+    if is_withdrawn_item(conn, item_id):
+        return "duplicate" if waiting else "withdrawn"
     if status == "done":
         return "unsent" if has_unsent_cards(conn, item_id) else "done"
-    if queue is not None and (
-        queue["now_started_at"] is not None or queue["now_requested_at"] is not None
-    ):
+    if waiting:
         # 受け付け済み・作成中と答えた callback の id も残す。残さないと、その callback の再配達が
         # 先の依頼を閉じた後に届いたとき、新しい依頼になる
         conn.execute(
@@ -699,12 +709,13 @@ def has_unsent_cards(conn: sqlite3.Connection, item_id: int | None = None) -> bo
 
     朝の調査段と今すぐの深掘りが再開を決めるのに使い、poller は `intel dig-now` を起動して送り
     直す合図にする(GH#388)。今すぐの依頼を朝の段が引き受けて作った分(on_demand = 0)も、
-    送れなかったら朝を待たずに送り直すため、作った経路を問わない。
+    送れなかったら朝を待たずに送り直すため、作った経路を問わない。取り下げた記事の分は送らない。
     """
     return (
         conn.execute(
             "SELECT 1 FROM dig_results WHERE message_id IS NULL "
-            "AND item_id = coalesce(?, item_id) LIMIT 1",
+            f"AND item_id = coalesce(?, item_id) AND NOT {withdrawn_item('dig_results.item_id')} "
+            "LIMIT 1",
             (item_id,),
         ).fetchone()
         is not None

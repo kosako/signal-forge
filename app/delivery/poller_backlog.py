@@ -48,6 +48,7 @@ from app.dig_take import (
     read_items,
 )
 from app.jst import JST
+from app.withdrawals import is_withdrawn_item
 
 
 def _record_read_confirm(
@@ -601,9 +602,11 @@ _NOW_ANSWERS: dict[NowRequestOutcome, str] = {
     "dug_today": "🗓 {item_id} は今日もう掘りました(掘り直しは明日以降)",
     "no_body": "⚠️ {item_id} は本文が無いため掘れません",
     "no_item": "⚠️ この番号の記事が見つかりません",
+    "withdrawn": "⚠️ {item_id} は取り下げた記事のため掘れません",
 }
 _NOW_KICK = frozenset({"accepted", "unsent"})  # dig-now を起動する答え
-_NOW_REFUSED = frozenset({"dug_today", "no_body", "no_item"})  # 断った。依頼は残らない
+# 断った。依頼は残らない
+_NOW_REFUSED = frozenset({"dug_today", "no_body", "no_item", "withdrawn"})
 # 前に待っている依頼があるときの answer(GH#396)。今すぐの深掘りは 1 件ずつ順に作るので、後ろの
 # 依頼は前の件の分だけ待つ。前の件が無いときは _NOW_ANSWERS のまま
 _NOW_QUEUED_ANSWERS: dict[NowRequestOutcome, str] = {
@@ -721,6 +724,7 @@ def _accept_dig_now(
             )
             # 受け付けと同じトランザクションで数える(数えた後に前の件が増減しない)
             ahead = now_requests_ahead(conn, item_id) if outcome in _NOW_QUEUED_ANSWERS else 0
+            withdrawn = is_withdrawn_item(conn, item_id)
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -742,7 +746,7 @@ def _accept_dig_now(
         api.answer_callback_query(callback_id, text=answer)
     else:
         _answer_best_effort(api, callback_id, answer, logger, log_extra)
-    return True
+    return not withdrawn  # 盤面を差し替えられない失敗で、もう一度押すよう知らせない
 
 
 def _refresh_backlog_board(

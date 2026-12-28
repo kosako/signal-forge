@@ -8,7 +8,7 @@ from datetime import datetime
 
 from app.config import Config
 from app.delivery.answer_worker import DigNowWorker
-from app.delivery.poller_common import _edit_markup_best_effort
+from app.delivery.poller_common import _answer_best_effort, _edit_markup_best_effort
 from app.delivery.surveys import (
     focus_x_keyboard,
 )
@@ -28,6 +28,8 @@ _INVESTIGATE_ANSWERS: dict[RequestOutcome, str] = {
     "unsent": "🔎 {n} 件目は調べ終えています。カードを送り直します",
     "done": "🔎 {n} 件目は調べ終えています(カードを送りました)",
     "no_sources": "⚠️ {n} 件目には材料の記事がありません",
+    "withdrawn": "⚠️ {n} 件目は、取り下げた記事か調査のため調べられません",
+    "repeated": "🔎 {n} 件目は受け付け済みです",
     "failed": "⚠️ {n} 件目は調べられませんでした。もう一度押してください",
 }
 _INVESTIGATE_KICK = frozenset({"accepted", "unsent"})  # dig-now を起動する答え
@@ -104,7 +106,13 @@ def _record_investigation(
     logger.info(f"調査のボタン: {outcome}", extra=log_extra)
     if outcome in _INVESTIGATE_KICK and dig_now_worker is not None:
         dig_now_worker.kick(logger)  # 答えが期限切れで失敗しても起動する(GH#730)
-    api.answer_callback_query(callback_id, text=_INVESTIGATE_ANSWERS[outcome].format(n=number))
+    answer = _INVESTIGATE_ANSWERS[outcome].format(n=number)
+    if outcome == "repeated":  # 応答や盤面の失敗で、もう一度押すよう知らせない
+        _answer_best_effort(api, callback_id, answer, logger, log_extra)
+        return
+    api.answer_callback_query(callback_id, text=answer)
+    if outcome == "withdrawn":
+        return
     # 今の重点のボタン(GH#433)を消さないよう、盤面は両方のボタンで作り直す
     keyboard = header_keyboard(
         digest_id, entries, focus_entries, marked=marked, dismissed=dismissed

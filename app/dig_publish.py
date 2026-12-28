@@ -9,12 +9,14 @@ import sqlite3
 import stat
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import Literal
 
 from app.config import Config
+from app.db import each_row
 from app.db_lock import main_db_file
 from app.delivery.telegram import TelegramApi, dig_card_keyboard
 from app.dig import DigCandidate
@@ -25,11 +27,21 @@ from app.item_keep import is_kept
 from app.normalize import is_x_url
 from app.vault_dir import DEEPDIVE_FOLDER, VaultDir, VaultPathError, folder_dir
 from app.vault_guard import VAULT_TIMEOUT_S, VaultGuard, VaultStalled
+from app.withdrawals import withdrawn_investigation, withdrawn_item
 
 # ノートの公開を実行どうしで 1 つに絞るロック(台帳の DB と同じ置き場。GH#234)。
 # 別の実行が握っていたら、この時間だけ待って諦める(ふだんの公開は数ミリ秒で終わる)
 _PUBLISH_LOCK_NAME = "dig-publish.lock"
 _PUBLISH_LOCK_WAIT_S = VAULT_TIMEOUT_S
+
+# 公開を待つノートの行(取り下げたものは公開しない。設計 07 §7)
+_UNPUBLISHED = {
+    "dig_results": "dig_results AS r JOIN items i ON i.id = r.item_id"
+    f" WHERE r.published_at IS NULL AND NOT {withdrawn_item('r.item_id')}",
+    "news_investigations": "news_investigations AS r"
+    " WHERE r.status = 'done' AND r.published_at IS NULL"
+    f" AND NOT {withdrawn_investigation('r')}",
+}
 
 
 class DigError(Exception):
@@ -67,29 +79,17 @@ def _publish_pending_notes(
     別の実行に同じノートを公開させない。
     """
     failures: list[str] = []
-    rows = conn.execute(
-        "SELECT r.id, r.item_id, r.note_name, r.source_note_name, r.note_markdown,"
-        " r.source_note_markdown, r.bilingual_language, i.canonical_url FROM dig_results r"
-        " JOIN items i ON i.id = r.item_id WHERE r.published_at IS NULL ORDER BY r.id"
-    ).fetchall()
-    # 出来事の調査(GH#415)の未公開のノートも、同じロック・同じ時間の上限で書き出す
-    investigations = conn.execute(
-        "SELECT id, note_name, note_markdown FROM news_investigations"
-        " WHERE status = 'done' AND published_at IS NULL ORDER BY id"
-    ).fetchall()
-    units = [_dig_note_unit(conn, config, row, logger, run_id) for row in rows] + [
-        _investigation_note_unit(conn, config, row, logger, run_id) for row in investigations
-    ]
-    if not units:
+    waiting = len(list(_pending_notes(conn, config, logger, run_id)))
+    if not waiting:
         return failures
     lock = _PublishLock.acquire(conn)
     if lock is None:
         logger.error(
             "別の実行のノートの公開が終わっていない(vault が応答しないまま止まっている可能性)"
-            f"ので、この実行では公開しない(未公開の {len(units)} 件は次の実行へ。runbook §11)",
+            f"ので、この実行では公開しない(未公開の {waiting} 件は次の実行へ。runbook §11)",
             extra={"run_id": run_id, "stage": "dig"},
         )
-        failures.append(f"ノート公開: 別の実行の公開が終わっていない(未公開 {len(units)} 件)")
+        failures.append(f"ノート公開: 別の実行の公開が終わっていない(未公開 {waiting} 件)")
         return failures
 
     def publish(unit: _PendingNote) -> None:
@@ -100,12 +100,13 @@ def _publish_pending_notes(
         finally:
             lock.end_write()  # 見切られた後に終わったなら、ここで放す
 
+    units = _pending_notes(conn, config, logger, run_id)
     try:
-        for index, unit in enumerate(units):
+        for unit in units:
             try:
                 vault.call(lambda unit=unit: publish(unit))
             except VaultStalled as e:
-                unpublished = len(units) - index
+                unpublished = 1 + len(list(units))
                 logger.error(
                     "vault が応答しないので、ノートの公開をこの実行では止める"
                     f"(未公開の {unpublished} 件は本文を台帳に残し、次の実行で公開する。"
@@ -140,6 +141,35 @@ class _PendingNote:
     log_extra: dict
     write: Callable[[], None]  # vault-io のスレッドで動く。DB に触れない
     mark_published: Callable[[], None]  # 書けた後に台帳に記帳する(読んだ本文は書き戻さない)
+
+
+def _pending_notes(
+    conn: sqlite3.Connection, config: Config, logger: logging.Logger, run_id: str | None
+) -> Iterator[_PendingNote]:
+    """公開を待つノートを、深掘り、出来事の調査(GH#415)の順に 1 件ずつ選んで返す。"""
+    for row in each_row(
+        conn,
+        "SELECT r.id, r.item_id, r.note_name, r.source_note_name, r.note_markdown,"
+        " r.source_note_markdown, r.bilingual_language, i.canonical_url"
+        f" FROM {_UNPUBLISHED['dig_results']} AND r.id > :after ORDER BY r.id LIMIT 1",
+    ):
+        yield _dig_note_unit(conn, config, row, logger, run_id)
+    for row in each_row(
+        conn,
+        "SELECT r.id, r.note_name, r.note_markdown"
+        f" FROM {_UNPUBLISHED['news_investigations']} AND r.id > :after ORDER BY r.id LIMIT 1",
+    ):
+        yield _investigation_note_unit(conn, config, row, logger, run_id)
+
+
+def awaits_publishing(
+    conn: sqlite3.Connection,
+    table: Literal["dig_results", "news_investigations"],
+    row_id: int,
+) -> bool:
+    """その件のノートが、公開を待っているままか。"""
+    query = f"SELECT 1 FROM {_UNPUBLISHED[table]} AND r.id = ?"
+    return conn.execute(query, (row_id,)).fetchone() is not None
 
 
 def _dig_note_unit(
@@ -322,13 +352,14 @@ def _send_pending_cards(
     通知の欠落 = 沈黙障害の方が実害が大きい。
     """
     failures: list[str] = []
-    rows = conn.execute(
+    for row in each_row(
+        conn,
         "SELECT r.id, r.item_id, r.card_text, i.canonical_url,"
         " r.translation_ja IS NOT NULL AS has_translation FROM dig_results r "
         "JOIN items i ON i.id = r.item_id "
-        "WHERE r.message_id IS NULL AND r.published_at IS NOT NULL ORDER BY r.id"
-    ).fetchall()
-    for row in rows:
+        "WHERE r.message_id IS NULL AND r.published_at IS NOT NULL "
+        f"AND NOT {withdrawn_item('r.item_id')} AND r.id > :after ORDER BY r.id LIMIT 1",
+    ):
         # 🔗 元記事 / 📖 詳しく(GH#141。スマホの Telegram で完結させる)と ✅ 読んだ(GH#398)。
         # 💬 話すと 👎 不要は付けない(GH#706)。掘り直したカードでは今の状態を出し、不要にして
         # ある item なら ↩️ 不要を取り消すも付ける。対訳の日本語があれば 🇯🇵 和訳も(GH#708)。
@@ -375,11 +406,12 @@ def _send_pending_investigation_cards(
     ボタンは付けない(返事・読んだ・不要はこの Issue の外。材料のリンクはカードの本文にある)。
     """
     failures: list[str] = []
-    rows = conn.execute(
-        "SELECT id, card_text FROM news_investigations WHERE status = 'done'"
-        " AND message_id IS NULL AND published_at IS NOT NULL ORDER BY id"
-    ).fetchall()
-    for row in rows:
+    for row in each_row(
+        conn,
+        "SELECT v.id, v.card_text FROM news_investigations AS v WHERE v.status = 'done'"
+        " AND v.message_id IS NULL AND v.published_at IS NOT NULL"
+        f" AND NOT {withdrawn_investigation('v')} AND v.id > :after ORDER BY v.id LIMIT 1",
+    ):
         try:
             message_id = api.send_message(config.telegram.owner_chat_id, row["card_text"])
         except Exception as e:
