@@ -87,9 +87,9 @@ from app.dig import (
     DigCandidate,
     claim_now_request,
     claim_outside_request,
+    close_failed_dig,
     close_now_request,
     dug_on,
-    fail_outside_request,
     finish_outside_request,
     has_cards_to_send,
     has_material,
@@ -98,6 +98,7 @@ from app.dig import (
     has_unsent_cards,
     interrupted_now_requests,
     interrupted_outside_requests,
+    making_outside_dig_to_send,
     next_morning_plan,
     outside_running,
     refetchable,
@@ -410,6 +411,7 @@ def _run_dig_stage_locked(
         and not selected
         and not has_cards_to_send(conn)
         and not has_now_requests(conn)
+        and not making_outside_dig_to_send(conn)
     )
 
     # 未公開ノートの書出(過去の中断分を含む)
@@ -578,8 +580,7 @@ def _run_dig_now_locked(
     failures: list[str] = []
     # dig-now のロックの中なので、作り始めた印の残った依頼を作っている実行は無い
     for item_id, started_at in interrupted_now_requests(conn):
-        fail_outside_request(conn, item_id, "interrupted")
-        if close_now_request(conn, item_id, started_at, to_morning=True):
+        if close_failed_dig(conn, item_id, started_at, "interrupted", to_morning=True):
             logger.warning(
                 f"前の実行が途中で止まった今すぐの依頼を、明朝の深掘りに回した item={item_id}",
                 extra={"run_id": run_id, "stage": "dig-now", "item_id": item_id},
@@ -591,14 +592,14 @@ def _run_dig_now_locked(
             # 指定し直しても朝の選定がこの行を選ばない
             close_now_request(conn, item_id, started_at, to_morning=False)
     for item_id in interrupted_outside_requests(conn):
-        fail_outside_request(conn, item_id, "interrupted")
+        # 作っている間に押された ⚡ も、作り直さずに明朝へ回す
+        pressed = close_failed_dig(conn, item_id, None, "interrupted", to_morning=True)
         logger.warning(
             f"前の実行が途中で止まった外のアプリの依頼を、作り直さずに閉じた item={item_id}",
             extra={"run_id": run_id, "stage": "dig-now", "item_id": item_id},
         )
         failures.append(f"item {item_id}: 前の実行が途中で止まった(外のアプリの依頼)")
-        # 作っている間に押された ⚡ も、作り直さずに明朝へ回す
-        if close_now_request(conn, item_id, None, to_morning=True):
+        if pressed:
             _notify_now(config, api, logger, run_id, _NOW_FAILED.format(item_id=item_id))
     # 前の実行が公開・送信できなかった分(送信の失敗など)を先に進める。依頼はもう閉じているので、
     # 下のループだけでは進まない。出来事の調査(GH#415)の分も同じ流れで進める
@@ -611,9 +612,8 @@ def _run_dig_now_locked(
         同じ記事を待っている、もう片方の依頼も、作り直さずに一緒に閉じる(GH#828)。外のアプリの
         依頼だけなら、明朝へ回さず、知らせない。
         """
-        fail_outside_request(conn, candidate.item_id, failure)
-        closed = close_now_request(
-            conn, candidate.item_id, candidate.now_started_at, to_morning=to_morning
+        closed = close_failed_dig(
+            conn, candidate.item_id, candidate.now_started_at, failure, to_morning=to_morning
         )
         if closed or (candidate.now_started_at is not None and not to_morning):
             _notify_now(config, api, logger, run_id, notice.format(item_id=candidate.item_id))

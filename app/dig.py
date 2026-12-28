@@ -650,7 +650,15 @@ def request_dig_now(
         return "duplicate"
     if is_withdrawn_item(conn, item_id):
         return "duplicate" if telegram and waiting else "withdrawn"
-    if telegram and status != "queued" and _send_outside_card(conn, item_id, callback_id):
+    outside = _outside_status(conn, item_id)
+    # 外のアプリの依頼が待っているか作っている途中なら、前に作ったカードを送らずに、合流する
+    joins = outside in ("requested", "running")
+    if (
+        telegram
+        and status != "queued"
+        and not joins
+        and _send_outside_card(conn, item_id, callback_id)
+    ):
         return "unsent"
     if status == "done":
         return "unsent" if has_unsent_cards(conn, item_id) else "done"
@@ -670,7 +678,7 @@ def request_dig_now(
     if (
         not has_material(item["extracted_text"], config)
         and not refetchable(item["canonical_url"])
-        and not (making or _is_outside_running(conn, item_id))
+        and not (making or outside == "running")
     ):
         return "no_body"
     if not telegram:
@@ -717,21 +725,19 @@ def _send_outside_card(conn: sqlite3.Connection, item_id: int, callback_id: str 
     return True
 
 
-def _is_outside_running(conn: sqlite3.Connection, item_id: int) -> bool:
-    return bool(
-        conn.execute(
-            f"SELECT {outside_running('q.item_id')} FROM (SELECT ? AS item_id) AS q", (item_id,)
-        ).fetchone()[0]
-    )
+def _outside_status(conn: sqlite3.Connection, item_id: int) -> str | None:
+    """外のアプリからの依頼の状態。依頼が無ければ None。"""
+    row = conn.execute(
+        "SELECT status FROM dig_outside_requests WHERE item_id = ?", (item_id,)
+    ).fetchone()
+    return row["status"] if row is not None else None
 
 
 def _request_outside(conn: sqlite3.Connection, item_id: int) -> NowRequestOutcome:
     """外のアプリからの依頼を残す。終わった依頼(作れなかったものなど)は、同じ行で受け付け直す。"""
-    row = conn.execute(
-        "SELECT status FROM dig_outside_requests WHERE item_id = ?", (item_id,)
-    ).fetchone()
-    if row is not None and row["status"] in ("requested", "running"):
-        return "pending" if row["status"] == "requested" else "running"
+    status = _outside_status(conn, item_id)
+    if status in ("requested", "running"):
+        return "pending" if status == "requested" else "running"
     conn.execute(
         "INSERT INTO dig_outside_requests (item_id) VALUES (?) "
         f"ON CONFLICT (item_id) DO UPDATE SET status = 'requested', requested_at = {_NOW}, "
@@ -867,7 +873,8 @@ def now_requests_ahead(conn: sqlite3.Connection, item_id: int) -> int:
 
     今すぐの深掘りは 1 件ずつ順に作る(claim_now_request)ので、後ろの依頼は前の件の分だけ待つ。
     数える順は claim_now_request と同じ(受け付けた時刻、同じ秒は行の id)。待っている依頼の無い
-    item(作り始めた・閉じた)は 0。受け付けの状態の確認と同じトランザクションの中で呼ぶ。
+    item(作り始めた・閉じた)と、外のアプリの依頼で作っている途中の item は 0。
+    受け付けの状態の確認と同じトランザクションの中で呼ぶ。
     外のアプリの依頼(GH#828)は後に作るので、作っている途中の 1 件だけを数える。その記事を ⚡ も
     待っていれば、作るのは 1 回なので 1 件と数える。
     """
@@ -877,7 +884,7 @@ def now_requests_ahead(conn: sqlite3.Connection, item_id: int) -> int:
         "  AND now_started_at IS NULL",
         (item_id,),
     ).fetchone()
-    if row is None:
+    if row is None or _outside_status(conn, item_id) == "running":
         return 0
     return conn.execute(
         "SELECT count(*) FROM ("
@@ -916,6 +923,20 @@ def has_cards_to_send(conn: sqlite3.Connection) -> bool:
         conn.execute(
             "SELECT 1 FROM dig_results WHERE message_id IS NULL AND telegram = 1 "
             f"AND NOT {withdrawn_item('dig_results.item_id')} LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
+def making_outside_dig_to_send(conn: sqlite3.Connection) -> bool:
+    """外のアプリの依頼で作っている途中の記事に、リプライ指定も待っているか(カードを送る見込み)。
+
+    ⚡ が待っている分は has_now_requests が数える。
+    """
+    return (
+        conn.execute(
+            "SELECT 1 FROM dig_queue AS q WHERE q.status = 'queued' AND q.requested_at IS NOT NULL "
+            f"AND {outside_running('q.item_id')} LIMIT 1"
         ).fetchone()
         is not None
     )
@@ -985,6 +1006,29 @@ def close_now_request(
             "AND (now_started_at IS NOT NULL OR now_requested_at IS NOT NULL)"
         )
     return conn.execute(sql, (item_id, now_started_at)).rowcount == 1
+
+
+def close_failed_dig(
+    conn: sqlite3.Connection,
+    item_id: int,
+    now_started_at: str | None,
+    failure: str,
+    *,
+    to_morning: bool,
+) -> bool:
+    """作れなかった記事を待っている依頼を、両方とも閉じる(GH#828)。⚡ を閉じたら True。
+
+    1 つのトランザクションで行う。片方だけ閉じて止まると、残った ⚡ を次の実行が作り直す。
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        fail_outside_request(conn, item_id, failure)
+        closed = close_now_request(conn, item_id, now_started_at, to_morning=to_morning)
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return closed
 
 
 def dig_now_marked(conn: sqlite3.Connection, item_ids: Iterable[int]) -> set[int]:

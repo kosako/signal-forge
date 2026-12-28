@@ -59,6 +59,7 @@ from app.delivery.telegram import DeliveryError
 from app.dig import (
     DigInstruction,
     apply_instructions,
+    close_failed_dig,
     dig_now_marked,
     enqueue_bookmark,
     has_outside_requests,
@@ -5030,6 +5031,14 @@ def test_press_while_the_outside_dig_is_being_made(conn, config) -> None:
                 assert now_requests_ahead(conn, item) == 0
                 answers.append(press_now(conn, config, other))
                 assert now_requests_ahead(conn, other) == 1  # 同じ記事は 1 回だけ作る
+                # 押した順が逆でも、作っている途中の記事は待たない
+                conn.execute(
+                    "UPDATE dig_queue SET now_requested_at = '2000-01-01T00:00:00Z'"
+                    " WHERE item_id = ?",
+                    (other,),
+                )
+                assert now_requests_ahead(conn, item) == 0
+                assert now_requests_ahead(conn, other) == 1
                 conn.execute("DELETE FROM dig_queue WHERE item_id = ?", (other,))
             return super().complete_structured(prompt, schema, timeout_s)
 
@@ -5140,6 +5149,68 @@ def test_a_new_angle_during_an_outside_dig_waits_for_the_morning(
     assert (row["status"], row["angle"], row["now_requested_at"]) == ("queued", "別の観点", None)
     assert row["requested_at"] is not None
     assert "生成中にキューが更新された" in caplog.text
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_press_joins_the_new_outside_dig_instead_of_the_old_card(conn, config, running) -> None:
+    """前にも外のアプリの依頼で掘った記事。頼み直した分のカードだけを送る。"""
+    item = ja_item(conn)
+    request_outside(conn, config, item)
+    run_dig_now(conn, config, make_factory({}), FakeApi(), logger)
+    conn.execute("UPDATE dig_results SET dig_date = '2026-01-01', note_name = '前のノート'")
+    apply_instructions(conn, [DigInstruction(item, "request", "別の観点")])
+    apply_instructions(conn, [DigInstruction(item, "pass")])
+    assert request_outside(conn, config, item) == "accepted"
+    answers = []
+
+    def press() -> None:
+        answers.append(press_now(conn, config, item))
+
+    if not running:
+        press()
+    api = FakeApi()
+    engine = DuringDig(press if running else None)
+    run_dig_now(conn, config, lambda _effort: engine, api, logger)
+    assert answers == ["accepted"]
+    [(_, card)] = api.sent
+    assert "観点「別の観点」" in card
+    sent = conn.execute("SELECT telegram FROM dig_results ORDER BY id")
+    assert [row["telegram"] for row in sent] == [0, 1]
+
+
+@pytest.mark.parametrize("started_at", [None, "2026-12-28T00:00:00Z"])
+def test_closing_a_failed_dig_closes_both_requests_or_neither(
+    conn, config, monkeypatch, started_at
+) -> None:
+    item = ja_item(conn)
+    request_outside(conn, config, item)
+    press_now(conn, config, item)
+    conn.execute("UPDATE dig_queue SET now_started_at = ?", (started_at,))
+    conn.execute("UPDATE dig_outside_requests SET status = 'running'")
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr("app.dig.close_now_request", stop)
+        close_failed_dig(conn, item, started_at, "x", to_morning=True)
+    assert outside_state(conn, item) == ("running", None) and not conn.in_transaction
+
+    assert close_failed_dig(conn, item, started_at, "x", to_morning=True)
+    assert outside_state(conn, item) == ("failed", "x")
+    assert queue_state(conn, item)["now_requested_at"] is None
+
+
+@pytest.mark.parametrize("replied", [True, False])
+def test_morning_without_candidates_while_an_outside_dig_is_made(conn, config, replied) -> None:
+    """リプライ指定にも応える深掘りを作っている途中なら、カードが届くので知らせない。"""
+    item = ja_item(conn)
+    enqueue(conn, item, requested_at="2026-12-28T00:00:00Z" if replied else None)
+    request_outside(conn, config, item)
+    conn.execute("UPDATE dig_outside_requests SET status = 'running'")
+    api = FakeApi()
+    run_dig_stage(conn, config, make_factory({}), api, logger, today="2099-01-01")
+    assert ["今朝の深掘りはありません" in text for _, text in api.sent] == [True] * (not replied)
 
 
 def test_settling_an_outside_dig_closes_the_press_of_another_angle(conn) -> None:
