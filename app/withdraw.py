@@ -28,7 +28,7 @@ from app.withdraw_mixed import (
     topic_hits,
     unsure_events,
 )
-from app.withdrawals import ERASED, POST_URL, stored_urls
+from app.withdrawals import ERASED, POST_URL, is_withdrawn_post, stored_urls
 
 _ITEMS = "IN (SELECT value FROM json_each(:items))"
 _LINKED = "IN (SELECT value FROM json_each(:linked))"
@@ -261,14 +261,14 @@ def find_targets(
         (json.dumps(posts), json.dumps(ids)),
     )
     linked = [row["id"] for row in linked]
-    # 記録する行のどれも、その投稿を指さない(app/withdrawals.py の withdrawn_signal と同じ見方)
+    # これから記録する行のどれも、その投稿を指さない(withdrawn_signal と同じ見方)
     unrecorded = conn.execute(
         "SELECT value FROM json_each(?) AS post WHERE NOT EXISTS (SELECT 1 FROM items AS i"
         " JOIN sources AS s ON s.id = i.source_id WHERE i.id IN (SELECT value FROM json_each(?))"
         " AND (i.canonical_url = ? || post.value OR (s.type = 'x' AND i.external_id = post.value)"
         " OR i.id IN (SELECT item_id FROM x_signals WHERE tweet_id = post.value)))",
         (json.dumps(posts), json.dumps(ids + linked), POST_URL),
-    )
+    ).fetchall()
     return Targets(
         items=ids,
         linked=linked,
@@ -279,7 +279,9 @@ def find_targets(
         urls={md_url(form) for url in urls for form in stored_urls(url)},
         missing=missing,
         weeks=sorted(set(weeks)),
-        unrecorded=[row["value"] for row in unrecorded],
+        unrecorded=[
+            row["value"] for row in unrecorded if not is_withdrawn_post(conn, row["value"])
+        ],
     )
 
 
@@ -351,8 +353,11 @@ def _count(conn: sqlite3.Connection, table: str, scope: str, targets: Targets) -
 def mixed_rows(conn: sqlite3.Connection, targets: Targets) -> Mixed:
     """MIXED_COLUMNS のうち対象の文が残っている行と、文を除いた後の値。DB は読むだけ。"""
     unreadable: list[str] = []
+    # 前に消した話題も探す。証拠から切り離した後は対象に入らないが、合わない配信には名前が残る
+    erased = conn.execute("SELECT id FROM focus_topics WHERE instr(name, ?) = 1", (ERASED,))
+    topics = {*targets.topics, *(row["id"] for row in erased)}
     changes = [
-        *_digest_changes(conn, set(targets.items), set(targets.topics), unreadable),
+        *_digest_changes(conn, set(targets.items), topics, unreadable),
         *_topic_changes(conn, targets),
         *_question_changes(conn, targets),
     ]
@@ -557,6 +562,8 @@ def report(conn: sqlite3.Connection, targets: Targets) -> str:
         "閉じる行(記事は選抜の対象から外し、キューと調査は終わらせ、話題は外して証拠から切り離す)",
     ]
     lines += [f"  {table}: {count}" for table, count in work.items() if count] or ["  なし"]
+    if stopped := _stopped(conn, targets):
+        lines.append(f"  作り終えずに止める調査(news_investigations.id): {_join(stopped)}")
     lines += [
         "",
         "ほかの記事の文と混ざっている所(配信は、対象のカードと出来事だけを消す。下の文は丸ごと消す)",
@@ -580,6 +587,14 @@ def report(conn: sqlite3.Connection, targets: Targets) -> str:
     return "\n".join(lines)
 
 
+def _stopped(conn: sqlite3.Connection, targets: Targets) -> list[int]:
+    scope = OPEN_WORK["news_investigations"]
+    rows = conn.execute(
+        f"SELECT id FROM news_investigations WHERE {scope} ORDER BY id", targets.params()
+    )
+    return [row["id"] for row in rows]
+
+
 def _notes(
     conn: sqlite3.Connection, targets: Targets, mixed: Mixed
 ) -> list[tuple[str, list[object]]]:
@@ -591,6 +606,15 @@ def _notes(
         targets.params(),
     )
     days = {c.where.removeprefix("配信 ") for c in mixed.changes if c.table == "digests"}
+    # Daily は、本文に出さない 🔖 も、記事の題の入ったノートの名前でリンクする
+    days |= {
+        row["digest_date"]
+        for row in conn.execute(
+            "SELECT d.digest_date FROM digests AS d, json_each(d.bookmark_item_ids) AS saved"
+            f" WHERE saved.value {_ITEMS}",
+            targets.params(),
+        )
+    }
     return [
         (
             "Items の、名前が次の形で始まるノート(YYYYMMDD は配信の日付)",
@@ -648,6 +672,7 @@ def _candidates(
         f" WHERE id NOT {_INVESTIGATIONS} AND status <> 'failed' ORDER BY id",
         params,
     ).fetchall()
+    stopped = _stopped(conn, targets)
     materials = {row["id"]: _material_urls(row["note_markdown"]) for row in investigations}
     near, others = question_weeks(conn, targets)
     if not (targets.items or targets.posts or targets.investigations):
@@ -682,7 +707,11 @@ def _candidates(
         ),
         (
             "作っている途中の調査(終わってから、もう一度見る)",
-            [row["id"] for row in investigations if row["status"] != "done"],
+            [
+                row["id"]
+                for row in investigations
+                if row["status"] != "done" and row["id"] not in stopped
+            ],
         ),
         (
             "配信への感想(digest_notes.id。どの記事のことかは残っていない)",

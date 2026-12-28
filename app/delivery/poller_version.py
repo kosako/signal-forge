@@ -152,6 +152,8 @@ def outdated_since(db_path: Path) -> str | None:
 def may_run_other_code(db_path: Path) -> bool:
     """poller が動いていて、そのコードが今の checkout と同じだと確認できない。"""
     try:
+        if not _holds_record(db_path):  # 開くだけで待つファイルもある
+            return True
         with poller_lock_path(db_path).open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)  # poller は、動く間ずっと排他で持つ
         return False

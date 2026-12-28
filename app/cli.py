@@ -727,6 +727,8 @@ def _write_withdraw(config: Config, shown: str, *selected: list) -> None:
         "名前は控えたか",
         abort=True,
     )
+    if not config.db_path.is_file():  # connect は、無ければ空の DB を作る
+        raise stop("確認を待つ間に、DB が無くなった")
     conn = connect(config.db_path)
     try:
         with db_alone(conn) as alone:
@@ -741,8 +743,8 @@ def _write_withdraw(config: Config, shown: str, *selected: list) -> None:
         raise stop("見せた後に、対象か文が変わった。もう一度、報告から見る") from None
     except UnsentDigest as e:
         raise stop(
-            f"送り終えていない配信の本文を読めない({e})。intel digest --force で作り直すか、"
-            "intel deliver で送り終えてからやり直す"
+            f"送り終えていない配信の本文を読めない({e})。今日の分は intel digest --force で"
+            "作り直し、前の日の分は intel deliver --date で送り終えてからやり直す(文も届く)"
         ) from None
     finally:
         conn.close()

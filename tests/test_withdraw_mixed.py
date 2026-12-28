@@ -448,6 +448,7 @@ def add_digest(
     conn,
     items: list[int] = (),
     *,
+    bookmarks: list[int] = (),
     day: str = DAY,
     news: NewsSection | None = None,
     focus: list[FocusEntry] | None = None,
@@ -461,17 +462,20 @@ def add_digest(
             for e in news.events
         )
     )
-    markdown = _render_markdown(day, cards, degraded=False, news=news, focus=focus)
+    saved = [bookmark(i) | {"canonical_url": urls[i]} for i in bookmarks]
+    markdown = _render_markdown(day, cards, degraded=False, news=news, bookmarks=saved, focus=focus)
     values = (news and news.to_json(), focus_json(focus))
     digest_id = conn.execute(
         "INSERT INTO digests (digest_date, generated_at, markdown, item_ids, item_count, "
-        "trend_markdown, trend_json, focus_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "bookmark_item_ids, trend_markdown, trend_json, focus_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             day,
             at,
             markdown,
             json.dumps(list(items)),
             len(items),
+            json.dumps(list(bookmarks)),
             news and news.plain_text(),
             *values,
         ),
@@ -642,6 +646,15 @@ def test_every_mixed_column_loses_only_the_text_of_the_target(conn) -> None:
     ]
     assert candidate(report, "本文がほかの列と合わず") == "なし"
     assert candidate(report, "Daily の") == DAY
+
+
+def test_a_daily_note_links_to_bookmarks_the_text_does_not_show(conn) -> None:
+    items = [add_item(conn, f"{n}番") for n in range(1, 13)]
+    add_digest(conn, bookmarks=items)
+    add_digest(conn, bookmarks=items[:1], day="2026-12-21")
+    report = render_withdraw(conn, [], items[-1:])
+    assert candidate(report, "本文がほかの列と合わず") == "なし"
+    assert (candidate(report, "Daily の"), rows(select(conn, items[-1]))) == (DAY, [])
 
 
 def test_headers_from_before_a_forced_rebuild_are_read_one_by_one(conn) -> None:

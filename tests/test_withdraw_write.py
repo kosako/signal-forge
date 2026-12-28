@@ -203,6 +203,15 @@ def test_an_unreadable_digest_must_be_sent_first(conn, status) -> None:
     assert write(conn, ["1234"]).unreadable == [DAY]
 
 
+def test_a_topic_left_in_an_unreadable_digest_is_reported_every_time(conn) -> None:
+    """話題を証拠から切り離すと、次からは対象に入らない。"""
+    item = mixed.add_item(conn, TARGET)
+    topic = mixed.add_topic(conn, TARGET, f"item:{item}")
+    mixed.add_digest(conn, day=DAY, focus=[FocusEntry(topic, TARGET, 1)])
+    conn.execute("UPDATE digests SET markdown = '形の違う本文', delivery_status = 'sent'")
+    assert [write(conn, items=[item]).unreadable for _ in range(2)] == [[DAY], [DAY]]
+
+
 def test_nothing_is_written_when_a_digest_became_unreadable(conn, monkeypatch) -> None:
     seed(conn, TARGET, "1234", DAY)
     before = rows(conn)
@@ -232,6 +241,9 @@ def test_a_post_no_row_points_to_is_reported_as_unrecorded(conn) -> None:
     assert [p for p in posts if not is_withdrawn_post(conn, p)] == ["3", "4", "5"]
     assert plain.candidate(render_withdraw(conn, posts, [article]), line) == "3, 5"
     assert line not in render_withdraw(conn, ["1", "2"])
+    # 合流した記事を先に取り下げてあれば、投稿だけを渡しても、もう入らない
+    write(conn, items=[article])
+    assert plain.candidate(render_withdraw(conn, posts), line) == "3, 5"
 
 
 def recorded(conn) -> list[tuple[str, int]]:
@@ -249,7 +261,11 @@ def test_the_article_a_post_links_to_is_recorded_but_keeps_its_own_text(conn) ->
     report = render_withdraw(conn, ["1234"])
     assert plain.candidate(report, "対象の投稿がリンクした先の記事") == str(linked)
     assert "\n文が残っている行\n  items: 1\n  x_signals: 1\n\n" in report
-    closed = "  items: 1\n  dig_queue: 1\n  news_investigations: 1\n\n"
+    closed = (
+        "  items: 1\n  dig_queue: 1\n  news_investigations: 1\n"
+        f"  作り終えずに止める調査(news_investigations.id): {waiting}\n\n"
+    )
+    assert plain.candidate(report, "作っている途中の調査") == "なし"
     assert (
         "\n閉じる行(記事は選抜の対象から外し、キューと調査は終わらせ、話題は外して証拠から切り離す)"
         f"\n{closed}" in report
@@ -411,13 +427,9 @@ def test_an_unsent_digest_is_sent_without_the_target(conn) -> None:
 
 def test_the_bookmarks_keep_their_numbers(conn) -> None:
     items = [mixed.add_item(conn, f"{n}番") for n in range(1, 13)]
-    digest = mixed.add_digest(conn, items[:1])
-    write(conn, items=[items[1]])
+    digest = mixed.add_digest(conn, items[:1], bookmarks=items)
     conn.execute("DELETE FROM digest_messages")  # まだ送っていない
-    conn.execute(
-        "UPDATE digests SET bookmark_item_ids = ?, delivery_status = 'pending'",
-        (json.dumps(items),),
-    )
+    write(conn, items=[items[1]])
     api = Api()
     deliver_digest(conn, TELEGRAM, api, digest, logger, sleep=lambda seconds: None)
     section = api.sent[0].partition("🔖 保存(12件)\n")[2].splitlines()
@@ -506,6 +518,15 @@ def test_command_writes_nothing_when_an_older_poller_starts_before_the_answer(
         result = run(tmp_path)
     assert result.exit_code == 1 and "今と違うコードで動いている" in result.output
     assert rows(conn) == before
+
+
+def test_command_does_not_create_the_db_again(conn, tmp_path, monkeypatch) -> None:
+    seed(conn, TARGET, "1234", DAY)
+    db_path = tmp_path / "intel.db"
+    monkeypatch.setattr("typer.confirm", lambda *_, **__: db_path.rename(tmp_path / "moved.db"))
+    result = run(tmp_path)
+    assert result.exit_code == 1 and "DB が無くなった" in result.output
+    assert not db_path.exists()
 
 
 def test_command_writes_nothing_when_a_migration_is_pending(conn, tmp_path) -> None:

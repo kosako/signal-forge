@@ -228,7 +228,12 @@ def test_fifo_does_not_block_the_check(checkout: Path, tmp_path: Path) -> None:
     db_path = tmp_path / "intel.db"
     os.mkfifo(poller_lock_path(db_path))
     results = []
-    thread = threading.Thread(target=lambda: results.append(outdated_since(db_path)), daemon=True)
+
+    def check() -> None:
+        results.append(outdated_since(db_path))
+        results.append(may_run_other_code(db_path))
+
+    thread = threading.Thread(target=check, daemon=True)
     thread.start()
     thread.join(timeout=5)
-    assert results == [None]
+    assert results == [None, True]
