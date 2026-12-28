@@ -31,10 +31,12 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 
 from app.config import Config
 from app.db import is_permanent_db_error, is_transient_db_error
+from app.db_lock import db_in_use
 from app.delivery.answer_worker import AnswerWorker, DigNowWorker, TranslateWorker
 from app.delivery.poller_backlog import (
     _BACKLOG_DISMISS_CODES,
@@ -321,16 +323,25 @@ def _run_timers(
     恒久的な DB エラー(is_permanent_db_error)だけは握らず投げる(run_poller が落とす)。
     """
     try:
-        run_due_timers(
-            conn,
-            config,
-            api,
-            logger,
-            now,
-            unrecorded_read_confirms=unrecorded_read_confirms,
-            unrecorded_backlog_messages=unrecorded_backlog_messages,
-            now_fn=now_fn,
-        )
+        with ExitStack() as held:
+            if not run_isolated(
+                conn,
+                "DB の共有ロック",
+                lambda: held.enter_context(db_in_use(conn)),
+                logger,
+                now_fn or (lambda: now),
+            ):
+                return False
+            run_due_timers(
+                conn,
+                config,
+                api,
+                logger,
+                now,
+                unrecorded_read_confirms=unrecorded_read_confirms,
+                unrecorded_backlog_messages=unrecorded_backlog_messages,
+                now_fn=now_fn,
+            )
     except DeliveryError:
         logger.error(
             f"内蔵タイマーの送信失敗({TIMER_RETRY_S}s 後に再試行)", extra={"stage": "poll"}
@@ -389,47 +400,50 @@ def poll_once(
         # 個別 update の処理失敗は poller を殺さず、offset を進めて次へ
         # (poison update を無限再処理しない。プロセス終了は launchd KeepAlive の責務)。
         # ただし DB の一時的な失敗は、待てば保存できるので offset を進めない(GH#181)
-        try:
-            handle_update(
-                conn,
-                config,
-                api,
-                update,
-                logger,
-                now_fn=now_fn,
-                answer_worker=answer_worker,
-                dig_now_worker=dig_now_worker,
-                translate_worker=translate_worker,
-            )
-        except Exception as e:
-            if not is_transient_db_error(e):
-                logger.error(
-                    f"update 処理失敗: update_id={update_id} {type(e).__name__}: {e}",
-                    extra={"stage": "poll"},
-                    exc_info=True,
+        # 共有ロックは、処理した update を再配達させないよう、offset の保存まで持つ。file を開け
+        # なければ、update を失敗として進めずに落ちる(再起動の後に再配達)
+        with db_in_use(conn):
+            try:
+                handle_update(
+                    conn,
+                    config,
+                    api,
+                    update,
+                    logger,
+                    now_fn=now_fn,
+                    answer_worker=answer_worker,
+                    dig_now_worker=dig_now_worker,
+                    translate_worker=translate_worker,
                 )
-                _record_failed_update(conn, update, update_id, e, "permanent", logger)
-            else:
-                failures = transient_failures.get(update_id, 0) + 1
-                if failures <= TRANSIENT_RETRIES:
-                    transient_failures.clear()  # 再処理を待つのは常に先頭の未確認の 1 件
-                    transient_failures[update_id] = failures
-                    raise
-                # やり直しても保存できない update は隔離して進める(無限に再処理しない)。
-                # 本文は残さない(設計 04 §6 と同じく、update_id と種別だけ)
-                logger.warning(
-                    f"一時的な保存の失敗が {failures} 回続いた update を隔離して進める: "
-                    f"update_id={update_id} {type(e).__name__}: {e}",
-                    extra={
-                        "stage": "poll",
-                        "extra": {
-                            "update_id": update_id,
-                            "keys": sorted(set(update) - {"update_id"}),
+            except Exception as e:
+                if not is_transient_db_error(e):
+                    logger.error(
+                        f"update 処理失敗: update_id={update_id} {type(e).__name__}: {e}",
+                        extra={"stage": "poll"},
+                        exc_info=True,
+                    )
+                    _record_failed_update(conn, update, update_id, e, "permanent", logger)
+                else:
+                    failures = transient_failures.get(update_id, 0) + 1
+                    if failures <= TRANSIENT_RETRIES:
+                        transient_failures.clear()  # 再処理を待つのは常に先頭の未確認の 1 件
+                        transient_failures[update_id] = failures
+                        raise
+                    # やり直しても保存できない update は隔離して進める(無限に再処理しない)。
+                    # 本文は残さない(設計 04 §6 と同じく、update_id と種別だけ)
+                    logger.warning(
+                        f"一時的な保存の失敗が {failures} 回続いた update を隔離して進める: "
+                        f"update_id={update_id} {type(e).__name__}: {e}",
+                        extra={
+                            "stage": "poll",
+                            "extra": {
+                                "update_id": update_id,
+                                "keys": sorted(set(update) - {"update_id"}),
+                            },
                         },
-                    },
-                )
-                _record_failed_update(conn, update, update_id, e, "quarantined", logger)
-        _save_offset(conn, update_id + 1)
+                    )
+                    _record_failed_update(conn, update, update_id, e, "quarantined", logger)
+            _save_offset(conn, update_id + 1)
         transient_failures.pop(update_id, None)
     return len(updates)
 
