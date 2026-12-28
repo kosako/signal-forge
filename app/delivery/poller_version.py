@@ -9,6 +9,7 @@ cli.py が最初に読むので、ここでは標準ライブラリだけを読�
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -114,11 +115,11 @@ def record_start(lock: TextIO, db_path: Path, start: PollerStart) -> None:
     lock.flush()
 
 
-def outdated_since(db_path: Path) -> str | None:
-    """poller のコードが今の checkout と違えば、その poller の起動の日時(JST)。
+def _recorded(db_path: Path) -> tuple[str, str] | None:
+    """poller の起動の日時(JST)と、コードの指紋。
 
     判定できないときは None: 記録が無い・読めない、記録した checkout と違う所で動いている、
-    指紋を計算できない。
+    指紋を計算できなかった。
     """
     from app.jst import JST
 
@@ -132,9 +133,32 @@ def outdated_since(db_path: Path) -> str | None:
             return None
     except Exception:  # 記録の前・書いている途中・壊れた記録・移した後の古い場所
         return None
-    current = code_fingerprint(REPO_DIR)
     if not (isinstance(code, str) and re.fullmatch("[0-9a-f]{64}", code)):
         return None
-    if current is None or code == current:
+    return started_at.strftime("%m-%d %H:%M"), code
+
+
+def outdated_since(db_path: Path) -> str | None:
+    """poller のコードが今の checkout と違えば、その poller の起動の日時(JST)。
+
+    判定できないときは None。
+    """
+    recorded, current = _recorded(db_path), code_fingerprint(REPO_DIR)
+    if recorded is None or current in (None, recorded[1]):
         return None
-    return started_at.strftime("%m-%d %H:%M")
+    return recorded[0]
+
+
+def may_run_other_code(db_path: Path) -> bool:
+    """poller が動いていて、そのコードが今の checkout と同じだと確認できない。"""
+    try:
+        if not _holds_record(db_path):  # 開くだけで待つファイルもある
+            return True
+        with poller_lock_path(db_path).open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)  # poller は、動く間ずっと排他で持つ
+        return False
+    except FileNotFoundError:  # この DB で poller を動かしたことが無い
+        return False
+    except BlockingIOError:
+        recorded = _recorded(db_path)
+    return recorded is None or recorded[1] != code_fingerprint(REPO_DIR)

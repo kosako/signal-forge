@@ -29,7 +29,7 @@ WITHOUT_LOCK = {
     "x-auth": "DB を開かない",
     "x-insights": "読み取り専用",
     "kept": "読み取り専用",
-    "withdraw": "読み取り専用",
+    "withdraw": "読み取り専用。--write は、ほかの処理が無いことを確認する排他のロックを取る",
     "list": "読み取り専用",
     "get": "読み取り専用",
     "poll": "update 1 件とタイマー 1 周ごとに持つ",

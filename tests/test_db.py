@@ -102,6 +102,61 @@ def test_permanent_db_error_includes_index_corruption() -> None:
     assert is_permanent_db_error(error)
 
 
+def test_connect_without_create_opens_only_an_existing_db(tmp_path: Path) -> None:
+    db_path = tmp_path / "空白 と?#%.db"
+    with pytest.raises(sqlite3.DatabaseError):
+        connect(db_path, create=False)
+    assert list(tmp_path.iterdir()) == []
+    connect(db_path).execute("CREATE TABLE t (id INTEGER)").connection.close()
+    conn = connect(db_path, create=False)
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    conn.execute("INSERT INTO t VALUES (1)")
+    conn.close()
+
+
+@pytest.mark.parametrize("content", [None, "", "DB でないファイル\n" * 100])
+def test_connect_without_create_leaves_anything_else_alone(tmp_path: Path, content) -> None:
+    db_path = tmp_path / "intel.db"
+    if content is None:
+        db_path.mkdir()
+    else:
+        db_path.write_text(content, encoding="utf-8")
+    db_path.chmod(0o755)
+    with pytest.raises(sqlite3.DatabaseError):
+        connect(db_path, create=False)
+    assert db_path.stat().st_mode & 0o777 == 0o755
+    assert content is None or db_path.read_text(encoding="utf-8") == content
+    assert [path.name for path in tmp_path.iterdir()] == ["intel.db"]
+
+
+@pytest.mark.parametrize("mode", ["DELETE", "WAL"])
+def test_connect_without_create_does_not_change_another_db(tmp_path: Path, mode: str) -> None:
+    db_path = tmp_path / "intel.db"
+    other = sqlite3.connect(db_path, autocommit=True)
+    other.execute(f"PRAGMA journal_mode={mode}")
+    other.execute("CREATE TABLE t (id INTEGER)")
+    other.close()
+    db_path.chmod(0o644)
+    content = db_path.read_bytes()
+    if mode == "DELETE":
+        with pytest.raises(sqlite3.DatabaseError):
+            connect(db_path, create=False)
+    else:  # 開けるが、並んでできる file の権限も変えない
+        conn = connect(db_path, create=False)
+        modes = {path.name: path.stat().st_mode & 0o777 for path in tmp_path.iterdir()}
+        conn.close()
+        assert modes == dict.fromkeys(("intel.db", "intel.db-wal", "intel.db-shm"), 0o644)
+    assert (db_path.read_bytes(), db_path.stat().st_mode & 0o777) == (content, 0o644)
+
+
+def test_connect_creates_a_private_db_in_a_read_only_directory(tmp_path: Path) -> None:
+    db_path = tmp_path / "data" / "intel.db"
+    db_path.parent.mkdir()
+    db_path.parent.chmod(0o500)
+    connect(db_path).close()
+    assert db_path.stat().st_mode & 0o777 == 0o600
+
+
 def test_connect_creates_private_db_and_sidecars(tmp_path: Path) -> None:
     db_path = tmp_path / "data" / "intel.db"
     connection = connect(db_path)

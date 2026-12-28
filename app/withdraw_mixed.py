@@ -27,8 +27,8 @@ from app.models import (
     parse_focus_json,
     parse_news_json,
 )
+from app.withdrawals import ERASED
 
-ERASED = "(取り下げ)"
 _CARD = re.compile(r"## ([0-9]+)\. ")
 
 
@@ -37,7 +37,7 @@ def event_hits(news: str | None, items: Collection[int]) -> list[int]:
     return [
         index
         for index, event in enumerate(parse_news_json(news) or [])
-        if not set(items).isdisjoint(event.item_ids + event.source_ids)
+        if not set(items).isdisjoint(event.source_ids)
     ]
 
 
@@ -48,14 +48,12 @@ def unsure_events(news: str | None, items: Collection[int]) -> bool:
     """
     if not news:
         return False
-    events = parse_news_json(news)
-    if events is None:
+    if parse_news_json(news) is None:
         return True
     hits = event_hits(news, items)
     return any(
-        index not in hits
-        and not ("source_ids" in raw and 0 < len(event.source_ids) < NEWS_MAX_SOURCES)
-        for index, (event, raw) in enumerate(zip(events, json.loads(news)["events"], strict=True))
+        index not in hits and not 0 < len(raw.get("source_ids", [])) < NEWS_MAX_SOURCES
+        for index, raw in enumerate(json.loads(news)["events"])
     )
 
 

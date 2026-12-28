@@ -1,5 +1,6 @@
 """動いている poller の版の記録と照合(GH#749)。"""
 
+import fcntl
 import json
 import os
 import threading
@@ -13,6 +14,7 @@ from app.delivery.poller_version import (
     PollerStart,
     code_fingerprint,
     current_start,
+    may_run_other_code,
     outdated_since,
     poller_lock_path,
     record_start,
@@ -134,6 +136,27 @@ def test_missing_or_broken_record_is_not_judged(checkout: Path, tmp_path: Path, 
     assert outdated_since(db_path) is None
 
 
+def test_only_a_running_poller_with_the_same_code_is_trusted(checkout: Path, tmp_path) -> None:
+    """文を消す前の確認。動いている poller の版を判定できないときも、違うものとして扱う。"""
+    db_path = tmp_path / "intel.db"
+    assert not may_run_other_code(db_path)  # 動かしたことが無い
+    record(db_path, checkout, OTHER_CODE)
+    assert not may_run_other_code(db_path)  # 止まっている
+
+    with poller_lock_path(db_path).open("rb") as running:
+        fcntl.flock(running, fcntl.LOCK_EX)
+        assert may_run_other_code(db_path)
+        record(db_path, checkout, code_fingerprint(checkout))
+        assert not may_run_other_code(db_path)
+        record(db_path, tmp_path, code_fingerprint(checkout))  # 別の checkout
+        assert may_run_other_code(db_path)
+        poller_lock_path(db_path).write_bytes(b"")  # 版を記録する前の版と、起動の直後
+        assert may_run_other_code(db_path)
+        record(db_path, checkout, code_fingerprint(checkout))
+        (checkout / "uv.lock").unlink()  # 今の checkout の指紋を計算できない
+        assert may_run_other_code(db_path)
+
+
 def test_unreadable_code_is_not_judged(checkout: Path, tmp_path: Path) -> None:
     db_path = tmp_path / "intel.db"
     record(db_path, checkout, code_fingerprint(checkout))
@@ -205,7 +228,12 @@ def test_fifo_does_not_block_the_check(checkout: Path, tmp_path: Path) -> None:
     db_path = tmp_path / "intel.db"
     os.mkfifo(poller_lock_path(db_path))
     results = []
-    thread = threading.Thread(target=lambda: results.append(outdated_since(db_path)), daemon=True)
+
+    def check() -> None:
+        results.append(outdated_since(db_path))
+        results.append(may_run_other_code(db_path))
+
+    thread = threading.Thread(target=check, daemon=True)
     thread.start()
     thread.join(timeout=5)
-    assert results == [None]
+    assert results == [None, True]

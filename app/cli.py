@@ -672,9 +672,15 @@ def withdraw(
     week: list[str] = typer.Option(
         [], "--week", help="LLM の問いを対象に足す週(問いを作った日。候補に出る)"
     ),
+    write: bool = typer.Option(
+        False, "--write", help="報告を見せて確認した後に、取り下げを記録し、文を DB から消す"
+    ),
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
 ) -> None:
-    """取り下げる記事・投稿・調査と、残っている文と候補を見せる(読取専用。GH#768・設計 01 §6)。"""
+    """取り下げる記事・投稿・調査と、残っている文と候補を見せる(GH#768・設計 01 §6)。
+
+    --write を付けなければ、DB は読むだけ。
+    """
     from app.config import load_config
     from app.normalize import UrlError
     from app.withdraw import render_withdraw
@@ -683,9 +689,11 @@ def withdraw(
         typer.echo("URL か投稿の ID、--item、--investigation、--week のどれかを渡す", err=True)
         raise typer.Exit(code=2)
     config = load_config(config_dir)
+    opened = _file_id(config.db_path)
     conn = _open_readonly(config.db_path)
     try:
-        typer.echo(render_withdraw(conn, refs or [], item, investigation, week))
+        shown = render_withdraw(conn, refs or [], item, investigation, week)
+        typer.echo(shown)
     except (UrlError, ValueError) as e:
         typer.echo(f"対象を決められない({e})", err=True)
         raise typer.Exit(code=2) from None
@@ -694,6 +702,83 @@ def withdraw(
         raise typer.Exit(code=1) from None
     finally:
         conn.close()
+    if write:
+        _write_withdraw(config, opened, shown, refs or [], item, investigation, week)
+
+
+def _file_id(path: Path) -> tuple[int, int] | None:
+    """path にある file を見分ける値。別の file に替わると変わる。無ければ None。"""
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def _write_withdraw(
+    config: Config, opened: tuple[int, int] | None, shown: str, *selected: list
+) -> None:
+    """人が報告を読んだ後に、取り下げを記録し、文を消す。
+
+    opened は報告を作る前の DB の _file_id、selected は render_withdraw に渡した値。
+    """
+    from datetime import UTC, datetime
+
+    from app.db import MIGRATIONS_DIR, connect, discover_migrations, pending_migrations
+    from app.db_lock import db_alone
+    from app.delivery.poller_version import may_run_other_code
+    from app.withdraw_write import ReportChanged, UnsentDigest, write_withdraw
+
+    def stop(message: str) -> typer.Exit:
+        typer.echo(f"{message}。DB には何も書いていない", err=True)
+        return typer.Exit(code=1)
+
+    other_code = "受信デーモンが、今と違うコードで動いている。入れ直してからやり直す(runbook §20)"
+    if may_run_other_code(config.db_path):
+        raise stop(other_code)
+    typer.echo("")
+    typer.confirm(
+        "上の対象を記録し、文を DB から消す。元には戻せない。残したい文と、vault から消すノートの"
+        "名前は控えたか",
+        abort=True,
+    )
+    try:
+        conn = connect(config.db_path, create=False)
+    except sqlite3.DatabaseError as e:
+        raise stop(f"DB を開けない({e})。確認を待つ間に、消えたか別のものに替わった") from None
+    try:
+        with db_alone(conn) as alone:
+            # 開いた後に見る。別の DB でも、id と件数が同じなら報告は同じになりうる
+            if _file_id(config.db_path) != opened:
+                raise stop("確認を待つ間に、DB が別のものに替わった。もう一度、報告から見る")
+            if not alone:
+                raise stop("別の処理が DB を使っている。終わってからやり直す")
+            if may_run_other_code(config.db_path):  # 確認を待つ間に起動した
+                raise stop(other_code)
+            if pending_migrations(conn, discover_migrations(MIGRATIONS_DIR)):
+                raise stop("未適用の migration がある。README の「コードを更新したとき」で適用する")
+            written = write_withdraw(conn, shown, datetime.now(UTC), *selected)
+    except ReportChanged:
+        raise stop("見せた後に、対象か文が変わった。もう一度、報告から見る") from None
+    except UnsentDigest as e:
+        raise stop(
+            f"送り終えていない配信の本文を読めない({e})。今日の分は intel digest --force で"
+            "作り直し、前の日の分は intel deliver --date で送り終えてからやり直す(文も届く)"
+        ) from None
+    finally:
+        conn.close()
+    rows = "、".join(f"{table} {count} 行" for table, count in written.rows.items())
+    typer.echo(f"取り下げを記録し、文を消した({rows or '残っていた文は無い'})")
+    if written.unrecorded:
+        typer.echo(f"次の投稿は記録できず、また入ることがある: {', '.join(written.unrecorded)}")
+    typer.echo(
+        "続けて、vault のノート、関心プロファイルに足した 1 行、Telegram に送ったメッセージ、"
+        "バックアップを人が消す(設計 01 §6)"
+    )
+    if written.unreadable:
+        dates = ", ".join(written.unreadable)
+        typer.echo(f"次の日の配信には、対象の文が残っている: {dates}", err=True)
+        raise typer.Exit(code=1)
 
 
 @reader_app.command(name="list")

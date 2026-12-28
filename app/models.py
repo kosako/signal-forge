@@ -73,7 +73,7 @@ class NewsEntry(NamedTuple):
     label: str
     summary: str
     item_ids: list[int]  # リンクにする記事
-    source_ids: list[int]  # 出来事を報じた記事(無い前の digest はリンクの記事と同じ)
+    source_ids: list[int]  # 出来事を報じた記事。リンクの記事も必ず入る(parse_news_json)
 
 
 @dataclass(frozen=True)
@@ -113,8 +113,9 @@ class NewsSection:
 def parse_news_json(text: str | None) -> list[NewsEntry] | None:
     """digests.trend_json を出来事の並びにする。
 
-    空・形が違えば None(呼び出し側は trend_markdown の文に戻す)。source_ids の無い前の
-    digest(GH#415 より前)は、リンクの記事を材料の記事とみなす。
+    空・形が違えば None(呼び出し側は trend_markdown の文に戻す)。リンクの記事は材料から選んで
+    あるので、source_ids に無ければ足す。source_ids の無い前の digest(GH#415 より前)では、リンクの
+    記事だけが材料になる。取り下げは、材料の記事だけで見分ける(設計 07 §7)。
     """
     if not text:
         return None
@@ -130,7 +131,7 @@ def parse_news_json(text: str | None) -> list[NewsEntry] | None:
         if not isinstance(event, dict):
             return None
         label, summary, item_ids = event.get("label"), event.get("summary"), event.get("item_ids")
-        source_ids = event.get("source_ids", item_ids)
+        source_ids = event.get("source_ids", [])
         if not (
             isinstance(label, str)
             and isinstance(summary, str)
@@ -138,7 +139,8 @@ def parse_news_json(text: str | None) -> list[NewsEntry] | None:
             and _is_id_list(source_ids)
         ):
             return None
-        parsed.append(NewsEntry(label, summary, item_ids, source_ids))
+        materials = list(dict.fromkeys([*source_ids, *item_ids]))
+        parsed.append(NewsEntry(label, summary, item_ids, materials))
     return parsed or None
 
 

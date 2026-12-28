@@ -43,7 +43,13 @@ from app.config import Config
 from app.focus import dismiss_topic, restore_topic
 from app.jst import JST
 from app.prompting import fill_template, sanitize
-from app.withdrawals import withdrawn_investigation, withdrawn_item, withdrawn_signal
+from app.withdrawals import (
+    ERASED,
+    ERASED_TOPIC,
+    withdrawn_investigation,
+    withdrawn_item,
+    withdrawn_signal,
+)
 
 PROMPT_VERSION = "weekly-v003"
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
@@ -476,9 +482,10 @@ def collect_stats(conn: sqlite3.Connection, config: Config, now: datetime) -> li
     if config.focus.enabled:
         topics = conn.execute(
             "SELECT name, status, activated_at, deactivated_at, dismissed_at FROM focus_topics "
-            "WHERE status = 'active' OR activated_at >= ? OR deactivated_at >= ? "
-            "OR dismissed_at >= ? ORDER BY id",
-            (this_start, this_start, this_start),
+            "WHERE (status = 'active' OR activated_at >= ? OR deactivated_at >= ? "
+            "OR dismissed_at >= ?) AND name <> ? || id ORDER BY id",
+            # 取り下げで外した話題は、答えではない
+            (this_start, this_start, this_start, ERASED_TOPIC),
         ).fetchall()
         active = [_one_line(t["name"]) for t in topics if t["status"] == "active"]
         entered = [_one_line(t["name"]) for t in topics if (t["activated_at"] or "") >= this_start]
@@ -537,11 +544,11 @@ def previous_questions(conn: sqlite3.Connection, week_date: str) -> list[str]:
                (SELECT a.value FROM weekly_answers a WHERE a.question_id = q.id
                 ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS answer
         FROM weekly_questions q
-        WHERE q.week_date < ? AND q.week_date >= ?
+        WHERE q.week_date < ? AND q.week_date >= ? AND q.question <> ?
         ORDER BY q.week_date DESC, q.position
         LIMIT ?
         """,
-        (week_date, since, MAX_PREVIOUS),
+        (week_date, since, ERASED, MAX_PREVIOUS),
     ).fetchall()
     lines = []
     for row in rows:

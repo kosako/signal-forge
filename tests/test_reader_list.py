@@ -405,6 +405,29 @@ def test_withdrawal_removes_everything_made_from_it(conn, config) -> None:
         assert missing_refs(copy) == set(), sql
 
 
+def test_an_event_that_only_links_to_a_withdrawn_article_is_removed(conn, config) -> None:
+    """材料が違う調査は、その出来事に結ばない。残っても、消した出来事を指さない。"""
+    seed(conn)
+    news = json.loads(conn.execute("SELECT trend_json FROM digests").fetchone()[0])
+    news["events"][0] |= {"item_ids": [1, 2], "source_ids": [1, 3]}  # 調査の材料は [1, 3]
+    conn.execute("UPDATE digests SET trend_json = ?", (json.dumps(news),))
+    known = {key: entry["rev"] for key, entry in entries(conn, config).items()}
+    conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 2)")
+
+    result = reader_list(conn, config, known, now=NOW)
+
+    assert {"id": "news:1:1", "reason": "withdrawn"} in result["removed"]
+    assert missing_refs(entries(conn, config)) == set()
+
+
+def test_an_empty_topic_name_is_not_shown(conn, config) -> None:
+    seed(conn)
+    focus = json.loads(conn.execute("SELECT focus_json FROM digests").fetchone()[0])
+    focus["topics"].append(focus["topics"][0] | {"topic_id": 99, "name": ""})
+    conn.execute("UPDATE digests SET focus_json = ?", (json.dumps(focus),))
+    assert entries(conn, config)["digest:1"]["focus"] == ["重点の名前"]
+
+
 def test_withdrawn_article_leaves_no_trace(conn, config) -> None:
     # 3 は、配信した記事ではなく、出来事のリンクか材料にだけ出る
     seed(conn)

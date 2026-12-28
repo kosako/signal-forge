@@ -32,8 +32,10 @@ from app.item_translation_ledger import (
     request_translation,
     translatable_items,
 )
-from app.models import NewsEntry
+from app.models import NewsEntry, parse_news_json
 from app.vault_guard import VaultGuard
+from app.withdraw import find_targets, render_withdraw
+from app.withdraw_write import write_withdraw
 
 OWNER, CHAT = 1, 10
 DAY = "2026-12-20"  # JST
@@ -668,6 +670,21 @@ def test_closed_requests_of_withdrawn_items_are_not_reopened(conn, config) -> No
     assert list(conn.iterdump()) == before
 
 
+def test_a_linked_item_is_a_material_even_if_it_is_not_in_the_source_ids(conn) -> None:
+    """リンクは材料から選んで作る。保存した値がそうなっていなくても、調査は取り下げで止まる。"""
+    target, control = seed_item(conn, TARGET), seed_item(conn, CONTROL)
+    event = {"label": "出来事", "summary": "要約", "source_ids": [control.item]}
+    event["item_ids"] = [control.item, target.item]
+    [entry] = parse_news_json(json.dumps({"events": [event]}))
+    key = f"header:{control.header}"
+    assert request_investigation(conn, 1, key, 1, entry) == "accepted"
+    [asked] = conn.execute("SELECT id FROM news_investigations WHERE label = '出来事'").fetchone()
+
+    assert asked in find_targets(conn, [], [target.item]).investigations
+    withdraw(conn, "item", target.item)
+    assert request_investigation(conn, 1, key, 2, entry) == "withdrawn"
+
+
 def test_a_withdrawn_investigation_is_not_requested_again(conn) -> None:
     """調査だけを取り下げたら、その出来事の依頼だけを断る。"""
     item = seed_item(conn, CONTROL)
@@ -835,3 +852,37 @@ def test_failed_request_is_not_said_to_be_retried_after_the_withdrawal(conn, con
     assert "作り直します" in answer
     withdraw(conn, "item", target.item)
     assert REQUESTS[name](conn, config, target) == ["受け付け済みです"]
+
+
+# --- 文を消した後 ---
+
+
+def erase(conn, item: int) -> None:
+    write_withdraw(conn, render_withdraw(conn, [], [item]), NOW, [], [item])
+
+
+@pytest.mark.parametrize("name", WORK)
+def test_nothing_is_sent_after_the_text_is_erased(conn, config, name) -> None:
+    """文が空になった行を、書き出さず、送らない。"""
+    target = seed_unfinished(conn, TARGET)
+    seed_unfinished(conn, CONTROL)
+    erase(conn, target.item)
+    done = WORK[name](conn, config, lambda: None)
+    assert done and all(CONTROL in text for text in done)
+
+
+@pytest.mark.parametrize("name", SIGNALS)
+def test_no_work_starts_after_the_text_is_erased(conn, name) -> None:
+    target = seed_unfinished(conn, TARGET)
+    erase(conn, target.item)
+    assert not SIGNALS[name](conn)
+
+
+@pytest.mark.parametrize("name", REQUESTS | SENDS | SIGNS)
+def test_buttons_and_replies_after_the_text_is_erased(conn, config, name) -> None:
+    target = seed_item(conn, TARGET)
+    add_card(conn, target, TARGET)
+    erase(conn, target.item)
+    (answer,) = (REQUESTS | SENDS | SIGNS)[name](conn, config, target)
+    assert ("取り下げた記事" in answer) is (name not in SIGNS)
+    assert TARGET not in answer

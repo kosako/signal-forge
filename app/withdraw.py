@@ -1,7 +1,8 @@
 """取り下げる記事・投稿・調査を決め、残っている文と候補を見せる(`intel withdraw`。GH#768)。
 
-DB は読むだけ。対象と候補の決め方は設計 01 §6。一覧から隠す条件(app/withdrawals.py)は、記録を
-消せば戻るので広く取る。ここで決める対象は、文を消すと戻せないので狭く取り、同じ条件を使わない。
+DB は読むだけ。文は app/withdraw_write.py が消す。対象と候補の決め方は設計 01 §6。一覧から隠す条件
+(app/withdrawals.py)は、記録を消せば戻るので広く取る。ここで決める対象は、文を消すと戻せないので
+狭く取り、同じ条件を使わない。
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ from app.normalize import content_hash, is_x_url, normalize_url
 from app.note_body import MATERIALS_HEADING, md_url
 from app.weekly import PATROL_FALLBACK, SIGNAL_LABELS, WINDOW_DAYS
 from app.withdraw_mixed import (
-    ERASED,
     Unreadable,
     erase_digest,
     erase_events,
@@ -28,9 +28,17 @@ from app.withdraw_mixed import (
     topic_hits,
     unsure_events,
 )
-from app.withdrawals import POST_URL, stored_urls
+from app.withdrawals import (
+    ERASED,
+    ERASED_TOPIC,
+    POST_URL,
+    erased_topics,
+    is_withdrawn_post,
+    stored_urls,
+)
 
 _ITEMS = "IN (SELECT value FROM json_each(:items))"
+_LINKED = "IN (SELECT value FROM json_each(:linked))"
 _POSTS = "IN (SELECT value FROM json_each(:posts))"
 _INVESTIGATIONS = "IN (SELECT value FROM json_each(:investigations))"
 _TOPICS = "IN (SELECT value FROM json_each(:topics))"
@@ -79,6 +87,20 @@ TEXT_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "investigation_x_reads": (f"investigation_id {_INVESTIGATIONS}", ("query",)),
 }
+# 対象の投稿がリンクした先の記事の行で、投稿から入れた列(ほかの列は、別の人が書いた記事の文)
+LINKED_COLUMNS = (f"id {_LINKED}", ("author", "raw_payload"))
+# 文を消すときに閉じる行の条件。記録する記事と、対象の調査・話題の、終わっていない仕事
+OPEN_WORK: dict[str, str] = {
+    "items": f"(id {_ITEMS} OR id {_LINKED}) AND status <> 'duplicate'"
+    " AND skip_reason IS NOT 'withdrawn'",
+    "dig_queue": f"(item_id {_ITEMS} OR item_id {_LINKED})"
+    " AND (status = 'queued' OR coalesce(now_requested_at, now_started_at) IS NOT NULL)",
+    "news_investigations": "status IN ('requested', 'running')"
+    f" AND (id {_INVESTIGATIONS} OR EXISTS"
+    f" (SELECT 1 FROM json_each(item_ids) AS material WHERE material.value {_LINKED}))",
+    "focus_topics": f"id {_TOPICS}",
+    "focus_evidence": f"topic_id {_TOPICS}",
+}
 # ほかの記事の文も混ざる列。文を除いた後の値を mixed_rows が作り、今と違う行を選ぶ
 MIXED_COLUMNS: dict[str, tuple[str, ...]] = {
     "digests": ("markdown", "trend_markdown", "trend_json", "focus_json"),
@@ -122,7 +144,6 @@ _BY_LLM = (
 # `]` は `\]` と書かれるので、リンクの終わりとして読まない
 _MATERIAL_COUNT = re.compile(r"^materials: ([0-9]+)$", re.M)
 _MATERIAL = re.compile(r"[0-9]+\. \[.*(?<!\\)\]\((https?://(?:(?!&lt;|&#)[^\s()\\`])+)\)\(.*\)")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # 端末の制御に使われる文字(C0・DEL・C1)
 # 文の無い記事と、URL を読めなかった記事(app/collect.py)の hash。どの記事とも同じ文ではない
 _NO_TEXT_HASHES = f"('', '{content_hash('')}')"
 # 投稿の URL。host は英数字と `.` と `-` に限り、userinfo・ポート・角括弧の付いた URL は読まない。
@@ -135,6 +156,7 @@ _POST = re.compile(
 @dataclass(frozen=True)
 class Targets:
     items: list[int]
+    linked: list[int]  # 対象の投稿がリンクした先の記事。記録するが、記事の文は消さない
     posts: list[str]
     investigations: list[int]
     topics: list[int]  # 証拠が対象だけの、今の重点の話題(名前も対象から作っている)
@@ -142,10 +164,12 @@ class Targets:
     urls: set[str]  # 調査の材料と比べる URL(ノートのリンクに書く形)
     missing: list[str]  # 引数のうち、記事の行もシグナルの行も無いもの
     weeks: list[str]  # 人が選んだ、LLM の問いを消す週(weekly_questions.week_date)
+    unrecorded: list[str]  # 記録で止められない投稿。いいねとリポストが、また入りうる
 
     def params(self) -> dict[str, str]:
         return {
             "items": json.dumps(self.items),
+            "linked": json.dumps(self.linked),
             "posts": json.dumps(self.posts),
             "investigations": json.dumps(self.investigations),
             "topics": json.dumps(self.topics),
@@ -182,9 +206,7 @@ def render_withdraw(
     """
     conn.execute("BEGIN")  # 同じ時点の DB から読む
     try:
-        return "\n".join(
-            _report(conn, find_targets(conn, refs, item_ids, investigation_ids, weeks))
-        )
+        return report(conn, find_targets(conn, refs, item_ids, investigation_ids, weeks))
     finally:
         conn.execute("ROLLBACK")
 
@@ -238,8 +260,24 @@ def find_targets(
     ]
     posts = sorted({_post_id(url) for url in urls} - {None})
     topics = _touched_topics(conn, ids, posts, investigations)
+    linked = conn.execute(
+        "SELECT i.id FROM items AS i JOIN sources AS s ON s.id = i.source_id"
+        " WHERE s.type = 'x' AND i.external_id IN (SELECT value FROM json_each(?))"
+        " AND i.id NOT IN (SELECT value FROM json_each(?)) ORDER BY i.id",
+        (json.dumps(posts), json.dumps(ids)),
+    )
+    linked = [row["id"] for row in linked]
+    # これから記録する行のどれも、その投稿を指さない(withdrawn_signal と同じ見方)
+    unrecorded = conn.execute(
+        "SELECT value FROM json_each(?) AS post WHERE NOT EXISTS (SELECT 1 FROM items AS i"
+        " JOIN sources AS s ON s.id = i.source_id WHERE i.id IN (SELECT value FROM json_each(?))"
+        " AND (i.canonical_url = ? || post.value OR (s.type = 'x' AND i.external_id = post.value)"
+        " OR i.id IN (SELECT item_id FROM x_signals WHERE tweet_id = post.value)))",
+        (json.dumps(posts), json.dumps(ids + linked), POST_URL),
+    ).fetchall()
     return Targets(
         items=ids,
+        linked=linked,
         posts=posts,
         investigations=investigations,
         topics=[topic for topic, only in topics.items() if only],
@@ -247,6 +285,9 @@ def find_targets(
         urls={md_url(form) for url in urls for form in stored_urls(url)},
         missing=missing,
         weeks=sorted(set(weeks)),
+        unrecorded=[
+            row["value"] for row in unrecorded if not is_withdrawn_post(conn, row["value"])
+        ],
     )
 
 
@@ -302,19 +343,26 @@ def text_rows(
     changes は、同じ対象の mixed_rows。
     """
     counts = dict.fromkeys(MIXED_COLUMNS, 0) | Counter(change.table for change in changes)
-    for table, (scope, columns) in TEXT_COLUMNS.items():
+    for table, (scope, columns) in [*TEXT_COLUMNS.items(), ("items", LINKED_COLUMNS)]:
         filled = " OR ".join(f"{column} <> ''" for column in columns)
-        counts[table] = conn.execute(
-            f"SELECT count(*) FROM {table} WHERE ({scope}) AND ({filled})", targets.params()
-        ).fetchone()[0]
+        counts[table] = counts.get(table, 0) + _count(
+            conn, table, f"({scope}) AND ({filled})", targets
+        )
     return counts
+
+
+def _count(conn: sqlite3.Connection, table: str, scope: str, targets: Targets) -> int:
+    [count] = conn.execute(f"SELECT count(*) FROM {table} WHERE {scope}", targets.params())
+    return count[0]
 
 
 def mixed_rows(conn: sqlite3.Connection, targets: Targets) -> Mixed:
     """MIXED_COLUMNS のうち対象の文が残っている行と、文を除いた後の値。DB は読むだけ。"""
     unreadable: list[str] = []
+    # 前に消した話題も探す。証拠から切り離した後は対象に入らないが、合わない配信には名前が残る
+    topics = {*targets.topics, *erased_topics(conn)}
     changes = [
-        *_digest_changes(conn, set(targets.items), set(targets.topics), unreadable),
+        *_digest_changes(conn, set(targets.items), topics, unreadable),
         *_topic_changes(conn, targets),
         *_question_changes(conn, targets),
     ]
@@ -366,8 +414,7 @@ def _events(news: str | None, hits: list[int]) -> list[str]:
 def _topic_changes(conn: sqlite3.Connection, targets: Targets) -> Iterator[Change]:
     params = targets.params()
     for row in conn.execute(f"SELECT * FROM focus_topics WHERE id {_TOPICS} ORDER BY id", params):
-        # 名前は UNIQUE。空白が 2 つ続く名前は app/focus.py の clean_name が作らないので、重ならない
-        new = {"name": f"{ERASED}  {row['id']}", "terms": "[]"}
+        new = {"name": f"{ERASED_TOPIC}{row['id']}", "terms": "[]"}
         text = f"名前と検索の語: {row['name']} {row['terms']}"
         yield from _changed("focus_topics", row, new, f"話題 {row['id']}", text)
     # ほかの記事を対象の話題に当てた理由の文にも、話題の名前が入る
@@ -486,10 +533,15 @@ def _post_id(url: str) -> str | None:
     return post[1] if post and is_x_url(url) else None
 
 
-def _report(conn: sqlite3.Connection, targets: Targets) -> list[str]:
+def report(conn: sqlite3.Connection, targets: Targets) -> str:
+    """人が読む報告。文を消すときに書くものは、どれもここに出す(app/withdraw_write.py)。"""
     lines = [
         "取り下げの対象(DB には書いていない)",
         f"  記事(items.id。同じ文で重ねた行を含む): {_join(targets.items)}",
+        *_urls(conn, targets.items),
+        "  対象の投稿がリンクした先の記事(一覧から外し、投稿者の名前と取得した元データを消す。"
+        f"記事の文も消すなら --item で足す): {_join(targets.linked)}",
+        *_urls(conn, targets.linked),
         f"  X の投稿の ID: {_join(targets.posts)}",
         f"  調査(news_investigations.id): {_join(targets.investigations)}",
         f"  今の重点の話題(focus_topics.id。証拠が対象だけのもの): {_join(targets.topics)}",
@@ -497,14 +549,27 @@ def _report(conn: sqlite3.Connection, targets: Targets) -> list[str]:
     ]
     if targets.missing:
         lines += [
-            f"  DB に行が無い: {_join(targets.missing)}",
+            f"  DB に行が無い: {_join(map(_ascii, targets.missing))}",
             "    X の投稿は投稿の ID か /status/ の URL で、短縮 URL は開いた先の URL で渡す",
+        ]
+    if targets.unrecorded:
+        lines += [
+            f"  記録できない投稿(抜粋は消す): {_join(targets.unrecorded)}",
+            "    指す記事の行が無い。いいねとリポストを取り込むと、抜粋がまた入ることがある",
         ]
     lines += ["", "文が残っている行"]
     mixed = mixed_rows(conn, targets)
     rows = text_rows(conn, targets, mixed.changes)
     counts = {table: count for table, count in rows.items() if count}
     lines += [f"  {table}: {count}" for table, count in counts.items()] or ["  なし"]
+    work = {table: _count(conn, table, scope, targets) for table, scope in OPEN_WORK.items()}
+    lines += [
+        "",
+        "閉じる行(記事は選抜の対象から外し、キューと調査は終わらせ、話題は外して証拠から切り離す)",
+    ]
+    lines += [f"  {table}: {count}" for table, count in work.items() if count] or ["  なし"]
+    if stopped := _stopped(conn, targets):
+        lines.append(f"  作り終えずに止める調査(news_investigations.id): {_join(stopped)}")
     lines += [
         "",
         "ほかの記事の文と混ざっている所(配信は、対象のカードと出来事だけを消す。下の文は丸ごと消す)",
@@ -517,10 +582,70 @@ def _report(conn: sqlite3.Connection, targets: Targets) -> list[str]:
     lines += _own_texts(conn, targets) or ["  なし"]
     lines += [
         "",
+        "vault から人が消すもの(名前は DB からも消えるので、文を消した後は出せない)",
+    ]
+    lines += [f"  {label}: {_join(found)}" for label, found in _notes(conn, targets, mixed)]
+    lines += [
+        # 朝の処理は、送る前にノートを書く。送る前に作り直すと、前の世代は DB に残らない
+        "  送る前に作り直した配信の Daily は、日付が出ないことがある。"
+        "記事の id、URL、話題の名前でも vault を探す",
+        "",
         "候補(自動では対象にしない。当たるものは --item・--investigation・--week で足す)",
     ]
     lines += [f"  {label}: {_join(found)}" for label, found in _candidates(conn, targets, mixed)]
-    return lines
+    return "\n".join(lines)
+
+
+def _urls(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
+    """id だけでは、どの記事かが人にも、書く前の照合(app/withdraw_write.py)にも分からない。"""
+    rows = conn.execute(
+        "SELECT id, canonical_url FROM items WHERE id IN (SELECT value FROM json_each(?))"
+        " ORDER BY id",
+        (json.dumps(ids),),
+    )
+    return [f"    {row['id']}: {_ascii(row['canonical_url'])}" for row in rows]
+
+
+def _stopped(conn: sqlite3.Connection, targets: Targets) -> list[int]:
+    scope = OPEN_WORK["news_investigations"]
+    rows = conn.execute(
+        f"SELECT id FROM news_investigations WHERE {scope} ORDER BY id", targets.params()
+    )
+    return [row["id"] for row in rows]
+
+
+def _notes(
+    conn: sqlite3.Connection, targets: Targets, mixed: Mixed
+) -> list[tuple[str, list[object]]]:
+    names = conn.execute(
+        f"SELECT note_name AS name FROM dig_results WHERE item_id {_ITEMS}"
+        f" UNION SELECT source_note_name FROM dig_results WHERE item_id {_ITEMS}"
+        f" UNION SELECT note_name FROM news_investigations WHERE id {_INVESTIGATIONS}"
+        " ORDER BY name",
+        targets.params(),
+    )
+    # Daily は、本文に出さない 🔖 も、記事の題の入ったノートの名前でリンクする。--force で配信を
+    # 作り直しても書き直さないので、前の世代のメッセージも見る
+    dates = conn.execute(
+        "SELECT d.digest_date FROM digests AS d, json_each(d.bookmark_item_ids) AS saved"
+        f" WHERE saved.value {_ITEMS}"
+        " UNION SELECT d.digest_date FROM digest_messages AS m JOIN digests AS d"
+        f" ON d.id = m.digest_id WHERE m.item_id {_ITEMS}",
+        targets.params(),
+    )
+    days = {row["digest_date"] for row in dates} | {
+        change.where.removeprefix("配信 ")
+        for change in mixed.changes
+        if change.table in ("digests", "digest_messages")
+    }
+    return [
+        (
+            "Items の、名前が次の形で始まるノート(YYYYMMDD は配信の日付)",
+            [f"YYYYMMDD-{item}-" for item in targets.items],
+        ),
+        ("DeepDive のノート", [_visible(row["name"]) for row in names if row["name"]]),
+        ("Daily の、次の日のノートにある対象の文", sorted(days | {*mixed.unreadable})),
+    ]
 
 
 def _mixed_texts(changes: list[Change]) -> list[str]:
@@ -530,7 +655,7 @@ def _mixed_texts(changes: list[Change]) -> list[str]:
         places.setdefault(change.where, {}).update(dict.fromkeys(change.texts))
     lines = []
     for where, texts in places.items():
-        lines += [f"  {where}", *(f"    {_CONTROL.sub(' ', text)}" for text in texts)]
+        lines += [f"  {where}", *(f"    {_visible(text)}" for text in texts)]
     return lines
 
 
@@ -553,7 +678,7 @@ def _own_texts(conn: sqlite3.Connection, targets: Targets) -> list[str]:
     for row in rows:
         if row["text"]:
             lines.append(f"  記事 {row['item_id']} の{row['kind']} {row['at'] or ''}".rstrip())
-            lines += [f"    {_CONTROL.sub(' ', line)}" for line in row["text"].splitlines()]
+            lines += [f"    {_visible(line)}" for line in row["text"].split("\n")]
     return lines
 
 
@@ -570,19 +695,12 @@ def _candidates(
         f" WHERE id NOT {_INVESTIGATIONS} AND status <> 'failed' ORDER BY id",
         params,
     ).fetchall()
+    stopped = _stopped(conn, targets)
     materials = {row["id"]: _material_urls(row["note_markdown"]) for row in investigations}
     near, others = question_weeks(conn, targets)
     if not (targets.items or targets.posts or targets.investigations):
         near = others = ["調べていない(記事か投稿か調査を渡すと出る)"]
     return [
-        (
-            "対象の投稿がリンクした先の記事(本文を読み切れなかった記事は、投稿の文も分析に使っている)",
-            ids(
-                "SELECT i.id FROM items AS i JOIN sources AS s ON s.id = i.source_id"
-                f" WHERE s.type = 'x' AND i.external_id {_POSTS} AND i.id NOT {_ITEMS}"
-                " ORDER BY i.id"
-            ),
-        ),
         (
             "同じ文の記事",
             ids(
@@ -612,7 +730,11 @@ def _candidates(
         ),
         (
             "作っている途中の調査(終わってから、もう一度見る)",
-            [row["id"] for row in investigations if row["status"] != "done"],
+            [
+                row["id"]
+                for row in investigations
+                if row["status"] != "done" and row["id"] not in stopped
+            ],
         ),
         (
             "配信への感想(digest_notes.id。どの記事のことかは残っていない)",
@@ -652,7 +774,7 @@ def _candidates(
         (
             "対象のほかにも証拠がある、今の重点の話題(名前は残す)",
             [
-                f"{row['id']}({_CONTROL.sub(' ', row['name'])})"
+                f"{row['id']}({_visible(row['name'])})"
                 for row in conn.execute("SELECT id, name FROM focus_topics ORDER BY id")
                 if row["id"] in targets.shared_topics
             ],
@@ -692,6 +814,21 @@ def _material_urls(note: str | None) -> set[str] | None:
     section = note.rpartition(f"\n{MATERIALS_HEADING}\n")[2]
     found = [m[1] for m in map(_MATERIAL.fullmatch, section.split("\n")) if m]
     return set(found) if count and len(found) == int(count[1]) else None
+
+
+def _ascii(url: str) -> str:
+    """見た目の似た文字も区別できるように、ASCII 以外の文字をすべて `\\u3042` の形にした URL。"""
+    return json.dumps(url)[1:-1]
+
+
+def _visible(text: str) -> str:
+    """見えない文字と、普通の空白と見分けにくい文字を、`\\u001b` の形にした文。
+
+    違う文が同じ表示になると、人も、書く前の照合(app/withdraw_write.py)も、違いを見落とす。
+    """
+    return "".join(
+        char if char.isprintable() and char != "\\" else json.dumps(char)[1:-1] for char in text
+    )
 
 
 def _join(values: Iterable[object]) -> str:

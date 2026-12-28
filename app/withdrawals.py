@@ -23,6 +23,11 @@ from __future__ import annotations
 import re
 import sqlite3
 
+# 文を消した所に書く語(app/withdraw_mixed.py)。空にできない列と、番号を残す見出しに使う
+ERASED = "(取り下げ)"
+# 消した話題の名前は、この後ろに focus_topics.id を付ける。名前は UNIQUE。空白が 2 つ続く名前は
+# app/focus.py の clean_name が作らないので、「(取り下げ)」で始まる普通の話題とも重ならない
+ERASED_TOPIC = f"{ERASED}  "
 # normalize_url が X の投稿をそろえる形。そろえる前の www つきの行は、本番に残っていない(設計 01 §4)
 POST_URL = "https://x.com/i/web/status/"
 # path が無いか、root の / だけの URL
@@ -38,6 +43,12 @@ def is_withdrawn_item(conn: sqlite3.Connection, item_id: int) -> bool:
     """items.id の記事が取り下げ済みか。"""
     row = conn.execute(f"SELECT {withdrawn_item('?')} AS found", (item_id,)).fetchone()
     return bool(row["found"])
+
+
+def erased_topics(conn: sqlite3.Connection) -> set[int]:
+    """文を消した今の重点の話題(focus_topics.id)。"""
+    rows = conn.execute("SELECT id FROM focus_topics WHERE name = ? || id", (ERASED_TOPIC,))
+    return {row["id"] for row in rows}
 
 
 def withdrawn_investigation(table: str) -> str:

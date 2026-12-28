@@ -448,6 +448,7 @@ def add_digest(
     conn,
     items: list[int] = (),
     *,
+    bookmarks: list[int] = (),
     day: str = DAY,
     news: NewsSection | None = None,
     focus: list[FocusEntry] | None = None,
@@ -461,17 +462,20 @@ def add_digest(
             for e in news.events
         )
     )
-    markdown = _render_markdown(day, cards, degraded=False, news=news, focus=focus)
+    saved = [bookmark(i) | {"canonical_url": urls[i]} for i in bookmarks]
+    markdown = _render_markdown(day, cards, degraded=False, news=news, bookmarks=saved, focus=focus)
     values = (news and news.to_json(), focus_json(focus))
     digest_id = conn.execute(
         "INSERT INTO digests (digest_date, generated_at, markdown, item_ids, item_count, "
-        "trend_markdown, trend_json, focus_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "bookmark_item_ids, trend_markdown, trend_json, focus_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             day,
             at,
             markdown,
             json.dumps(list(items)),
             len(items),
+            json.dumps(list(bookmarks)),
             news and news.plain_text(),
             *values,
         ),
@@ -641,6 +645,16 @@ def test_every_mixed_column_loses_only_the_text_of_the_target(conn) -> None:
         "(承認済み。関心プロファイルの file からも、人が消す)",
     ]
     assert candidate(report, "本文がほかの列と合わず") == "なし"
+    assert candidate(report, "Daily の") == DAY
+
+
+def test_a_daily_note_links_to_bookmarks_the_text_does_not_show(conn) -> None:
+    items = [add_item(conn, f"{n}番") for n in range(1, 13)]
+    add_digest(conn, bookmarks=items)
+    add_digest(conn, bookmarks=items[:1], day="2026-12-21")
+    report = render_withdraw(conn, [], items[-1:])
+    assert candidate(report, "本文がほかの列と合わず") == "なし"
+    assert (candidate(report, "Daily の"), rows(select(conn, items[-1]))) == (DAY, [])
 
 
 def test_headers_from_before_a_forced_rebuild_are_read_one_by_one(conn) -> None:
@@ -652,7 +666,35 @@ def test_headers_from_before_a_forced_rebuild_are_read_one_by_one(conn) -> None:
     add_header(conn, digest, news_of((other,)).to_json(), None)
     mixed = select(conn, item)
     assert rows(mixed) == [("digest_messages", old)]
-    assert f"出来事 記事{item}。" in render_withdraw(conn, [], [item])
+    report = render_withdraw(conn, [], [item])
+    assert f"出来事 記事{item}。" in report
+    assert candidate(report, "Daily の") == DAY
+
+
+def test_a_digest_that_was_never_sent_can_have_a_daily_note(conn) -> None:
+    item = add_item(conn, "対象")
+    add_digest(conn, [item])
+    conn.execute("DELETE FROM digest_messages")
+    assert candidate(render_withdraw(conn, [], [item]), "Daily の") == DAY
+
+
+def test_the_report_asks_to_search_the_vault_as_well(conn) -> None:
+    """送る前に作り直した配信の Daily は、DB から日付が分からない。"""
+    report = render_withdraw(conn, [], [add_item(conn, "対象")])
+    assert "記事の id、URL、話題の名前でも vault を探す\n" in report
+
+
+def test_a_card_from_before_a_forced_rebuild_is_still_in_the_daily_note(conn) -> None:
+    item, other = add_item(conn, "対象"), add_item(conn, "ほか")
+    later = add_digest(conn, [other], day="2026-12-21")
+    digest = add_digest(conn, [other])
+    conn.executemany(
+        "INSERT INTO digest_messages (digest_id, item_id, message_id, sent_at, superseded_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        [(digest, item, 98, AT, AT), (later, other, 99, AT, None)],
+    )
+    assert rows(select(conn, item)) == []
+    assert candidate(render_withdraw(conn, [], [item]), "Daily の") == DAY
 
 
 def test_a_digest_that_cannot_be_split_is_listed(conn) -> None:
@@ -667,7 +709,9 @@ def test_a_digest_that_cannot_be_split_is_listed(conn) -> None:
         conn.execute(f"UPDATE digests SET {column} = ?", (value,))
         mixed = select(conn, item)
         assert (rows(mixed), mixed.unreadable) == ([("digest_messages", header)], [DAY])
-        assert candidate(render_withdraw(conn, [], [item]), "本文がほかの列と合わず") == DAY
+        report = render_withdraw(conn, [], [item])
+        assert candidate(report, "本文がほかの列と合わず") == DAY
+        assert candidate(report, "Daily の") == DAY
         conn.execute(f"UPDATE digests SET {column} = ?", (before[column],))
     assert len(rows(select(conn, item))) == 2
 
@@ -759,12 +803,12 @@ def test_a_topic_is_a_target_only_when_all_its_evidence_is(conn) -> None:
         conn.execute(
             "INSERT INTO focus_matches (digest_date, item_id, topic_id, reason, prompt_version) "
             "VALUES (?, ?, ?, ?, 'v')",
-            (day, matched, topic, f"話題 {topic} の理由"),
+            (day, matched, topic, f"話題 {topic} の理由\x1b"),
         )
     assert [i for table, i in rows(select(conn, item)) if table == "focus_matches"] == [1, 3]
     report = render_withdraw(conn, [], [item])
-    assert candidate(report, "対象のほかにも証拠がある") == f"{shared}(半分 続き)"
-    assert f"    記事 {other} を当てた理由({DAY}): 話題 {alone[0]} の理由\n" in report
+    assert candidate(report, "対象のほかにも証拠がある") == f"{shared}(半分\\n続き)"
+    assert f"    記事 {other} を当てた理由({DAY}): 話題 {alone[0]} の理由\\u001b\n" in report
     assert f"記事 {item} を当てた理由({DAY}): 話題 {shared} の理由" in report
     assert f"記事 {other} を当てた理由(2026-12-19)" not in report
 

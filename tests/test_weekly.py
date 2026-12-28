@@ -50,6 +50,7 @@ from app.weekly import (
     run_weekly,
     select_questions,
 )
+from app.withdrawals import ERASED
 from tests.test_poller import (
     CHAT_ID,
     FakeApi,
@@ -1468,6 +1469,17 @@ def test_declining_keeps_the_profile_and_can_still_be_approved(conn, tmp_path) -
     api = poll(conn, tmp_path, answer_button(f"p:{proposal_id}:a", message_id=904, update_id=3))
     assert api.answered == [("cb3", "✅ 関心のメモに足しました。次の朝の判定から使います")]
     assert [p[3] for p in proposals(conn)] == ["applied"]
+
+
+@pytest.mark.parametrize("decision", ["a", "x"])
+def test_an_erased_proposal_can_be_neither_added_nor_declined(conn, tmp_path, decision) -> None:
+    """取り下げで文を消した案(GH#768)。関心プロファイルに、消したことを示す語を足さない。"""
+    proposal_id = sent_proposal(conn, tmp_path)
+    conn.execute("UPDATE weekly_profile_proposals SET line = ?", (ERASED,))
+    api = poll(conn, tmp_path, answer_button(f"p:{proposal_id}:{decision}", message_id=904))
+    assert api.answered == [("cb1", "⚠️ この案には対応できません")]
+    assert (tmp_path / "interest-profile.md").read_text(encoding="utf-8") == PROFILE
+    assert [p[3] for p in proposals(conn)] == ["proposed"]
 
 
 def test_approving_without_the_section_changes_nothing(conn, tmp_path) -> None:

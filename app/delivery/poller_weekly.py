@@ -19,6 +19,7 @@ from app.delivery.telegram import (
 )
 from app.jst import JST
 from app.weekly import ANSWER_LABELS, latest_answer, record_weekly_answer
+from app.withdrawals import ERASED
 
 
 def _record_weekly_answer(
@@ -192,8 +193,8 @@ def _record_profile_proposal(
         try:
             row = conn.execute(
                 "SELECT section, line, status FROM weekly_profile_proposals "
-                "WHERE id = ? AND message_id = ?",
-                (proposal_id, message_id),
+                "WHERE id = ? AND message_id = ? AND line <> ?",
+                (proposal_id, message_id, ERASED),
             ).fetchone()
             outcome = None
             status = row["status"] if row is not None else None

@@ -52,24 +52,42 @@ def _prepare_private_file(path: Path) -> None:
     _restrict_mode(path, 0o600)
 
 
-def connect(db_path: Path) -> sqlite3.Connection:
+def _open_existing(db_path: Path) -> sqlite3.Connection:
+    """既存の WAL の DB を開く。無いか WAL でなければ、何も変えずに失敗する。"""
+    conn = sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=rw", uri=True, autocommit=True)
+    try:
+        if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":  # 今の値を読むだけ
+            raise sqlite3.DatabaseError("database is not in WAL mode")
+    except sqlite3.DatabaseError:
+        conn.close()
+        raise
+    return conn
+
+
+def connect(db_path: Path, *, create: bool = True) -> sqlite3.Connection:
     """PRAGMA を一元設定した接続を返す(設計 01 §1)。
 
     朝バッチと受信デーモンの2プロセスが並行書き込みするため WAL + busy_timeout が必須。
+    create が False なら、DB を作らず、file の権限も変えない。DB が無いか WAL でなければ
+    sqlite3.DatabaseError。中身が報告と同じかは、書く前に write_withdraw が調べる。
     """
-    db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _restrict_mode(db_path.parent, 0o700)
-    _prepare_private_file(db_path)
-    for suffix in ("-wal", "-shm", ".bak", ".bak.retry"):
-        _restrict_mode(db_path.with_name(db_path.name + suffix), 0o600)
-    conn = sqlite3.connect(db_path, autocommit=True)
+    if create:
+        db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _restrict_mode(db_path.parent, 0o700)
+        _prepare_private_file(db_path)
+        for suffix in ("-wal", "-shm", ".bak", ".bak.retry"):
+            _restrict_mode(db_path.with_name(db_path.name + suffix), 0o600)
+        conn = sqlite3.connect(db_path, autocommit=True)
+    else:
+        conn = _open_existing(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA synchronous=NORMAL")
-    for suffix in ("-wal", "-shm"):
-        _restrict_mode(db_path.with_name(db_path.name + suffix), 0o600)
+    if create:
+        for suffix in ("-wal", "-shm"):
+            _restrict_mode(db_path.with_name(db_path.name + suffix), 0o600)
     return conn
 
 
@@ -172,9 +190,8 @@ def apply_migrations(
         return _apply_pending(conn, db_path, migrations, migrations_dir.parent)
 
 
-def _apply_pending(
-    conn: sqlite3.Connection, db_path: Path, migrations: list[Migration], repo_dir: Path
-) -> list[str]:
+def pending_migrations(conn: sqlite3.Connection, migrations: list[Migration]) -> list[Migration]:
+    """未適用のマイグレーション(読むだけ)。台帳が食い違えば MigrationError。"""
     applied: dict[int, str] = {}
     if conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
@@ -184,8 +201,13 @@ def _apply_pending(
             for row in conn.execute("SELECT version, filename FROM schema_migrations")
         }
     verify_ledger(applied, migrations)
+    return [m for m in migrations if m.version not in applied]
 
-    pending = [m for m in migrations if m.version not in applied]
+
+def _apply_pending(
+    conn: sqlite3.Connection, db_path: Path, migrations: list[Migration], repo_dir: Path
+) -> list[str]:
+    pending = pending_migrations(conn, migrations)
     marker = db_path.with_name(db_path.name + ".migrate.incomplete")
     if not pending:
         marker.unlink(missing_ok=True)
