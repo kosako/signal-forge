@@ -670,6 +670,18 @@ def test_closed_requests_of_withdrawn_items_are_not_reopened(conn, config) -> No
     assert list(conn.iterdump()) == before
 
 
+def test_an_event_that_only_links_to_a_withdrawn_item_is_not_investigated(conn) -> None:
+    """文を消すときと同じ見方で断る。見出しは「(取り下げ)」になっている。"""
+    target, control = seed_item(conn, TARGET), seed_item(conn, CONTROL)
+    event = control.event._replace(item_ids=[control.item, target.item])
+    key = f"header:{control.header}"
+    withdraw(conn, "item", target.item)
+    before = list(conn.iterdump())
+    assert request_investigation(conn, 1, key, 1, event) == "withdrawn"
+    assert list(conn.iterdump()) == before
+    assert request_investigation(conn, 1, key, 1, control.event) == "accepted"
+
+
 def test_a_withdrawn_investigation_is_not_requested_again(conn) -> None:
     """調査だけを取り下げたら、その出来事の依頼だけを断る。"""
     item = seed_item(conn, CONTROL)

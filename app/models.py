@@ -75,6 +75,15 @@ class NewsEntry(NamedTuple):
     item_ids: list[int]  # リンクにする記事
     source_ids: list[int]  # 出来事を報じた記事(無い前の digest はリンクの記事と同じ)
 
+    @property
+    def made_from(self) -> set[int]:
+        """出来事のもとの記事。取り下げは、ここにある記事で見分ける。
+
+        リンクは材料から選んで作るが、保存した値がそうなっているかは parse_news_json が
+        調べないので、両方を見る。
+        """
+        return {*self.item_ids, *self.source_ids}
+
 
 @dataclass(frozen=True)
 class NewsSection:

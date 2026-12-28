@@ -37,7 +37,7 @@ def event_hits(news: str | None, items: Collection[int]) -> list[int]:
     return [
         index
         for index, event in enumerate(parse_news_json(news) or [])
-        if not set(items).isdisjoint(event.item_ids + event.source_ids)
+        if not event.made_from.isdisjoint(items)
     ]
 
 

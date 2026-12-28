@@ -28,7 +28,14 @@ from app.withdraw_mixed import (
     topic_hits,
     unsure_events,
 )
-from app.withdrawals import ERASED, ERASED_TOPIC, POST_URL, is_withdrawn_post, stored_urls
+from app.withdrawals import (
+    ERASED,
+    ERASED_TOPIC,
+    POST_URL,
+    erased_topics,
+    is_withdrawn_post,
+    stored_urls,
+)
 
 _ITEMS = "IN (SELECT value FROM json_each(:items))"
 _LINKED = "IN (SELECT value FROM json_each(:linked))"
@@ -354,8 +361,7 @@ def mixed_rows(conn: sqlite3.Connection, targets: Targets) -> Mixed:
     """MIXED_COLUMNS のうち対象の文が残っている行と、文を除いた後の値。DB は読むだけ。"""
     unreadable: list[str] = []
     # 前に消した話題も探す。証拠から切り離した後は対象に入らないが、合わない配信には名前が残る
-    erased = conn.execute("SELECT id FROM focus_topics WHERE name = ? || id", (ERASED_TOPIC,))
-    topics = {*targets.topics, *(row["id"] for row in erased)}
+    topics = {*targets.topics, *erased_topics(conn)}
     changes = [
         *_digest_changes(conn, set(targets.items), topics, unreadable),
         *_topic_changes(conn, targets),
@@ -533,8 +539,10 @@ def report(conn: sqlite3.Connection, targets: Targets) -> str:
     lines = [
         "取り下げの対象(DB には書いていない)",
         f"  記事(items.id。同じ文で重ねた行を含む): {_join(targets.items)}",
+        *_urls(conn, targets.items),
         "  対象の投稿がリンクした先の記事(一覧から外し、投稿者の名前と取得した元データを消す。"
         f"記事の文も消すなら --item で足す): {_join(targets.linked)}",
+        *_urls(conn, targets.linked),
         f"  X の投稿の ID: {_join(targets.posts)}",
         f"  調査(news_investigations.id): {_join(targets.investigations)}",
         f"  今の重点の話題(focus_topics.id。証拠が対象だけのもの): {_join(targets.topics)}",
@@ -587,6 +595,16 @@ def report(conn: sqlite3.Connection, targets: Targets) -> str:
     ]
     lines += [f"  {label}: {_join(found)}" for label, found in _candidates(conn, targets, mixed)]
     return "\n".join(lines)
+
+
+def _urls(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
+    """id だけでは、どの記事かが人にも、書く前の照合(app/withdraw_write.py)にも分からない。"""
+    rows = conn.execute(
+        "SELECT id, canonical_url FROM items WHERE id IN (SELECT value FROM json_each(?))"
+        " ORDER BY id",
+        (json.dumps(ids),),
+    )
+    return [f"    {row['id']}: {_CONTROL.sub(' ', row['canonical_url'])}" for row in rows]
 
 
 def _stopped(conn: sqlite3.Connection, targets: Targets) -> list[int]:

@@ -29,7 +29,7 @@ from app.note_body import (
     explainer_body,
     investigation_body,
 )
-from app.withdrawals import withdrawn_investigation, withdrawn_item
+from app.withdrawals import erased_topics, withdrawn_investigation, withdrawn_item
 
 VERSION = 1
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
@@ -127,6 +127,7 @@ class _Reader:
         self._notes = self._load_notes()
         self._questions = self._load_questions()
         self._expired = self._load_expired()
+        self._erased_topics = erased_topics(conn)
         self.entries, self._withdrawn_ids = self._load_entries()
 
     def removed(self, key: str) -> dict:
@@ -182,12 +183,12 @@ class _Reader:
                 f"SELECT r.id FROM dig_results AS r WHERE {withdrawn_item('r.item_id')}"
             )
         }
-        # 出来事も調査も、残した材料で判断する(リンクは材料の中から選んである。設計 01 §7)
+        # 出来事も調査も、残した材料で判断する(設計 01 §7)
         ids |= {
             f"news:{row['id']}:{position}"
             for row in digests
             for position, event in enumerate(parse_news_json(row["trend_json"]) or [], start=1)
-            if not items.isdisjoint(event.source_ids)
+            if not event.made_from.isdisjoint(items)
         }
         return ids | {
             f"investigation:{row['id']}"
@@ -212,7 +213,12 @@ class _Reader:
                 f"news:{row['id']}:{position}"
                 for position, _ in enumerate(parse_news_json(row["trend_json"]) or [], start=1)
             ],
-            "focus": [topic.name for topic in parse_focus_json(row["focus_json"]) or []],
+            # 本文を読めない配信には、消した話題の名前が残る(設計 01 §6)
+            "focus": [
+                topic.name
+                for topic in parse_focus_json(row["focus_json"]) or []
+                if topic.name and topic.topic_id not in self._erased_topics
+            ],
             "notes": len(self._notes.get(f"digest:{row['id']}", [])),
         }
 

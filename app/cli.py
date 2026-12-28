@@ -689,6 +689,7 @@ def withdraw(
         typer.echo("URL か投稿の ID、--item、--investigation、--week のどれかを渡す", err=True)
         raise typer.Exit(code=2)
     config = load_config(config_dir)
+    opened = _file_id(config.db_path)
     conn = _open_readonly(config.db_path)
     try:
         shown = render_withdraw(conn, refs or [], item, investigation, week)
@@ -702,11 +703,25 @@ def withdraw(
     finally:
         conn.close()
     if write:
-        _write_withdraw(config, shown, refs or [], item, investigation, week)
+        _write_withdraw(config, opened, shown, refs or [], item, investigation, week)
 
 
-def _write_withdraw(config: Config, shown: str, *selected: list) -> None:
-    """人が報告を読んだ後に、取り下げを記録し、文を消す。selected は render_withdraw に渡した値。"""
+def _file_id(path: Path) -> tuple[int, int] | None:
+    """path にある file を見分ける値。別の file に替わると変わる。無ければ None。"""
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def _write_withdraw(
+    config: Config, opened: tuple[int, int] | None, shown: str, *selected: list
+) -> None:
+    """人が報告を読んだ後に、取り下げを記録し、文を消す。
+
+    opened は報告を作る前の DB の _file_id、selected は render_withdraw に渡した値。
+    """
     from datetime import UTC, datetime
 
     from app.db import MIGRATIONS_DIR, connect, discover_migrations, pending_migrations
@@ -733,6 +748,9 @@ def _write_withdraw(config: Config, shown: str, *selected: list) -> None:
         raise stop(f"DB を開けない({e})。確認を待つ間に、消えたか別のものに替わった") from None
     try:
         with db_alone(conn) as alone:
+            # 開いた後に見る。別の DB でも、id と件数が同じなら報告は同じになりうる
+            if _file_id(config.db_path) != opened:
+                raise stop("確認を待つ間に、DB が別のものに替わった。もう一度、報告から見る")
             if not alone:
                 raise stop("別の処理が DB を使っている。終わってからやり直す")
             if may_run_other_code(config.db_path):  # 確認を待つ間に起動した

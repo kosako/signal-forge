@@ -45,6 +45,12 @@ def is_withdrawn_item(conn: sqlite3.Connection, item_id: int) -> bool:
     return bool(row["found"])
 
 
+def erased_topics(conn: sqlite3.Connection) -> set[int]:
+    """文を消した今の重点の話題(focus_topics.id)。"""
+    rows = conn.execute("SELECT id FROM focus_topics WHERE name = ? || id", (ERASED_TOPIC,))
+    return {row["id"] for row in rows}
+
+
 def withdrawn_investigation(table: str) -> str:
     """news_investigations(別名 table)の調査が取り下げ済みか、取り下げた記事を材料にしている。"""
     return (

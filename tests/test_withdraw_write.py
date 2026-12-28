@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
+import shutil
 import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -31,6 +32,7 @@ from app.focus import (
 )
 from app.focus_x import effective_slots, revert_stale
 from app.models import FocusEntry, NewsEvent, NewsLink, NewsSection
+from app.reader_list import reader_list
 from app.weekly import build_prompt, collect_stats, previous_questions
 from app.withdraw import render_withdraw
 from app.withdraw_write import ReportChanged, UnsentDigest, Written, write_withdraw
@@ -219,6 +221,29 @@ def test_a_topic_left_in_an_unreadable_digest_is_reported_every_time(conn) -> No
     assert [write(conn, items=[item]).unreadable for _ in range(2)] == [[DAY], [DAY]]
 
 
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_the_name_of_an_erased_topic_is_not_given_to_the_reader(conn, unreadable) -> None:
+    """本文を読めない配信には名前が残る。前に渡した相手にも、名前の無い配信を渡し直す。"""
+    target, control = mixed.add_item(conn, TARGET), mixed.add_item(conn, CONTROL)
+    topics = [
+        FocusEntry(mixed.add_topic(conn, name, f"item:{item}"), name, 1)
+        for name, item in ((TARGET, target), (CONTROL, control))
+    ]
+    digest = f"digest:{mixed.add_digest(conn, day=DAY, focus=topics)}"
+    if unreadable:
+        conn.execute("UPDATE digests SET markdown = '形の違う本文', delivery_status = 'sent'")
+    known = {entry["id"]: entry["rev"] for entry in reader_list(conn, FOCUS)["entries"]}
+
+    write(conn, items=[target])
+
+    [names] = [
+        entry["focus"]
+        for entry in reader_list(conn, FOCUS, known)["entries"]
+        if entry["id"] == digest
+    ]
+    assert names == [CONTROL]
+
+
 def test_a_topic_whose_own_name_starts_with_the_mark_is_kept(conn) -> None:
     """「(取り下げ)」で始まる話題を、前に消した話題と取り違えない。"""
     name = f"{ERASED} 法案の再提出"
@@ -241,6 +266,28 @@ def test_the_day_of_an_unreadable_digest_stays_in_the_vault_list(conn) -> None:
     conn.execute("UPDATE digests SET markdown = '形の違う本文', delivery_status = 'sent'")
     write(conn, items=[item])
     assert plain.candidate(render_withdraw(conn, [], [item]), "Daily の") == DAY
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_nothing_is_written_when_an_id_points_at_another_article(conn, linked) -> None:
+    """id と件数が同じでも、記事が違えば、見せた報告とは別のものになる。"""
+    item = plain.add_item(conn, "https://a.example/p", source="x:bookmark", external_id="1234")
+    plain.add_signal(conn, "bookmark", "1234", item)
+    selected = (["1234"], []) if linked else ([], [item])
+    shown = render_withdraw(conn, *selected)
+    conn.execute("UPDATE items SET canonical_url = 'https://b.example/q'")
+    before = rows(conn)
+    with pytest.raises(ReportChanged):
+        write_withdraw(conn, shown, NOW, *selected)
+    assert rows(conn) == before
+
+
+def test_the_url_in_the_report_has_no_control_characters(conn) -> None:
+    """読めなかった URL は、もとの文字列のまま DB にある。"""
+    item = mixed.add_item(conn, TARGET)
+    conn.execute("UPDATE items SET canonical_url = 'https://a.example/' || char(27) || '[2J'")
+    report = render_withdraw(conn, [], [item])
+    assert f"    {item}: https://a.example/ [2J\n" in report
 
 
 def test_nothing_is_written_when_a_digest_became_unreadable(conn, monkeypatch) -> None:
@@ -579,6 +626,28 @@ def test_command_stops_when_the_db_is_gone(conn, tmp_path, monkeypatch, replaced
     result = run(tmp_path)
     assert result.exit_code == 1 and "DB を開けない" in result.output
     assert db_path.exists() == replaced
+
+
+def test_command_stops_when_the_db_is_replaced_by_its_copy(conn, tmp_path, monkeypatch) -> None:
+    """報告が同じになる DB でも、見せたものと別の file には書かない。"""
+    seed(conn, TARGET, "1234", DAY)
+    db_path, other = tmp_path / "intel.db", tmp_path / "other.db"
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    shutil.copyfile(db_path, other)
+    before = rows(conn)
+
+    def confirm(*_, **__) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{db_path}{suffix}").rename(tmp_path / f"moved.db{suffix}")
+        other.rename(db_path)
+
+    monkeypatch.setattr("typer.confirm", confirm)
+    result = run(tmp_path)
+    assert result.exit_code == 1 and "DB が別のものに替わった" in result.output
+    assert rows(conn) == before
+    replaced = connect(db_path)
+    assert rows(replaced) == before
+    replaced.close()
 
 
 def test_command_writes_nothing_when_a_migration_is_pending(conn, tmp_path) -> None:
