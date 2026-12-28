@@ -43,7 +43,7 @@ from app.config import Config
 from app.focus import dismiss_topic, restore_topic
 from app.jst import JST
 from app.prompting import fill_template, sanitize
-from app.withdrawals import withdrawn_investigation, withdrawn_item, withdrawn_signal
+from app.withdrawals import ERASED, withdrawn_investigation, withdrawn_item, withdrawn_signal
 
 PROMPT_VERSION = "weekly-v003"
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
@@ -537,11 +537,11 @@ def previous_questions(conn: sqlite3.Connection, week_date: str) -> list[str]:
                (SELECT a.value FROM weekly_answers a WHERE a.question_id = q.id
                 ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS answer
         FROM weekly_questions q
-        WHERE q.week_date < ? AND q.week_date >= ?
+        WHERE q.week_date < ? AND q.week_date >= ? AND q.question <> ?
         ORDER BY q.week_date DESC, q.position
         LIMIT ?
         """,
-        (week_date, since, MAX_PREVIOUS),
+        (week_date, since, ERASED, MAX_PREVIOUS),
     ).fetchall()
     lines = []
     for row in rows:

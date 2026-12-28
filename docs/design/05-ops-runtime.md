@@ -59,7 +59,7 @@ plist は `ops/launchd/` に置き、`~/Library/LaunchAgents/` に symlink せ�
 | `poller.lock`(DB と同じ置き場) | 受信と内蔵タイマーの単一起動と、動いている poller のコードの版の記録(§1.2) | 待たずに終了する(「別の poller が実行中」を stderr に出す) | `intel poll` の実行の間 |
 | `answer.lock`(DB と同じ置き場) | 深掘りカードへの質問への返事と take の追記(§1.2・GH#126・GH#145) | 待たずに何もしない(「別の answer が実行中」で終わる) | `intel answer` のプロセスの終了まで |
 | `<DB>.translate.lock` | 記事の和訳(`intel translate`)を 1 つにする。この中で、作り始めた印の残った依頼を途中で止まったものと見分ける(設計 06 §10・GH#719) | 待たずに何もしない(依頼は実行中の `intel translate` が作る。実行の側は、ロックを放した後に台帳を見直し、終わり際に頼まれた分も拾う) | `intel translate` の実行の間 |
-| `<DB>.use.lock` | DB から消した文を、動いている処理が後から書き戻さないこと(GH#768)。DB に書く処理は、読んだ文をメモリに持ち、LLM や送信を待った後に書くため | 共有のロックで、DB に書く処理どうしは重なる。文を消す側だけが、待たずに排他で取り、取れなければ何も消さない。消している間に始まった処理は、終わるまで待つ | DB に書く CLI の command の実行の間。`intel poll` は、update 1 件の処理から offset の保存までと、内蔵タイマーの 1 周の間だけ(受信を待つ間は持たない)。読み取り専用の command は取らない |
+| `<DB>.use.lock` | DB から消した文を、動いている処理が後から書き戻さないこと(GH#768)。DB に書く処理は、読んだ文をメモリに持ち、LLM や送信を待った後に書くため | 共有のロックで、DB に書く処理どうしは重なる。文を消す側(`intel withdraw --write`)だけが、待たずに排他で取り、取れなければ何も消さない。消している間に始まった処理は、終わるまで待つ | DB に書く CLI の command の実行の間。`intel poll` は、update 1 件の処理から offset の保存までと、内蔵タイマーの 1 周の間だけ(受信を待つ間は持たない)。読み取り専用の command は取らない |
 | `x-oauth2-token.lock`(config_dir) | X の OAuth2 の token のローテーション(設計 02 §2・GH#233) | 待つ(refresh の後の側は、先に保存された token を採用する) | refresh の往復から保存まで。`intel x-auth` は code の交換から保存まで(ブラウザ待ちは持たない) |
 
 ## 2. `intel doctor` チェック項目

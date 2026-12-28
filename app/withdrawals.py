@@ -23,6 +23,8 @@ from __future__ import annotations
 import re
 import sqlite3
 
+# 文を消した所に書く語(app/withdraw_mixed.py)。空にできない列と、番号を残す見出しに使う
+ERASED = "(取り下げ)"
 # normalize_url が X の投稿をそろえる形。そろえる前の www つきの行は、本番に残っていない(設計 01 §4)
 POST_URL = "https://x.com/i/web/status/"
 # path が無いか、root の / だけの URL

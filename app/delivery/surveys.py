@@ -69,7 +69,7 @@ from app.weekly import (
     answer_effect,
     evidence_line,
 )
-from app.withdrawals import withdrawn_item
+from app.withdrawals import ERASED, withdrawn_item
 
 STATE_SURVEY_SENT = "survey_sent_date"
 STATE_WATCHDOG_NOTIFIED = "watchdog_notified_date"
@@ -1079,7 +1079,7 @@ def send_weekly_questions(
     chat_id = _require_chat_id(config)
     sent = 0
     for row in rows:
-        if row["message_id"] is not None:
+        if row["message_id"] is not None or row["question"] == ERASED:
             continue
         message_id = api.send_message(
             chat_id,

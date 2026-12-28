@@ -34,6 +34,8 @@ from app.item_translation_ledger import (
 )
 from app.models import NewsEntry
 from app.vault_guard import VaultGuard
+from app.withdraw import render_withdraw
+from app.withdraw_write import write_withdraw
 
 OWNER, CHAT = 1, 10
 DAY = "2026-12-20"  # JST
@@ -835,3 +837,37 @@ def test_failed_request_is_not_said_to_be_retried_after_the_withdrawal(conn, con
     assert "作り直します" in answer
     withdraw(conn, "item", target.item)
     assert REQUESTS[name](conn, config, target) == ["受け付け済みです"]
+
+
+# --- 文を消した後 ---
+
+
+def erase(conn, item: int) -> None:
+    write_withdraw(conn, render_withdraw(conn, [], [item]), NOW, [], [item])
+
+
+@pytest.mark.parametrize("name", WORK)
+def test_nothing_is_sent_after_the_text_is_erased(conn, config, name) -> None:
+    """文が空になった行を、書き出さず、送らない。"""
+    target = seed_unfinished(conn, TARGET)
+    seed_unfinished(conn, CONTROL)
+    erase(conn, target.item)
+    done = WORK[name](conn, config, lambda: None)
+    assert done and all(CONTROL in text for text in done)
+
+
+@pytest.mark.parametrize("name", SIGNALS)
+def test_no_work_starts_after_the_text_is_erased(conn, name) -> None:
+    target = seed_unfinished(conn, TARGET)
+    erase(conn, target.item)
+    assert not SIGNALS[name](conn)
+
+
+@pytest.mark.parametrize("name", REQUESTS | SENDS | SIGNS)
+def test_buttons_and_replies_after_the_text_is_erased(conn, config, name) -> None:
+    target = seed_item(conn, TARGET)
+    add_card(conn, target, TARGET)
+    erase(conn, target.item)
+    (answer,) = (REQUESTS | SENDS | SIGNS)[name](conn, config, target)
+    assert ("取り下げた記事" in answer) is (name not in SIGNS)
+    assert TARGET not in answer

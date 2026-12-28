@@ -641,6 +641,7 @@ def test_every_mixed_column_loses_only_the_text_of_the_target(conn) -> None:
         "(承認済み。関心プロファイルの file からも、人が消す)",
     ]
     assert candidate(report, "本文がほかの列と合わず") == "なし"
+    assert candidate(report, "Daily の") == DAY
 
 
 def test_headers_from_before_a_forced_rebuild_are_read_one_by_one(conn) -> None:
@@ -667,7 +668,9 @@ def test_a_digest_that_cannot_be_split_is_listed(conn) -> None:
         conn.execute(f"UPDATE digests SET {column} = ?", (value,))
         mixed = select(conn, item)
         assert (rows(mixed), mixed.unreadable) == ([("digest_messages", header)], [DAY])
-        assert candidate(render_withdraw(conn, [], [item]), "本文がほかの列と合わず") == DAY
+        report = render_withdraw(conn, [], [item])
+        assert candidate(report, "本文がほかの列と合わず") == DAY
+        assert candidate(report, "Daily の") == DAY
         conn.execute(f"UPDATE digests SET {column} = ?", (before[column],))
     assert len(rows(select(conn, item))) == 2
 

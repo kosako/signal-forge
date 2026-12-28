@@ -27,8 +27,8 @@ from app.models import (
     parse_focus_json,
     parse_news_json,
 )
+from app.withdrawals import ERASED
 
-ERASED = "(取り下げ)"
 _CARD = re.compile(r"## ([0-9]+)\. ")
 
 

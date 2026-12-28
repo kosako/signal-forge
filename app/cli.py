@@ -672,9 +672,15 @@ def withdraw(
     week: list[str] = typer.Option(
         [], "--week", help="LLM の問いを対象に足す週(問いを作った日。候補に出る)"
     ),
+    write: bool = typer.Option(
+        False, "--write", help="報告を見せて確認した後に、取り下げを記録し、文を DB から消す"
+    ),
     config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
 ) -> None:
-    """取り下げる記事・投稿・調査と、残っている文と候補を見せる(読取専用。GH#768・設計 01 §6)。"""
+    """取り下げる記事・投稿・調査と、残っている文と候補を見せる(GH#768・設計 01 §6)。
+
+    --write を付けなければ、DB は読むだけ。
+    """
     from app.config import load_config
     from app.normalize import UrlError
     from app.withdraw import render_withdraw
@@ -685,7 +691,8 @@ def withdraw(
     config = load_config(config_dir)
     conn = _open_readonly(config.db_path)
     try:
-        typer.echo(render_withdraw(conn, refs or [], item, investigation, week))
+        shown = render_withdraw(conn, refs or [], item, investigation, week)
+        typer.echo(shown)
     except (UrlError, ValueError) as e:
         typer.echo(f"対象を決められない({e})", err=True)
         raise typer.Exit(code=2) from None
@@ -694,6 +701,54 @@ def withdraw(
         raise typer.Exit(code=1) from None
     finally:
         conn.close()
+    if write:
+        _write_withdraw(config, shown, refs or [], item, investigation, week)
+
+
+def _write_withdraw(config: Config, shown: str, *selected: list) -> None:
+    """人が報告を読んだ後に、取り下げを記録し、文を消す。selected は render_withdraw に渡した値。"""
+    from datetime import UTC, datetime
+
+    from app.db import apply_migrations, connect
+    from app.db_lock import db_alone
+    from app.delivery.poller_version import may_run_other_code
+    from app.withdraw_write import ReportChanged, write_withdraw
+
+    def stop(message: str) -> typer.Exit:
+        typer.echo(f"{message}。DB には何も書いていない", err=True)
+        return typer.Exit(code=1)
+
+    if may_run_other_code(config.db_path):
+        raise stop(
+            "受信デーモンが、今と違うコードで動いている。入れ直してからやり直す(runbook §20)"
+        )
+    typer.echo("")
+    typer.confirm(
+        "上の対象を記録し、文を DB から消す。元には戻せない。残したい文と、vault から消すノートの"
+        "名前は控えたか",
+        abort=True,
+    )
+    conn = connect(config.db_path)
+    try:
+        with db_alone(conn) as alone:
+            if not alone:
+                raise stop("別の処理が DB を使っている。終わってからやり直す")
+            apply_migrations(conn, config.db_path)
+            written = write_withdraw(conn, shown, datetime.now(UTC), *selected)
+    except ReportChanged:
+        raise stop("見せた後に、対象か文が変わった。もう一度、報告から見る") from None
+    finally:
+        conn.close()
+    rows = "、".join(f"{table} {count} 行" for table, count in written.rows.items())
+    typer.echo(f"取り下げを記録し、文を消した({rows or '残っていた文は無い'})")
+    typer.echo(
+        "続けて、vault のノート、関心プロファイルに足した 1 行、Telegram に送ったメッセージ、"
+        "バックアップを人が消す(設計 01 §6)"
+    )
+    if written.unreadable:
+        dates = ", ".join(written.unreadable)
+        typer.echo(f"次の日の配信には、対象の文が残っている: {dates}", err=True)
+        raise typer.Exit(code=1)
 
 
 @reader_app.command(name="list")

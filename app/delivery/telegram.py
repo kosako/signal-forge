@@ -55,6 +55,7 @@ from app.models import (
     parse_focus_json,
     parse_news_json,
 )
+from app.withdrawals import is_withdrawn_item, withdrawn_item
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
 ENV_BOT_TOKEN = "TELEGRAM_BOT_TOKEN"
@@ -404,7 +405,7 @@ def _deliver_locked(
             )
             sent += 1
         for position, row in enumerate(items, start=1):
-            if row["item_id"] in sent_item_ids:
+            if row["item_id"] in sent_item_ids or is_withdrawn_item(conn, row["item_id"]):
                 continue
             message_id = api.send_message(
                 chat_id,
@@ -625,7 +626,9 @@ def _load_news_events(conn: sqlite3.Connection, digest: sqlite3.Row) -> list[New
         urls = {
             row["id"]: row["canonical_url"]
             for row in conn.execute(
-                f"SELECT id, canonical_url FROM items WHERE id IN ({placeholders})", ids
+                f"SELECT id, canonical_url FROM items WHERE id IN ({placeholders})"
+                f" AND NOT {withdrawn_item('items.id')}",
+                ids,
             )
         }
     return [
@@ -649,7 +652,7 @@ def _load_bookmark_rows(conn: sqlite3.Connection, digest: sqlite3.Row) -> list[s
         SELECT items.id AS item_id, items.title, items.canonical_url,
                (SELECT a.title_ja FROM analyses AS a WHERE a.item_id = items.id
                 ORDER BY a.analyzed_at DESC, a.id DESC LIMIT 1) AS title_ja
-        FROM items WHERE items.id IN ({placeholders})
+        FROM items WHERE items.id IN ({placeholders}) AND NOT {withdrawn_item("items.id")}
         """,
         ids,
     ).fetchall()

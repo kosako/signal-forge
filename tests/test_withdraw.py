@@ -378,7 +378,7 @@ def test_rows_that_kept_the_original_url_match_only_by_the_root_slash(conn) -> N
             assert targets.posts == (["1234"] if group[0].startswith(POST) else []), group
 
 
-def test_the_article_a_post_links_to_is_only_a_candidate(conn) -> None:
+def test_the_article_a_post_links_to_is_listed_apart(conn) -> None:
     linked = add_item(conn, "https://a.example/p", source="x:bookmark", external_id="1234")
     add_item(conn, "https://a.example/q", source="x:bookmark", external_id="12345")
     add_item(conn, "https://a.example/r", external_id="1234")  # RSS の guid は投稿の id ではない
@@ -392,7 +392,7 @@ def test_the_article_a_post_links_to_is_only_a_candidate(conn) -> None:
     targets = find_targets(conn, ["https://a.example/p"])
     assert (targets.items, targets.posts) == ([linked], [])
     assert text_rows(conn, targets, [])["x_signals"] == 2
-    # 候補を足すと、候補から消える
+    # --item で足すと、記事として扱う
     report = render_withdraw(conn, ["1234"], [linked])
     assert candidate(report, "対象の投稿がリンクした") == "なし"
 
@@ -575,7 +575,7 @@ def test_the_report_counts_only_the_rows_of_the_target(conn) -> None:
     assert "  dig_questions: 2\n" in report
     # 自分で書いた文は、消す前にコピーできるように全文を出す。ボタンの依頼文は本人の文ではない
     start = report.index("自分で書いた文")
-    own = report[start : report.index("候補", start)]
+    own = report[start : report.index("vault から人が消すもの", start)]
     assert own.splitlines()[1:-1] == [
         f"  記事 {item} の深掘りの観点",
         "    対象 の観点",
@@ -586,6 +586,16 @@ def test_the_report_counts_only_the_rows_of_the_target(conn) -> None:
         "    対象 の質問",
     ]
     assert own.splitlines()[6].startswith(f"  記事 {item} の深掘りへの質問・感想 20")
+
+
+def test_the_notes_to_delete_are_named_while_the_db_has_the_names(conn) -> None:
+    item, investigation = seed_texts(conn, "対象", "1234")
+    seed_texts(conn, CONTROL, "12345")
+    conn.execute("UPDATE dig_results SET source_note_name = note_name || ' 原文'")
+    conn.execute("UPDATE news_investigations SET note_name = '調査 ' || id")
+    report = render_withdraw(conn, ["1234"])
+    assert candidate(report, "Items の") == f"-{item}-"
+    assert candidate(report, "DeepDive の") == f"対象, 対象 原文, 調査 {investigation}"
 
 
 @pytest.mark.parametrize(
