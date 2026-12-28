@@ -729,8 +729,8 @@ def _write_withdraw(config: Config, shown: str, *selected: list) -> None:
     )
     try:
         conn = connect(config.db_path, create=False)
-    except sqlite3.OperationalError as e:
-        raise stop(f"DB を開けない({e})。確認を待つ間に、動かしたか消した") from None
+    except sqlite3.DatabaseError as e:
+        raise stop(f"DB を開けない({e})。確認を待つ間に、消えたか別のものに替わった") from None
     try:
         with db_alone(conn) as alone:
             if not alone:

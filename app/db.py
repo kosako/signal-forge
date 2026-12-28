@@ -52,27 +52,33 @@ def _prepare_private_file(path: Path) -> None:
     _restrict_mode(path, 0o600)
 
 
-def _restrict_files(db_path: Path) -> None:
-    _restrict_mode(db_path.parent, 0o700)
-    for suffix in ("", "-wal", "-shm", ".bak", ".bak.retry"):
-        _restrict_mode(db_path.with_name(db_path.name + suffix), 0o600)
+def _open_existing(db_path: Path) -> sqlite3.Connection:
+    """既にある DB だけを開く。別のものに替わっていれば、中身も権限も変えずに失敗する。"""
+    conn = sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=rw", uri=True, autocommit=True)
+    try:
+        if conn.execute("SELECT 1 FROM sqlite_schema").fetchone() is None:
+            raise sqlite3.DatabaseError("file is empty")
+    except sqlite3.DatabaseError:
+        conn.close()
+        raise
+    return conn
 
 
 def connect(db_path: Path, *, create: bool = True) -> sqlite3.Connection:
     """PRAGMA を一元設定した接続を返す(設計 01 §1)。
 
     朝バッチと受信デーモンの2プロセスが並行書き込みするため WAL + busy_timeout が必須。
-    create が False なら、DB が無いときに作らず、sqlite3.OperationalError にする。
+    create が False なら、DB が無いときに作らず、sqlite3.DatabaseError にする。
     """
     if create:
         db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _restrict_mode(db_path.parent, 0o700)
         _prepare_private_file(db_path)
-        _restrict_files(db_path)
+        for suffix in ("-wal", "-shm", ".bak", ".bak.retry"):
+            _restrict_mode(db_path.with_name(db_path.name + suffix), 0o600)
         conn = sqlite3.connect(db_path, autocommit=True)
     else:
-        uri = f"{db_path.absolute().as_uri()}?mode=rw"
-        conn = sqlite3.connect(uri, uri=True, autocommit=True)
-        _restrict_files(db_path)  # 開けた後。DB でないものの権限は変えない
+        conn = _open_existing(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")

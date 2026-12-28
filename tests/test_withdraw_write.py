@@ -541,13 +541,21 @@ def test_command_writes_nothing_when_an_older_poller_starts_before_the_answer(
     assert rows(conn) == before
 
 
-def test_command_does_not_create_the_db_again(conn, tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("replaced", [False, True])
+def test_command_stops_when_the_db_is_gone(conn, tmp_path, monkeypatch, replaced) -> None:
     seed(conn, TARGET, "1234", DAY)
     db_path = tmp_path / "intel.db"
-    monkeypatch.setattr("typer.confirm", lambda *_, **__: db_path.rename(tmp_path / "moved.db"))
+
+    def confirm(*_, **__) -> None:
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{db_path}{suffix}").rename(tmp_path / f"moved.db{suffix}")
+        if replaced:
+            db_path.write_text("DB でないファイル\n" * 100, encoding="utf-8")
+
+    monkeypatch.setattr("typer.confirm", confirm)
     result = run(tmp_path)
     assert result.exit_code == 1 and "DB を開けない" in result.output
-    assert not db_path.exists()
+    assert db_path.exists() == replaced
 
 
 def test_command_writes_nothing_when_a_migration_is_pending(conn, tmp_path) -> None:

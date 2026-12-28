@@ -104,20 +104,36 @@ def test_permanent_db_error_includes_index_corruption() -> None:
 
 def test_connect_without_create_opens_only_an_existing_db(tmp_path: Path) -> None:
     db_path = tmp_path / "空白 と?#%.db"
-    with pytest.raises(sqlite3.OperationalError):
+    with pytest.raises(sqlite3.DatabaseError):
         connect(db_path, create=False)
     assert list(tmp_path.iterdir()) == []
-    db_path.mkdir(mode=0o755)  # DB を動かした後の場所に、別のものがある
-    with pytest.raises(sqlite3.OperationalError):
-        connect(db_path, create=False)
-    assert db_path.stat().st_mode & 0o777 == 0o755
-    db_path.rmdir()
-    connect(db_path).close()
-    db_path.chmod(0o644)
+    connect(db_path).execute("CREATE TABLE t (id INTEGER)").connection.close()
     conn = connect(db_path, create=False)
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-    conn.execute("CREATE TABLE t (id INTEGER)")
+    conn.execute("INSERT INTO t VALUES (1)")
     conn.close()
+
+
+@pytest.mark.parametrize("content", [None, "", "DB でないファイル\n" * 100])
+def test_connect_without_create_leaves_anything_else_alone(tmp_path: Path, content) -> None:
+    db_path = tmp_path / "intel.db"
+    if content is None:
+        db_path.mkdir()
+    else:
+        db_path.write_text(content, encoding="utf-8")
+    db_path.chmod(0o755)
+    with pytest.raises(sqlite3.DatabaseError):
+        connect(db_path, create=False)
+    assert db_path.stat().st_mode & 0o777 == 0o755
+    assert content is None or db_path.read_text(encoding="utf-8") == content
+    assert [path.name for path in tmp_path.iterdir()] == ["intel.db"]
+
+
+def test_connect_creates_a_private_db_in_a_read_only_directory(tmp_path: Path) -> None:
+    db_path = tmp_path / "data" / "intel.db"
+    db_path.parent.mkdir()
+    db_path.parent.chmod(0o500)
+    connect(db_path).close()
     assert db_path.stat().st_mode & 0o777 == 0o600
 
 
