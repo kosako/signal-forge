@@ -73,10 +73,12 @@ def request_investigation(
     ).fetchone()
     redelivered = row and callback_id is not None and row["request_callback_id"] == callback_id
     if withdrawn:
-        waiting = row and row["status"] in ("requested", "running")
+        waiting = row and row["telegram"] and row["status"] in ("requested", "running")
         return "repeated" if redelivered or waiting else "withdrawn"
     if redelivered:  # 受け付け直さない
-        return _current_outcome(row)
+        # 失敗した後に外のアプリから頼み直した調査は、送る・送ったとは答えない
+        elsewhere = not row["telegram"] and row["status"] != "failed"
+        return "repeated" if elsewhere else _current_outcome(row)
     if row is None:
         conn.execute(
             "INSERT INTO news_investigations (digest_id, generation_key, event_index, label, "

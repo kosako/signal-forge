@@ -464,6 +464,17 @@ def test_investigation_of_a_remade_digest_is_refused(conn, config, news) -> None
     assert [row[2] for row in investigations(conn)] == ["作り直した一つ目"]
 
 
+def test_the_same_event_can_be_asked_after_the_digest_was_remade(conn, config, news) -> None:
+    """中身が同じなら同じ出来事として受け付け、今のヘッダの世代に積む。"""
+    deliver(conn)
+    late = sort_news(conn, config, "1", "investigate")
+    deliver(conn)
+    header = conn.execute("SELECT max(id) FROM digest_messages").fetchone()[0]
+    assert send(conn, config, late) == [OK]
+    assert [row[0] for row in investigations(conn)] == [f"header:{header}"]
+    assert entry(conn, config, "news:1:1")["investigation"]["state"] == "accepted"
+
+
 def test_investigation_is_refused_with_the_reason(conn, config, news) -> None:
     ask = sort_news(conn, config, "1", "investigate")
     assert send(conn, config, ask) == [("refused", "not_delivered")]

@@ -303,16 +303,22 @@ def claim_investigation(conn: sqlite3.Connection) -> InvestigationRequest | None
             return _request_from_row(fresh)
 
 
-def close_failed(conn: sqlite3.Connection, investigation_id: int, failure: str) -> None:
-    conn.execute(
+def close_failed(conn: sqlite3.Connection, investigation_id: int, failure: str) -> bool:
+    """作れなかった依頼を閉じる。戻り値は、Telegram に知らせるか(閉じた時点の依頼。GH#827)。
+
+    閉じた後に読み直さない。すぐに別の側から頼み直されると、その依頼の送り先になるため。
+    """
+    closed = conn.execute(
         "UPDATE news_investigations SET status = 'failed', failure = ?, "
-        "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ? AND status = 'running'",
+        "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ? AND status = 'running' "
+        "RETURNING telegram",
         (failure[:200], investigation_id),
-    )
+    ).fetchall()
+    return any(row["telegram"] for row in closed)
 
 
 def to_telegram(conn: sqlite3.Connection, investigation_id: int) -> bool:
-    """カードと知らせを Telegram に送る依頼か(GH#827)。作っている間に変わるので、送る前に読む。"""
+    """作り終えた調査を Telegram に送るか(GH#827)。"""
     row = conn.execute(
         "SELECT telegram FROM news_investigations WHERE id = ?", (investigation_id,)
     ).fetchone()

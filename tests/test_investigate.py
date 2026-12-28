@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from app import deepdive
 from app.analysis.llm import LLMError
 from app.config import Config, DigConfig, InvestigateConfig, ObsidianConfig, TelegramConfig
 from app.connectors.gdelt import GdeltArticle, GdeltError
@@ -1036,6 +1037,55 @@ def test_outside_investigation_does_not_tell_that_the_note_is_not_saved(
     run_dig_now(conn, config, factory(engine), api, logger)
     assert status_of(conn)["published_at"] is not None
     assert (engine.prompts, api.sent) == ([], [])
+
+
+@pytest.mark.parametrize("telegram_first", [True, False])
+def test_failure_notice_follows_the_request_that_failed(
+    conn, config, monkeypatch, telegram_first
+) -> None:
+    """閉じた直後に別の側から頼み直しても、知らせるかは失敗した依頼で決める。"""
+    seed_event(conn)
+    first, second = (request, request_outside) if telegram_first else (request_outside, request)
+    first(conn)
+    real, again = deepdive.close_investigation_failed, []
+
+    def close(*args):
+        to_telegram = real(*args)
+        if not again:
+            again.append(second(conn))
+        return to_telegram
+
+    monkeypatch.setattr(deepdive, "close_investigation_failed", close)
+    engines = iter([DraftEngine(fail=True)])
+    api = FakeApi()
+    engine = DraftEngine()
+    with pytest.raises(DigError, match="investigation 1"):
+        run_dig_now(conn, config, lambda _effort: next(engines, engine), api, logger)
+    assert again == ["accepted"]
+    notices = [text for _, text in api.sent if "調査を作れませんでした" in text]
+    cards = [text for _, text in api.sent if text == status_of(conn)["card_text"]]
+    assert (len(notices), len(cards)) == ((1, 0) if telegram_first else (0, 1))
+
+
+def test_redelivered_press_after_an_outside_retry(conn, config) -> None:
+    """失敗の後に外のアプリから頼み直した調査を、前の押下の再配達で送らず、送ったとも答えない。"""
+    seed_event(conn)
+    digest_id, generation, entry = cli_investigation_event(conn, today_jst(), 1)
+
+    def press(callback_id: str) -> str:
+        return request_investigation(conn, digest_id, generation, 1, entry, callback_id=callback_id)
+
+    assert press("前") == "accepted"
+    conn.execute("UPDATE news_investigations SET status = 'failed'")
+    assert request_outside(conn) == "accepted"
+    assert press("前") == "repeated"
+    api = FakeApi()
+    run_dig_now(conn, config, factory(DraftEngine()), api, logger)
+    assert (press("前"), api.sent, status_of(conn)["telegram"]) == ("repeated", [], 0)
+    assert press("新しい押下") == "unsent"
+
+    conn.execute("UPDATE news_investigations SET status = 'failed', telegram = 0")
+    assert press("新しい押下") == "failed"
 
 
 def test_telegram_request_while_making_brings_the_failure_notice(conn, config) -> None:

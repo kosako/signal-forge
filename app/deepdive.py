@@ -733,17 +733,17 @@ def _run_investigations(
     failures: list[str] = []
 
     def notify(request: InvestigationRequest, text: str) -> None:
-        if investigation_to_telegram(conn, request.id):
-            text = text.format(date=request.digest_date, index=request.event_index)
-            _notify_now(config, api, logger, run_id, text)
+        text = text.format(date=request.digest_date, index=request.event_index)
+        _notify_now(config, api, logger, run_id, text)
 
     for request in interrupted_investigations(conn):
-        close_investigation_failed(conn, request.id, "interrupted")
+        to_telegram = close_investigation_failed(conn, request.id, "interrupted")
         logger.warning(
             "前の実行が途中で止まった出来事の調査を、作り直さずに閉じた",
             extra={"run_id": run_id, "stage": "dig-now", "extra": {"investigation": request.id}},
         )
-        notify(request, _INVESTIGATE_FAILED)
+        if to_telegram:
+            notify(request, _INVESTIGATE_FAILED)
         failures.append(f"investigation {request.id}: 前の実行が途中で止まった")
     while True:
         request = claim_investigation(conn)
@@ -776,11 +776,12 @@ def _run_investigations(
                 config, engine_factory, request, materials, search=search, x=x
             )
         except NoMaterialError:
-            close_investigation_failed(conn, request.id, "no_material")
+            to_telegram = close_investigation_failed(conn, request.id, "no_material")
             logger.warning(
                 "本文のある材料が無いため、出来事の調査を作らずに閉じた", extra=log_extra
             )
-            notify(request, _INVESTIGATE_NO_MATERIAL)
+            if to_telegram:
+                notify(request, _INVESTIGATE_NO_MATERIAL)
             continue
         except Exception as e:
             logger.error(
@@ -789,8 +790,9 @@ def _run_investigations(
                 exc_info=True,
             )
             failures.append(f"investigation {request.id}: {type(e).__name__}")
-            close_investigation_failed(conn, request.id, type(e).__name__)
-            notify(request, _INVESTIGATE_FAILED)
+            to_telegram = close_investigation_failed(conn, request.id, type(e).__name__)
+            if to_telegram:
+                notify(request, _INVESTIGATE_FAILED)
             continue
         record_generated(conn, request.id, generated)
         logger.info(f"出来事の調査を作った(材料 {len(materials)} 件)", extra=log_extra)
