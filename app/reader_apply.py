@@ -2,7 +2,7 @@
 
 - 操作ごとに 1 つのトランザクションで、書き込みと結果(reader_operations)を一緒に確定する。途中で
   止まっても、同じ入力をもう一度渡せば、済んだ操作は前の結果が返り、残りが進む
-- 頼める相手は、呼んだ時点の `intel reader list` に出る記事だけ
+- 頼める相手は、呼んだ時点の `intel reader list` に出る記事と出来事だけ
 - 受け付けてよいかの判定と記録は、Telegram のボタンと同じ関数を使う
 """
 
@@ -17,14 +17,15 @@ from typing import NamedTuple
 
 from app.config import Config
 from app.dig_take import mark_read
-from app.item_feedback import mark_useful
+from app.item_feedback import mark_useful, skip_item
 from app.item_keep import mark_kept
 from app.jst import JST
+from app.news_choice import choose_news
 from app.reader_list import not_listed
 
 VERSION = 1
 _OPERATION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
-_ARTICLE = re.compile(r"article:([1-9][0-9]{0,17})")
+_TARGET = re.compile(r"(article|news):([1-9][0-9]{0,17})(?::([1-9][0-9]{0,8}))?")
 
 
 class Operation(NamedTuple):
@@ -32,37 +33,46 @@ class Operation(NamedTuple):
 
     id: str
     kind: str
-    target: str
+    target: str = ""
+    event: str = ""  # ニュースだけ。相手が見ていた出来事の中身の値(一覧の event)
     invalid: str | None = None
 
 
-def _useful(conn: sqlite3.Connection, item_id: int, day: str) -> str | None:
-    return None if mark_useful(conn, item_id) else "not_delivered"
+# 操作を実行する関数。断るなら理由を返す。numbers は target の番号、day は今日の日付(JST)
+_Action = Callable[[sqlite3.Connection, list[int], Operation, str], str | None]
 
 
-def _keep(conn: sqlite3.Connection, item_id: int, day: str) -> None:
-    mark_kept(conn, item_id, True)
+def _useful(conn: sqlite3.Connection, numbers: list[int], _op: Operation, _day: str) -> str | None:
+    return None if mark_useful(conn, numbers[0]) else "not_delivered"
 
 
-def _unkeep(conn: sqlite3.Connection, item_id: int, day: str) -> None:
-    mark_kept(conn, item_id, False)
+def _skip(conn: sqlite3.Connection, numbers: list[int], _op: Operation, _day: str) -> None:
+    skip_item(conn, numbers[0])
 
 
-def _read(conn: sqlite3.Connection, item_id: int, day: str) -> None:
-    mark_read(conn, item_id, True, day)
+def _keep(conn: sqlite3.Connection, numbers: list[int], op: Operation, _day: str) -> None:
+    mark_kept(conn, numbers[0], op.kind == "keep")
 
 
-def _unread(conn: sqlite3.Connection, item_id: int, day: str) -> None:
-    mark_read(conn, item_id, False, day)
+def _read(conn: sqlite3.Connection, numbers: list[int], op: Operation, day: str) -> None:
+    mark_read(conn, numbers[0], op.kind == "read", day)
 
 
-# 操作の種類 → 実行する関数。断るなら理由を返す。day は今日の日付(JST)
-_ACTIONS: dict[str, Callable[[sqlite3.Connection, int, str], str | None]] = {
-    "useful": _useful,
-    "keep": _keep,
-    "unkeep": _unkeep,
-    "read": _read,
-    "unread": _unread,
+def _choose(conn: sqlite3.Connection, numbers: list[int], op: Operation, _day: str) -> str | None:
+    return None if choose_news(conn, *numbers, op.event, op.kind) else "changed"
+
+
+# target の種類 → 操作の種類 → 関数
+_ACTIONS: dict[str, dict[str, _Action]] = {
+    "article": {
+        "useful": _useful,
+        "skip": _skip,
+        "keep": _keep,
+        "unkeep": _keep,
+        "read": _read,
+        "unread": _read,
+    },
+    "news": {"useful": _choose, "skip": _choose},
 }
 
 
@@ -94,17 +104,22 @@ def _operation(number: int, raw: object) -> Operation:
     operation_id = raw.get("id") if isinstance(raw, dict) else None
     if not isinstance(operation_id, str) or not _OPERATION_ID.fullmatch(operation_id):
         raise ValueError(f"{number} 件目の id が、英数字と _ - の 64 字までの文字列ではない")
-    kind, target = raw.get("kind"), raw.get("target")
-    if not isinstance(kind, str) or kind not in _ACTIONS:
-        return Operation(operation_id, "", "", "unknown_kind")
-    # 知らない項目を無視すると、相手は伝わったと思う。値ごと断る
+    kind = raw.get("kind")
+    if not isinstance(kind, str) or not any(kind in kinds for kinds in _ACTIONS.values()):
+        return Operation(operation_id, "", invalid="unknown_kind")
+    target, event = raw.get("target"), raw.get("event")
+    match = _TARGET.fullmatch(target) if isinstance(target, str) else None
+    news = match is not None and match[1] == "news"
     if (
-        raw.keys() != {"id", "kind", "target"}
-        or not isinstance(target, str)
-        or not _ARTICLE.fullmatch(target)
+        match is None
+        or news != (match[3] is not None)
+        or kind not in _ACTIONS[match[1]]
+        or (news and not isinstance(event, str))
+        # 知らない項目を無視すると、相手は伝わったと思う。操作ごと断る
+        or raw.keys() != ({"id", "kind", "target", "event"} if news else {"id", "kind", "target"})
     ):
-        return Operation(operation_id, kind, "", "invalid")
-    return Operation(operation_id, kind, target)
+        return Operation(operation_id, kind, invalid="invalid")
+    return Operation(operation_id, kind, target, event or "")
 
 
 def reader_apply(
@@ -155,8 +170,9 @@ def _apply(
         else:
             refused = unlisted.get(operation.target)
             if refused is None:
-                item_id = int(operation.target.removeprefix("article:"))
-                refused = _ACTIONS[operation.kind](conn, item_id, day)
+                target, *numbers = operation.target.split(":")
+                action = _ACTIONS[target][operation.kind]
+                refused = action(conn, [int(number) for number in numbers], operation, day)
             conn.execute(
                 "INSERT INTO reader_operations (operation_id, kind, refused_reason)"
                 " VALUES (?, ?, ?)",

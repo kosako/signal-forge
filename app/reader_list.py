@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.config import Config
 from app.models import link_host, parse_focus_json, parse_news_json
+from app.news_choice import event_key, news_choices
 from app.normalize import is_x_url
 from app.note_body import (
     DISCUSSION_FOOTER,
@@ -257,7 +258,8 @@ class _Reader:
                    analyses.summary, analyses.implication, analyses.recommendation_reason,
                    analyses.category, analyses.topic,
                    analyses.degraded, analyses.extraction_failed, analyses.source_language,
-                   item_keeps.kept_at, dig_dismissals.item_id IS NOT NULL AS dismissed
+                   item_keeps.kept_at, dig_dismissals.item_id IS NOT NULL AS dismissed,
+                   item_skips.item_id IS NOT NULL AS skipped
             FROM items
             JOIN sources ON sources.id = items.source_id
             LEFT JOIN analyses ON analyses.id = (
@@ -266,6 +268,7 @@ class _Reader:
             )
             LEFT JOIN item_keeps ON item_keeps.item_id = items.id
             LEFT JOIN dig_dismissals ON dig_dismissals.item_id = items.id
+            LEFT JOIN item_skips ON item_skips.item_id = items.id
             WHERE items.id IN (SELECT value FROM json_each(?))
             ORDER BY items.id
             """,
@@ -282,6 +285,7 @@ class _Reader:
                 "reaction": reactions.get(row["id"]),
                 "read": followups.get(row["id"]) == "yes",
                 "dismissed": bool(row["dismissed"]),
+                "skipped": bool(row["skipped"]),
                 "kept_at": row["kept_at"],
                 "notes": len(self._notes.get(f"article:{row['id']}", [])),
                 "dig_request": dig_requests.get(row["id"]),
@@ -501,6 +505,7 @@ class _Reader:
                 (json.dumps(ids),),
             ).fetchall()
         )
+        choices = news_choices(self._conn)
         return [
             {
                 "id": f"news:{row['id']}:{position}",
@@ -515,6 +520,8 @@ class _Reader:
                     for i in event.item_ids
                     if i in urls
                 ],
+                "event": event_key(event),
+                "choice": choices.get((row["id"], event_key(event))),
                 "investigation": requests.get(f"news:{row['id']}:{position}"),
             }
             for row, position, event in events

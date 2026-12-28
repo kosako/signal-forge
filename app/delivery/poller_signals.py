@@ -25,7 +25,7 @@ from app.delivery.surveys import (
 from app.delivery.telegram import (
     TelegramApi,
 )
-from app.item_feedback import record_reaction
+from app.item_feedback import Reaction, reaction_recorded, record_reaction
 
 _REACTION_EMOJI = {"up": "👍", "dig": "🔖", "knw": "✅", "no": "👎"}
 
@@ -49,7 +49,18 @@ def _record_reaction(
     log_extra = {"stage": "poll", "item_id": item_id}
     value = _REACTION_VALUES[code]
     try:
-        reaction = record_reaction(conn, item_id, value, callback_id)
+        # 記録済みの再配達は、書き込みのロックを待たずに答える
+        if reaction_recorded(conn, callback_id):
+            reaction = Reaction("repeated")
+        else:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                reaction = record_reaction(conn, item_id, value, callback_id)
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
     except sqlite3.Error as e:
         logger.error(f"reaction を記録できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")

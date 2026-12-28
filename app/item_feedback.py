@@ -26,30 +26,33 @@ class Reaction(NamedTuple):
     digest_date: str | None = None
 
 
+def reaction_recorded(conn: sqlite3.Connection, callback_id: str) -> bool:
+    """同じ callback を記録してあるか(再配達。GH#633)。読むだけ。"""
+    row = conn.execute("SELECT 1 FROM signals WHERE callback_id = ?", (callback_id,)).fetchone()
+    return row is not None
+
+
 def record_reaction(
     conn: sqlite3.Connection, item_id: int, value: str, callback_id: str | None = None
 ) -> Reaction:
     """記事への反応を、その記事を届けた配信日に記録する(設計 04 §3)。
 
     配信していない記事への反応は、KPI の分母と合わなくなるので記録しない。取り下げた記事への反応は
-    記録する(文を作らず、送りもしないため。設計 07 §7)。
+    記録する(文を作らず、送りもしないため。設計 07 §7)。記録したら、見送り(skip_item)を消す。
+    呼び出し側のトランザクションの中で呼ぶ(再配達の確認と記録の間に、別の記録が入らない)。
     """
-    if (
-        callback_id is not None
-        and conn.execute("SELECT 1 FROM signals WHERE callback_id = ?", (callback_id,)).fetchone()
-        is not None
-    ):
+    if callback_id is not None and reaction_recorded(conn, callback_id):
         return Reaction("repeated")
     digest_date = _digest_date_of_item(conn, item_id)
     if digest_date is None:
         return Reaction("undelivered")
-    cursor = conn.execute(
+    conn.execute(
         "INSERT INTO signals (kind, item_id, value, signal_date, callback_id) "
-        "VALUES ('reaction', ?, ?, ?, ?) "
-        "ON CONFLICT(callback_id) WHERE callback_id IS NOT NULL DO NOTHING",
+        "VALUES ('reaction', ?, ?, ?, ?)",
         (item_id, value, digest_date, callback_id),
     )
-    return Reaction("recorded", digest_date) if cursor.rowcount == 1 else Reaction("repeated")
+    _unskip(conn, item_id)
+    return Reaction("recorded", digest_date)
 
 
 def mark_useful(conn: sqlite3.Connection, item_id: int) -> bool:
@@ -67,9 +70,22 @@ def mark_useful(conn: sqlite3.Connection, item_id: int) -> bool:
         (item_id,),
     ).fetchone()
     if latest is not None and latest["value"] in ("useful", "dig"):
+        _unskip(conn, item_id)
         return True
     record_reaction(conn, item_id, "useful")
     return True
+
+
+def skip_item(conn: sqlite3.Connection, item_id: int) -> None:
+    """「見送る」(ADR 0008 の決定 7)。見たうえで選ばなかった記録で、反応(signals)には書かない。
+
+    前に付けた反応は残る。後から反応が付くと、見送りの記録は消える(後から付けた方が今の状態)。
+    """
+    conn.execute("INSERT OR IGNORE INTO item_skips (item_id) VALUES (?)", (item_id,))
+
+
+def _unskip(conn: sqlite3.Connection, item_id: int) -> None:
+    conn.execute("DELETE FROM item_skips WHERE item_id = ?", (item_id,))
 
 
 def _digest_date_of_item(conn: sqlite3.Connection, item_id: int) -> str | None:
