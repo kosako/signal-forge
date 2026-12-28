@@ -549,7 +549,7 @@ def report(conn: sqlite3.Connection, targets: Targets) -> str:
     ]
     if targets.missing:
         lines += [
-            f"  DB に行が無い: {_join(targets.missing)}",
+            f"  DB に行が無い: {_join(map(_ascii, targets.missing))}",
             "    X の投稿は投稿の ID か /status/ の URL で、短縮 URL は開いた先の URL で渡す",
         ]
     if targets.unrecorded:
@@ -597,16 +597,13 @@ def report(conn: sqlite3.Connection, targets: Targets) -> str:
 
 
 def _urls(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
-    """id だけでは、どの記事かが人にも、書く前の照合(app/withdraw_write.py)にも分からない。
-
-    見た目の似た文字も区別できるように、ASCII 以外の文字をすべて `\\u3042` の形で出す。
-    """
+    """id だけでは、どの記事かが人にも、書く前の照合(app/withdraw_write.py)にも分からない。"""
     rows = conn.execute(
         "SELECT id, canonical_url FROM items WHERE id IN (SELECT value FROM json_each(?))"
         " ORDER BY id",
         (json.dumps(ids),),
     )
-    return [f"    {row['id']}: {json.dumps(row['canonical_url'])[1:-1]}" for row in rows]
+    return [f"    {row['id']}: {_ascii(row['canonical_url'])}" for row in rows]
 
 
 def _stopped(conn: sqlite3.Connection, targets: Targets) -> list[int]:
@@ -817,6 +814,11 @@ def _material_urls(note: str | None) -> set[str] | None:
     section = note.rpartition(f"\n{MATERIALS_HEADING}\n")[2]
     found = [m[1] for m in map(_MATERIAL.fullmatch, section.split("\n")) if m]
     return set(found) if count and len(found) == int(count[1]) else None
+
+
+def _ascii(url: str) -> str:
+    """見た目の似た文字も区別できるように、ASCII 以外の文字をすべて `\\u3042` の形にした URL。"""
+    return json.dumps(url)[1:-1]
 
 
 def _visible(text: str) -> str:

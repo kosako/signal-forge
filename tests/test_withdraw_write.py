@@ -312,8 +312,9 @@ def test_the_url_in_the_report_shows_every_character_outside_ascii(conn) -> None
     """読めなかった URL は、もとの文字列のまま DB にある。"""
     item = mixed.add_item(conn, TARGET)
     conn.execute("UPDATE items SET canonical_url = 'https://a.example/' || char(27, 1072) || 'b'")
-    report = render_withdraw(conn, [], [item])
+    report = render_withdraw(conn, ["https://a.example/\n\u0430"], [item])
     assert f"    {item}: https://a.example/\\u001b\\u0430b\n" in report
+    assert "  DB に行が無い: https://a.example/\\n\\u0430\n" in report
 
 
 def test_nothing_is_written_when_a_digest_became_unreadable(conn, monkeypatch) -> None:
