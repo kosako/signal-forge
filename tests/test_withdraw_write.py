@@ -21,7 +21,14 @@ from app.db_lock import db_in_use
 from app.delivery.poller_version import poller_lock_path
 from app.delivery.surveys import WEEKLY_INTRO, send_weekly_questions
 from app.delivery.telegram import deliver_digest
-from app.focus import active_focus, dismiss_topic, prompt_topics, refresh_status, restore_topic
+from app.focus import (
+    active_focus,
+    clean_name,
+    dismiss_topic,
+    prompt_topics,
+    refresh_status,
+    restore_topic,
+)
 from app.focus_x import effective_slots, revert_stale
 from app.models import FocusEntry, NewsEvent, NewsLink, NewsSection
 from app.weekly import build_prompt, collect_stats, previous_questions
@@ -210,6 +217,20 @@ def test_a_topic_left_in_an_unreadable_digest_is_reported_every_time(conn) -> No
     mixed.add_digest(conn, day=DAY, focus=[FocusEntry(topic, TARGET, 1)])
     conn.execute("UPDATE digests SET markdown = '形の違う本文', delivery_status = 'sent'")
     assert [write(conn, items=[item]).unreadable for _ in range(2)] == [[DAY], [DAY]]
+
+
+def test_a_topic_whose_own_name_starts_with_the_mark_is_kept(conn) -> None:
+    """「(取り下げ)」で始まる話題を、前に消した話題と取り違えない。"""
+    name = f"{ERASED} 法案の再提出"
+    assert clean_name(name) == name
+    topic = mixed.add_topic(conn, name)
+    mixed.add_digest(conn, day=DAY, focus=[FocusEntry(topic, name, 1)])
+    write(conn, items=[mixed.add_item(conn, TARGET)])
+    conn.execute("UPDATE focus_topics SET status = 'active'")
+    assert name in build_prompt(FOCUS, collect_stats(conn, FOCUS, NOW), [], "0")
+    [text] = conn.execute("SELECT markdown FROM digests").fetchone()
+    [header] = conn.execute("SELECT focus_json FROM digest_messages").fetchone()
+    assert name in text and json.loads(header)["topics"][0]["name"] == name
 
 
 def test_nothing_is_written_when_a_digest_became_unreadable(conn, monkeypatch) -> None:
@@ -525,7 +546,7 @@ def test_command_does_not_create_the_db_again(conn, tmp_path, monkeypatch) -> No
     db_path = tmp_path / "intel.db"
     monkeypatch.setattr("typer.confirm", lambda *_, **__: db_path.rename(tmp_path / "moved.db"))
     result = run(tmp_path)
-    assert result.exit_code == 1 and "DB が無くなった" in result.output
+    assert result.exit_code == 1 and "DB を開けない" in result.output
     assert not db_path.exists()
 
 

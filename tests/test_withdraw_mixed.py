@@ -666,7 +666,29 @@ def test_headers_from_before_a_forced_rebuild_are_read_one_by_one(conn) -> None:
     add_header(conn, digest, news_of((other,)).to_json(), None)
     mixed = select(conn, item)
     assert rows(mixed) == [("digest_messages", old)]
-    assert f"出来事 記事{item}。" in render_withdraw(conn, [], [item])
+    report = render_withdraw(conn, [], [item])
+    assert f"出来事 記事{item}。" in report
+    assert candidate(report, "Daily の") == DAY
+
+
+def test_a_digest_that_was_never_sent_can_have_a_daily_note(conn) -> None:
+    item = add_item(conn, "対象")
+    add_digest(conn, [item])
+    conn.execute("DELETE FROM digest_messages")
+    assert candidate(render_withdraw(conn, [], [item]), "Daily の") == DAY
+
+
+def test_a_card_from_before_a_forced_rebuild_is_still_in_the_daily_note(conn) -> None:
+    item, other = add_item(conn, "対象"), add_item(conn, "ほか")
+    later = add_digest(conn, [other], day="2026-12-21")
+    digest = add_digest(conn, [other])
+    conn.executemany(
+        "INSERT INTO digest_messages (digest_id, item_id, message_id, sent_at, superseded_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        [(digest, item, 98, AT, AT), (later, other, 99, AT, None)],
+    )
+    assert rows(select(conn, item)) == []
+    assert candidate(render_withdraw(conn, [], [item]), "Daily の") == DAY
 
 
 def test_a_digest_that_cannot_be_split_is_listed(conn) -> None:

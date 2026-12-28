@@ -52,17 +52,21 @@ def _prepare_private_file(path: Path) -> None:
     _restrict_mode(path, 0o600)
 
 
-def connect(db_path: Path) -> sqlite3.Connection:
+def connect(db_path: Path, *, create: bool = True) -> sqlite3.Connection:
     """PRAGMA を一元設定した接続を返す(設計 01 §1)。
 
     朝バッチと受信デーモンの2プロセスが並行書き込みするため WAL + busy_timeout が必須。
+    create が False なら、DB が無いときに作らず、sqlite3.OperationalError にする。
     """
-    db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create:
+        db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _restrict_mode(db_path.parent, 0o700)
-    _prepare_private_file(db_path)
-    for suffix in ("-wal", "-shm", ".bak", ".bak.retry"):
+    if create:
+        _prepare_private_file(db_path)
+    for suffix in ("", "-wal", "-shm", ".bak", ".bak.retry"):
         _restrict_mode(db_path.with_name(db_path.name + suffix), 0o600)
-    conn = sqlite3.connect(db_path, autocommit=True)
+    name = db_path if create else f"{db_path.absolute().as_uri()}?mode=rw"
+    conn = sqlite3.connect(name, uri=not create, autocommit=True)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")

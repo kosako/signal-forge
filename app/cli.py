@@ -727,9 +727,10 @@ def _write_withdraw(config: Config, shown: str, *selected: list) -> None:
         "名前は控えたか",
         abort=True,
     )
-    if not config.db_path.is_file():  # connect は、無ければ空の DB を作る
-        raise stop("確認を待つ間に、DB が無くなった")
-    conn = connect(config.db_path)
+    try:
+        conn = connect(config.db_path, create=False)
+    except sqlite3.OperationalError as e:
+        raise stop(f"DB を開けない({e})。確認を待つ間に、動かしたか消した") from None
     try:
         with db_alone(conn) as alone:
             if not alone:

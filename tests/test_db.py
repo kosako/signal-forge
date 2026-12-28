@@ -102,6 +102,20 @@ def test_permanent_db_error_includes_index_corruption() -> None:
     assert is_permanent_db_error(error)
 
 
+def test_connect_without_create_opens_only_an_existing_db(tmp_path: Path) -> None:
+    db_path = tmp_path / "空白 と?#%.db"
+    with pytest.raises(sqlite3.OperationalError):
+        connect(db_path, create=False)
+    assert list(tmp_path.iterdir()) == []
+    connect(db_path).close()
+    db_path.chmod(0o644)
+    conn = connect(db_path, create=False)
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    conn.execute("CREATE TABLE t (id INTEGER)")
+    conn.close()
+    assert db_path.stat().st_mode & 0o777 == 0o600
+
+
 def test_connect_creates_private_db_and_sidecars(tmp_path: Path) -> None:
     db_path = tmp_path / "data" / "intel.db"
     connection = connect(db_path)

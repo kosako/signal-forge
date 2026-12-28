@@ -25,6 +25,9 @@ import sqlite3
 
 # 文を消した所に書く語(app/withdraw_mixed.py)。空にできない列と、番号を残す見出しに使う
 ERASED = "(取り下げ)"
+# 消した話題の名前は、この後ろに focus_topics.id を付ける。名前は UNIQUE。空白が 2 つ続く名前は
+# app/focus.py の clean_name が作らないので、「(取り下げ)」で始まる普通の話題とも重ならない
+ERASED_TOPIC = f"{ERASED}  "
 # normalize_url が X の投稿をそろえる形。そろえる前の www つきの行は、本番に残っていない(設計 01 §4)
 POST_URL = "https://x.com/i/web/status/"
 # path が無いか、root の / だけの URL

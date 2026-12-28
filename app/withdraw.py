@@ -28,7 +28,7 @@ from app.withdraw_mixed import (
     topic_hits,
     unsure_events,
 )
-from app.withdrawals import ERASED, POST_URL, is_withdrawn_post, stored_urls
+from app.withdrawals import ERASED, ERASED_TOPIC, POST_URL, is_withdrawn_post, stored_urls
 
 _ITEMS = "IN (SELECT value FROM json_each(:items))"
 _LINKED = "IN (SELECT value FROM json_each(:linked))"
@@ -354,7 +354,7 @@ def mixed_rows(conn: sqlite3.Connection, targets: Targets) -> Mixed:
     """MIXED_COLUMNS のうち対象の文が残っている行と、文を除いた後の値。DB は読むだけ。"""
     unreadable: list[str] = []
     # 前に消した話題も探す。証拠から切り離した後は対象に入らないが、合わない配信には名前が残る
-    erased = conn.execute("SELECT id FROM focus_topics WHERE instr(name, ?) = 1", (ERASED,))
+    erased = conn.execute("SELECT id FROM focus_topics WHERE name = ? || id", (ERASED_TOPIC,))
     topics = {*targets.topics, *(row["id"] for row in erased)}
     changes = [
         *_digest_changes(conn, set(targets.items), topics, unreadable),
@@ -409,8 +409,7 @@ def _events(news: str | None, hits: list[int]) -> list[str]:
 def _topic_changes(conn: sqlite3.Connection, targets: Targets) -> Iterator[Change]:
     params = targets.params()
     for row in conn.execute(f"SELECT * FROM focus_topics WHERE id {_TOPICS} ORDER BY id", params):
-        # 名前は UNIQUE。空白が 2 つ続く名前は app/focus.py の clean_name が作らないので、重ならない
-        new = {"name": f"{ERASED}  {row['id']}", "terms": "[]"}
+        new = {"name": f"{ERASED_TOPIC}{row['id']}", "terms": "[]"}
         text = f"名前と検索の語: {row['name']} {row['terms']}"
         yield from _changed("focus_topics", row, new, f"話題 {row['id']}", text)
     # ほかの記事を対象の話題に当てた理由の文にも、話題の名前が入る
@@ -605,15 +604,19 @@ def _notes(
         " ORDER BY name",
         targets.params(),
     )
-    days = {c.where.removeprefix("配信 ") for c in mixed.changes if c.table == "digests"}
-    # Daily は、本文に出さない 🔖 も、記事の題の入ったノートの名前でリンクする
-    days |= {
-        row["digest_date"]
-        for row in conn.execute(
-            "SELECT d.digest_date FROM digests AS d, json_each(d.bookmark_item_ids) AS saved"
-            f" WHERE saved.value {_ITEMS}",
-            targets.params(),
-        )
+    # Daily は、本文に出さない 🔖 も、記事の題の入ったノートの名前でリンクする。--force で配信を
+    # 作り直しても書き直さないので、前の世代のメッセージも見る
+    dates = conn.execute(
+        "SELECT d.digest_date FROM digests AS d, json_each(d.bookmark_item_ids) AS saved"
+        f" WHERE saved.value {_ITEMS}"
+        " UNION SELECT d.digest_date FROM digest_messages AS m JOIN digests AS d"
+        f" ON d.id = m.digest_id WHERE m.item_id {_ITEMS}",
+        targets.params(),
+    )
+    days = {row["digest_date"] for row in dates} | {
+        change.where.removeprefix("配信 ")
+        for change in mixed.changes
+        if change.table in ("digests", "digest_messages")
     }
     return [
         (

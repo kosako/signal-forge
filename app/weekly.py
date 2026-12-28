@@ -43,7 +43,13 @@ from app.config import Config
 from app.focus import dismiss_topic, restore_topic
 from app.jst import JST
 from app.prompting import fill_template, sanitize
-from app.withdrawals import ERASED, withdrawn_investigation, withdrawn_item, withdrawn_signal
+from app.withdrawals import (
+    ERASED,
+    ERASED_TOPIC,
+    withdrawn_investigation,
+    withdrawn_item,
+    withdrawn_signal,
+)
 
 PROMPT_VERSION = "weekly-v003"
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
@@ -477,8 +483,9 @@ def collect_stats(conn: sqlite3.Connection, config: Config, now: datetime) -> li
         topics = conn.execute(
             "SELECT name, status, activated_at, deactivated_at, dismissed_at FROM focus_topics "
             "WHERE (status = 'active' OR activated_at >= ? OR deactivated_at >= ? "
-            "OR dismissed_at >= ?) AND instr(name, ?) = 0 ORDER BY id",
-            (this_start, this_start, this_start, ERASED),  # 取り下げで外した話題は、答えではない
+            "OR dismissed_at >= ?) AND name <> ? || id ORDER BY id",
+            # 取り下げで外した話題は、答えではない
+            (this_start, this_start, this_start, ERASED_TOPIC),
         ).fetchall()
         active = [_one_line(t["name"]) for t in topics if t["status"] == "active"]
         entered = [_one_line(t["name"]) for t in topics if (t["activated_at"] or "") >= this_start]
