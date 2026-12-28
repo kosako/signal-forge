@@ -392,6 +392,22 @@ def test_dig_now_worker_sweeps_investigations(conn, tmp_path, status, message_id
     assert len(popen.calls) == int(starts)
 
 
+@pytest.mark.parametrize("published", [False, True])
+def test_dig_now_worker_stops_after_an_investigation_not_for_telegram(
+    conn, tmp_path, published
+) -> None:
+    popen = FakePopen()
+    add_investigation(conn, status="done")
+    conn.execute("UPDATE news_investigations SET telegram = 0")
+    if published:
+        conn.execute("UPDATE news_investigations SET published_at = '2026-11-14T00:00:00Z'")
+    conn.commit()
+
+    DigNowWorker(tmp_path, popen=popen).sweep(conn, logger)
+
+    assert len(popen.calls) == int(not published)  # ノートの保存は続け、送る分は待たない
+
+
 def add_translation(conn, status: str, *, text: str | None = None, sent: bool = False) -> None:
     conn.execute(
         "INSERT INTO item_translations (item_id, reply_to_message_id, status, translation_ja, "

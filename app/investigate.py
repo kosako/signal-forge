@@ -311,6 +311,14 @@ def close_failed(conn: sqlite3.Connection, investigation_id: int, failure: str) 
     )
 
 
+def to_telegram(conn: sqlite3.Connection, investigation_id: int) -> bool:
+    """カードと知らせを Telegram に送る依頼か(GH#827)。作っている間に変わるので、送る前に読む。"""
+    row = conn.execute(
+        "SELECT telegram FROM news_investigations WHERE id = ?", (investigation_id,)
+    ).fetchone()
+    return bool(row["telegram"])
+
+
 def record_generated(
     conn: sqlite3.Connection, investigation_id: int, generated: GeneratedInvestigation
 ) -> None:

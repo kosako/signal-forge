@@ -1,5 +1,6 @@
 """出来事の調査(GH#415。設計 06 §9)。"""
 
+import contextlib
 import json
 import logging
 import re
@@ -954,6 +955,101 @@ def test_investigation_does_not_tell_unsaved_when_only_the_card_failed(conn, con
     with pytest.raises(DigError, match="investigation 1: カード送信"):
         run_dig_now(conn, config, factory(DraftEngine()), api, logger)
     assert api.sent == []
+
+
+# --- Telegram に送らない依頼(外のアプリから。GH#827)---
+
+
+def request_outside(conn, index: int = 1) -> str:
+    digest_id, generation_key, entry = cli_investigation_event(conn, today_jst(), index)
+    return request_investigation(conn, digest_id, generation_key, index, entry, telegram=False)
+
+
+def test_outside_investigation_is_made_without_telegram(conn, config) -> None:
+    seed_event(conn)
+    assert request_outside(conn) == "accepted"
+    api, engine = FakeApi(), DraftEngine()
+    assert run_dig_now(conn, config, factory(engine), api, logger) is True
+    row = status_of(conn)
+    assert (row["status"], row["message_id"], api.sent) == ("done", None, [])
+    assert (deepdive_dir(config) / f"{row['note_name']}.md").exists()
+    assert not has_unsent_investigations(conn)
+    assert request_outside(conn) == "done"
+
+    # 後から Telegram でも頼むと、作り直さずにカードだけを送る
+    prompts = len(engine.prompts)
+    assert request(conn) == "unsent"
+    assert has_unsent_investigations(conn)
+    run_dig_now(conn, config, factory(engine), api, logger)
+    assert len(engine.prompts) == prompts
+    assert api.sent == [(10, row["card_text"])]
+    assert request(conn) == request_outside(conn) == "done"
+
+
+@pytest.mark.parametrize("telegram_first", [True, False])
+@pytest.mark.parametrize("status", ["requested", "running"])
+def test_investigation_requested_from_both_sides_is_made_once(
+    conn, config, telegram_first, status
+) -> None:
+    seed_event(conn)
+    first, second = (request, request_outside) if telegram_first else (request_outside, request)
+    assert first(conn) == "accepted"
+    if status == "running":
+        claim_investigation(conn)
+    assert second(conn) == status
+    conn.execute("UPDATE news_investigations SET status = 'requested'")
+    api, engine = FakeApi(), DraftEngine()
+    run_dig_now(conn, config, factory(engine), api, logger)
+    assert conn.execute("SELECT count(*) FROM news_investigations").fetchone()[0] == 1
+    assert api.sent == [(10, status_of(conn)["card_text"])]
+
+
+@pytest.mark.parametrize("broken", ["llm", "no_material", "interrupted"])
+def test_outside_investigation_failure_is_not_notified(conn, config, broken) -> None:
+    body = {"body": None} if broken == "no_material" else {}
+    add_digest(conn, ("A", "a。", [add_item(conn, "https://a.example/1", **body)]))
+    request_outside(conn)
+    if broken == "interrupted":
+        claim_investigation(conn)
+    api, engine = FakeApi(), DraftEngine(fail=broken == "llm")
+    with contextlib.suppress(DigError):
+        run_dig_now(conn, config, factory(engine), api, logger)
+    assert (status_of(conn)["status"], api.sent) == ("failed", [])
+    # 頼み直した側に合わせて、送るかを決め直す
+    assert request(conn) == "accepted"
+    assert status_of(conn)["telegram"] == 1
+    conn.execute("UPDATE news_investigations SET status = 'failed'")
+    assert request_outside(conn) == "accepted"
+    assert status_of(conn)["telegram"] == 0
+
+
+@pytest.mark.parametrize("broken", ["unwritable", "stalled"])
+def test_outside_investigation_does_not_tell_that_the_note_is_not_saved(
+    conn, config, monkeypatch, broken
+) -> None:
+    seed_event(conn)
+    request_outside(conn)
+    api = FakeApi()
+    dig_now_with_broken_vault(conn, config, factory(DraftEngine()), api, monkeypatch, broken)
+    assert has_unsent_investigations(conn)  # 保存できるまで、起動し直す
+    engine = DraftEngine()
+    run_dig_now(conn, config, factory(engine), api, logger)
+    assert status_of(conn)["published_at"] is not None
+    assert (engine.prompts, api.sent) == ([], [])
+
+
+def test_telegram_request_while_making_brings_the_failure_notice(conn, config) -> None:
+    seed_event(conn)
+    request_outside(conn)
+
+    def fail(_effort: str):
+        assert request(conn) == "running"  # 作っている間に、ヘッダのボタンでも頼んだ
+        raise RuntimeError("x")
+
+    api = FakeApi()
+    with pytest.raises(DigError, match="investigation 1"):
+        run_dig_now(conn, config, fail, api, logger)
+    assert len(api.sent) == 1 and "調査を作れませんでした" in api.sent[0][1]
 
 
 # --- 報道の検索(GDELT。GH#415 の 2 本目) ---

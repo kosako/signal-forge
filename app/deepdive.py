@@ -128,6 +128,7 @@ from app.investigate import FAILED_NOTICE as _INVESTIGATE_FAILED
 from app.investigate import NO_MATERIAL_NOTICE as _INVESTIGATE_NO_MATERIAL
 from app.investigate import UNSAVED_NOTICE as _INVESTIGATE_UNSAVED
 from app.investigate import (
+    InvestigationRequest,
     NoMaterialError,
     XRead,
     claim_investigation,
@@ -140,6 +141,7 @@ from app.investigate import (
     search_x,
 )
 from app.investigate import close_failed as close_investigation_failed
+from app.investigate import to_telegram as investigation_to_telegram
 from app.investigate_ledger import has_unsent_investigations
 from app.jst import today_jst
 from app.language import detect_language, has_kana
@@ -726,21 +728,22 @@ def _run_investigations(
     本文のある材料が無い依頼は、作らずに閉じて知らせる。作れなかった依頼(LLM の失敗など)も
     閉じて知らせ、段の失敗にする。ほかの依頼と深掘りは止めない。報道の検索(GDELT と予備の Google
     ニュース)と X の反応の検索に失敗しても、手元の材料だけで作る(カードとノートにその旨が出る)。
+    外のアプリからだけ頼まれた依頼(GH#827)では、カードも知らせも送らない。
     """
     failures: list[str] = []
+
+    def notify(request: InvestigationRequest, text: str) -> None:
+        if investigation_to_telegram(conn, request.id):
+            text = text.format(date=request.digest_date, index=request.event_index)
+            _notify_now(config, api, logger, run_id, text)
+
     for request in interrupted_investigations(conn):
         close_investigation_failed(conn, request.id, "interrupted")
         logger.warning(
             "前の実行が途中で止まった出来事の調査を、作り直さずに閉じた",
             extra={"run_id": run_id, "stage": "dig-now", "extra": {"investigation": request.id}},
         )
-        _notify_now(
-            config,
-            api,
-            logger,
-            run_id,
-            _INVESTIGATE_FAILED.format(date=request.digest_date, index=request.event_index),
-        )
+        notify(request, _INVESTIGATE_FAILED)
         failures.append(f"investigation {request.id}: 前の実行が途中で止まった")
     while True:
         request = claim_investigation(conn)
@@ -777,15 +780,7 @@ def _run_investigations(
             logger.warning(
                 "本文のある材料が無いため、出来事の調査を作らずに閉じた", extra=log_extra
             )
-            _notify_now(
-                config,
-                api,
-                logger,
-                run_id,
-                _INVESTIGATE_NO_MATERIAL.format(
-                    date=request.digest_date, index=request.event_index
-                ),
-            )
+            notify(request, _INVESTIGATE_NO_MATERIAL)
             continue
         except Exception as e:
             logger.error(
@@ -795,13 +790,7 @@ def _run_investigations(
             )
             failures.append(f"investigation {request.id}: {type(e).__name__}")
             close_investigation_failed(conn, request.id, type(e).__name__)
-            _notify_now(
-                config,
-                api,
-                logger,
-                run_id,
-                _INVESTIGATE_FAILED.format(date=request.digest_date, index=request.event_index),
-            )
+            notify(request, _INVESTIGATE_FAILED)
             continue
         record_generated(conn, request.id, generated)
         logger.info(f"出来事の調査を作った(材料 {len(materials)} 件)", extra=log_extra)
@@ -846,7 +835,11 @@ def _publish_and_send(
         if api is not None:
             failures.extend(_send_pending_cards(conn, config, api, logger, run_id))
     # カードの送信だけの失敗と、作っている間に取り下げた件は知らせない
-    if made is not None and awaits_publishing(conn, made.table, made.id):
+    if (
+        made is not None
+        and awaits_publishing(conn, made.table, made.id)
+        and (made.table == "dig_results" or investigation_to_telegram(conn, made.id))
+    ):
         _notify_now(config, api, logger, run_id, made.unsaved_notice)
     return failures
 

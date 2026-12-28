@@ -22,16 +22,25 @@ def event_key(event: NewsEntry) -> str:
     return hashlib.sha256(content.encode()).hexdigest()[:16]
 
 
-def choose_news(
-    conn: sqlite3.Connection, digest_id: int, position: int, key: str, choice: Choice
-) -> bool:
-    """配信の position 番目(1 から)の出来事に記録する。今の中身が key と違えば、書かずに False。
+def current_event(
+    conn: sqlite3.Connection, digest_id: int, position: int, key: str
+) -> NewsEntry | None:
+    """配信の position 番目(1 から)の出来事。今の中身が key と違えば None(配信を作り直した後など)。
 
-    呼び出し側のトランザクションの中で呼ぶ(中身の確認と記録の間に、配信を作り直させない)。
+    書き込むときは、同じトランザクションの中で呼ぶ(確認と記録の間に、配信を作り直させない)。
     """
     row = conn.execute("SELECT trend_json FROM digests WHERE id = ?", (digest_id,)).fetchone()
     events = (parse_news_json(row["trend_json"]) if row is not None else None) or []
     if position > len(events) or event_key(events[position - 1]) != key:
+        return None
+    return events[position - 1]
+
+
+def choose_news(
+    conn: sqlite3.Connection, digest_id: int, position: int, key: str, choice: Choice
+) -> bool:
+    """出来事に記録する。今の中身が key と違えば、書かずに False(current_event)。"""
+    if current_event(conn, digest_id, position, key) is None:
         return False
     conn.execute(
         "INSERT INTO news_choices (digest_id, event_key, choice) VALUES (?, ?, ?)"

@@ -17,11 +17,12 @@ from typing import NamedTuple
 
 from app.config import Config
 from app.dig_take import mark_read
+from app.investigate_ledger import delivered_event_generation, request_investigation
 from app.item_feedback import mark_useful, skip_item
 from app.item_keep import mark_kept
 from app.item_translation_ledger import request_translation
 from app.jst import JST
-from app.news_choice import choose_news
+from app.news_choice import choose_news, current_event
 from app.reader_list import not_listed
 
 VERSION = 1
@@ -91,6 +92,25 @@ def _choose(
     return None if choose_news(conn, *numbers, op.event, op.kind) else "changed"
 
 
+def _investigate(
+    conn: sqlite3.Connection, numbers: list[int], op: Operation, call: _Call
+) -> str | None:
+    """作るのは intel dig-now(受信のデーモンが台帳を見て起動する)。Telegram には送らない。"""
+    if call.config.dig.daily_cap <= 0:
+        return "disabled"
+    digest_id, position = numbers
+    entry = current_event(conn, digest_id, position, op.event)
+    if entry is None:
+        return "changed"
+    generation = delivered_event_generation(conn, digest_id, position, entry)
+    if generation is None:
+        return "not_delivered"
+    outcome = request_investigation(conn, digest_id, generation, position, entry, telegram=False)
+    if outcome == "no_sources":
+        return "unavailable"
+    return "withdrawn" if outcome in ("withdrawn", "repeated") else None
+
+
 # target の種類 → 操作の種類 → 関数
 _ACTIONS: dict[str, dict[str, _Action]] = {
     "article": {
@@ -102,7 +122,7 @@ _ACTIONS: dict[str, dict[str, _Action]] = {
         "unread": _read,
         "translate": _translate,
     },
-    "news": {"useful": _choose, "skip": _choose},
+    "news": {"useful": _choose, "skip": _choose, "investigate": _investigate},
 }
 
 
