@@ -269,13 +269,14 @@ def test_the_day_of_an_unreadable_digest_stays_in_the_vault_list(conn) -> None:
 
 
 @pytest.mark.parametrize("linked", [False, True])
-def test_nothing_is_written_when_an_id_points_at_another_article(conn, linked) -> None:
+@pytest.mark.parametrize("url", ["https://b.example/q", "https://a.example/p\x1b"])
+def test_nothing_is_written_when_an_id_points_at_another_article(conn, linked, url) -> None:
     """id と件数が同じでも、記事が違えば、見せた報告とは別のものになる。"""
-    item = plain.add_item(conn, "https://a.example/p", source="x:bookmark", external_id="1234")
+    item = plain.add_item(conn, "https://a.example/p ", source="x:bookmark", external_id="1234")
     plain.add_signal(conn, "bookmark", "1234", item)
     selected = (["1234"], []) if linked else ([], [item])
     shown = render_withdraw(conn, *selected)
-    conn.execute("UPDATE items SET canonical_url = 'https://b.example/q'")
+    conn.execute("UPDATE items SET canonical_url = ?", (url,))
     before = rows(conn)
     with pytest.raises(ReportChanged):
         write_withdraw(conn, shown, NOW, *selected)
@@ -287,7 +288,7 @@ def test_the_url_in_the_report_has_no_control_characters(conn) -> None:
     item = mixed.add_item(conn, TARGET)
     conn.execute("UPDATE items SET canonical_url = 'https://a.example/' || char(27) || '[2J'")
     report = render_withdraw(conn, [], [item])
-    assert f"    {item}: https://a.example/ [2J\n" in report
+    assert f"    {item}: https://a.example/\\u001b[2J\n" in report
 
 
 def test_nothing_is_written_when_a_digest_became_unreadable(conn, monkeypatch) -> None:

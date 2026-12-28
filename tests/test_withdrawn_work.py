@@ -32,9 +32,9 @@ from app.item_translation_ledger import (
     request_translation,
     translatable_items,
 )
-from app.models import NewsEntry
+from app.models import NewsEntry, parse_news_json
 from app.vault_guard import VaultGuard
-from app.withdraw import render_withdraw
+from app.withdraw import find_targets, render_withdraw
 from app.withdraw_write import write_withdraw
 
 OWNER, CHAT = 1, 10
@@ -670,16 +670,19 @@ def test_closed_requests_of_withdrawn_items_are_not_reopened(conn, config) -> No
     assert list(conn.iterdump()) == before
 
 
-def test_an_event_that_only_links_to_a_withdrawn_item_is_not_investigated(conn) -> None:
-    """文を消すときと同じ見方で断る。見出しは「(取り下げ)」になっている。"""
+def test_a_linked_item_is_a_material_even_if_it_is_not_in_the_source_ids(conn) -> None:
+    """リンクは材料から選んで作る。保存した値がそうなっていなくても、調査は取り下げで止まる。"""
     target, control = seed_item(conn, TARGET), seed_item(conn, CONTROL)
-    event = control.event._replace(item_ids=[control.item, target.item])
+    event = {"label": "出来事", "summary": "要約", "source_ids": [control.item]}
+    event["item_ids"] = [control.item, target.item]
+    [entry] = parse_news_json(json.dumps({"events": [event]}))
     key = f"header:{control.header}"
+    assert request_investigation(conn, 1, key, 1, entry) == "accepted"
+    [asked] = conn.execute("SELECT id FROM news_investigations WHERE label = '出来事'").fetchone()
+
+    assert asked in find_targets(conn, [], [target.item]).investigations
     withdraw(conn, "item", target.item)
-    before = list(conn.iterdump())
-    assert request_investigation(conn, 1, key, 1, event) == "withdrawn"
-    assert list(conn.iterdump()) == before
-    assert request_investigation(conn, 1, key, 1, control.event) == "accepted"
+    assert request_investigation(conn, 1, key, 2, entry) == "withdrawn"
 
 
 def test_a_withdrawn_investigation_is_not_requested_again(conn) -> None:

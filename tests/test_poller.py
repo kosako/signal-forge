@@ -3859,7 +3859,7 @@ def add_header_with_buttons(conn, labels=("障害", "人事", "決算"), *, sour
                 {
                     "label": label,
                     "summary": f"{label}の要約",
-                    "item_ids": [a],
+                    "item_ids": [a] if sources else [],
                     "source_ids": [a] if sources else [],
                 }
                 for label in labels

@@ -598,13 +598,16 @@ def report(conn: sqlite3.Connection, targets: Targets) -> str:
 
 
 def _urls(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
-    """id だけでは、どの記事かが人にも、書く前の照合(app/withdraw_write.py)にも分からない。"""
+    """id だけでは、どの記事かが人にも、書く前の照合(app/withdraw_write.py)にも分からない。
+
+    制御文字は `\\u001b` の形で出し、違う URL が同じ表示にならないようにする。
+    """
     rows = conn.execute(
         "SELECT id, canonical_url FROM items WHERE id IN (SELECT value FROM json_each(?))"
         " ORDER BY id",
         (json.dumps(ids),),
     )
-    return [f"    {row['id']}: {_CONTROL.sub(' ', row['canonical_url'])}" for row in rows]
+    return [f"    {row['id']}: {json.dumps(row['canonical_url'])[1:-1]}" for row in rows]
 
 
 def _stopped(conn: sqlite3.Connection, targets: Targets) -> list[int]:

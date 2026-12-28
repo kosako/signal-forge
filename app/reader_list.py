@@ -183,12 +183,12 @@ class _Reader:
                 f"SELECT r.id FROM dig_results AS r WHERE {withdrawn_item('r.item_id')}"
             )
         }
-        # 出来事も調査も、残した材料で判断する(設計 01 §7)
+        # 出来事も調査も、残した材料で判断する(リンクは材料の中から選んである。設計 01 §7)
         ids |= {
             f"news:{row['id']}:{position}"
             for row in digests
             for position, event in enumerate(parse_news_json(row["trend_json"]) or [], start=1)
-            if not event.made_from.isdisjoint(items)
+            if not items.isdisjoint(event.source_ids)
         }
         return ids | {
             f"investigation:{row['id']}"

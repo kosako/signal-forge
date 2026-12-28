@@ -64,7 +64,7 @@ def request_investigation(
     withdrawn = conn.execute(
         "SELECT 1 FROM (SELECT ? AS item_ids, ? AS id) AS event"
         f" WHERE {withdrawn_investigation('event')}",
-        (json.dumps(sorted(entry.made_from)), row and row["id"]),
+        (item_ids, row and row["id"]),
     ).fetchone()
     redelivered = row and callback_id is not None and row["request_callback_id"] == callback_id
     if withdrawn:
