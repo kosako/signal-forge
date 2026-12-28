@@ -24,20 +24,17 @@ from app.dig import (
     queue_item_ids,
 )
 from app.dig_answer import (
-    discussion_of_reply,
-    enqueue_question,
     question_received,
-    questions_on,
+    receive_question,
 )
 from app.export.obsidian import note_projection_date
-from app.jst import JST
+from app.item_feedback import record_item_note
 from app.normalize import (
     content_hash,
     is_dedup_eligible,
     normalize_text_for_hash,
     normalize_url,
 )
-from app.withdrawals import is_withdrawn_item
 
 _URL_RE = re.compile(r"https?://\S+")
 # URL の抜き出し(設計 04 §5。GH#227)。URL を終える文字 = URL に生のまま現れない `<>"` と、
@@ -389,83 +386,64 @@ def _handle_dig_card_reply(
         # 受け付け済みなら何もしない(感想も返事も二重にしない)
         logger.info("受け付け済みの質問の再配達を破棄", extra={"stage": "poll", "item_id": item_id})
         return
-    replied_id = message["reply_to_message"]["message_id"]
-    # 感想と質問は一緒に記帳する(接続は autocommit。間で止まると、再配達で感想だけ二重になる)。
-    # 議論の中かの判定も同じトランザクションで行う(別のプロセスの `intel answer` が、作れなかった
-    # まとめの議論を開き直すのと競わない。GH#407)
     conn.execute("BEGIN IMMEDIATE")
     try:
-        recorded = _insert_note(conn, _ITEM_NOTE_SQL, item_id, text, chat_id, message)
-        # 取り下げる前に記帳した感想の再配達なら、断る返事もしない
-        if recorded and is_withdrawn_item(conn, item_id):
-            conn.execute("ROLLBACK")
-            _refuse_withdrawn_note(item_id, reply, logger)
-            return
-        discussion = discussion_of_reply(conn, dig_result_id, text, replied_id)
-        wrap = discussion is not None and discussion[1]
-        cap = config.dig.answer_daily_cap
-        if cap <= 0 or type(message_id) is not int:
-            accept = False
-            # Obsidian への反映は、export が感想を投影する item のときだけ案内する。🔖 保存節に
-            # だけ載った X ブックマークのカードなど、対象外の item への感想は item_notes に残る
-            # だけ(GH#229)
-            notice = (
-                "📝 感想を記録しました。明朝の export で Obsidian ノートに反映します"
-                if note_projection_date(conn, item_id) is not None
-                else "📝 感想を記録しました"
-            )
-        elif not wrap and questions_on(conn, now.astimezone(JST).date().isoformat()) >= cap:
-            accept = False
-            notice = f"📝 記録しました。今日の返事の上限({cap} 件)に達したため、返事は作りません"
-            logger.warning(
-                f"質問の上限({cap} 件/日)に達したため返事を作らない",
-                extra={"stage": "poll", "item_id": item_id},
-            )
-        else:
-            accept = True
-            notice = (
-                "🧾 議論をまとめています(数分かかることがあります)"
-                if wrap
-                else "💬 返事を作っています(数分かかることがあります)"
-                if discussion is not None
-                else "📝 記録しました。返事を作っています(数分かかることがあります)"
-            )
-        if recorded and accept:
-            # 返信先(形は _replied_dig_thread が確かめ済み)も渡す。失敗の知らせへのリプライを
-            # 答えられなかった元の質問に結び付けるため(GH#236)
-            enqueue_question(
-                conn,
-                dig_result_id,
-                text,
-                message_id,
-                replied_id,
-                discussion_id=discussion[0] if discussion is not None else None,
-                wrap=wrap,
-            )
+        receipt = receive_question(
+            conn,
+            config,
+            dig_result_id,
+            item_id,
+            text,
+            now=now,
+            chat_id=chat_id,
+            message_id=_message_key(message),
+            # 形は _replied_dig_thread が確かめ済み
+            replied_message_id=message["reply_to_message"]["message_id"],
+        )
+        # Obsidian への反映は、export が感想を投影する item のときだけ案内する。🔖 保存節にだけ
+        # 載った X ブックマークのカードなど、対象外の item への感想は item_notes に残るだけ(GH#229)
+        projected = receipt.outcome == "noted" and note_projection_date(conn, item_id) is not None
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    if not recorded:
-        # 質問として受け付けなかった感想(上限・上限 0)は台帳に無く、上の判定では分からない。
-        # 感想の記帳で判定する(GH#193)
-        logger.info("記録済みの感想の再配達を破棄", extra={"stage": "poll", "item_id": item_id})
-        return
-    logger.info(
-        (
-            "議論のまとめを受け付けた"
-            if wrap
-            else "議論の一手を受け付けた"
-            if discussion
-            else "質問を受け付けた"
-        )
-        if accept
-        else "感想を記録",
-        extra={"stage": "poll", "item_id": item_id},
-    )
+    log_extra = {"stage": "poll", "item_id": item_id}
+    cap = config.dig.answer_daily_cap
+    match receipt.outcome:
+        case "withdrawn":
+            _refuse_withdrawn_note(item_id, reply, logger)
+            return
+        case "repeated":
+            # 質問として受け付けなかった感想(上限・上限 0)は台帳に無く、上の判定では分からない。
+            # 感想の記帳で判定する(GH#193)
+            logger.info("記録済みの感想の再配達を破棄", extra=log_extra)
+            return
+        case "noted":
+            logger.info("感想を記録", extra=log_extra)
+            reply(
+                "📝 感想を記録しました。明朝の export で Obsidian ノートに反映します"
+                if projected
+                else "📝 感想を記録しました"
+            )
+            return
+        case "capped":
+            logger.warning(f"質問の上限({cap} 件/日)に達したため返事を作らない", extra=log_extra)
+            logger.info("感想を記録", extra=log_extra)
+            reply(f"📝 記録しました。今日の返事の上限({cap} 件)に達したため、返事は作りません")
+            return
+    if receipt.wrap:
+        accepted = "議論のまとめを受け付けた"
+        notice = "🧾 議論をまとめています(数分かかることがあります)"
+    elif receipt.discussion:
+        accepted = "議論の一手を受け付けた"
+        notice = "💬 返事を作っています(数分かかることがあります)"
+    else:
+        accepted = "質問を受け付けた"
+        notice = "📝 記録しました。返事を作っています(数分かかることがあります)"
+    logger.info(accepted, extra=log_extra)
     reply(notice)
-    if accept and answer_worker is not None:
+    if answer_worker is not None:
         answer_worker.kick(logger)
 
 
@@ -481,19 +459,19 @@ def _handle_item_note(
     """記事のメッセージへのリプライ = 感想(GH#92)。取り下げた記事への感想は残さない(設計 07 §7)。"""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        recorded = _insert_note(conn, _ITEM_NOTE_SQL, item_id, text, chat_id, message)
-        # 取り下げる前に記帳した感想の再配達なら、断る返事もしない
-        withdrawn = recorded and is_withdrawn_item(conn, item_id)
-        conn.execute("ROLLBACK" if withdrawn else "COMMIT")
+        outcome = record_item_note(
+            conn, item_id, text, chat_id=chat_id, message_id=_message_key(message)
+        )
+        conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
     log_extra = {"stage": "poll", "item_id": item_id}
-    if withdrawn:
+    if outcome == "withdrawn":
         _refuse_withdrawn_note(item_id, reply, logger)
         return
-    if not recorded:
+    if outcome == "repeated":
         logger.info("記録済みの感想の再配達を破棄", extra=log_extra)
         return
     logger.info("感想を記録", extra=log_extra)
@@ -507,12 +485,9 @@ def _refuse_withdrawn_note(
     reply("⚠️ 取り下げた記事のため、感想と質問は受け付けません")
 
 
-# 感想の記帳(GH#92 / GH#96)。受信したリプライの (chat_id, message_id) を冪等キーにする
+# 記事以外への感想の記帳(GH#96・GH#440。記事への感想は app/item_feedback.py)。
+# 受信したリプライの (chat_id, message_id) を冪等キーにする
 # (GH#193。migration 019 の UNIQUE)
-_ITEM_NOTE_SQL = (
-    "INSERT INTO item_notes (item_id, note, chat_id, message_id) VALUES (?, ?, ?, ?) "
-    "ON CONFLICT (chat_id, message_id) DO NOTHING"
-)
 _WEEKLY_NOTE_SQL = (
     "INSERT INTO weekly_question_notes (question_id, note, chat_id, message_id) "
     "VALUES (?, ?, ?, ?) ON CONFLICT (chat_id, message_id) DO NOTHING"
@@ -532,9 +507,13 @@ def _insert_note(
     同じリプライを記帳済みなら記帳せずに False を返す(記帳と処理済みの判定を同じ 1 文で確定する)。
     message_id が int でない(Telegram は必ず付ける)ときは、キーなしで記帳する。
     """
+    return conn.execute(sql, (parent_id, note, chat_id, _message_key(message))).rowcount == 1
+
+
+def _message_key(message: dict) -> int | None:
+    """受信したメッセージの id。int でなければ None(bool は int の派生型のため除く)。"""
     message_id = message.get("message_id")
-    key = message_id if type(message_id) is int else None  # bool は int の派生型のため除く
-    return conn.execute(sql, (parent_id, note, chat_id, key)).rowcount == 1
+    return message_id if type(message_id) is int else None
 
 
 def _replied_weekly_question(conn: sqlite3.Connection, replied: object) -> int | None:

@@ -10,7 +10,6 @@ from app.config import Config
 from app.delivery.poller_common import (
     _REACTION_VALUES,
     _answer_best_effort,
-    _digest_date_of_item,
     _digest_item_keyboard,
     _edit_markup_best_effort,
     _is_another_items_message,
@@ -26,6 +25,7 @@ from app.delivery.surveys import (
 from app.delivery.telegram import (
     TelegramApi,
 )
+from app.item_feedback import record_reaction
 
 _REACTION_EMOJI = {"up": "👍", "dig": "🔖", "knw": "✅", "no": "👎"}
 
@@ -46,42 +46,29 @@ def _record_reaction(
         logger.warning("別の記事のメッセージの反応を破棄", extra={"stage": "poll"})
         api.answer_callback_query(callback_id, text="⚠️ この記事には対応できません")
         return
-    already_recorded = _signal_callback_exists(conn, callback_id, logger)
-    if already_recorded is None:
-        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
-        return
-    digest_date = None if already_recorded else _digest_date_of_item(conn, item_id)
-    if not already_recorded and digest_date is None:
-        # 古いメッセージ・偽造 data を KPI 分母に入れない(設計 04 §3)
-        logger.warning(
-            "digests 帰属のない item への reaction を破棄",
-            extra={"stage": "poll", "item_id": item_id},
-        )
-        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
-        return
-    if not already_recorded:
-        inserted = _insert_signal(
-            conn, "reaction", item_id, _REACTION_VALUES[code], digest_date, callback_id, logger
-        )
-        if inserted is None:
-            api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
-            return
-    else:
-        inserted = False
-
     log_extra = {"stage": "poll", "item_id": item_id}
+    value = _REACTION_VALUES[code]
+    try:
+        reaction = record_reaction(conn, item_id, value, callback_id)
+    except sqlite3.Error as e:
+        logger.error(f"reaction を記録できなかった: {type(e).__name__}: {e}", extra=log_extra)
+        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
+        return
+    if reaction.outcome == "undelivered":
+        # 古いメッセージ・偽造 data を KPI 分母に入れない(設計 04 §3)
+        logger.warning("digests 帰属のない item への reaction を破棄", extra=log_extra)
+        api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
+        return
     _answer_best_effort(
         api, callback_id, f"{_REACTION_EMOJI[code]} 記録しました", logger, log_extra
     )
-    if inserted:
+    if reaction.outcome == "recorded":
         logger.info(
             "reaction 記録",
-            extra={
-                "stage": "poll",
-                "item_id": item_id,
-                "extra": {"value": _REACTION_VALUES[code], "signal_date": digest_date},
-            },
+            extra=log_extra | {"extra": {"value": value, "signal_date": reaction.digest_date}},
         )
+    else:
+        logger.info("signals callback 再送: 行を追加しない", extra=log_extra)
     keyboard = _digest_item_keyboard(
         conn, callback, item_id, selected=_latest_reaction_code(conn, item_id)
     )

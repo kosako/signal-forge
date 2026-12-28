@@ -30,8 +30,9 @@ import secrets
 import sqlite3
 import unicodedata
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -41,10 +42,13 @@ from app.config import Config
 from app.db import each_row
 from app.dig import DigInstruction, apply_instructions, item_has_material
 from app.dig_take import LIVE_QUESTIONS, discussion_turns
+from app.item_feedback import record_item_note
+from app.jst import JST
 from app.note_body import DISCUSSION_FOOTER
 from app.prompting import fill_template, load_writing_guide, sanitize_body
 from app.vault_dir import DEEPDIVE_FOLDER, VaultDir, folder_dir, open_regular
 from app.vault_guard import VaultGuard, VaultStalled
+from app.withdrawals import is_withdrawn_item
 
 # 枠のプロンプトと返事の形は同じ版で揃える(GH#381。prompts/dig-answer-v008.md と -question・
 # -summary・-more・-discussion・-wrap)。どれかを変えるときは、まとめて次の版を足す。
@@ -209,6 +213,98 @@ def enqueue_question(
             (discussion_id,),
         )
     return question_id
+
+
+class QuestionReceipt(NamedTuple):
+    """深掘りへの質問か感想を受け付けた結果(receive_question)。
+
+    outcome は accepted(感想として記録し、返事も作る)・noted(記録だけ。返事をしない設定など)・
+    capped(記録だけ。1 日の上限に達した)・repeated(同じメッセージの再配達)・withdrawn(取り下げた
+    記事。何も残さない)。discussion と wrap は、議論の中の一手か、議論を閉じるまとめか。
+    """
+
+    outcome: Literal["accepted", "noted", "capped", "repeated", "withdrawn"]
+    discussion: bool = False
+    wrap: bool = False
+
+
+def receive_question(
+    conn: sqlite3.Connection,
+    config: Config,
+    dig_result_id: int,
+    item_id: int,
+    text: str,
+    *,
+    now: datetime,
+    chat_id: int,
+    message_id: int | None,
+    replied_message_id: int,
+) -> QuestionReceipt:
+    """深掘りへの質問か感想を受け付ける(GH#126)。感想として記録し、上限までは質問としても積む。
+
+    カードで議論を開いていれば(GH#407)、議論の一手として積む。本文が議論を終える言葉なら
+    まとめとして積み、議論を閉じる。まとめは 1 日の上限で止めない(上限で議論を閉じられなく
+    ならないように。上限 0 では返事を作れないので受けない)。
+    呼び出し側のトランザクションの中で呼ぶ。感想と質問を一緒に記帳する(間で止まると、
+    再配達で感想だけ二重になる)。議論の中かの判定も、作れなかったまとめの議論を開き直す
+    `intel answer` と競わせない。
+    """
+    recorded = record_item_note(conn, item_id, text, chat_id=chat_id, message_id=message_id)
+    if recorded != "recorded":
+        return QuestionReceipt(recorded)
+    discussion = discussion_of_reply(conn, dig_result_id, text, replied_message_id)
+    discussion_id, wrap = discussion if discussion is not None else (None, False)
+    cap = config.dig.answer_daily_cap
+    if cap <= 0 or message_id is None:
+        outcome = "noted"
+    elif not wrap and questions_on(conn, now.astimezone(JST).date().isoformat()) >= cap:
+        outcome = "capped"
+    else:
+        outcome = "accepted"
+        # 返信先も渡す。失敗の知らせへのリプライを、答えられなかった元の質問に結び付ける(GH#236)
+        enqueue_question(
+            conn,
+            dig_result_id,
+            text,
+            message_id,
+            replied_message_id,
+            discussion_id=discussion_id,
+            wrap=wrap,
+        )
+    return QuestionReceipt(outcome, discussion=discussion is not None, wrap=wrap)
+
+
+def receive_request(
+    conn: sqlite3.Connection,
+    config: Config,
+    dig_result_id: int,
+    item_id: int,
+    request: str,
+    *,
+    now: datetime,
+) -> Literal["accepted", "repeated", "disabled", "withdrawn", "capped"]:
+    """深掘りの要約・詳しくの依頼(REQUESTS)を受け付ける(GH#141)。
+
+    disabled は返事をしない設定、repeated は同じカードの同じ依頼を受け付け済み。受け付け済みなら、
+    取り下げた記事でも、1 日の上限に達していても repeated を返す。
+    呼び出し側のトランザクションの中で呼ぶ(判定と記帳の間に、別の実行が割り込まない)。
+    """
+    cap = config.dig.answer_daily_cap
+    if cap <= 0:
+        return "disabled"
+    if (
+        conn.execute(
+            "SELECT 1 FROM dig_questions WHERE dig_result_id = ? AND request = ?",
+            (dig_result_id, request),
+        ).fetchone()
+        is not None
+    ):
+        return "repeated"
+    if is_withdrawn_item(conn, item_id):
+        return "withdrawn"
+    if questions_on(conn, now.astimezone(JST).date().isoformat()) >= cap:
+        return "capped"
+    return "accepted" if enqueue_request(conn, dig_result_id, request) else "repeated"
 
 
 def start_discussion(conn: sqlite3.Connection, dig_result_id: int) -> bool:

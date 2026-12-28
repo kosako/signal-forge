@@ -120,6 +120,7 @@ app/
   item_translation.py    # 記事の和訳(GH#719。設計 06 §10)。intel translate が動かす
   item_translation_ledger.py  # 記事の和訳の依頼の台帳の受け付けと、和訳する記事かの判定
   item_keep.py    # ⭐ 保存版の台帳(GH#757。設計 06 §11)
+  item_feedback.py  # 記事への反応と感想の受け付け(GH#823。DB だけを使う)
   keep_list.py    # ⭐ 保存版の一覧(intel kept。読み取りだけ)
   reader_list.py  # 外のアプリへ渡す一覧と全文の JSON(intel reader。読み取りだけ。設計 07)
   note_body.py    # ノートの前後に付ける決まった文と、それを除いた本文(作る側と渡す側が共用)
@@ -150,6 +151,7 @@ tests/
 - 例外として許している依存(段をまたぐ呼び出しそのものが目的のもの。増やすときはここに書く):
   - 差し替え点の抽象: `connectors/base.py`(コネクタの型とエラー。`http.py`・extraction も使う)と `analysis/llm.py`(LLMEngine。§5)は、どの段からも使う。`analysis/fallback.py`(予備への切り替え。§5)は LLMEngine を作る側(cli・run)が使う
   - 受信デーモン(`delivery/poller.py`)は、受け取った操作を各段の入口に渡す(`dig.py`・`dig_answer.py`・出来事の調査の依頼の台帳 `investigate_ledger.py`・記事の和訳の依頼の台帳 `item_translation_ledger.py`。返事の起動は `delivery/answer_worker.py` が `dig_answer.py`・`dig_take.py` の未処理を、今すぐの深掘りの起動は `dig.py`・`investigate_ledger.py` の未処理を、記事の和訳の起動は `item_translation_ledger.py` の未処理を見て行う)。`investigate_ledger.py` は DB と `models.py` だけに依存する。`investigate.py` は `delivery/telegram.py` など調査の生成・表示に使う部品を読む。一方、`delivery/__init__.py` は docstring だけで、`delivery/telegram.py` も poller を読まないため、この依存だけでは循環しない。poller と起動係が調査の生成・表示側の依存を読み込まずに依頼を受け付けられるよう、台帳の関数を軽い module に分けている(GH#415)
+  - 記事への反応と感想の受け付け(`item_feedback.py`)と、深掘りへの質問・要約・詳しくの受け付け(`dig_answer.py` の `receive_question`・`receive_request`)は、配信した記事か、取り下げた記事か、1 日の上限に達したかを関数の中で判定する。受信デーモンは結果を受け取り、答える文を選ぶ(GH#823)
   - 深掘りの段(`deepdive.py`)は、カードの送信と書き出しに `delivery/telegram.py`・`export/obsidian.py` を使う。出来事の調査(`investigate.py`)は深掘りの段の一部で、`deepdive.py` が dig-now の実行の中で生成を呼び、ノートの公開とカードの送信は深掘りと同じ流れで行う(GH#415)。`investigate.py` もカードとノートの組み立てに `delivery/telegram.py` のエスケープと `export/` の部品を使い、報道の検索に `connectors/gdelt.py` と予備の `connectors/google_news.py`、検索した報道の本文の取得に `extraction/` の取り出し、X の反応に `connectors/x_search.py` の `search_posts` を使う(ADR 0006)。X の検索の口は合成点の `run.py` が X の設定とキーを見て作り、`deepdive.py` を通して渡す(X のキーを調査の側で読まない)。深掘りの段と返事(`dig_answer.py`)は、関心プロファイルを `analysis/profile.py` で読む。受信デーモン(`delivery/poller.py`)は、週の仮説の問いから送った案を人が承認したときだけ、同じ `analysis/profile.py` で関心プロファイルに 1 行を足す(GH#440。設計 03 §4)。返事と take の記録(`dig_answer.py`・`dig_take.py`)も読む DeepDive の置き場の名前は、共通の層の `vault_dir.py` に置く(GH#787)
   - 記事の和訳(`item_translation.py`。GH#719)は、深掘りの対訳と同じ訳し方を使うので、深掘りの段と同じ `body_translation.py` を呼び(GH#787)、送る文の分け方に `delivery/telegram.py` を使う。依頼の受け付けと、和訳する記事かの判定(`item_translation_ledger.py`)は、`deepdive.py` を読まない軽い module に分ける(出来事の調査の台帳と同じ理由)
   - ⭐ 保存版の台帳(`item_keep.py`。GH#757)は DB だけを使う軽い module で、ボタンを付ける側(`delivery/telegram.py`・`delivery/surveys.py`・`dig_publish.py`)と、押されたボタンを受ける受信デーモンが使う。一覧(`keep_list.py`)は `intel kept` だけが使い、DeepDive の置き場の名前を `vault_dir.py` から読む
