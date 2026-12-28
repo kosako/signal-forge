@@ -129,6 +129,26 @@ def test_connect_without_create_leaves_anything_else_alone(tmp_path: Path, conte
     assert [path.name for path in tmp_path.iterdir()] == ["intel.db"]
 
 
+@pytest.mark.parametrize("mode", ["DELETE", "WAL"])
+def test_connect_without_create_does_not_change_another_db(tmp_path: Path, mode: str) -> None:
+    db_path = tmp_path / "intel.db"
+    other = sqlite3.connect(db_path, autocommit=True)
+    other.execute(f"PRAGMA journal_mode={mode}")
+    other.execute("CREATE TABLE t (id INTEGER)")
+    other.close()
+    db_path.chmod(0o644)
+    content = db_path.read_bytes()
+    if mode == "DELETE":
+        with pytest.raises(sqlite3.DatabaseError):
+            connect(db_path, create=False)
+    else:  # 開けるが、並んでできる file の権限も変えない
+        conn = connect(db_path, create=False)
+        modes = {path.name: path.stat().st_mode & 0o777 for path in tmp_path.iterdir()}
+        conn.close()
+        assert modes == dict.fromkeys(("intel.db", "intel.db-wal", "intel.db-shm"), 0o644)
+    assert (db_path.read_bytes(), db_path.stat().st_mode & 0o777) == (content, 0o644)
+
+
 def test_connect_creates_a_private_db_in_a_read_only_directory(tmp_path: Path) -> None:
     db_path = tmp_path / "data" / "intel.db"
     db_path.parent.mkdir()
