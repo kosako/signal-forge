@@ -286,6 +286,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (66, "066_x_signal_run_outcomes.sql"),
         (67, "067_reader_operations.sql"),
         (68, "068_reader_choices.sql"),
+        (69, "069_item_translations_outside.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -324,6 +325,7 @@ def test_processed_callbacks_migration_preserves_existing_rows(tmp_path: Path) -
         "066_x_signal_run_outcomes.sql",
         "067_reader_operations.sql",
         "068_reader_choices.sql",
+        "069_item_translations_outside.sql",
     ]
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
     assert conn.execute("PRAGMA table_list('processed_callbacks')").fetchone()["strict"] == 1
@@ -366,6 +368,7 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
         "066_x_signal_run_outcomes.sql",
         "067_reader_operations.sql",
         "068_reader_choices.sql",
+        "069_item_translations_outside.sql",
     ]
     rows = conn.execute("SELECT kind, value, signal_date, callback_id FROM signals").fetchall()
     assert [tuple(row) for row in rows] == [("survey_patrol", "yes", "2026-11-20", None)]
@@ -418,6 +421,7 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
         "066_x_signal_run_outcomes.sql",
         "067_reader_operations.sql",
         "068_reader_choices.sql",
+        "069_item_translations_outside.sql",
     ]
     assert [
         tuple(row)
@@ -477,6 +481,7 @@ def test_investigation_generation_migration_preserves_children(tmp_path: Path) -
         "066_x_signal_run_outcomes.sql",
         "067_reader_operations.sql",
         "068_reader_choices.sql",
+        "069_item_translations_outside.sql",
     ]
     rows = conn.execute(
         "SELECT id, generation_key, event_index, request_callback_id "
@@ -531,6 +536,7 @@ def test_card_json_migration_leaves_existing_rows_null(tmp_path: Path) -> None:
         "066_x_signal_run_outcomes.sql",
         "067_reader_operations.sql",
         "068_reader_choices.sql",
+        "069_item_translations_outside.sql",
     ]
     conn.execute(add_dig, ("後",))
     conn.execute(add_investigation, (2,))
@@ -1509,6 +1515,7 @@ def test_weekly_evidence_migration_clears_x_titles_only(tmp_path: Path) -> None:
         "066_x_signal_run_outcomes.sql",
         "067_reader_operations.sql",
         "068_reader_choices.sql",
+        "069_item_translations_outside.sql",
     ]
 
     after = [
@@ -1521,4 +1528,65 @@ def test_weekly_evidence_migration_clears_x_titles_only(tmp_path: Path) -> None:
     ]
     assert after[len(cleared) :] == unchanged  # ほかの行は 1 文字も変えない
     assert [tuple(row) for row in conn.execute(other_columns)] == others
+    conn.close()
+
+
+def test_outside_translation_migration_keeps_rows_and_allows_no_message(tmp_path: Path) -> None:
+    # GH#826(migration 069): 表を作り直しても、行・外部キー・索引は残り、返信先を空にできる
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        if int(path.name[:3]) <= 68:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db = tmp_path / "intel.db"
+    conn = connect(db)
+    apply_migrations(conn, db, before)
+    conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'feed')")
+    conn.execute(
+        "INSERT INTO items (id, source_id, url, canonical_url, content_hash) "
+        "VALUES (1, 2, 'https://a/1', 'https://a/1', 'sha256:x')"
+    )
+    insert = "INSERT INTO item_translations (item_id, reply_to_message_id, status) VALUES (1, ?, ?)"
+    conn.execute(insert, (5, "requested"))
+    conn.execute(insert, (6, "failed"))
+    conn.execute(
+        "INSERT INTO item_translations VALUES (9, 1, 7, 'done', '2026-12-01T00:00:00Z',"
+        " '2026-12-01T00:01:00Z', '2026-12-01T00:02:00Z', 'f', '和訳', '2026-12-01T00:02:00Z', 2,"
+        " '2026-12-01T00:03:00Z')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):  # 068 までは返信先が要る(前提)
+        conn.execute(insert, (None, "requested"))
+    rows = [tuple(row) for row in conn.execute("SELECT * FROM item_translations ORDER BY id")]
+    shape = (
+        "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('item_translations')"
+    )
+    columns = [tuple(row) for row in conn.execute(shape)]
+    schema = "SELECT sql FROM sqlite_schema WHERE name = ?"
+    kept = ("ux_item_translations_live", "ix_item_translations_status")
+    indexes = [conn.execute(schema, (name,)).fetchone()[0] for name in kept]
+
+    assert "069_item_translations_outside.sql" in apply_migrations(conn, db)
+
+    after = conn.execute("SELECT * FROM item_translations ORDER BY id")
+    assert [tuple(row) for row in after] == rows
+    changed = [tuple(row) for row in conn.execute(shape)]
+    assert [(a[0], b[2]) for a, b in zip(columns, changed, strict=True) if a != b] == [
+        ("reply_to_message_id", 0)
+    ]
+    assert [conn.execute(schema, (name,)).fetchone()[0] for name in kept] == indexes
+    [key] = conn.execute("PRAGMA foreign_key_list(item_translations)").fetchall()
+    assert (key["table"], key["from"], key["to"]) == ("items", "item_id", "id")
+    assert "STRICT" in conn.execute(schema, ("item_translations",)).fetchone()[0]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    with pytest.raises(sqlite3.IntegrityError):  # 状態と通数の制約も残る
+        conn.execute(insert, (8, "other"))
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE item_translations SET sent_parts = -1")
+    with pytest.raises(sqlite3.IntegrityError):  # 同じメッセージの依頼は 1 つ
+        conn.execute(insert, (5, "requested"))
+    for status in ("done", "failed", "done", "requested"):
+        conn.execute(insert, (None, status))
+    with pytest.raises(sqlite3.IntegrityError):  # 終わっていない外からの依頼は、記事ごとに 1 つ
+        conn.execute(insert, (None, "running"))
     conn.close()

@@ -19,6 +19,7 @@ from app.config import Config
 from app.dig_take import mark_read
 from app.item_feedback import mark_useful, skip_item
 from app.item_keep import mark_kept
+from app.item_translation_ledger import request_translation
 from app.jst import JST
 from app.news_choice import choose_news
 from app.reader_list import not_listed
@@ -38,27 +39,55 @@ class Operation(NamedTuple):
     invalid: str | None = None
 
 
-# 操作を実行する関数。断るなら理由を返す。numbers は target の番号、day は今日の日付(JST)
-_Action = Callable[[sqlite3.Connection, list[int], Operation, str], str | None]
+class _Call(NamedTuple):
+    """呼び出し 1 回で共通の値。"""
+
+    config: Config
+    now: datetime
+
+    @property
+    def day(self) -> str:
+        """今日の日付(JST)。"""
+        return self.now.astimezone(JST).date().isoformat()
 
 
-def _useful(conn: sqlite3.Connection, numbers: list[int], _op: Operation, _day: str) -> str | None:
+# 操作を実行する関数。断るなら理由を返す。numbers は target の番号
+_Action = Callable[[sqlite3.Connection, list[int], Operation, _Call], str | None]
+
+
+def _useful(
+    conn: sqlite3.Connection, numbers: list[int], _op: Operation, _call: _Call
+) -> str | None:
     return None if mark_useful(conn, numbers[0]) else "not_delivered"
 
 
-def _skip(conn: sqlite3.Connection, numbers: list[int], _op: Operation, _day: str) -> None:
+def _skip(conn: sqlite3.Connection, numbers: list[int], _op: Operation, _call: _Call) -> None:
     skip_item(conn, numbers[0])
 
 
-def _keep(conn: sqlite3.Connection, numbers: list[int], op: Operation, _day: str) -> None:
+def _keep(conn: sqlite3.Connection, numbers: list[int], op: Operation, _call: _Call) -> None:
     mark_kept(conn, numbers[0], op.kind == "keep")
 
 
-def _read(conn: sqlite3.Connection, numbers: list[int], op: Operation, day: str) -> None:
-    mark_read(conn, numbers[0], op.kind == "read", day)
+def _read(conn: sqlite3.Connection, numbers: list[int], op: Operation, call: _Call) -> None:
+    mark_read(conn, numbers[0], op.kind == "read", call.day)
 
 
-def _choose(conn: sqlite3.Connection, numbers: list[int], op: Operation, _day: str) -> str | None:
+def _translate(
+    conn: sqlite3.Connection, numbers: list[int], _op: Operation, call: _Call
+) -> str | None:
+    """作るのは intel translate(受信のデーモンが台帳を見て起動する)。Telegram には送らない。"""
+    if call.config.dig.translation_daily_cap <= 0:
+        return "disabled"
+    outcome = request_translation(conn, call.config, numbers[0], None, now=call.now)
+    if outcome in ("unavailable", "capped"):
+        return outcome
+    return "withdrawn" if outcome in ("withdrawn", "repeated") else None
+
+
+def _choose(
+    conn: sqlite3.Connection, numbers: list[int], op: Operation, _call: _Call
+) -> str | None:
     return None if choose_news(conn, *numbers, op.event, op.kind) else "changed"
 
 
@@ -71,6 +100,7 @@ _ACTIONS: dict[str, dict[str, _Action]] = {
         "unkeep": _keep,
         "read": _read,
         "unread": _read,
+        "translate": _translate,
     },
     "news": {"useful": _choose, "skip": _choose},
 }
@@ -133,11 +163,11 @@ def reader_apply(
     moment = (now or datetime.now(UTC)).astimezone(UTC)
     targets = [operation.target for operation in operations]
     unlisted = not_listed(conn, config, targets, now=moment)
-    day = moment.astimezone(JST).date().isoformat()
+    call = _Call(config, moment)
     return {
         "version": VERSION,
         "results": [
-            _result(operation.id, _apply(conn, operation, unlisted, day))
+            _result(operation.id, _apply(conn, operation, unlisted, call))
             for operation in operations
         ],
     }
@@ -152,7 +182,7 @@ def _result(operation_id: str, refused: str | None) -> dict:
 
 
 def _apply(
-    conn: sqlite3.Connection, operation: Operation, unlisted: dict[str, str], day: str
+    conn: sqlite3.Connection, operation: Operation, unlisted: dict[str, str], call: _Call
 ) -> str | None:
     """1 件を実行して結果を残す。断ったなら、その理由を返す。
 
@@ -172,7 +202,7 @@ def _apply(
             if refused is None:
                 target, *numbers = operation.target.split(":")
                 action = _ACTIONS[target][operation.kind]
-                refused = action(conn, [int(number) for number in numbers], operation, day)
+                refused = action(conn, [int(number) for number in numbers], operation, call)
             conn.execute(
                 "INSERT INTO reader_operations (operation_id, kind, refused_reason)"
                 " VALUES (?, ?, ?)",

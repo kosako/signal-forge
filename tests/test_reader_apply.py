@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from app import item_feedback
 from app import reader_apply as module
 from app.cli import app
-from app.config import TelegramConfig
+from app.config import DigConfig, TelegramConfig
 from app.db import connect
 from app.delivery.poller import poll_once
 from app.delivery.surveys import pending_dig_items
@@ -414,6 +414,67 @@ def test_choices_are_read_only_by_the_reader() -> None:
         and any(name in path.read_text() for name in ("item_skips", "news_choices"))
     }
     assert users == {"app/item_feedback.py", "app/news_choice.py", "app/reader_list.py"}
+
+
+# --- 和訳(GH#826)---
+
+
+@pytest.fixture
+def foreign(conn, items) -> int:
+    """本文のある英語の記事。"""
+    conn.execute(
+        "INSERT INTO documents (item_id, extracted_text, extraction_status, expires_at)"
+        " VALUES (1, ?, 'ok', '2099-01-01T00:00:00Z')",
+        ("The company said that sales rose in the quarter. " * 10,),
+    )
+    return 1
+
+
+def translations(conn) -> list[tuple]:
+    rows = conn.execute("SELECT item_id, reply_to_message_id, requested_at FROM item_translations")
+    return [tuple(row) for row in rows]
+
+
+def test_translation_is_requested_without_a_telegram_message(conn, config, foreign) -> None:
+    assert send(conn, config, op("1", "translate"), op("2", "translate")) == [OK] * 2
+    requested = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert translations(conn) == [(1, None, requested)]  # 待っている依頼があれば、足さない
+    state = {"state": "accepted", "requested_at": requested}
+    assert article(conn, config)["translation_request"] == state
+
+    conn.execute("UPDATE item_translations SET status = 'failed'")
+    assert article(conn, config)["translation_request"]["state"] == "failed"
+    assert send(conn, config, op("3", "translate")) == [OK]  # 作れなかった依頼は、頼み直せる
+    assert len(translations(conn)) == 2
+
+
+def test_translation_is_refused_with_the_reason(conn, config, foreign) -> None:
+    def capped(cap: int):
+        return replace(config, dig=DigConfig(translation_daily_cap=cap))
+
+    assert send(conn, config, op("1", "translate", "article:2")) == [("refused", "unavailable")]
+    assert send(conn, capped(0), op("2", "translate")) == [("refused", "disabled")]
+    assert send(conn, capped(1), op("3", "translate")) == [OK]
+    conn.execute("UPDATE item_translations SET status = 'failed'")
+    assert send(conn, capped(1), op("4", "translate")) == [("refused", "capped")]
+    assert len(translations(conn)) == 1
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+def test_translation_of_an_article_withdrawn_after_the_list_was_read(
+    conn, config, foreign, monkeypatch, waiting
+) -> None:
+    if waiting:
+        send(conn, config, op("0", "translate"))
+    real = module.not_listed
+
+    def withdrawn_later(*args, **kwargs):
+        before = real(*args, **kwargs)
+        conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 1)")
+        return before
+
+    monkeypatch.setattr(module, "not_listed", withdrawn_later)
+    assert send(conn, config, op("1", "translate")) == [("refused", "withdrawn")]
 
 
 # --- command ---

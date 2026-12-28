@@ -34,14 +34,16 @@ RequestOutcome = Literal[
 # 送り終えていない行(訳した和訳か、作れなかった知らせ)。purge が和訳を消した行も含める(送る側が
 # 期限切れとして閉じ、知らせる)。同じメッセージで頼み直された後の知らせは
 # 送らない(新しい依頼の和訳より後に、古い失敗の知らせが届かないように)。取り下げた記事の和訳と
-# 知らせも送らない(設計 07 §7)
+# 知らせも送らない(設計 07 §7)。外のアプリからの依頼(返信先が無い)は、送らずに終わる
 UNSENT = f"""
-    sent_at IS NULL AND (status = 'done' OR (status = 'failed' AND NOT EXISTS (
+    reply_to_message_id IS NOT NULL AND sent_at IS NULL
+    AND (status = 'done' OR (status = 'failed' AND NOT EXISTS (
       SELECT 1 FROM item_translations AS newer
       WHERE newer.item_id = item_translations.item_id
         AND newer.reply_to_message_id = item_translations.reply_to_message_id
         AND newer.id > item_translations.id
-    ))) AND NOT {withdrawn_item("item_translations.item_id")}
+    )))
+    AND NOT {withdrawn_item("item_translations.item_id")}
 """
 
 
@@ -66,7 +68,8 @@ def translation_source(
       出す「🌐 英語」の印と同じ判定(detect_language)で決め、決まらない本文(短い日本語の記事、
       取り出しに失敗した PDF の中身など)は訳さない
     - 同じ記事の和訳が残っていれば(ほかのメッセージで作ったもの・深掘りの対訳)、訳さずにそれを
-      使う。本文が先に消えていても使える。深掘りの対訳は、その本文の言語が日本語以外と決まった
+      使う。本文が先に消えていても使える。保存の期間を過ぎた和訳は、purge が消す前でも使わない
+      (一覧に出さない文と同じ数え方。GH#826)。深掘りの対訳は、その本文の言語が日本語以外と決まった
       ものだけを使う(上と同じ条件。GH#765)
     """
     row = conn.execute(
@@ -82,14 +85,17 @@ def translation_source(
         return None
     ready = conn.execute(
         """
-        SELECT translation_ja, translated_at AS ready_at FROM item_translations
-        WHERE item_id = :item AND translation_ja IS NOT NULL
-        UNION ALL
-        SELECT translation_ja, created_at FROM dig_results
-        WHERE item_id = :item AND translation_ja IS NOT NULL AND bilingual_language IS NOT NULL
+        SELECT * FROM (
+          SELECT translation_ja, translated_at AS ready_at FROM item_translations
+          WHERE item_id = :item AND translation_ja IS NOT NULL
+          UNION ALL
+          SELECT translation_ja, created_at FROM dig_results
+          WHERE item_id = :item AND translation_ja IS NOT NULL AND bilingual_language IS NOT NULL
+        )
+        WHERE ready_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || :days || ' days')
         ORDER BY ready_at DESC LIMIT 1
         """,
-        {"item": item_id},
+        {"item": item_id, "days": config.retention.cache_ttl_days},
     ).fetchone()
     if ready is not None:
         return TranslationSource(None, ready["translation_ja"], ready["ready_at"])
@@ -109,11 +115,15 @@ def request_translation(
     conn: sqlite3.Connection,
     config: Config,
     item_id: int,
-    message_id: int,
+    message_id: int | None,
     *,
     now: datetime | None = None,
 ) -> RequestOutcome:
-    """記事の和訳を依頼する。message_id は返信先(押されたメッセージ)。
+    """記事の和訳を依頼する。message_id は返信先(押されたメッセージ)。None なら外のアプリからで、
+    Telegram には送らない(ADR 0008)。
+
+    外のアプリは和訳を一覧から読むので、読める和訳が残っていれば、依頼を足さずに done と答える。
+    終わっていない依頼があれば、Telegram から頼まれたものでも、足さずにその状態を答える。
 
     戻り値は accepted(受け付けた)・requested / running(受け付け済みで、待っている / 作っている)・
     unsent(作り終えたが、送り終えていない)・done(送った)・unavailable(和訳しない記事か、本文の保存の
@@ -125,19 +135,29 @@ def request_translation(
     数えた日と記帳した日がずれない)。now は test が時刻を決めるときだけ渡す。
     """
     now = now or datetime.now(UTC)
-    row = conn.execute(
-        "SELECT status, sent_at FROM item_translations "
-        "WHERE item_id = ? AND reply_to_message_id = ? AND status <> 'failed'",
-        (item_id, message_id),
-    ).fetchone()
+    if message_id is None:
+        row = conn.execute(
+            "SELECT status FROM item_translations "
+            "WHERE item_id = ? AND status IN ('requested', 'running') ORDER BY id DESC LIMIT 1",
+            (item_id,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT status, sent_at FROM item_translations "
+            "WHERE item_id = ? AND reply_to_message_id = ? AND status <> 'failed'",
+            (item_id, message_id),
+        ).fetchone()
     if is_withdrawn_item(conn, item_id):
         return "repeated" if row is not None and row["status"] != "done" else "withdrawn"
     if row is not None:
         if row["status"] != "done":
             return row["status"]
         return "unsent" if row["sent_at"] is None else "done"
-    if translation_source(conn, config, item_id) is None:
+    source = translation_source(conn, config, item_id)
+    if source is None:
         return "unavailable"
+    if message_id is None and source.ready_text is not None:
+        return "done"
     today = now.astimezone(JST).date().isoformat()
     if requests_on(conn, today) >= config.dig.translation_daily_cap:
         return "capped"
@@ -172,7 +192,7 @@ def has_translation_requests(conn: sqlite3.Connection) -> bool:
 
 
 def has_unsent_translations(conn: sqlite3.Connection) -> bool:
-    """作り終えたが、送り終えていない和訳(か、作れなかった知らせ)があるか。"""
+    """作り終えたが、Telegram に送り終えていない和訳(か、作れなかった知らせ)があるか。"""
     return (
         conn.execute(f"SELECT 1 FROM item_translations WHERE {UNSENT} LIMIT 1").fetchone()
         is not None

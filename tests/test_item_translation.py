@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from app import item_translation
 from app.body_translation import TranslationChunk, TranslationSection
-from app.config import Config, DigConfig
+from app.config import Config, DigConfig, RetentionConfig
 from app.db import apply_migrations, connect
 from app.db_lock import db_side_lock
 from app.delivery.telegram import TRANSLATION_MAX_MESSAGES
@@ -26,6 +26,8 @@ from app.item_translation import (
     run_translations,
 )
 from app.item_translation_ledger import (
+    has_translation_requests,
+    has_unsent_translations,
     latest_digest_message,
     request_translation,
     translation_source,
@@ -458,10 +460,14 @@ def test_stored_translation_is_copied_before_purge_can_remove_it(conn, config, m
     conn.execute(
         "INSERT INTO dig_results (item_id, note_name, card_text, translation_ja, created_at,"
         " bilingual_language)"
-        " VALUES (?, 'n', 'カード', '深掘りの和訳', '2026-01-01T00:00:00Z', 'en')",
+        " VALUES (?, 'n', 'カード', '深掘りの和訳',"
+        " strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-3 days'), 'en')",
         (item,),
     )
     assert request(conn, config, item) == "accepted"
+    short = replace(
+        config, retention=RetentionConfig(cache_ttl_days=1)
+    )  # purge だけが期限切れと見る
     # Config の既定の db_path は本番の DB なので使わない。conn と同じ test 用の DB を開く
     db_file = conn.execute("SELECT file FROM pragma_database_list WHERE name = 'main'").fetchone()
     other = connect(Path(db_file[0]))
@@ -471,7 +477,7 @@ def test_stored_translation_is_copied_before_purge_can_remove_it(conn, config, m
     def source(*args):
         found = translation_source(*args)
         try:
-            purge_expired(other, config, logger)
+            purge_expired(other, short, logger)
         except sqlite3.OperationalError as e:
             blocked.append(str(e))
         return found
@@ -479,7 +485,7 @@ def test_stored_translation_is_copied_before_purge_can_remove_it(conn, config, m
     monkeypatch.setattr(item_translation, "translation_source", source)
     run(conn, config, Engine(), Replies(fail_at=1))
     assert blocked == ["database is locked"]
-    purge_expired(other, config, logger)  # 写した後の purge は、写した先も同じ期限で消す
+    purge_expired(other, short, logger)  # 写した後の purge は、写した先も同じ期限で消す
     other.close()
     assert only_row(conn)["translation_ja"] is None
 
@@ -595,3 +601,112 @@ def test_translate_command_requests_item_and_runs(tmp_path, monkeypatch) -> None
     assert len(ran) == 2
     assert (tmp_path / "logs" / "translate.log").exists()
     conn.close()
+
+
+# --- 外のアプリからの依頼(GH#826。Telegram に送らない)---
+
+
+def outside(conn, config, item_id: int, **kwargs) -> str:
+    return request_translation(conn, config, item_id, None, **kwargs)
+
+
+def test_outside_request_is_translated_but_never_sent(conn, config) -> None:
+    item = add_item(conn)
+    assert outside(conn, config, item) == "accepted"
+    assert has_translation_requests(conn)  # 受信のデーモンが起動する合図
+    replies = Replies()
+    assert run(conn, config, Engine(), replies)
+    row = only_row(conn)
+    assert (row["status"], row["translation_ja"], row["sent_at"]) == (
+        "done",
+        "売上が伸びた。",
+        None,
+    )
+    assert replies.sent == []
+    # 送っていないことが、送り直しの合図にならない
+    assert not has_translation_requests(conn) and not has_unsent_translations(conn)
+
+
+@pytest.mark.parametrize("broken", ["llm", "no_source", "interrupted"])
+def test_outside_failure_is_not_notified_and_can_be_requested_again(conn, config, broken) -> None:
+    item = add_item(conn)
+    outside(conn, config, item)
+    engine = Engine(error=RuntimeError("x") if broken == "llm" else None)
+    if broken == "no_source":
+        conn.execute("UPDATE documents SET extracted_text = NULL")
+    if broken == "interrupted":
+        conn.execute("UPDATE item_translations SET status = 'running'")
+    replies = Replies()
+    run(conn, config, engine, replies)
+    assert only_row(conn)["status"] == "failed" and replies.sent == []
+    assert not has_unsent_translations(conn)
+    if broken != "no_source":
+        assert outside(conn, config, item) == "accepted"
+
+
+@pytest.mark.parametrize("telegram_first", [True, False])
+def test_requests_from_both_sides_are_translated_once(conn, config, telegram_first) -> None:
+    item = add_item(conn)
+    if telegram_first:
+        assert request(conn, config, item) == "accepted"
+        assert outside(conn, config, item) == "requested"  # 足さずに、その依頼を待つ
+    else:
+        assert outside(conn, config, item) == "accepted"
+        assert request(conn, config, item) == "accepted"  # 返信先が要るので、別の依頼にする
+    engine, replies = Engine(), Replies()
+    run(conn, config, engine, replies)
+    assert engine.calls == 1
+    assert [reply_to for reply_to, _ in replies.sent] == [100]
+
+
+def test_outside_request_waits_for_the_running_one(conn, config) -> None:
+    item = add_item(conn)
+    outside(conn, config, item)
+    conn.execute("UPDATE item_translations SET status = 'running'")
+    assert outside(conn, config, item) == "running"
+    assert only_row(conn)["status"] == "running"
+
+
+def test_outside_request_uses_the_readable_translation(conn, config) -> None:
+    item = add_item(conn)
+    request(conn, config, item)
+    run(conn, config, Engine(), Replies(fail_at=1))  # 送れていなくても、文は読める
+    assert outside(conn, replace(config, dig=DigConfig(translation_daily_cap=1)), item) == "done"
+    assert only_row(conn)["reply_to_message_id"] == 100
+
+
+def test_expired_translation_is_made_again_before_purge(conn, config) -> None:
+    # 一覧は期限を過ぎた文を出さない。purge の前でも、残っている文を「できている」と答えない
+    item = add_item(conn)
+    outside(conn, config, item)
+    run(conn, config, Engine(), Replies())
+    days = config.retention.cache_ttl_days
+    old = "UPDATE item_translations SET translated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now', ?)"
+    conn.execute(old, (f"-{days} days",))
+    assert outside(conn, config, item) == "accepted"
+    engine = Engine()
+    run(conn, config, engine, Replies())
+    assert engine.calls == 1
+
+    conn.execute("UPDATE documents SET extracted_text = NULL")
+    conn.execute(old, (f"-{days} days",))
+    assert outside(conn, config, item) == "unavailable"
+
+
+def test_daily_cap_counts_both_sides(conn, config) -> None:
+    capped = replace(config, dig=DigConfig(translation_daily_cap=2))
+    ids = [add_item(conn, f"https://a.example/{n}") for n in range(4)]
+    assert request(conn, capped, ids[0]) == "accepted"
+    assert outside(conn, capped, ids[1]) == "accepted"
+    assert outside(conn, capped, ids[2]) == "capped"
+    assert request(conn, capped, ids[3]) == "capped"
+
+
+def test_outside_request_of_a_withdrawn_article(conn, config) -> None:
+    item, waiting = add_item(conn), add_item(conn, "https://a.example/2")
+    outside(conn, config, waiting)
+    conn.execute(
+        "INSERT INTO withdrawals (kind, ref_id) VALUES ('item', ?), ('item', ?)", (item, waiting)
+    )
+    assert outside(conn, config, item) == "withdrawn"
+    assert outside(conn, config, waiting) == "repeated"
