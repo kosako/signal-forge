@@ -11,15 +11,17 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import NamedTuple
 
 from app.config import Config
 from app.dig import request_dig_now
+from app.dig_answer import QUESTION_MAX_CHARS, has_visible_text, receive_outside_comment
 from app.dig_take import mark_read
 from app.investigate_ledger import delivered_event_generation, request_investigation
-from app.item_feedback import mark_useful, skip_item
+from app.item_feedback import mark_useful, record_item_note, skip_item
 from app.item_keep import mark_kept
 from app.item_translation_ledger import request_translation
 from app.jst import JST
@@ -28,7 +30,9 @@ from app.reader_list import not_listed
 
 VERSION = 1
 _OPERATION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
-_TARGET = re.compile(r"(article|news):([1-9][0-9]{0,17})(?::([1-9][0-9]{0,8}))?")
+_TARGET = re.compile(r"(article|dig|news):([1-9][0-9]{0,17})(?::([1-9][0-9]{0,8}))?")
+# ひとことの上限。返事を作るときに渡す長さと同じにする(途中で切った文に答えない)
+TEXT_MAX_CHARS = QUESTION_MAX_CHARS
 
 
 class Operation(NamedTuple):
@@ -38,6 +42,7 @@ class Operation(NamedTuple):
     kind: str
     target: str = ""
     event: str = ""  # ニュースだけ。相手が見ていた出来事の中身の値(一覧の event)
+    text: str = ""  # ひとこと(comment)だけ
     invalid: str | None = None
 
 
@@ -97,6 +102,19 @@ def _dig(conn: sqlite3.Connection, numbers: list[int], _op: Operation, call: _Ca
     return {"no_body": "unavailable", "withdrawn": "withdrawn"}.get(outcome)
 
 
+def _note(conn: sqlite3.Connection, numbers: list[int], op: Operation, _call: _Call) -> str | None:
+    outcome = record_item_note(conn, numbers[0], op.text)
+    return "withdrawn" if outcome == "withdrawn" else None
+
+
+def _comment_dig(
+    conn: sqlite3.Connection, numbers: list[int], op: Operation, call: _Call
+) -> str | None:
+    """返事を作るのは intel answer(受信のデーモンが台帳を見て起動する)。Telegram には送らない。"""
+    outcome = receive_outside_comment(conn, call.config, numbers[0], op.text, now=call.now)
+    return None if outcome == "accepted" else outcome
+
+
 def _choose(
     conn: sqlite3.Connection, numbers: list[int], op: Operation, _call: _Call
 ) -> str | None:
@@ -133,7 +151,9 @@ _ACTIONS: dict[str, dict[str, _Action]] = {
         "unread": _read,
         "translate": _translate,
         "dig": _dig,
+        "comment": _note,
     },
+    "dig": {"comment": _comment_dig},
     "news": {"useful": _choose, "skip": _choose, "investigate": _investigate},
 }
 
@@ -169,19 +189,41 @@ def _operation(number: int, raw: object) -> Operation:
     kind = raw.get("kind")
     if not isinstance(kind, str) or not any(kind in kinds for kinds in _ACTIONS.values()):
         return Operation(operation_id, "", invalid="unknown_kind")
-    target, event = raw.get("target"), raw.get("event")
+    target, event, text = raw.get("target"), raw.get("event"), raw.get("text")
     match = _TARGET.fullmatch(target) if isinstance(target, str) else None
     news = match is not None and match[1] == "news"
+    comment = kind == "comment"
+    fields = {"id", "kind", "target"} | ({"event"} if news else set())
+    fields |= {"text"} if comment else set()
     if (
         match is None
         or news != (match[3] is not None)
         or kind not in _ACTIONS[match[1]]
         or (news and not isinstance(event, str))
         # 知らない項目を無視すると、相手は伝わったと思う。操作ごと断る
-        or raw.keys() != ({"id", "kind", "target", "event"} if news else {"id", "kind", "target"})
+        or raw.keys() != fields
     ):
         return Operation(operation_id, kind, invalid="invalid")
-    return Operation(operation_id, kind, target, event or "")
+    if comment:
+        text, refused = _clean_text(text)
+        if refused is not None:
+            return Operation(operation_id, kind, invalid=refused)
+    return Operation(operation_id, kind, target, event or "", text or "")
+
+
+def _clean_text(raw: object) -> tuple[str, str | None]:
+    """ひとことの、残す文と、断る理由。前後の空白を除き、改行を \\n にそろえる。"""
+    if not isinstance(raw, str):
+        return "", "invalid"
+    text = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(text) > TEXT_MAX_CHARS:
+        return "", "too_long"
+    # 片方だけのサロゲートは UTF-8 にできず、DB に書けない。1 件で、残りの操作まで止まる
+    if not has_visible_text(text) or any(
+        unicodedata.category(c) in ("Cc", "Cs") and c not in "\n\t" for c in text
+    ):
+        return "", "invalid"
+    return text, None
 
 
 def reader_apply(

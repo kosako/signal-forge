@@ -940,11 +940,11 @@ def record_unrecorded_backlog_messages(
 
 
 def read_confirm_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """読んだのまとめ確認の対象(GH#399): 未消化(pending_dig_items)のうち、Telegram の感想が
-    ある item。並びは未消化一覧と同じ。
+    """読んだのまとめ確認の対象(GH#399): 未消化(pending_dig_items)のうち、感想がある
+    item。並びは未消化一覧と同じ。
 
-    感想は item_notes のリプライで、深掘りカードへの質問・依頼として台帳(dig_questions)に
-    積んだリプライは除く(質問は読んだ印にしない。ユーザーの判断)。返事をしない設定・上限を超えた
+    感想は item_notes の行(Telegram のリプライと、外のアプリから記事に書いたもの)で、深掘りへの
+    質問・依頼として台帳(dig_questions)に積んだものは除く(質問は読んだ印にしない。ユーザーの判断)。返事をしない設定・上限を超えた
     日のカードへのリプライは、質問として積まずに感想として残るので含む。
     """
     rows = pending_dig_items(conn)
@@ -956,7 +956,8 @@ def read_confirm_items(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         for row in conn.execute(
             "SELECT DISTINCT n.item_id FROM item_notes n "
             f"WHERE n.item_id IN ({placeholders}) AND NOT EXISTS ("
-            "  SELECT 1 FROM dig_questions q WHERE q.question_message_id = n.message_id)",
+            "  SELECT 1 FROM dig_questions q "
+            "  WHERE q.question_message_id = n.message_id OR q.item_note_id = n.id)",
             [row["item_id"] for row in rows],
         )
     }

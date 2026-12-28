@@ -289,6 +289,7 @@ def test_apply_migrations_records_ledger_and_seeds_manual(conn: sqlite3.Connecti
         (69, "069_item_translations_outside.sql"),
         (70, "070_news_investigations_telegram.sql"),
         (71, "071_dig_outside_requests.sql"),
+        (72, "072_dig_questions_outside.sql"),
     ]
     manual = conn.execute("SELECT type, name, enabled FROM sources").fetchone()
     assert (manual["type"], manual["name"], manual["enabled"]) == ("manual", "manual", 1)
@@ -330,6 +331,7 @@ def test_processed_callbacks_migration_preserves_existing_rows(tmp_path: Path) -
         "069_item_translations_outside.sql",
         "070_news_investigations_telegram.sql",
         "071_dig_outside_requests.sql",
+        "072_dig_questions_outside.sql",
     ]
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
     assert conn.execute("PRAGMA table_list('processed_callbacks')").fetchone()["strict"] == 1
@@ -375,6 +377,7 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
         "069_item_translations_outside.sql",
         "070_news_investigations_telegram.sql",
         "071_dig_outside_requests.sql",
+        "072_dig_questions_outside.sql",
     ]
     rows = conn.execute("SELECT kind, value, signal_date, callback_id FROM signals").fetchall()
     assert [tuple(row) for row in rows] == [("survey_patrol", "yes", "2026-11-20", None)]
@@ -430,6 +433,7 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
         "069_item_translations_outside.sql",
         "070_news_investigations_telegram.sql",
         "071_dig_outside_requests.sql",
+        "072_dig_questions_outside.sql",
     ]
     assert [
         tuple(row)
@@ -492,6 +496,7 @@ def test_investigation_generation_migration_preserves_children(tmp_path: Path) -
         "069_item_translations_outside.sql",
         "070_news_investigations_telegram.sql",
         "071_dig_outside_requests.sql",
+        "072_dig_questions_outside.sql",
     ]
     rows = conn.execute(
         "SELECT id, generation_key, event_index, request_callback_id "
@@ -549,6 +554,7 @@ def test_card_json_migration_leaves_existing_rows_null(tmp_path: Path) -> None:
         "069_item_translations_outside.sql",
         "070_news_investigations_telegram.sql",
         "071_dig_outside_requests.sql",
+        "072_dig_questions_outside.sql",
     ]
     conn.execute(add_dig, ("後",))
     conn.execute(add_investigation, (2,))
@@ -1530,6 +1536,7 @@ def test_weekly_evidence_migration_clears_x_titles_only(tmp_path: Path) -> None:
         "069_item_translations_outside.sql",
         "070_news_investigations_telegram.sql",
         "071_dig_outside_requests.sql",
+        "072_dig_questions_outside.sql",
     ]
 
     after = [
@@ -1603,4 +1610,92 @@ def test_outside_translation_migration_keeps_rows_and_allows_no_message(tmp_path
         conn.execute(insert, (None, status))
     with pytest.raises(sqlite3.IntegrityError):  # 終わっていない外からの依頼は、記事ごとに 1 つ
         conn.execute(insert, (None, "running"))
+    conn.close()
+
+
+def test_outside_question_migration_keeps_rows_and_references(tmp_path: Path) -> None:
+    # GH#829(migration 072): 自分と議論を指す行があっても作り直せ、id・外部キー・索引・制約が残る
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        if int(path.name[:3]) <= 71:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    db = tmp_path / "intel.db"
+    conn = connect(db)
+    apply_migrations(conn, db, before)
+    conn.executescript("""
+        INSERT INTO sources (type, name) VALUES ('rss', 'feed');
+        INSERT INTO items (id, source_id, url, canonical_url, content_hash)
+          VALUES (1, 2, 'https://a/1', 'https://a/1', 'sha256:x');
+        INSERT INTO item_notes (id, item_id, note) VALUES (4, 1, '感想');
+        INSERT INTO dig_results (id, item_id, note_name, card_text) VALUES (3, 1, 'n', 'カード');
+        INSERT INTO dig_results (id, item_id, note_name, card_text) VALUES (6, 1, 'm', 'カード');
+        INSERT INTO dig_discussions (id, dig_result_id) VALUES (2, 3);
+        INSERT INTO dig_questions (id, dig_result_id, question, question_message_id, status,
+          error, created_at, answered_at, answer_message_id, sent_at, received_signal_id)
+          VALUES (5, 3, '質問', 100, 'failed', 'E', '2026-12-01T00:00:00Z',
+            '2026-12-01T00:01:00Z', 101, '2026-12-01T00:02:00Z', 7);
+        INSERT INTO dig_questions (id, dig_result_id, question, question_message_id, retry_of,
+          status, kind, answer, redig, take_recorded_at)
+          VALUES (8, 3, 'もう一度', 102, 5, 'answered', 'take', '返事', 1, '2026-12-01T00:03:00Z');
+        INSERT INTO dig_questions (id, dig_result_id, question, request)
+          VALUES (9, 3, '要約', 'summary');
+        INSERT INTO dig_questions (id, dig_result_id, question, question_message_id,
+          discussion_id, discussion_wrap) VALUES (12, 3, 'まとめて', 103, 2, 1);
+    """)
+    rows = [tuple(row) for row in conn.execute("SELECT * FROM dig_questions ORDER BY id")]
+    shape = "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('dig_questions')"
+    columns = [tuple(row) for row in conn.execute(shape)]
+    names = "SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'dig_questions'"
+    indexes = {row[0] for row in conn.execute(names)}
+    assert len(indexes) == 8
+
+    assert "072_dig_questions_outside.sql" in apply_migrations(conn, db)
+
+    after = conn.execute("SELECT * FROM dig_questions ORDER BY id").fetchall()
+    assert [tuple(row)[:-2] for row in after] == rows
+    assert {tuple(row)[-2:] for row in after} == {(1, None)}
+    assert [tuple(row) for row in conn.execute(shape)][:-2] == columns
+    assert {row[0] for row in conn.execute(names)} == indexes
+    keys = conn.execute("PRAGMA foreign_key_list(dig_questions)").fetchall()
+    assert {(key["from"], key["table"]) for key in keys} == {
+        ("dig_result_id", "dig_results"),
+        ("retry_of", "dig_questions"),
+        ("discussion_id", "dig_discussions"),
+        ("item_note_id", "item_notes"),
+    }
+    schema = "SELECT sql FROM sqlite_schema WHERE name = 'dig_questions'"
+    assert "STRICT" in conn.execute(schema).fetchone()[0]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    def insert(**values: object) -> None:
+        row = {"dig_result_id": 3, "question": "q"} | values
+        marks = ", ".join("?" for _ in row)
+        conn.execute(
+            f"INSERT INTO dig_questions ({', '.join(row)}) VALUES ({marks})", tuple(row.values())
+        )
+
+    insert(telegram=0, item_note_id=4)
+    insert(telegram=0)  # やり直しは感想を足さない
+    insert(question_message_id=200)
+    insert(request="more")
+    for broken in (
+        {},  # Telegram の行には、メッセージかボタンの種類が要る
+        {"question_message_id": 201, "request": "more"},
+        {"question_message_id": 201, "item_note_id": 4},
+        {"question_message_id": 200},
+        {"request": "more"},
+        {"question_message_id": 201, "retry_of": 999},
+        {"question_message_id": 201, "discussion_wrap": 2},
+        {"question_message_id": 201, "status": "other"},
+        {"question_message_id": 201, "kind": "other"},
+        {"question_message_id": 201, "redig": 2},
+        {"telegram": 2},
+        {"telegram": 0, "question_message_id": 201},
+        {"telegram": 0, "request": "summary", "dig_result_id": 6},
+        {"telegram": 0, "answer_message_id": 1},
+        {"telegram": 0, "item_note_id": 999},
+    ):
+        with pytest.raises(sqlite3.IntegrityError):
+            insert(**broken)
     conn.close()

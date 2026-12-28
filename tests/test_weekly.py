@@ -266,7 +266,7 @@ def test_collect_stats_counts_this_week_against_last_week(conn, tmp_path) -> Non
     stats = {m.key: m.text for m in collect_stats(conn, weekly_config(tmp_path), SUNDAY_MORNING)}
 
     assert "今週 👍 2・📌 1・✅ 0・👎 1(先週 👍 1・📌 0・✅ 0・👎 0)" in stats["k1"]
-    assert stats["k2"] == "記事への感想のリプライ: 今週 1 件(先週 0 件)"
+    assert stats["k2"] == "記事への感想: 今週 1 件(先週 0 件)"
     assert stats["k3"] == "X: 今週 🔖 1・❤️ 1・🔁 0(先週 🔖 0・❤️ 1・🔁 0)"
     assert stats["k4"].startswith("夜の一覧の未読の記事は今 1 件。今週 📌 か 🔖 を付けた記事 1 件")
     assert "はい 2 日・いいえ 1 日・未回答 4 日" in " ".join(stats.values())

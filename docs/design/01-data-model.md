@@ -20,7 +20,7 @@ sources 1 ──< collect_runs                     (コスト・実行ログ)
 sources 1 ──< items ──1 documents              (本文キャッシュ、TTL付き)
                 │ ├──< analyses                (LLM分析。再分析で複数行)
                 │ ├──< signals                 (kind='reaction'/'followup_dig' は item_id 必須)
-                │ ├──< item_notes              (感想 = Telegram リプライ。恒久保存。GH#92)
+                │ ├──< item_notes              (感想 = Telegram リプライと外のアプリ。恒久保存。GH#92・#829)
                 │ ├──1 dig_queue               (深掘りキュー。GH#104)
                 │ ├──< dig_results ──< dig_questions (深掘りの実行結果 / カードへの質問と返事。GH#105・#126)
                 │ ├──< item_translations       (記事の和訳の依頼と結果。GH#719)
@@ -468,7 +468,7 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 - キューの done 化は選定時 `updated_at` の compare-and-set(生成中の poller 再指定・パスを done で上書きしない。後発の依頼が次回実行で生きる。digest の上位から選んだ item(キューの行が無い)は、行が無いときだけ足し、生成中にできた行は上の `dig_queue` の規則で扱う。GH#349)
 - `review_status` / `review_findings` / `review_cost_usd`(migration 017。GH#153)= 別系統の AI のレビューの結果。`review_status` NULL = レビューしていない(無効・017 より前の行)/ `clean` = 指摘なし / `revised` = 指摘あり → 書き手が 1 回直した / `revise_failed` = 直すのに失敗(本文は直す前のまま)/ `failed` = レビュー自体が失敗(未レビュー)/ `skipped` = 月の上限額に達して省いた、またはドラフトを予備の Claude が書いたので省いた(レビュー役と同じ系統。GH#180。どちらかはカード・ノートの記録の文言で分かる)。`review_findings` は指摘の JSON 配列(`clean` は空配列、`failed`・`skipped` は NULL)で、本文列と違い公開後も残す(続けるかを決める材料)。`review_cost_usd` はやり直しの分を含む API 費用の見積もりを生成物に添える列。月の集計には使わない。応答の usage を受け取れず費用が分からなかった呼び出しは、課金されうる最大の額の見積もりを実額と同じ列に合算する(GH#323。設計 06 §4)
 
-### 深掘りカードへの質問と返事(dig_questions・dig_discussions・migration 011〜015・020・025・032。GH#126 / GH#141 / GH#137 / GH#236 / GH#336 / GH#407 / ADR 0005 / 設計 06 §6)
+### 深掘りカードへの質問と返事(dig_questions・dig_discussions・migration 011〜015・020・025・032・072。GH#126 / GH#141 / GH#137 / GH#236 / GH#336 / GH#407 / GH#829 / ADR 0005 / 設計 06 §6)
 
 概要カードへのリプライ(質問・感想)と、それへの返事の台帳(1 リプライ = 1 行)。返事は
 **write-ahead** で作る: 答え(または失敗)を先に記帳し(`status` を `answered` / `failed` へ)、
@@ -476,8 +476,10 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 行の送信から再開し、同じ質問の答えを作り直さない。
 
 - `dig_result_id` = どのカードへの質問か(スレッド)。カードへのリプライも返事へのリプライも同じカードに帰属させ、同じカードのそれまでのやり取りを返事の材料に含める
-- `question_message_id` = 本人のリプライの message_id。返事はこれへのリプライとして送る(owner DM 限定)。UNIQUE(migration 012): poller が台帳に積んだ後、offset を保存する前に止まると同じ update が再配達されるため、同じリプライを 2 回受け付けない。カードのボタンからの依頼では NULL(返事はカード = `dig_results.message_id` へのリプライ。migration 014)
-- `request`(migration 014)= カードのボタンの種類(`summary` = 📝 要約 / `more` = 📖 詳しく。NULL = 本人のリプライ)。`question` には決まった依頼文が入る。`request` が NULL ⇔ `question_message_id` がある(CHECK)。同じカードの同じボタンは 1 行だけ(部分 UNIQUE。再配達・二重押しで 2 回作らない)。NOT NULL を外すため、migration 014 で表を作り直した
+- `question_message_id` = 本人のリプライの message_id。返事はこれへのリプライとして送る(owner DM 限定)。UNIQUE(migration 012): poller が台帳に積んだ後、offset を保存する前に止まると同じ update が再配達されるため、同じリプライを 2 回受け付けない。カードのボタンからの依頼では NULL(返事はカード = `dig_results.message_id` へのリプライ。migration 014)。外のアプリから届いた行でも NULL
+- `telegram`(migration 072。GH#829)= 0 なら外のアプリから届いた質問か感想(設計 07 §11 の `comment`)で、返事も失敗の知らせも Telegram に送らない(`answer_message_id`・`sent_at` は空のまま)。既定は 1
+- `item_note_id`(migration 072。GH#829)= 外のアプリの行と一緒に記録した感想(`item_notes.id`)。質問として出したものを、記事の感想としても数えないために使う。同じ文でやり直した行は、感想を足さないので NULL。Telegram のリプライも、`question_message_id` で対応が分かるので NULL
+- `request`(migration 014)= カードのボタンの種類(`summary` = 📝 要約 / `more` = 📖 詳しく。NULL = 本人のリプライ)。`question` には決まった依頼文が入る。Telegram の行では、`request` が NULL ⇔ `question_message_id` がある(CHECK)。外のアプリの行では両方とも NULL になる。同じカードの同じボタンは 1 行だけ(部分 UNIQUE。再配達・二重押しで 2 回作らない)。NOT NULL を外すため、migration 014 で表を作り直した
 - `kind` = LLM がリプライを分けた結果(`question` / `take` / `both`)。返事を作る呼び出しとは別の、本人の入力だけを渡す意図の判定の呼び出しが返す(外部由来の材料が判定を動かせないように。GH#245)。take の記録(GH#106)がこれを使う。ボタンからの依頼は判定を呼ばずに `question`
 - `take_recorded_at`(migration 013)= take(`take` / `both`)を解説ノートと `followup_dig` に記録した時刻。NULL = 未記録で、次の `intel answer` が記録し直す(設計 06 §6)
 - `received_signal_id`(migration 025)= 質問を受け付けた時点で記帳済みだった `signals.id` の最大(signals がまだ無ければ 0)。受付の順序の印で、take の記録は、最新の `followup_dig` の id がこれより大きければ(take の受付の後の追い掛けの回答)`yes` を足さない(GH#336・設計 06 §6)。時刻は秒の単位で同じ秒の先後が分からないので、signals の id を目盛りにする(`signals` の行は消さないので id は記帳の順に増える)。migration 025 より前の行は、受付の時刻より前に記帳された signals の id の最大で埋めた(同じ秒の signals は受付の後とみなす)
