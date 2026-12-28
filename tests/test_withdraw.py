@@ -594,7 +594,7 @@ def test_the_notes_to_delete_are_named_while_the_db_has_the_names(conn) -> None:
     conn.execute("UPDATE dig_results SET source_note_name = note_name || ' 原文'")
     conn.execute("UPDATE news_investigations SET note_name = '調査 ' || id")
     report = render_withdraw(conn, ["1234"])
-    assert candidate(report, "Items の") == f"-{item}-"
+    assert candidate(report, "Items の") == f"YYYYMMDD-{item}-"
     assert candidate(report, "DeepDive の") == f"対象, 対象 原文, 調査 {investigation}"
 
 

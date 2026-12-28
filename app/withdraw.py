@@ -92,6 +92,7 @@ OPEN_WORK: dict[str, str] = {
     f" AND (id {_INVESTIGATIONS} OR EXISTS"
     f" (SELECT 1 FROM json_each(item_ids) AS material WHERE material.value {_LINKED}))",
     "focus_topics": f"id {_TOPICS}",
+    "focus_evidence": f"topic_id {_TOPICS}",
 }
 # ほかの記事の文も混ざる列。文を除いた後の値を mixed_rows が作り、今と違う行を選ぶ
 MIXED_COLUMNS: dict[str, tuple[str, ...]] = {
@@ -157,6 +158,7 @@ class Targets:
     urls: set[str]  # 調査の材料と比べる URL(ノートのリンクに書く形)
     missing: list[str]  # 引数のうち、記事の行もシグナルの行も無いもの
     weeks: list[str]  # 人が選んだ、LLM の問いを消す週(weekly_questions.week_date)
+    unrecorded: list[str]  # 記録で止められない投稿。いいねとリポストが、また入りうる
 
     def params(self) -> dict[str, str]:
         return {
@@ -258,9 +260,18 @@ def find_targets(
         " AND i.id NOT IN (SELECT value FROM json_each(?)) ORDER BY i.id",
         (json.dumps(posts), json.dumps(ids)),
     )
+    linked = [row["id"] for row in linked]
+    # 記録する行のどれも、その投稿を指さない(app/withdrawals.py の withdrawn_signal と同じ見方)
+    unrecorded = conn.execute(
+        "SELECT value FROM json_each(?) AS post WHERE NOT EXISTS (SELECT 1 FROM items AS i"
+        " JOIN sources AS s ON s.id = i.source_id WHERE i.id IN (SELECT value FROM json_each(?))"
+        " AND (i.canonical_url = ? || post.value OR (s.type = 'x' AND i.external_id = post.value)"
+        " OR i.id IN (SELECT item_id FROM x_signals WHERE tweet_id = post.value)))",
+        (json.dumps(posts), json.dumps(ids + linked), POST_URL),
+    )
     return Targets(
         items=ids,
-        linked=[row["id"] for row in linked],
+        linked=linked,
         posts=posts,
         investigations=investigations,
         topics=[topic for topic, only in topics.items() if only],
@@ -268,6 +279,7 @@ def find_targets(
         urls={md_url(form) for url in urls for form in stored_urls(url)},
         missing=missing,
         weeks=sorted(set(weeks)),
+        unrecorded=[row["value"] for row in unrecorded],
     )
 
 
@@ -529,13 +541,21 @@ def report(conn: sqlite3.Connection, targets: Targets) -> str:
             f"  DB に行が無い: {_join(targets.missing)}",
             "    X の投稿は投稿の ID か /status/ の URL で、短縮 URL は開いた先の URL で渡す",
         ]
+    if targets.unrecorded:
+        lines += [
+            f"  記録できない投稿(抜粋は消す): {_join(targets.unrecorded)}",
+            "    指す記事の行が無い。いいねとリポストを取り込むと、抜粋がまた入ることがある",
+        ]
     lines += ["", "文が残っている行"]
     mixed = mixed_rows(conn, targets)
     rows = text_rows(conn, targets, mixed.changes)
     counts = {table: count for table, count in rows.items() if count}
     lines += [f"  {table}: {count}" for table, count in counts.items()] or ["  なし"]
     work = {table: _count(conn, table, scope, targets) for table, scope in OPEN_WORK.items()}
-    lines += ["", "閉じる行(記事は選抜の対象から外し、キューと調査は終わらせ、話題は外す)"]
+    lines += [
+        "",
+        "閉じる行(記事は選抜の対象から外し、キューと調査は終わらせ、話題は外して証拠から切り離す)",
+    ]
     lines += [f"  {table}: {count}" for table, count in work.items() if count] or ["  なし"]
     lines += [
         "",
@@ -572,7 +592,10 @@ def _notes(
     )
     days = {c.where.removeprefix("配信 ") for c in mixed.changes if c.table == "digests"}
     return [
-        ("Items の、名前に次の番号が入るノート", [f"-{item}-" for item in targets.items]),
+        (
+            "Items の、名前が次の形で始まるノート(YYYYMMDD は配信の日付)",
+            [f"YYYYMMDD-{item}-" for item in targets.items],
+        ),
         ("DeepDive のノート", [_CONTROL.sub(" ", row["name"]) for row in names if row["name"]]),
         ("Daily の、次の日のノートにある対象の文", sorted(days | {*mixed.unreadable})),
     ]

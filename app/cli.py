@@ -709,19 +709,18 @@ def _write_withdraw(config: Config, shown: str, *selected: list) -> None:
     """人が報告を読んだ後に、取り下げを記録し、文を消す。selected は render_withdraw に渡した値。"""
     from datetime import UTC, datetime
 
-    from app.db import apply_migrations, connect
+    from app.db import MIGRATIONS_DIR, connect, discover_migrations, pending_migrations
     from app.db_lock import db_alone
     from app.delivery.poller_version import may_run_other_code
-    from app.withdraw_write import ReportChanged, write_withdraw
+    from app.withdraw_write import ReportChanged, UnsentDigest, write_withdraw
 
     def stop(message: str) -> typer.Exit:
         typer.echo(f"{message}。DB には何も書いていない", err=True)
         return typer.Exit(code=1)
 
+    other_code = "受信デーモンが、今と違うコードで動いている。入れ直してからやり直す(runbook §20)"
     if may_run_other_code(config.db_path):
-        raise stop(
-            "受信デーモンが、今と違うコードで動いている。入れ直してからやり直す(runbook §20)"
-        )
+        raise stop(other_code)
     typer.echo("")
     typer.confirm(
         "上の対象を記録し、文を DB から消す。元には戻せない。残したい文と、vault から消すノートの"
@@ -733,14 +732,24 @@ def _write_withdraw(config: Config, shown: str, *selected: list) -> None:
         with db_alone(conn) as alone:
             if not alone:
                 raise stop("別の処理が DB を使っている。終わってからやり直す")
-            apply_migrations(conn, config.db_path)
+            if may_run_other_code(config.db_path):  # 確認を待つ間に起動した
+                raise stop(other_code)
+            if pending_migrations(conn, discover_migrations(MIGRATIONS_DIR)):
+                raise stop("未適用の migration がある。README の「コードを更新したとき」で適用する")
             written = write_withdraw(conn, shown, datetime.now(UTC), *selected)
     except ReportChanged:
         raise stop("見せた後に、対象か文が変わった。もう一度、報告から見る") from None
+    except UnsentDigest as e:
+        raise stop(
+            f"送り終えていない配信の本文を読めない({e})。intel digest --force で作り直すか、"
+            "intel deliver で送り終えてからやり直す"
+        ) from None
     finally:
         conn.close()
     rows = "、".join(f"{table} {count} 行" for table, count in written.rows.items())
     typer.echo(f"取り下げを記録し、文を消した({rows or '残っていた文は無い'})")
+    if written.unrecorded:
+        typer.echo(f"次の投稿は記録できず、また入ることがある: {', '.join(written.unrecorded)}")
     typer.echo(
         "続けて、vault のノート、関心プロファイルに足した 1 行、Telegram に送ったメッセージ、"
         "バックアップを人が消す(設計 01 §6)"

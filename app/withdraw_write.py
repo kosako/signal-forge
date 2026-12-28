@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable, Sequence
 from datetime import datetime
@@ -32,6 +33,8 @@ _CLOSED = {
     " updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
     "news_investigations": "status = 'failed', failure = 'withdrawn',"
     " finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
+    # 証拠が無ければ、「↩️ 戻す」を押しても重みが 0 のままで、LLM にも名前を渡さない
+    "focus_evidence": "topic_id = NULL",
 }
 
 
@@ -39,9 +42,14 @@ class ReportChanged(Exception):
     """見せた後に、対象か、消える文が変わった。"""
 
 
+class UnsentDigest(Exception):
+    """送り終えていない配信の本文を読めない。残した文が、後でヘッダに載って届く。"""
+
+
 class Written(NamedTuple):
     rows: dict[str, int]  # 文を消した行の数(table ごと。0 の table は入れない)
     unreadable: list[str]  # 対象の文を消せずに残した配信の日付
+    unrecorded: list[str]  # 記録できなかった投稿(Targets.unrecorded)
 
 
 def write_withdraw(
@@ -56,7 +64,7 @@ def write_withdraw(
     """取り下げを記録し、終わっていない仕事を閉じ、文を消す。1 つのトランザクションで行う。
 
     shown は、同じ引数の render_withdraw が返し、人が読んだ報告。DB から作り直した報告と違えば
-    ReportChanged にして、何も書かない。
+    ReportChanged にして、何も書かない。本文を読めない配信は、送り終えたものだけを残して書く。
     """
     # 空いた所を 0 で上書きする。DB の file をページごとコピーするバックアップに、消した文を残さない
     conn.execute("PRAGMA secure_delete = ON")
@@ -66,20 +74,36 @@ def write_withdraw(
         if report(conn, targets) != shown:
             raise ReportChanged
         mixed = mixed_rows(conn, targets)
+        if unsent := _unsent(conn, mixed.unreadable):
+            raise UnsentDigest(", ".join(unsent))
         rows = text_rows(conn, targets, mixed.changes)
         _record(conn, targets)
         _erase(conn, targets, mixed.changes)
         _close(conn, targets, now)
         # 話題を証拠から外したので、対象は選び直さない
-        left = text_rows(conn, targets, mixed_rows(conn, targets).changes)
-        if any(left.values()):
-            raise RuntimeError(f"文が残った: {left}")
+        again = mixed_rows(conn, targets)
+        left = text_rows(conn, targets, again.changes)
+        if any(left.values()) or again.unreadable != mixed.unreadable:
+            raise RuntimeError(f"文が残った: {left} {again.unreadable}")
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    return Written({table: count for table, count in rows.items() if count}, mixed.unreadable)
+    return Written(
+        {table: count for table, count in rows.items() if count},
+        mixed.unreadable,
+        targets.unrecorded,
+    )
+
+
+def _unsent(conn: sqlite3.Connection, dates: Sequence[str]) -> list[str]:
+    rows = conn.execute(
+        "SELECT digest_date FROM digests WHERE delivery_status <> 'sent'"
+        " AND digest_date IN (SELECT value FROM json_each(?)) ORDER BY digest_date",
+        (json.dumps(dates),),
+    )
+    return [row["digest_date"] for row in rows]
 
 
 def _record(conn: sqlite3.Connection, targets: Targets) -> None:
@@ -118,5 +142,3 @@ def _close(conn: sqlite3.Connection, targets: Targets, now: datetime) -> None:
         conn.execute(f"UPDATE {table} SET {values} WHERE {OPEN_WORK[table]}", targets.params())
     for topic in targets.topics:
         dismiss_topic(conn, topic, now)
-        # 証拠が無ければ、「↩️ 戻す」を押しても重みが 0 のままで、LLM にも名前を渡さない
-        conn.execute("UPDATE focus_evidence SET topic_id = NULL WHERE topic_id = ?", (topic,))

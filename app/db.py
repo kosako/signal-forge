@@ -172,9 +172,8 @@ def apply_migrations(
         return _apply_pending(conn, db_path, migrations, migrations_dir.parent)
 
 
-def _apply_pending(
-    conn: sqlite3.Connection, db_path: Path, migrations: list[Migration], repo_dir: Path
-) -> list[str]:
+def pending_migrations(conn: sqlite3.Connection, migrations: list[Migration]) -> list[Migration]:
+    """未適用のマイグレーション(読むだけ)。台帳が食い違えば MigrationError。"""
     applied: dict[int, str] = {}
     if conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
@@ -184,8 +183,13 @@ def _apply_pending(
             for row in conn.execute("SELECT version, filename FROM schema_migrations")
         }
     verify_ledger(applied, migrations)
+    return [m for m in migrations if m.version not in applied]
 
-    pending = [m for m in migrations if m.version not in applied]
+
+def _apply_pending(
+    conn: sqlite3.Connection, db_path: Path, migrations: list[Migration], repo_dir: Path
+) -> list[str]:
+    pending = pending_migrations(conn, migrations)
     marker = db_path.with_name(db_path.name + ".migrate.incomplete")
     if not pending:
         marker.unlink(missing_ok=True)

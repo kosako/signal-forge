@@ -55,7 +55,7 @@ from app.models import (
     parse_focus_json,
     parse_news_json,
 )
-from app.withdrawals import is_withdrawn_item, withdrawn_item
+from app.withdrawals import ERASED, is_withdrawn_item, withdrawn_item
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
 ENV_BOT_TOKEN = "TELEGRAM_BOT_TOKEN"
@@ -486,6 +486,9 @@ def _header_text(
     if bookmark_rows:  # 🔖 保存節(must-include の別枠。GH#99)
         lines = [f"🔖 保存({len(bookmark_rows)}件)"]
         for position, row in enumerate(bookmark_rows[:BOOKMARK_SECTION_MAX], start=1):
+            if row["withdrawn"]:  # 番号と件数は、本文と同じまま変えない
+                lines.append(f"{position}. {ERASED}")
+                continue
             title = escape_and_truncate(
                 (row["title_ja"] or row["title"] or row["canonical_url"]).strip(),
                 BOOKMARK_TITLE_MAX_CHARS,
@@ -650,9 +653,10 @@ def _load_bookmark_rows(conn: sqlite3.Connection, digest: sqlite3.Row) -> list[s
     rows = conn.execute(
         f"""
         SELECT items.id AS item_id, items.title, items.canonical_url,
+               {withdrawn_item("items.id")} AS withdrawn,
                (SELECT a.title_ja FROM analyses AS a WHERE a.item_id = items.id
                 ORDER BY a.analyzed_at DESC, a.id DESC LIMIT 1) AS title_ja
-        FROM items WHERE items.id IN ({placeholders}) AND NOT {withdrawn_item("items.id")}
+        FROM items WHERE items.id IN ({placeholders})
         """,
         ids,
     ).fetchall()

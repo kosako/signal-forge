@@ -476,9 +476,9 @@ def collect_stats(conn: sqlite3.Connection, config: Config, now: datetime) -> li
     if config.focus.enabled:
         topics = conn.execute(
             "SELECT name, status, activated_at, deactivated_at, dismissed_at FROM focus_topics "
-            "WHERE status = 'active' OR activated_at >= ? OR deactivated_at >= ? "
-            "OR dismissed_at >= ? ORDER BY id",
-            (this_start, this_start, this_start),
+            "WHERE (status = 'active' OR activated_at >= ? OR deactivated_at >= ? "
+            "OR dismissed_at >= ?) AND instr(name, ?) = 0 ORDER BY id",
+            (this_start, this_start, this_start, ERASED),  # 取り下げで外した話題は、答えではない
         ).fetchall()
         active = [_one_line(t["name"]) for t in topics if t["status"] == "active"]
         entered = [_one_line(t["name"]) for t in topics if (t["activated_at"] or "") >= this_start]

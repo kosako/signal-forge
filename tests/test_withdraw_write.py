@@ -19,14 +19,14 @@ from app.config import Config, FocusConfig, TelegramConfig, XSearchConfig
 from app.db import apply_migrations, connect
 from app.db_lock import db_in_use
 from app.delivery.poller_version import poller_lock_path
-from app.delivery.surveys import send_weekly_questions
+from app.delivery.surveys import WEEKLY_INTRO, send_weekly_questions
 from app.delivery.telegram import deliver_digest
-from app.focus import active_focus, prompt_topics, refresh_status, restore_topic
+from app.focus import active_focus, dismiss_topic, prompt_topics, refresh_status, restore_topic
 from app.focus_x import effective_slots, revert_stale
 from app.models import FocusEntry, NewsEvent, NewsLink, NewsSection
-from app.weekly import previous_questions
+from app.weekly import build_prompt, collect_stats, previous_questions
 from app.withdraw import render_withdraw
-from app.withdraw_write import ReportChanged, Written, write_withdraw
+from app.withdraw_write import ReportChanged, UnsentDigest, Written, write_withdraw
 from app.withdrawals import ERASED, is_withdrawn_post
 from tests import test_withdraw as plain
 from tests import test_withdraw_mixed as mixed
@@ -130,8 +130,8 @@ def test_every_text_of_the_target_is_erased_and_nothing_else_changes(conn) -> No
 
     # もう一度かけても、消す文と閉じる行は無く、何も変わらない
     report = render_withdraw(conn, ["1234"], weeks=[DAY])
-    assert [report.count(f"{head}\n  なし\n") for head in ("残っている行", "話題は外す)")] == [1, 1]
-    assert write(conn, ["1234"], weeks=[DAY]) == Written({}, [])
+    assert [report.count(f"{head}\n  なし\n") for head in ("残っている行", "切り離す)")] == [1, 1]
+    assert write(conn, ["1234"], weeks=[DAY]) == Written({}, [], [])
     assert rows(conn) == after
 
 
@@ -142,6 +142,9 @@ def test_every_text_of_the_target_is_erased_and_nothing_else_changes(conn) -> No
         "UPDATE dig_queue SET status = 'queued'",
         "INSERT INTO items (source_id, url, canonical_url, content_hash, dup_of_item_id)"
         " VALUES (1, 'u', 'u', 'h', 1)",
+        "INSERT INTO focus_evidence (subject, signal_kind, signal_ref, observed_at, topic_id)"
+        " SELECT subject, 'x_like', 9999, observed_at, topic_id FROM focus_evidence"
+        " WHERE topic_id IS NOT NULL LIMIT 1",
     ],
 )
 def test_nothing_is_written_when_the_report_is_out_of_date(conn, change) -> None:
@@ -184,6 +187,53 @@ def test_the_erased_text_does_not_stay_in_the_free_space_of_the_file(conn, tmp_p
 # --- 記録と、終わっていない仕事 ---
 
 
+@pytest.mark.parametrize("status", ["pending", "failed"])
+def test_an_unreadable_digest_must_be_sent_first(conn, status) -> None:
+    """残した文が、後でヘッダに載って届く。"""
+    seed(conn, TARGET, "1234", DAY)
+    conn.execute("UPDATE digests SET markdown = '形の違う本文' WHERE digest_date = ?", (DAY,))
+    conn.execute(
+        "UPDATE digests SET delivery_status = iif(digest_date = ?, ?, 'sent')", (DAY, status)
+    )
+    before = rows(conn)
+    with pytest.raises(UnsentDigest, match=f"^{DAY}$"):
+        write(conn, ["1234"])
+    assert (rows(conn), conn.in_transaction) == (before, False)
+    conn.execute("UPDATE digests SET delivery_status = 'sent'")
+    assert write(conn, ["1234"]).unreadable == [DAY]
+
+
+def test_nothing_is_written_when_a_digest_became_unreadable(conn, monkeypatch) -> None:
+    seed(conn, TARGET, "1234", DAY)
+    before = rows(conn)
+    monkeypatch.setattr(
+        withdraw_write,
+        "_close",
+        lambda conn, *_: conn.execute("UPDATE digests SET markdown = '形の違う本文'"),
+    )
+    with pytest.raises(RuntimeError, match=DAY):
+        write(conn, ["1234"])
+    assert (rows(conn), conn.in_transaction) == (before, False)
+
+
+def test_a_post_no_row_points_to_is_reported_as_unrecorded(conn) -> None:
+    """記事の行の指し方ごとに、記録した後の取り込みの判定と比べる。"""
+    plain.add_item(conn, "https://x.com/i/web/status/1")
+    plain.add_item(conn, "https://a.example/2", source="x:bookmark", external_id="2")
+    plain.add_item(conn, "https://a.example/3", external_id="3")  # 投稿の ID ではない
+    article = plain.add_item(conn, "https://a.example/4", external_id="5")  # 同じ
+    for post in "2345":
+        plain.add_signal(conn, "like", post)
+    plain.add_signal(conn, "bookmark", "4", article)  # 前からある記事に合流した
+    posts = list("12345")
+    line = "記録できない投稿"
+    assert plain.candidate(render_withdraw(conn, posts), line) == "3, 4, 5"
+    assert write(conn, posts).unrecorded == ["3", "4", "5"]
+    assert [p for p in posts if not is_withdrawn_post(conn, p)] == ["3", "4", "5"]
+    assert plain.candidate(render_withdraw(conn, posts, [article]), line) == "3, 5"
+    assert line not in render_withdraw(conn, ["1", "2"])
+
+
 def recorded(conn) -> list[tuple[str, int]]:
     return [tuple(r) for r in conn.execute("SELECT kind, ref_id FROM withdrawals ORDER BY 1, 2")]
 
@@ -201,8 +251,8 @@ def test_the_article_a_post_links_to_is_recorded_but_keeps_its_own_text(conn) ->
     assert "\n文が残っている行\n  items: 1\n  x_signals: 1\n\n" in report
     closed = "  items: 1\n  dig_queue: 1\n  news_investigations: 1\n\n"
     assert (
-        f"\n閉じる行(記事は選抜の対象から外し、キューと調査は終わらせ、話題は外す)\n{closed}"
-        in report
+        "\n閉じる行(記事は選抜の対象から外し、キューと調査は終わらせ、話題は外して証拠から切り離す)"
+        f"\n{closed}" in report
     )
 
     assert write(conn, ["1234"]).rows == {"items": 1, "x_signals": 1}
@@ -312,6 +362,19 @@ def test_the_topic_never_returns_to_the_focus(conn) -> None:
     assert [topic.topic_id for topic in prompt_topics(conn, FOCUS, NOW)] == topics[1:]
 
 
+def test_the_weekly_llm_is_not_told_that_the_topic_was_dismissed(conn) -> None:
+    item, other = mixed.add_item(conn, TARGET), mixed.add_item(conn, CONTROL)
+    mixed.add_topic(conn, TARGET, f"item:{item}")
+    kept = mixed.add_topic(conn, CONTROL, f"item:{other}")
+    refresh_status(conn, FOCUS, NOW)
+    write(conn, items=[item])
+    dismiss_topic(conn, kept, NOW)
+
+    prompt = build_prompt(FOCUS, collect_stats(conn, FOCUS, NOW), [], "0")
+    assert f"🎯 外すを押した: {CONTROL})" in prompt
+    assert ERASED not in prompt
+
+
 # --- 消した後の配信 ---
 
 
@@ -346,6 +409,23 @@ def test_an_unsent_digest_is_sent_without_the_target(conn) -> None:
     assert deliver_digest(conn, TELEGRAM, api, digest, logger, sleep=lambda seconds: None) == 0
 
 
+def test_the_bookmarks_keep_their_numbers(conn) -> None:
+    items = [mixed.add_item(conn, f"{n}番") for n in range(1, 13)]
+    digest = mixed.add_digest(conn, items[:1])
+    write(conn, items=[items[1]])
+    conn.execute("DELETE FROM digest_messages")  # まだ送っていない
+    conn.execute(
+        "UPDATE digests SET bookmark_item_ids = ?, delivery_status = 'pending'",
+        (json.dumps(items),),
+    )
+    api = Api()
+    deliver_digest(conn, TELEGRAM, api, digest, logger, sleep=lambda seconds: None)
+    section = api.sent[0].partition("🔖 保存(12件)\n")[2].splitlines()
+    assert [line.partition(". ")[0] for line in section[:10]] == [str(n) for n in range(1, 11)]
+    assert (section[1], section[10]) == (f"2. {ERASED}", "(他 2 件は Items ノートへ)")
+    assert "3番" in section[2]
+
+
 def test_erased_questions_are_neither_sent_nor_given_to_the_llm(conn) -> None:
     for name in (TARGET, CONTROL):
         mixed.add_question(conn, f"{name}の問い")
@@ -353,7 +433,7 @@ def test_erased_questions_are_neither_sent_nor_given_to_the_llm(conn) -> None:
     api = Api()
     assert send_weekly_questions(conn, TELEGRAM, api, logger, mixed.DAY)
     [sent] = api.sent
-    assert f"{CONTROL}の問い" in sent
+    assert f"{CONTROL}の問い" in sent and sent.startswith(WEEKLY_INTRO)  # 案内は、最初に送る問いに
     [line] = previous_questions(conn, mixed.LATER)
     assert f"{CONTROL}の問い" in line
     # すべて消した週も、その日の分を送り終えたことになる(次の周期に試し直さない)
@@ -387,7 +467,7 @@ def test_command_shows_the_report_and_writes_after_the_confirmation(conn, tmp_pa
     # 書いた後は、件数だけを出す
     done = result.output.removeprefix(report)
     assert "取り下げを記録し、文を消した(" in done and "dig_questions 2 行" in done
-    assert TARGET not in done
+    assert TARGET not in done and "記録できず" not in done
     assert ("item", target) in recorded(conn)
     assert conn.execute("SELECT title FROM items").fetchone()[0] is None
 
@@ -416,6 +496,31 @@ def test_command_writes_nothing_while_an_older_poller_is_running(conn, tmp_path)
     assert run(tmp_path).exit_code == 0  # 止まっている
 
 
+def test_command_writes_nothing_when_an_older_poller_starts_before_the_answer(
+    conn, tmp_path, monkeypatch
+) -> None:
+    seed(conn, TARGET, "1234", DAY)
+    before = rows(conn)
+    with poller_lock_path(tmp_path / "intel.db").open("w") as lock:
+        monkeypatch.setattr("typer.confirm", lambda *_, **__: fcntl.flock(lock, fcntl.LOCK_EX))
+        result = run(tmp_path)
+    assert result.exit_code == 1 and "今と違うコードで動いている" in result.output
+    assert rows(conn) == before
+
+
+def test_command_writes_nothing_when_a_migration_is_pending(conn, tmp_path) -> None:
+    seed(conn, TARGET, "1234", DAY)
+    conn.execute(
+        "DELETE FROM schema_migrations WHERE version = (SELECT max(version) FROM schema_migrations)"
+    )
+    before = rows(conn)
+    (tmp_path / "intel.db.bak").unlink()  # fixture の migration が作った
+    result = run(tmp_path)
+    assert result.exit_code == 1 and "未適用の migration がある" in result.output
+    assert rows(conn) == before
+    assert not (tmp_path / "intel.db.bak").exists()
+
+
 def test_command_writes_nothing_when_the_db_changed_after_the_report(
     conn, tmp_path, monkeypatch
 ) -> None:
@@ -434,9 +539,24 @@ def test_command_writes_nothing_when_the_db_changed_after_the_report(
 def test_command_fails_when_a_digest_keeps_the_text(conn, tmp_path) -> None:
     """本文を読めない配信だけを残し、ほかの文は消す。"""
     item, _ = seed(conn, TARGET, "1234", DAY)
+    conn.execute("UPDATE digests SET delivery_status = 'sent'")
     conn.execute("UPDATE digests SET markdown = '形の違う本文' WHERE digest_date = ?", (DAY,))
     result = run(tmp_path)
     assert result.exit_code == 1
     assert f"次の日の配信には、対象の文が残っている: {DAY}" in result.output
     assert conn.execute("SELECT title FROM items").fetchone()[0] is None
     assert ("item", item) in recorded(conn)
+
+
+def test_command_tells_what_it_could_not_do(conn, tmp_path) -> None:
+    plain.add_signal(conn, "like", "1234")
+    result = run(tmp_path)
+    assert result.exit_code == 0
+    assert "次の投稿は記録できず、また入ることがある: 1234\n" in result.output
+
+    seed(conn, TARGET, "1234", DAY)
+    conn.execute("UPDATE digests SET markdown = '形の違う本文', delivery_status = 'failed'")
+    before = rows(conn)
+    result = run(tmp_path)
+    assert result.exit_code == 1 and f"本文を読めない({DAY})" in result.output
+    assert rows(conn) == before
