@@ -345,13 +345,15 @@ class _Reader:
 
         深掘りカードへのリプライは、感想と質問の両方の台帳に入る。質問として受け付けたものは
         深掘りの側に出すので、ここでは除く(読んだのまとめ確認と同じ。app/delivery/surveys.py)。
+        外のアプリから届いた深掘りへの質問と感想も同じ(GH#829)。
         """
         notes: dict[str, list[dict]] = {}
         for row in self._conn.execute(
             """
             SELECT 'article:' || item_id AS owner, created_at, note, id FROM item_notes AS n
             WHERE NOT EXISTS (
-                SELECT 1 FROM dig_questions AS q WHERE q.question_message_id = n.message_id
+                SELECT 1 FROM dig_questions AS q
+                WHERE q.question_message_id = n.message_id OR q.item_note_id = n.id
             )
             UNION ALL
             SELECT 'digest:' || digest_id, created_at, note, id FROM digest_notes

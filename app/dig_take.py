@@ -10,7 +10,8 @@
   本人の take だけ = ADR 0003)。take の中身は KPI・ランキングに使わない(設計 06 §6)。
   followup_dig = yes は「深掘りした」の記録なので、🔖 の付いたアイテムでは KPI 06(フェーズ2
   境界の実施率)の分子に入る(🔖 の無いアイテムは KPI 06 が数えない)
-- 返事を送れた行だけを記録する(返事が届く前に未消化一覧から消さない)
+- 返事を送れた行だけを記録する(返事が届く前に未消化一覧から消さない)。外のアプリから届いた感想
+  (GH#829)は返事を送らないので、返事ができて、解説ノートを書き出し終えていれば記録する
 - 深掘りカードの ✅ 読んだ(GH#398)と、週 1 回の読んだのまとめ確認(GH#399)も、同じ followup_dig を
   記録する(mark_read。take は要らない)
 - 深掘りカードと夜の一覧の行の 👎 不要(GH#403・GH#409)は followup_dig ではなく台帳 dig_dismissals に
@@ -57,6 +58,13 @@ LIVE_QUESTIONS = (
     f" ON r.id = q.dig_result_id AND NOT {withdrawn_item('r.item_id')}"
 )
 
+# 感想を記録してよい行。返事を送り終えたもの。外のアプリの行は送らないので、代わりに、解説ノートを
+# 書き出し終えたことを見る(書き出す前の深掘りも一覧に出る。ノートが無いと、追記を諦めてしまう)
+_RECORDABLE = (
+    "q.status = 'answered' AND q.kind IN ('take', 'both') AND q.take_recorded_at IS NULL"
+    " AND iif(q.telegram, q.answer_message_id, r.published_at) IS NOT NULL"
+)
+
 
 class _NoteMissing(Exception):
     """解説ノートが無い・DeepDive の外を指す(本人が動かした・消した)。再試行しても直らない。"""
@@ -64,11 +72,7 @@ class _NoteMissing(Exception):
 
 def has_unrecorded_take(conn: sqlite3.Connection) -> bool:
     return (
-        conn.execute(
-            f"SELECT 1 FROM {LIVE_QUESTIONS} WHERE q.status = 'answered' "
-            "AND q.kind IN ('take', 'both') AND q.answer_message_id IS NOT NULL "
-            "AND q.take_recorded_at IS NULL LIMIT 1"
-        ).fetchone()
+        conn.execute(f"SELECT 1 FROM {LIVE_QUESTIONS} WHERE {_RECORDABLE} LIMIT 1").fetchone()
         is not None
     )
 
@@ -86,11 +90,10 @@ def record_takes(
         f"""
         SELECT q.id, q.question, date(q.created_at, '+9 hours') AS take_date,
                strftime('%Y-%m-%d %H:%M', q.created_at, '+9 hours') AS take_time,
-               q.received_signal_id, q.discussion_id, q.discussion_wrap,
+               q.received_signal_id, q.discussion_id, q.discussion_wrap, q.telegram,
                r.item_id, r.note_name
         FROM {LIVE_QUESTIONS}
-        WHERE q.status = 'answered' AND q.kind IN ('take', 'both')
-          AND q.answer_message_id IS NOT NULL AND q.take_recorded_at IS NULL AND q.id > :after
+        WHERE {_RECORDABLE} AND q.id > :after
         ORDER BY q.id LIMIT 1
         """,
     )
@@ -192,7 +195,7 @@ def _take_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     発言は古い順に空行で区切って並べる(まとめの「まとめて」自体は含めない)。
     """
     take = dict(row)
-    take["source"] = "Telegram のリプライ"
+    take["source"] = "Telegram のリプライ" if row["telegram"] else "外のアプリ"
     if row["discussion_wrap"]:
         take["question"] = "\n\n".join(discussion_turns(conn, row["discussion_id"]))
         take["source"] = "Telegram の議論"

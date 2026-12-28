@@ -379,7 +379,7 @@ def collect_stats(conn: sqlite3.Connection, config: Config, now: datetime) -> li
 
     notes_sql = "SELECT count(*) FROM item_notes WHERE created_at >= ? AND created_at < ?"
     lines.append(
-        f"記事への感想のリプライ: 今週 {count(notes_sql, this_start, end)} 件"
+        f"記事への感想: 今週 {count(notes_sql, this_start, end)} 件"
         f"(先週 {count(notes_sql, last_start, this_start)} 件)"
     )
 

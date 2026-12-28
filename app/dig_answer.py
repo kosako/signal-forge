@@ -20,6 +20,8 @@
   答える(意図の判定をせず、take として記録せず、調べ直しも積まない)。返事にはその議論の
   やり取りを長めに渡す。「まとめて」で閉じ、まとめを返す。議論の中の本人の発言は、まとめを送った
   後に原文のまま take として記録する(app.dig_take。ノートには本人の原文だけを書く = ADR 0003)
+- 外のアプリから届いた質問と感想(dig_questions.telegram = 0。GH#829・設計 07 §11)にも、同じ流れで
+  返事を作る。返事も、作れなかった知らせも Telegram に送らない(一覧から読む)
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ import secrets
 import sqlite3
 import unicodedata
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -94,6 +96,9 @@ REDIG_NOTICE = (
 REDIG_NO_MATERIAL_NOTICE = (
     "\n\n⚠️ 元記事の本文の保存の期間が過ぎて材料が無いため、この記事は調べ直せません"
 )
+# 外のアプリで調べ直しを頼まれたときの知らせ(GH#829)。朝の深掘りで作るとカードが Telegram に届き、
+# 頼んだ側にだけ届ける決まり(ADR 0008 の決定 6)と合わないので、受けない
+REDIG_OUTSIDE_NOTICE = "\n\n⚠️ 調べ直しは、ここからは頼めません。Telegram で頼んでください"
 
 # 議論を終えた返事の末尾に付ける文(続けるときの案内は app/note_body.py の DISCUSSION_FOOTER)
 WRAP_FOOTER_TAKE = "\n\n🧾 議論を終えました。あなたの発言は take としてノートに残します"
@@ -140,6 +145,15 @@ _RECEIVED_SIGNAL_MARK = "(SELECT coalesce(max(id), 0) FROM signals)"
 SendReply = Callable[[int, str], int]
 
 
+def has_visible_text(text: str) -> bool:
+    """見える文字が 1 字でもあるか。
+
+    異体字セレクタなどの結合文字(M)は、前の文字が無ければ見えないので数えない
+    (C = 制御・書式、Z = 空白)。
+    """
+    return any(unicodedata.category(c)[0] not in "CMZ" and c not in _BLANK_LETTERS for c in text)
+
+
 class DigAnswer(BaseModel):
     """返事の構造化出力(prompts/dig-answer-v008.md)。
 
@@ -153,9 +167,8 @@ class DigAnswer(BaseModel):
     def _has_visible_text(cls, value: str) -> str:
         # 空白・改行・ゼロ幅などの見えない文字だけの返事は、検証の失敗として LLM の呼び直しへ回す。
         # Telegram が空の本文として断ると、送信がその行で止まり、後ろの返事も届かない(GH#730)。
-        # 見える文字があれば、前後の空白も含めて値を変えない。異体字セレクタなどの結合文字(M)は、
-        # 前の文字が無ければ見えないので数えない(C = 制御・書式、Z = 空白)
-        if all(unicodedata.category(c)[0] in "CMZ" or c in _BLANK_LETTERS for c in value):
+        # 見える文字があれば、前後の空白も含めて値を変えない
+        if not has_visible_text(value):
             raise ValueError("見える文字が 1 字も無い")
         return value
 
@@ -173,6 +186,12 @@ class DigIntent(BaseModel):
     redig: bool
 
 
+def _received_at(now: datetime | None) -> str:
+    """台帳に残す受付の時刻。上限の判定と同じ now を渡す(判定と記録の間に日付が変わっても、
+    その日の分として数える)。"""
+    return (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def enqueue_question(
     conn: sqlite3.Connection,
     dig_result_id: int,
@@ -182,6 +201,7 @@ def enqueue_question(
     *,
     discussion_id: int | None = None,
     wrap: bool = False,
+    now: datetime | None = None,
 ) -> int:
     """質問を台帳に積む(返事は answer_pending が作る)。トランザクションは呼び出し側が張る。
 
@@ -193,10 +213,10 @@ def enqueue_question(
     question_id = conn.execute(
         "INSERT INTO dig_questions "
         "(dig_result_id, question, question_message_id, retry_of, received_signal_id, "
-        "discussion_id, discussion_wrap) "
+        "discussion_id, discussion_wrap, created_at) "
         "VALUES (?, ?, ?, (SELECT id FROM dig_questions "
         "WHERE dig_result_id = ? AND answer_message_id = ? AND status = 'failed'), "
-        f"{_RECEIVED_SIGNAL_MARK}, ?, ?)",
+        f"{_RECEIVED_SIGNAL_MARK}, ?, ?, ?)",
         (
             dig_result_id,
             question,
@@ -205,6 +225,7 @@ def enqueue_question(
             replied_message_id,
             discussion_id,
             int(wrap),
+            _received_at(now),
         ),
     ).lastrowid
     if wrap and discussion_id is not None:
@@ -270,8 +291,58 @@ def receive_question(
             replied_message_id,
             discussion_id=discussion_id,
             wrap=wrap,
+            now=now,
         )
     return QuestionReceipt(outcome, discussion=discussion is not None, wrap=wrap)
+
+
+def receive_outside_comment(
+    conn: sqlite3.Connection,
+    config: Config,
+    dig_result_id: int,
+    text: str,
+    *,
+    now: datetime,
+) -> Literal["accepted", "disabled", "withdrawn", "capped"]:
+    """外のアプリから届いた、深掘りへの質問か感想を受け付ける(GH#829・設計 07 §11)。
+
+    accepted のほかは何も残さない(相手が後で送り直しても、感想が二重にならない)。
+    同じ深掘りに同じ文が前にあれば、最後のものを見る。返事を待っていれば何も足さず、作れなかった
+    ものならやり直しとみなして感想を足さない(1 つの感想を、解説ノートに 2 回書かない)。
+    Telegram で議論を開いていても、その一手にはせず、議論の中の発言とも比べない(議論の発言は、
+    まとめたときに別の take になる)。
+    呼び出し側のトランザクションの中で呼ぶ。
+    """
+    cap = config.dig.answer_daily_cap
+    if cap <= 0:
+        return "disabled"
+    item_id = conn.execute(
+        "SELECT item_id FROM dig_results WHERE id = ?", (dig_result_id,)
+    ).fetchone()["item_id"]
+    if is_withdrawn_item(conn, item_id):
+        return "withdrawn"
+    same = conn.execute(
+        "SELECT status FROM dig_questions WHERE dig_result_id = ? AND question = ? "
+        "AND request IS NULL AND discussion_id IS NULL ORDER BY id DESC LIMIT 1",
+        (dig_result_id, text),
+    ).fetchone()
+    status = same["status"] if same is not None else None
+    if status == "pending":
+        return "accepted"
+    if questions_on(conn, now.astimezone(JST).date().isoformat()) >= cap:
+        return "capped"
+    note_id = None
+    if status != "failed":
+        record_item_note(conn, item_id, text)
+        note_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    # 上限の判定と同じ時刻で残す(まとめて実行している間に日付が変わっても、数え漏らさない)
+    conn.execute(
+        "INSERT INTO dig_questions "
+        "(dig_result_id, question, telegram, item_note_id, created_at, received_signal_id) "
+        f"VALUES (?, ?, 0, ?, ?, {_RECEIVED_SIGNAL_MARK})",
+        (dig_result_id, text, note_id, _received_at(now)),
+    )
+    return "accepted"
 
 
 def receive_request(
@@ -304,7 +375,7 @@ def receive_request(
         return "withdrawn"
     if questions_on(conn, now.astimezone(JST).date().isoformat()) >= cap:
         return "capped"
-    return "accepted" if enqueue_request(conn, dig_result_id, request) else "repeated"
+    return "accepted" if enqueue_request(conn, dig_result_id, request, now=now) else "repeated"
 
 
 def start_discussion(conn: sqlite3.Connection, dig_result_id: int) -> bool:
@@ -359,14 +430,16 @@ def discussion_of_reply(
     return discussion_id, text.strip(_WRAP_STRIP) in WRAP_WORDS
 
 
-def enqueue_request(conn: sqlite3.Connection, dig_result_id: int, request: str) -> bool:
+def enqueue_request(
+    conn: sqlite3.Connection, dig_result_id: int, request: str, *, now: datetime | None = None
+) -> bool:
     """カードのボタンからの依頼を台帳に積む(GH#141)。同じカードの同じボタンが既にあれば
     積まずに False を返す(再配達・二重押し。migration 014 の部分 UNIQUE)。"""
     cursor = conn.execute(
         "INSERT OR IGNORE INTO dig_questions "
-        "(dig_result_id, question, request, received_signal_id) "
-        f"VALUES (?, ?, ?, {_RECEIVED_SIGNAL_MARK})",
-        (dig_result_id, REQUESTS[request], request),
+        "(dig_result_id, question, request, received_signal_id, created_at) "
+        f"VALUES (?, ?, ?, {_RECEIVED_SIGNAL_MARK}, ?)",
+        (dig_result_id, REQUESTS[request], request, _received_at(now)),
     )
     return cursor.rowcount == 1
 
@@ -428,11 +501,11 @@ def has_pending(conn: sqlite3.Connection) -> bool:
 
 
 def has_unsent(conn: sqlite3.Connection) -> bool:
-    """返事(または失敗の知らせ)を作ったが送れていない行があるか。"""
+    """返事(または失敗の知らせ)を作ったが送れていない行があるか。外のアプリの行は送らない。"""
     return (
         conn.execute(
             f"SELECT 1 FROM {LIVE_QUESTIONS} "
-            "WHERE q.status <> 'pending' AND q.answer_message_id IS NULL LIMIT 1"
+            "WHERE q.status <> 'pending' AND q.answer_message_id IS NULL AND q.telegram = 1 LIMIT 1"
         ).fetchone()
         is not None
     )
@@ -464,7 +537,7 @@ def _next_pending(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute(
         f"""
         SELECT q.id, q.dig_result_id, q.question, q.request, q.retry_of,
-               q.discussion_id, q.discussion_wrap,
+               q.discussion_id, q.discussion_wrap, q.telegram,
                r.item_id, r.note_name, r.source_note_name, r.card_text
         FROM {LIVE_QUESTIONS}
         WHERE q.status = 'pending'
@@ -521,6 +594,10 @@ def _answer_one(
     answer = result.answer
     # 調べ直しは深掘りの段が動いているときだけ受ける(daily_cap = 0 では翌朝に掘られない)
     redig = intent.redig and config.dig.daily_cap > 0
+    if intent.redig and not row["telegram"]:  # 深掘りの段が止まっていても伝える
+        redig = False
+        answer += REDIG_OUTSIDE_NOTICE
+        logger.info("外のアプリからの調べ直しは積まない(返事に添える)", extra=log_extra)
     if redig and not item_has_material(conn, config, row["item_id"]):
         # 材料(元記事の本文)が無ければ翌朝に掘れないので、積まずに理由を伝える(GH#197)
         redig = False
@@ -703,7 +780,8 @@ class _Sender:
             SELECT q.id, q.status, q.answer,
                    coalesce(q.question_message_id, r.message_id) AS reply_to
             FROM {LIVE_QUESTIONS}
-            WHERE q.status <> 'pending' AND q.answer_message_id IS NULL AND q.id > :after
+            WHERE q.status <> 'pending' AND q.answer_message_id IS NULL AND q.telegram = 1
+              AND q.id > :after
             ORDER BY q.id LIMIT 1
             """,
         ):
