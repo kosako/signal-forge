@@ -193,21 +193,3 @@ def _edit_markup_best_effort(
             )
     else:
         logger.warning("message/chat の形が不正なため ✓ 反映を skip", extra={"stage": "poll"})
-
-
-def _digest_date_of_item(conn: sqlite3.Connection, item_id: int) -> str | None:
-    """item が配信された digest_date(帰属検証を兼ねる。設計 04 §3 / 01 §7)。
-
-    items 実在と digests.item_ids 包含を同時に確認する。複数 digest に載る事は
-    ない想定だが、--force 再生成を考慮し最新の digest_date を採る。
-    """
-    row = conn.execute(
-        """
-        SELECT max(digests.digest_date) AS digest_date
-        FROM digests, json_each(digests.item_ids) AS je
-        JOIN items ON items.id = je.value
-        WHERE items.id = ?
-        """,
-        (item_id,),
-    ).fetchone()
-    return row["digest_date"]

@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app import dig_answer
 from app.config import Config, DigConfig, ObsidianConfig, TelegramConfig
 from app.db import apply_migrations, connect
 from app.delivery import poller_messages
@@ -1572,13 +1573,13 @@ def test_note_and_question_are_recorded_together(conn, tmp_path, monkeypatch) ->
     _item_id, _dig_id = add_dig_card(conn)
     api, worker = RedeliveringApi([card_reply("質問", 700)]), FakeWorker()
     config = answer_config(tmp_path)
-    real_enqueue_question = poller_messages.enqueue_question
+    real_enqueue_question = dig_answer.enqueue_question
 
     def locked_once(*args, **kwargs):
-        monkeypatch.setattr(poller_messages, "enqueue_question", real_enqueue_question)
+        monkeypatch.setattr(dig_answer, "enqueue_question", real_enqueue_question)
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(poller_messages, "enqueue_question", locked_once)
+    monkeypatch.setattr(dig_answer, "enqueue_question", locked_once)
 
     with pytest.raises(sqlite3.OperationalError, match="locked"):  # run_poller が待って再開する
         poll_once(conn, config, api, logger, answer_worker=worker)

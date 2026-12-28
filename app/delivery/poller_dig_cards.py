@@ -28,9 +28,8 @@ from app.dig import (
     dismiss_from_queue,
 )
 from app.dig_answer import (
-    enqueue_request,
     failed_request_notice,
-    questions_on,
+    receive_request,
     start_discussion,
 )
 from app.dig_take import (
@@ -86,31 +85,13 @@ def _record_dig_request(
         return False
     log_extra = {"stage": "poll", "item_id": card["item_id"], "extra": {"request": request}}
     cap = config.dig.answer_daily_cap
-    if cap <= 0:
-        api.answer_callback_query(callback_id, text="返事をしない設定です")
-        return False
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            requested = conn.execute(
-                "SELECT 1 FROM dig_questions WHERE dig_result_id = ? AND request = ?",
-                (dig_result_id, request),
-            ).fetchone()
+            outcome = receive_request(
+                conn, config, dig_result_id, card["item_id"], request, now=now
+            )
             withdrawn = is_withdrawn_item(conn, card["item_id"])
-            if requested is None and withdrawn:
-                conn.execute("ROLLBACK")
-                logger.info("取り下げた記事の深掘りのボタンを破棄", extra=log_extra)
-                api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
-                return False
-            today = now.astimezone(JST).date().isoformat()
-            if requested is None and questions_on(conn, today) >= cap:
-                conn.execute("ROLLBACK")
-                logger.warning(f"質問の上限({cap} 件/日)に達したため受け付けない", extra=log_extra)
-                api.answer_callback_query(
-                    callback_id, text=f"今日の返事の上限({cap} 件)に達しました"
-                )
-                return False
-            accepted = requested is None and enqueue_request(conn, dig_result_id, request)
             failed_notice = failed_request_notice(conn, dig_result_id, request)
             conn.execute("COMMIT")
         except BaseException:
@@ -121,7 +102,18 @@ def _record_dig_request(
         logger.error(f"深掘りのボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 受け付けに失敗、もう一度")
         return False
-    if not accepted:
+    if outcome == "disabled":
+        api.answer_callback_query(callback_id, text="返事をしない設定です")
+        return False
+    if outcome == "withdrawn":
+        logger.info("取り下げた記事の深掘りのボタンを破棄", extra=log_extra)
+        api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
+        return False
+    if outcome == "capped":
+        logger.warning(f"質問の上限({cap} 件/日)に達したため受け付けない", extra=log_extra)
+        api.answer_callback_query(callback_id, text=f"今日の返事の上限({cap} 件)に達しました")
+        return False
+    if outcome == "repeated":
         logger.info("受け付け済みの深掘りのボタン(再配達・二重押し)", extra=log_extra)
         repeated_text = (
             ACCEPTED_BEFORE_WITHDRAWAL_ANSWER if withdrawn else _DIG_REQUEST_REPEATED[failed_notice]

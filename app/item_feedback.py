@@ -1,0 +1,101 @@
+"""記事への反応と感想を記録する(GH#823)。
+
+- 受け付けるか断るかの判定と記帳を、頼む側(今は Telegram)に依存しない形でまとめる。答える文と、
+  押されたメッセージが正しいかの確認は、頼む側が持つ
+- Telegram の id は、同じ操作の再配達を見分けるためだけに使い、無くても記録できる
+- DB だけを使う(受信デーモンが読むので、軽量に保つ)
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Literal, NamedTuple
+
+from app.withdrawals import is_withdrawn_item
+
+NoteOutcome = Literal["recorded", "repeated", "withdrawn"]
+
+
+class Reaction(NamedTuple):
+    """反応の記録の結果。digest_date は、記録したときの配信日。
+
+    outcome は recorded(記録した)・repeated(同じ操作の再配達)・undelivered(配信していない記事)。
+    """
+
+    outcome: Literal["recorded", "repeated", "undelivered"]
+    digest_date: str | None = None
+
+
+def record_reaction(
+    conn: sqlite3.Connection, item_id: int, value: str, callback_id: str | None = None
+) -> Reaction:
+    """記事への反応を、その記事を届けた配信日に記録する(設計 04 §3)。
+
+    配信していない記事への反応は、KPI の分母と合わなくなるので記録しない。取り下げた記事への反応は
+    記録する(文を作らず、送りもしないため。設計 07 §7)。
+    """
+    if (
+        callback_id is not None
+        and conn.execute("SELECT 1 FROM signals WHERE callback_id = ?", (callback_id,)).fetchone()
+        is not None
+    ):
+        return Reaction("repeated")
+    digest_date = _digest_date_of_item(conn, item_id)
+    if digest_date is None:
+        return Reaction("undelivered")
+    cursor = conn.execute(
+        "INSERT INTO signals (kind, item_id, value, signal_date, callback_id) "
+        "VALUES ('reaction', ?, ?, ?, ?) "
+        "ON CONFLICT(callback_id) WHERE callback_id IS NOT NULL DO NOTHING",
+        (item_id, value, digest_date, callback_id),
+    )
+    return Reaction("recorded", digest_date) if cursor.rowcount == 1 else Reaction("repeated")
+
+
+def _digest_date_of_item(conn: sqlite3.Connection, item_id: int) -> str | None:
+    """item が配信された digest_date(帰属検証を兼ねる。設計 04 §3 / 01 §7)。
+
+    items 実在と digests.item_ids 包含を同時に確認する。複数 digest に載る事は
+    ない想定だが、--force 再生成を考慮し最新の digest_date を採る。
+    """
+    row = conn.execute(
+        """
+        SELECT max(digests.digest_date) AS digest_date
+        FROM digests, json_each(digests.item_ids) AS je
+        JOIN items ON items.id = je.value
+        WHERE items.id = ?
+        """,
+        (item_id,),
+    ).fetchone()
+    return row["digest_date"]
+
+
+def record_item_note(
+    conn: sqlite3.Connection,
+    item_id: int,
+    note: str,
+    *,
+    chat_id: int | None = None,
+    message_id: int | None = None,
+) -> NoteOutcome:
+    """記事への感想を記録する(GH#92)。取り下げた記事への感想は残さない(設計 07 §7)。
+
+    chat_id と message_id は、感想を書いたメッセージ。同じメッセージを記録済みなら repeated を返す
+    (GH#193。migration 019 の UNIQUE)。取り下げる前に記録した感想の再配達も、withdrawn ではなく
+    repeated にする。どちらかが無ければ、再配達を見分けずに記録する。
+    呼び出し側のトランザクションの中で呼ぶ(確認と記録の間に、別の実行が取り下げを記録しない)。
+    """
+    if (
+        conn.execute(
+            "SELECT 1 FROM item_notes WHERE chat_id = ? AND message_id = ?", (chat_id, message_id)
+        ).fetchone()
+        is not None
+    ):
+        return "repeated"
+    if is_withdrawn_item(conn, item_id):
+        return "withdrawn"
+    conn.execute(
+        "INSERT INTO item_notes (item_id, note, chat_id, message_id) VALUES (?, ?, ?, ?)",
+        (item_id, note, chat_id, message_id),
+    )
+    return "recorded"
