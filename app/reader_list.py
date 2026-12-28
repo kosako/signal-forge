@@ -95,6 +95,15 @@ def reader_get(
     }
 
 
+def not_listed(
+    conn: sqlite3.Connection, config: Config, ids: Iterable[str], *, now: datetime | None = None
+) -> dict[str, str]:
+    """ids のうち、今の一覧に出ないもの → 理由(withdrawn か gone)。"""
+    reader = _read(conn, config, now)
+    listed = {entry["id"] for entry in reader.entries}
+    return {key: reader.removed(key)["reason"] for key in ids if key not in listed}
+
+
 def _read(conn: sqlite3.Connection, config: Config, now: datetime | None) -> _Reader:
     """すべての表を同じ時点で読む(途中の書き込みで、項目どうしの食い違いを出さない)。"""
     moment = (now or datetime.now(UTC)).astimezone(UTC)

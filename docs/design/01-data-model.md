@@ -34,6 +34,7 @@ dig_backlog_replies                            (未消化一覧へのリプラ�
 read_confirm_messages                          (週 1 回の読んだのまとめ確認の message_id と載せた item。GH#399)
 dig_dismissals                                 (深掘りカードと夜の一覧の行の 👎 不要で未消化一覧から外した item。GH#403 / GH#409)
 processed_callbacks                            (処理済み callback の id。GH#654)
+reader_operations                              (外のアプリから受け取った操作の id と結果。GH#824)
 dig_discussions ──> dig_results                (深掘りカードの 💬 話す で開いた議論。GH#407)
 digests ──(item_ids JSON)──> items             (結合表なし。json_each で展開)
 digests 1 ──< digest_messages >── items        (送信済み Telegram message_id。部分再送・リプライの帰属用)
@@ -499,6 +500,7 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
   - `translation_ja` は送る前に記帳し、送信に失敗しても LLM を呼び直さない。`sent_parts` は送り終えた通数で、途中で送れなくなったら続きから送る。`sent_at` は和訳か、作れなかった知らせを送り終えた時刻
   - `translated_at` は訳した時刻。同じ記事のほかの依頼や深掘りの対訳を使い回したときは、元の時刻を写す。使い回しで、§6 の削除ジョブが消す時期を延ばさないため
 - `item_keeps`(migration 060。GH#757)= 「⭐ 保存版」にした記事(設計 06 §11)。`item_id`(主キー。1 つの記事に 1 行)と `kept_at`(保存版にした時刻)を持つ。朝の記事・深掘りカード・追い掛けのどのメッセージから押しても同じ行になり、外すと行を消す。`signals` には書かないので、KPI、ソースの健康診断、今の重点、週の仮説の問いには影響しない。期限は無く、削除ジョブ(§6)の対象にしない
+- `reader_operations`(migration 067。GH#824)= 外のアプリから受け取った操作の結果(設計 07 §11)。`operation_id`(主キー。相手が付けた id)・`kind`(操作の種類)・`refused_reason`(断った理由。受け付けたなら NULL)・`processed_at` を持つ。操作の書き込みと同じトランザクションで入れ、同じ id が 2 度届いたら、実行せずにこの結果を返す。どの記事への操作かと、利用者の文は入れない。期限は無く、削除ジョブ(§6)の対象にしない。消すと、遅れて届いた同じ操作をもう一度実行するため
 - sources の行 `hn:focus`(GH#433 の 5 本目)= 今の重点の検索の語で Hacker News を検索した記事の帰属先(設計 02 §6)。type は rss(本文の抽出・保存の期間・ノートへの書き出しが RSS の記事と同じ)、config は `{"mode": "hn_focus"}`、enabled=0(collect の段では回さない。`x:bookmark` と同じ)。migration は無く、focus_collect 段が初めて走るときに作る。同じ名前で別の形の行があれば、記事を混ぜずに段の失敗にする
 
 ## 8. digests

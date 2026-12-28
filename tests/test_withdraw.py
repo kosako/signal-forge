@@ -78,6 +78,7 @@ NO_TEXT = {
     "news_investigations": "generation_key item_ids status failure request_callback_id",
     "processed_callbacks": "callback_id kind",
     "read_confirm_messages": "item_ids",
+    "reader_operations": "operation_id kind refused_reason",
     "schema_migrations": "filename",
     "signals": "kind value callback_id",
     "sources": "type name config moved_url",
