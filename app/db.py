@@ -53,7 +53,7 @@ def _prepare_private_file(path: Path) -> None:
 
 
 def _open_existing(db_path: Path) -> sqlite3.Connection:
-    """connect が前に作った DB だけを開く。別のものに替わっていれば、何も変えずに失敗する。"""
+    """既存の WAL の DB を開く。無いか WAL でなければ、何も変えずに失敗する。"""
     conn = sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=rw", uri=True, autocommit=True)
     try:
         if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":  # 今の値を読むだけ
@@ -68,8 +68,8 @@ def connect(db_path: Path, *, create: bool = True) -> sqlite3.Connection:
     """PRAGMA を一元設定した接続を返す(設計 01 §1)。
 
     朝バッチと受信デーモンの2プロセスが並行書き込みするため WAL + busy_timeout が必須。
-    create が False なら、DB を作らず、file の権限も変えない。DB が無いか、別のものに
-    替わっていれば sqlite3.DatabaseError。
+    create が False なら、DB を作らず、file の権限も変えない。DB が無いか WAL でなければ
+    sqlite3.DatabaseError。中身が報告と同じかは、書く前に write_withdraw が調べる。
     """
     if create:
         db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

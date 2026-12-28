@@ -233,6 +233,16 @@ def test_a_topic_whose_own_name_starts_with_the_mark_is_kept(conn) -> None:
     assert name in text and json.loads(header)["topics"][0]["name"] == name
 
 
+def test_the_day_of_an_unreadable_digest_stays_in_the_vault_list(conn) -> None:
+    """文を消した後の報告でも、読めない配信の Daily を探すように案内する。"""
+    item = mixed.add_item(conn, TARGET)
+    topic = mixed.add_topic(conn, TARGET, f"item:{item}")
+    mixed.add_digest(conn, day=DAY, focus=[FocusEntry(topic, TARGET, 1)])
+    conn.execute("UPDATE digests SET markdown = '形の違う本文', delivery_status = 'sent'")
+    write(conn, items=[item])
+    assert plain.candidate(render_withdraw(conn, [], [item]), "Daily の") == DAY
+
+
 def test_nothing_is_written_when_a_digest_became_unreadable(conn, monkeypatch) -> None:
     seed(conn, TARGET, "1234", DAY)
     before = rows(conn)
@@ -527,6 +537,19 @@ def test_command_writes_nothing_while_an_older_poller_is_running(conn, tmp_path)
         assert (result.exit_code, rows(conn)) == (1, before)
         assert "今と違うコードで動いている" in result.output
     assert run(tmp_path).exit_code == 0  # 止まっている
+
+
+def test_command_stops_before_the_question_while_an_older_poller_is_running(
+    conn, tmp_path, monkeypatch
+) -> None:
+    seed(conn, TARGET, "1234", DAY)
+    asked = []
+    monkeypatch.setattr("typer.confirm", lambda *_, **__: asked.append(1))
+    with poller_lock_path(tmp_path / "intel.db").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = run(tmp_path)
+    assert result.exit_code == 1 and "今と違うコードで動いている" in result.output
+    assert not asked
 
 
 def test_command_writes_nothing_when_an_older_poller_starts_before_the_answer(
