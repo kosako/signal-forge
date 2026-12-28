@@ -4012,6 +4012,23 @@ def test_investigate_button_pressed_again_is_answered_without_a_second_request(
     assert worker.kicks == 1
 
 
+def test_investigate_button_after_a_request_from_outside(conn, tmp_path) -> None:
+    from app.investigate_ledger import delivered_event_generation, request_investigation
+
+    digest_id = add_header_with_buttons(conn)
+    for number, entry in enumerate(entries_of(conn, digest_id)[:2], start=1):
+        generation = delivered_event_generation(conn, digest_id, number, entry)
+        request_investigation(conn, digest_id, generation, number, entry, telegram=False)
+    api = FakeApi([[investigate_press(digest_id, 1)]])
+    poll_once(conn, make_config(tmp_path), api, logger, dig_now_worker=FakeWorker())
+    assert api.answered == [("cb1", "🔎 1 件目は受け付け済みです。順番に調べます")]
+    rows = conn.execute("SELECT telegram FROM news_investigations ORDER BY id").fetchall()
+    assert [row[0] for row in rows] == [1, 0]
+    # 外のアプリからだけ頼まれた出来事には ✓ を付けない(押せばカードが届く)
+    buttons = [button["text"] for button in api.edited[0][2]["inline_keyboard"][0]]
+    assert buttons[:2] == ["🔎 1 ✓", "🔎 2"]
+
+
 def test_investigate_buttons_with_same_label_are_separate(conn, tmp_path) -> None:
     digest_id = add_header_with_buttons(conn, labels=("同じ見出し", "同じ見出し"))
     config = make_config(tmp_path)

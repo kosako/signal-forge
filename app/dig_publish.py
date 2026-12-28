@@ -409,7 +409,7 @@ def _send_pending_investigation_cards(
     for row in each_row(
         conn,
         "SELECT v.id, v.card_text FROM news_investigations AS v WHERE v.status = 'done'"
-        " AND v.message_id IS NULL AND v.published_at IS NOT NULL"
+        " AND v.telegram = 1 AND v.message_id IS NULL AND v.published_at IS NOT NULL"
         f" AND NOT {withdrawn_investigation('v')} AND v.id > :after ORDER BY v.id LIMIT 1",
     ):
         try:

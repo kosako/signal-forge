@@ -416,6 +416,95 @@ def test_choices_are_read_only_by_the_reader() -> None:
     assert users == {"app/item_feedback.py", "app/news_choice.py", "app/reader_list.py"}
 
 
+# --- 出来事の調査(GH#827)---
+
+
+def deliver(conn) -> None:
+    """今の出来事で、ヘッダを送る(前のヘッダには置換の印を付ける)。"""
+    conn.execute("UPDATE digest_messages SET superseded_at = '2026-12-20T00:00:00Z'")
+    conn.execute(
+        "INSERT INTO digest_messages (digest_id, message_id, news_json)"
+        " SELECT id, 700 + (SELECT count(*) FROM digest_messages), trend_json FROM digests"
+    )
+
+
+def investigations(conn) -> list[tuple]:
+    rows = conn.execute(
+        "SELECT generation_key, event_index, label, status, telegram FROM news_investigations"
+    )
+    return [tuple(row) for row in rows]
+
+
+def test_investigation_is_requested_for_the_delivered_event(conn, config, news) -> None:
+    deliver(conn)
+    header = conn.execute("SELECT max(id) FROM digest_messages").fetchone()[0]
+    asked = [sort_news(conn, config, str(n), "investigate", 2) for n in (1, 2)]
+    assert send(conn, config, *asked) == [OK] * 2
+    assert investigations(conn) == [(f"header:{header}", 2, "二つ目", "requested", 0)]
+    assert entry(conn, config, "news:1:2")["investigation"]["state"] == "accepted"
+    assert entry(conn, config, "news:1:1")["investigation"] is None
+
+    conn.execute("UPDATE news_investigations SET status = 'failed'")
+    assert entry(conn, config, "news:1:2")["investigation"]["state"] == "failed"
+    assert send(conn, config, sort_news(conn, config, "3", "investigate", 2)) == [OK]
+    assert [row[3] for row in investigations(conn)] == ["requested"]
+
+
+def test_investigation_of_a_remade_digest_is_refused(conn, config, news) -> None:
+    deliver(conn)
+    late = sort_news(conn, config, "1", "investigate")
+    write_news(conn, ("作り直した一つ目", [1]))
+    assert send(conn, config, late) == [("refused", "changed")]
+    # 作り直した配信を、まだ届けていない
+    assert send(conn, config, sort_news(conn, config, "2", "investigate")) == [
+        ("refused", "not_delivered")
+    ]
+    deliver(conn)
+    assert send(conn, config, sort_news(conn, config, "3", "investigate")) == [OK]
+    assert [row[2] for row in investigations(conn)] == ["作り直した一つ目"]
+
+
+def test_the_same_event_can_be_asked_after_the_digest_was_remade(conn, config, news) -> None:
+    """中身が同じなら同じ出来事として受け付け、今のヘッダの世代に積む。"""
+    deliver(conn)
+    late = sort_news(conn, config, "1", "investigate")
+    deliver(conn)
+    header = conn.execute("SELECT max(id) FROM digest_messages").fetchone()[0]
+    assert send(conn, config, late) == [OK]
+    assert [row[0] for row in investigations(conn)] == [f"header:{header}"]
+    assert entry(conn, config, "news:1:1")["investigation"]["state"] == "accepted"
+
+
+def test_investigation_is_refused_with_the_reason(conn, config, news) -> None:
+    ask = sort_news(conn, config, "1", "investigate")
+    assert send(conn, config, ask) == [("refused", "not_delivered")]
+    deliver(conn)
+    off = replace(config, dig=DigConfig(daily_cap=0))
+    assert send(conn, off, ask | {"id": "2"}) == [("refused", "disabled")]
+    write_news(conn, ("材料の無い出来事", []))
+    deliver(conn)
+    empty = sort_news(conn, config, "3", "investigate")
+    assert send(conn, config, empty) == [("refused", "unavailable")]
+    assert investigations(conn) == []
+
+
+def test_investigation_of_an_event_withdrawn_after_the_list_was_read(
+    conn, config, news, monkeypatch
+) -> None:
+    deliver(conn)
+    ask = sort_news(conn, config, "1", "investigate")
+    real = module.not_listed
+
+    def withdrawn(*args, **kwargs):
+        listed_before = real(*args, **kwargs)
+        conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 1)")
+        return listed_before
+
+    monkeypatch.setattr(module, "not_listed", withdrawn)
+    assert send(conn, config, ask) == [("refused", "withdrawn")]
+    assert investigations(conn) == []
+
+
 # --- 和訳(GH#826)---
 
 

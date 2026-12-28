@@ -102,7 +102,11 @@ def _translate_one(
     row: sqlite3.Row,
     logger: logging.Logger,
 ) -> None:
-    """1 件を done / failed へ必ず進める(失敗は 1 件に閉じ、知らせを送る)。"""
+    """1 件を done / failed へ必ず進める。
+
+    作れなければ、同じ記事を待っている依頼も failed にする(知らせは _Sender が送る)。
+    ほかの記事は止めない。
+    """
     extra = _extra(row["item_id"])
     try:
         source = _take_source(conn, config, row)

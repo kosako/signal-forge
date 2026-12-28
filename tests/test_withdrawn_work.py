@@ -842,6 +842,17 @@ def test_redelivered_investigation_is_only_said_to_be_accepted(conn, status) -> 
     assert again() == ("repeated" if status in ("requested", "running") else "withdrawn")
 
 
+@pytest.mark.parametrize("status", ["requested", "running"])
+def test_first_press_after_an_outside_request_was_withdrawn(conn, status) -> None:
+    """外のアプリからだけ頼んだ調査を取り下げた後の、初めての押下(GH#827)。押し直しと答えない。"""
+    target = seed_item(conn, TARGET)
+    request = partial(request_investigation, conn, 1, "header:1", 9, target.event)
+    assert request(telegram=False) == "accepted"
+    conn.execute("UPDATE news_investigations SET status = ?", (status,))
+    withdraw(conn, "item", target.item)
+    assert request(callback_id="初めての押下") == "withdrawn"
+
+
 @pytest.mark.parametrize("name", ["カードの要約", "カードの詳しく"])
 def test_failed_request_is_not_said_to_be_retried_after_the_withdrawal(conn, config, name) -> None:
     target = seed_item(conn, TARGET)
