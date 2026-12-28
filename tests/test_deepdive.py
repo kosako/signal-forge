@@ -65,6 +65,7 @@ from app.dig import (
     has_unsent_cards,
     now_requests_ahead,
     request_dig_now,
+    settle_outside_dig,
 )
 from app.extraction import extract_pending
 from app.http import HttpClient
@@ -3381,7 +3382,7 @@ def request_now(conn: sqlite3.Connection, config: Config, item_id: int) -> None:
 
 def queue_state(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row:
     return conn.execute(
-        "SELECT status, requested_at, now_requested_at, now_started_at FROM dig_queue "
+        "SELECT status, angle, requested_at, now_requested_at, now_started_at FROM dig_queue "
         "WHERE item_id = ?",
         (item_id,),
     ).fetchone()
@@ -4932,7 +4933,7 @@ def test_outside_dig_stays_out_of_telegram_until_asked_there(conn, config, queue
     assert outside_state(conn, item) == ("done", None)
     assert not has_outside_requests(conn) and not has_unsent_cards(conn)
     # 次の朝にもう一度は掘らず、✓ も付けない
-    assert queue_state(conn, item)["status"] == ("passed" if queue == "passed" else "done")
+    assert queue_state(conn, item)["status"] == "done"
     assert _select_candidates(conn, config, 5, "2099-01-01") == ([], [])
     assert dig_now_marked(conn, [item]) == set()
 
@@ -4941,9 +4942,10 @@ def test_outside_dig_stays_out_of_telegram_until_asked_there(conn, config, queue
     assert press_now(conn, config, item) == "unsent"
     run_dig_now(conn, config, lambda _effort: engine, api, logger)
     assert len(api.sent) == 1 and len(engine.prompts) == made
-    if queue != "passed":
-        assert dig_now_marked(conn, [item]) == {item}
-        assert press_now(conn, config, item) == "done"
+    assert dig_now_marked(conn, [item]) == {item}
+    assert press_now(conn, config, item) == "done"
+    assert request_outside(conn, config, item) == "done"
+    assert outside_state(conn, item) == ("done", None)
 
 
 def test_press_after_the_item_was_queued_again_on_the_same_day(conn, config) -> None:
@@ -5027,7 +5029,7 @@ def test_press_while_the_outside_dig_is_being_made(conn, config) -> None:
                 assert [c.item_id for c in selected] == [other]
                 assert now_requests_ahead(conn, item) == 0
                 answers.append(press_now(conn, config, other))
-                assert now_requests_ahead(conn, other) == 2
+                assert now_requests_ahead(conn, other) == 1  # 同じ記事は 1 回だけ作る
                 conn.execute("DELETE FROM dig_queue WHERE item_id = ?", (other,))
             return super().complete_structured(prompt, schema, timeout_s)
 
@@ -5036,6 +5038,189 @@ def test_press_while_the_outside_dig_is_being_made(conn, config) -> None:
     assert answers == ["accepted", "accepted"]
     assert [schema for schema, _ in engine.prompts].count("DigDraft") == 1
     assert len(api.sent) == 1 and queue_state(conn, item)["status"] == "done"
+
+
+class DuringDig(ScriptedEngine):
+    """外のアプリの依頼で作っている間に、1 回だけ act を行う。"""
+
+    def __init__(self, act, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.act = act
+
+    def complete_structured(self, prompt, schema, timeout_s=120):
+        if schema is DigDraft and self.act is not None:
+            act, self.act = self.act, None
+            act()
+        return super().complete_structured(prompt, schema, timeout_s)
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_press_during_an_outside_dig_that_fails(conn, config, stopped) -> None:
+    """作れなくても、途中で止まっても、作っている間に押された ⚡ は、知らせて明朝へ回す。"""
+    item = ja_item(conn)
+    request_outside(conn, config, item)
+    api = FakeApi()
+    if stopped:
+        conn.execute("UPDATE dig_outside_requests SET status = 'running'")
+        assert press_now(conn, config, item) == "accepted"
+        engine = ScriptedEngine()
+    else:
+        engine = DuringDig(lambda: press_now(conn, config, item), fail_for={"DigDraft"})
+    with pytest.raises(DigError, match="1 件失敗"):
+        run_dig_now(conn, config, lambda _effort: engine, api, logger)
+    assert len(engine.prompts) <= 1
+    assert api.sent == [(10, NOW_FAILED.format(id=item))]
+    assert outside_state(conn, item)[0] == "failed"
+    row = queue_state(conn, item)
+    assert (row["status"], row["now_requested_at"]) == ("queued", None)
+    assert row["requested_at"] is not None
+
+
+def test_press_during_an_outside_dig_without_a_body(conn, config) -> None:
+    item = add_item(conn, "https://ja.example/記事", language="ja")
+    request_outside(conn, config, item)
+    conn.execute("DELETE FROM documents")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if queue_state(conn, item) is None:
+            press_now(conn, config, item)
+        return httpx.Response(404)
+
+    api = FakeApi()
+    http = make_http(respond, [])
+    assert run_dig_now(conn, config, make_factory({}), api, logger, http=http) is True
+    [(_, text)] = api.sent
+    assert "取り直せなかった" in text
+    assert not has_outside_requests(conn)
+    assert queue_state(conn, item)["now_requested_at"] is None
+
+
+@pytest.mark.parametrize("before", ["passed", "queued", None])
+@pytest.mark.parametrize("ask", ["press", "reply"])
+def test_asking_during_an_outside_dig_is_answered_by_it(conn, config, before, ask) -> None:
+    """パスの前の指定の時刻が残っていても、送ったカードと同じものを翌朝にもう一度は作らない。"""
+    item = ja_item(conn)
+    if before is not None:
+        enqueue(conn, item, angle="前の観点", requested_at="2026-12-01T00:00:00Z")
+        conn.execute("UPDATE dig_queue SET status = ?", (before,))
+    if before == "queued":
+        conn.execute("UPDATE dig_queue SET requested_at = NULL")
+    request_outside(conn, config, item)
+
+    def act() -> None:
+        if ask == "press":
+            press_now(conn, config, item)
+        else:
+            apply_instructions(conn, [DigInstruction(item, "request")])
+
+    api = FakeApi()
+    run_dig_now(conn, config, lambda _effort: DuringDig(act), api, logger)
+    assert len(api.sent) == 1
+    row = queue_state(conn, item)
+    assert (row["status"], row["now_requested_at"]) == ("done", None)
+
+
+@pytest.mark.parametrize("press", [False, True])
+def test_a_new_angle_during_an_outside_dig_waits_for_the_morning(
+    conn, config, press, caplog
+) -> None:
+    caplog.set_level(logging.INFO)
+    item = ja_item(conn)
+    request_outside(conn, config, item)
+
+    def act() -> None:
+        apply_instructions(conn, [DigInstruction(item, "request", "別の観点")])
+        if press:
+            press_now(conn, config, item)
+
+    api = FakeApi()
+    run_dig_now(conn, config, lambda _effort: DuringDig(act), api, logger)
+    assert len(api.sent) == int(press)
+    row = queue_state(conn, item)
+    assert (row["status"], row["angle"], row["now_requested_at"]) == ("queued", "別の観点", None)
+    assert row["requested_at"] is not None
+    assert "生成中にキューが更新された" in caplog.text
+
+
+def test_settling_an_outside_dig_closes_the_press_of_another_angle(conn) -> None:
+    item = ja_item(conn)
+    enqueue(conn, item, angle="別の観点", requested_at="2026-12-01T00:00:00Z")
+    conn.execute("UPDATE dig_queue SET now_requested_at = '2026-12-02T00:00:00Z'")
+    assert settle_outside_dig(conn, item, None) == (True, False)
+    assert queue_state(conn, item)["now_requested_at"] is None
+
+
+@pytest.mark.parametrize("angle", [None, "別の観点"])
+def test_pass_during_an_outside_dig_does_not_send_the_card(conn, config, angle) -> None:
+    item = ja_item(conn)
+    enqueue(conn, item, requested_at="2026-12-01T00:00:00Z")
+    request_outside(conn, config, item)
+    api = FakeApi()
+
+    def act() -> None:
+        apply_instructions(conn, [DigInstruction(item, "request", angle)])
+        apply_instructions(conn, [DigInstruction(item, "pass")])
+
+    engine = DuringDig(act)
+    run_dig_now(conn, config, lambda _effort: engine, api, logger)
+    assert api.sent == [] and queue_state(conn, item)["status"] == "done"
+
+
+def test_redelivered_press_after_passing_a_dug_item(conn, config) -> None:
+    """外のアプリの依頼で掘った後にパスした記事。⚡ の再配達は、新しい依頼にしない。"""
+    item = ja_item(conn)
+    request_outside(conn, config, item)
+    run_dig_now(conn, config, make_factory({}), FakeApi(), logger)
+    apply_instructions(conn, [DigInstruction(item, "pass")])
+
+    def press() -> str:
+        return request_dig_now(conn, config, item, "2099-01-01", "same", from_backlog=False)
+
+    assert [press(), press()] == ["unsent", "duplicate"]
+
+
+@pytest.mark.parametrize("telegram", [True, False])
+def test_asking_for_a_running_dig_whose_body_expired(conn, config, telegram) -> None:
+    """X の投稿は取り直せない。本文が消えた後でも、作っている途中のものに合流する。"""
+    item = add_item(conn, "https://x.com/i/web/status/42", language="ja")
+    request_outside(conn, config, item)
+    ask = press_now if telegram else request_outside
+    answers = []
+
+    def act() -> None:
+        conn.execute("DELETE FROM documents")
+        answers.append(ask(conn, config, item))
+
+    api = FakeApi()
+    run_dig_now(conn, config, lambda _effort: DuringDig(act), api, logger)
+    assert answers == ["accepted" if telegram else "running"]
+    assert len(api.sent) == int(telegram)
+
+
+def test_outside_request_joins_a_running_press_whose_body_expired(conn, config) -> None:
+    item = add_item(conn, "https://x.com/i/web/status/42", language="ja")
+    press_now(conn, config, item)
+
+    def act() -> None:
+        conn.execute("DELETE FROM documents")
+        assert request_outside(conn, config, item) == "accepted"
+
+    run_dig_now(conn, config, lambda _effort: DuringDig(act), FakeApi(), logger)
+    assert outside_state(conn, item) == ("done", None)
+
+
+@pytest.mark.parametrize("telegram", [0, 1])
+def test_morning_without_candidates_ignores_notes_not_for_telegram(conn, config, telegram) -> None:
+    """外のアプリ向けのノートの保存が残っているだけなら、カードは届かないので知らせる。"""
+    item = ja_item(conn)
+    conn.execute(
+        "INSERT INTO dig_results (item_id, note_name, note_markdown, card_text, telegram)"
+        " VALUES (?, 'n', '本文', 'カード', ?)",
+        (item, telegram),
+    )
+    api = FakeApi()
+    run_dig_stage(conn, config, make_factory({}), api, logger, today="2099-01-01")
+    assert ["今朝の深掘りはありません" in text for _, text in api.sent] == [not telegram]
 
 
 def test_failed_outside_dig_is_closed_without_a_notice(conn, config) -> None:
@@ -5086,6 +5271,7 @@ def test_interrupted_outside_dig_is_closed_without_a_notice(conn, config) -> Non
 )
 def test_outside_dig_without_a_body_is_closed_without_a_notice(conn, config, url, failure) -> None:
     item = add_item(conn, url, language="ja")
+    add_queue(conn, item, "queued")
     request_outside(conn, config, item)
     conn.execute("DELETE FROM documents")
     http = make_http(lambda request: httpx.Response(404), [])
@@ -5130,11 +5316,13 @@ def test_withdrawn_outside_request_is_not_made(conn, config) -> None:
     assert outside_state(conn, other) == ("done", None)
 
 
-def test_unsaved_note_of_an_outside_dig_is_not_noticed(conn, config, monkeypatch) -> None:
+def test_unsaved_note_of_an_outside_dig_is_not_noticed(conn, config, monkeypatch, caplog) -> None:
     item = ja_item(conn)
     request_outside(conn, config, item)
     api = FakeApi()
     dig_now_with_broken_vault(conn, config, make_factory({}), api, monkeypatch, "unwritable")
     assert api.sent == [] and has_unsent_cards(conn)  # ノートの保存は、次の実行で続ける
+    dig_now_with_broken_vault(conn, config, make_factory({}), None, monkeypatch, "unwritable")
+    assert "未送信のまま" not in caplog.text
     run_dig_now(conn, config, make_factory({}), api, logger)
     assert api.sent == [] and not has_unsent_cards(conn)
