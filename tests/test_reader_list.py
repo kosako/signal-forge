@@ -406,10 +406,10 @@ def test_withdrawal_removes_everything_made_from_it(conn, config) -> None:
 
 
 def test_an_event_that_only_links_to_a_withdrawn_article_is_removed(conn, config) -> None:
-    """材料がそろわない調査は出来事に結ばないので、残っても、消した出来事を指さない。"""
+    """材料が違う調査は、その出来事に結ばない。残っても、消した出来事を指さない。"""
     seed(conn)
     news = json.loads(conn.execute("SELECT trend_json FROM digests").fetchone()[0])
-    news["events"][0] |= {"item_ids": [1, 2], "source_ids": [1]}
+    news["events"][0] |= {"item_ids": [1, 2], "source_ids": [1, 3]}  # 調査の材料は [1, 3]
     conn.execute("UPDATE digests SET trend_json = ?", (json.dumps(news),))
     known = {key: entry["rev"] for key, entry in entries(conn, config).items()}
     conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', 2)")

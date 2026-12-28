@@ -283,6 +283,29 @@ def test_nothing_is_written_when_an_id_points_at_another_article(conn, linked, u
     assert rows(conn) == before
 
 
+@pytest.mark.parametrize("angle", ["A\tB", "A\\u0009B", "A\x85B", "A B\n"])
+def test_nothing_is_written_when_a_text_changed_only_in_invisible_characters(conn, angle) -> None:
+    """再依頼は、深掘りの観点だけを書き換える。件数は変わらない。"""
+    item, _ = seed(conn, TARGET, "1234", DAY)
+    others = ["A B", "A\tB", "A\\u0009B", "A\x85B", "A B\n"]
+    others.remove(angle)
+    for shown in others:
+        conn.execute("UPDATE dig_queue SET angle = ? WHERE item_id = ?", (shown, item))
+        report = render_withdraw(conn, [], [item])
+        conn.execute("UPDATE dig_queue SET angle = ? WHERE item_id = ?", (angle, item))
+        before = rows(conn)
+        with pytest.raises(ReportChanged):
+            write_withdraw(conn, report, NOW, [], [item])
+        assert rows(conn) == before
+
+
+def test_the_note_names_in_the_report_have_no_control_characters(conn) -> None:
+    item, _ = seed(conn, TARGET, "1234", DAY)
+    conn.execute("UPDATE dig_results SET note_name = 'A' || char(27) || 'B', source_note_name = ''")
+    report = render_withdraw(conn, [], [item])
+    assert "A\\u001bB" in plain.candidate(report, "DeepDive のノート")
+
+
 def test_the_url_in_the_report_has_no_control_characters(conn) -> None:
     """読めなかった URL は、もとの文字列のまま DB にある。"""
     item = mixed.add_item(conn, TARGET)

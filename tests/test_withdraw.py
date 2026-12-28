@@ -581,7 +581,7 @@ def test_the_report_counts_only_the_rows_of_the_target(conn) -> None:
         "    対象 の観点",
         f"  記事 {item} の感想 {AT}",
         "    対象 の感想",
-        "    2 行目 [31m",
+        "    2 行目\\u001b[31m",
         own.splitlines()[6],
         "    対象 の質問",
     ]

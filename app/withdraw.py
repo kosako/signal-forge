@@ -598,16 +598,13 @@ def report(conn: sqlite3.Connection, targets: Targets) -> str:
 
 
 def _urls(conn: sqlite3.Connection, ids: list[int]) -> list[str]:
-    """id だけでは、どの記事かが人にも、書く前の照合(app/withdraw_write.py)にも分からない。
-
-    制御文字は `\\u001b` の形で出し、違う URL が同じ表示にならないようにする。
-    """
+    """id だけでは、どの記事かが人にも、書く前の照合(app/withdraw_write.py)にも分からない。"""
     rows = conn.execute(
         "SELECT id, canonical_url FROM items WHERE id IN (SELECT value FROM json_each(?))"
         " ORDER BY id",
         (json.dumps(ids),),
     )
-    return [f"    {row['id']}: {json.dumps(row['canonical_url'])[1:-1]}" for row in rows]
+    return [f"    {row['id']}: {_visible(row['canonical_url'])}" for row in rows]
 
 
 def _stopped(conn: sqlite3.Connection, targets: Targets) -> list[int]:
@@ -647,7 +644,7 @@ def _notes(
             "Items の、名前が次の形で始まるノート(YYYYMMDD は配信の日付)",
             [f"YYYYMMDD-{item}-" for item in targets.items],
         ),
-        ("DeepDive のノート", [_CONTROL.sub(" ", row["name"]) for row in names if row["name"]]),
+        ("DeepDive のノート", [_visible(row["name"]) for row in names if row["name"]]),
         ("Daily の、次の日のノートにある対象の文", sorted(days | {*mixed.unreadable})),
     ]
 
@@ -659,7 +656,7 @@ def _mixed_texts(changes: list[Change]) -> list[str]:
         places.setdefault(change.where, {}).update(dict.fromkeys(change.texts))
     lines = []
     for where, texts in places.items():
-        lines += [f"  {where}", *(f"    {_CONTROL.sub(' ', text)}" for text in texts)]
+        lines += [f"  {where}", *(f"    {_visible(text)}" for text in texts)]
     return lines
 
 
@@ -682,7 +679,7 @@ def _own_texts(conn: sqlite3.Connection, targets: Targets) -> list[str]:
     for row in rows:
         if row["text"]:
             lines.append(f"  記事 {row['item_id']} の{row['kind']} {row['at'] or ''}".rstrip())
-            lines += [f"    {_CONTROL.sub(' ', line)}" for line in row["text"].splitlines()]
+            lines += [f"    {_visible(line)}" for line in row["text"].split("\n")]
     return lines
 
 
@@ -778,7 +775,7 @@ def _candidates(
         (
             "対象のほかにも証拠がある、今の重点の話題(名前は残す)",
             [
-                f"{row['id']}({_CONTROL.sub(' ', row['name'])})"
+                f"{row['id']}({_visible(row['name'])})"
                 for row in conn.execute("SELECT id, name FROM focus_topics ORDER BY id")
                 if row["id"] in targets.shared_topics
             ],
@@ -818,6 +815,15 @@ def _material_urls(note: str | None) -> set[str] | None:
     section = note.rpartition(f"\n{MATERIALS_HEADING}\n")[2]
     found = [m[1] for m in map(_MATERIAL.fullmatch, section.split("\n")) if m]
     return set(found) if count and len(found) == int(count[1]) else None
+
+
+def _visible(text: str) -> str:
+    """制御文字を `\\u001b` の形にした文。
+
+    違う文が同じ表示になると、書く前の照合(app/withdraw_write.py)が変化を見落とす。
+    """
+    escaped = text.replace("\\", "\\\\")
+    return _CONTROL.sub(lambda match: f"\\u{ord(match[0]):04x}", escaped)
 
 
 def _join(values: Iterable[object]) -> str:
