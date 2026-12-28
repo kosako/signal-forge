@@ -52,6 +52,26 @@ def record_reaction(
     return Reaction("recorded", digest_date) if cursor.rowcount == 1 else Reaction("repeated")
 
 
+def mark_useful(conn: sqlite3.Connection, item_id: int) -> bool:
+    """「気になる」(ADR 0008 の決定 7)。👍 として記録する。配信していない記事なら False。
+
+    最新の反応が 👍 か 🔖 なら書かない。🔖 は「気になる」より強い印で、👍 を重ねると、夜の一覧と
+    追い掛けから外れてしまう。
+    呼び出し側のトランザクションの中で呼ぶ(最新の確認と記録の間に、別の反応が入らない)。
+    """
+    if _digest_date_of_item(conn, item_id) is None:
+        return False
+    latest = conn.execute(
+        "SELECT value FROM signals WHERE kind = 'reaction' AND item_id = ?"
+        " ORDER BY created_at DESC, id DESC LIMIT 1",
+        (item_id,),
+    ).fetchone()
+    if latest is not None and latest["value"] in ("useful", "dig"):
+        return True
+    record_reaction(conn, item_id, "useful")
+    return True
+
+
 def _digest_date_of_item(conn: sqlite3.Connection, item_id: int) -> str | None:
     """item が配信された digest_date(帰属検証を兼ねる。設計 04 §3 / 01 §7)。
 

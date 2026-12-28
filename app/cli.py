@@ -22,7 +22,8 @@ app = typer.Typer(
 )
 
 reader_app = typer.Typer(
-    help="外のアプリへ渡す JSON を出す(読取専用。ADR 0008)。", no_args_is_help=True
+    help="外のアプリと JSON をやり取りする(list と get は読取専用、apply は DB に書く。ADR 0008)。",
+    no_args_is_help=True,
 )
 app.add_typer(reader_app, name="reader")
 
@@ -810,6 +811,37 @@ def reader_get_command(
     from app.reader_list import reader_get
 
     _echo_reader_json(config_dir, lambda conn, config: reader_get(conn, config, ids))
+
+
+@reader_app.command(name="apply")
+def reader_apply_command(
+    ctx: typer.Context,
+    operations: typer.FileText = typer.Argument(
+        metavar="FILE", encoding="utf-8", help="操作の一覧の JSON(- なら標準入力)"
+    ),
+    config_dir: Path = typer.Option(DEFAULT_CONFIG_DIR, help="config.toml / .env の置き場"),
+) -> None:
+    """外のアプリの操作をまとめて受け取り、1 件ずつの結果を JSON で出す(GH#824・設計 07 §11)。"""
+    import json
+
+    from app.config import load_config
+    from app.reader_apply import parse_operations, reader_apply
+
+    try:
+        parsed = parse_operations(operations.read())
+    except ValueError as e:
+        typer.echo(f"操作の一覧を読めない({e})", err=True)
+        raise typer.Exit(code=2) from None
+    config = load_config(config_dir)
+    conn = _open_db(ctx, config)
+    try:
+        result = reader_apply(conn, config, parsed)
+    except sqlite3.OperationalError as e:
+        typer.echo(f"途中で止まった({e})。同じ入力でやり直せば、残りが進む", err=True)
+        raise typer.Exit(code=1) from None
+    finally:
+        conn.close()
+    typer.echo(json.dumps(result))
 
 
 def _echo_reader_json(

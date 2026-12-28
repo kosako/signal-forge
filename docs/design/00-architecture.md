@@ -55,6 +55,7 @@ app/
                   #   と kept(⭐ 保存版の一覧。GH#757)
                   #   と withdraw(取り下げの対象と候補。--write で文を消す。GH#768)
                   #   と reader list / get(外のアプリへ渡す一覧と全文。GH#763・GH#765)
+                  #   / apply(外のアプリの操作を受け取る。GH#824)
                   #   poll = 受信デーモン(long polling 常駐+内蔵タイマー)
                   #   answer = 深掘りカードへの質問に答える(通常は poller が起動。GH#126)
                   #   doctor は --purge(期限切れ削除の単独実行)/ --cost(コスト集計の単発表示)を持つ
@@ -123,6 +124,7 @@ app/
   item_feedback.py  # 記事への反応と感想の受け付け(GH#823。DB だけを使う)
   keep_list.py    # ⭐ 保存版の一覧(intel kept。読み取りだけ)
   reader_list.py  # 外のアプリへ渡す一覧と全文の JSON(intel reader。読み取りだけ。設計 07)
+  reader_apply.py  # 外のアプリの操作の受け付け(intel reader apply。GH#824。設計 07 §11)
   note_body.py    # ノートの前後に付ける決まった文と、それを除いた本文(作る側と渡す側が共用)
   note_import.py  # これまでの深掘りの解説を vault から DB へ取り込む(1 回だけ手で動かす。GH#764)
   withdrawals.py  # 取り下げた記事と調査を見分ける SQL の条件(一覧や材料を毎回選ぶ所が共用。設計 07 §7)

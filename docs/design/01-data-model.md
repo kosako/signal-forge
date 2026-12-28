@@ -34,6 +34,7 @@ dig_backlog_replies                            (未消化一覧へのリプラ�
 read_confirm_messages                          (週 1 回の読んだのまとめ確認の message_id と載せた item。GH#399)
 dig_dismissals                                 (深掘りカードと夜の一覧の行の 👎 不要で未消化一覧から外した item。GH#403 / GH#409)
 processed_callbacks                            (処理済み callback の id。GH#654)
+reader_operations                              (外のアプリから受け取った操作の id と結果。GH#824)
 dig_discussions ──> dig_results                (深掘りカードの 💬 話す で開いた議論。GH#407)
 digests ──(item_ids JSON)──> items             (結合表なし。json_each で展開)
 digests 1 ──< digest_messages >── items        (送信済み Telegram message_id。部分再送・リプライの帰属用)
@@ -409,7 +410,7 @@ collect と extraction は DB 経由でのみ受け渡す(設計 00 §3)ため�
 | `reaction` | `useful`(👍)/ `dig`(🔖)/ `known`(✅)/ `noise`(👎) | 必須 | そのアイテムを配信した digest_date |
 | `survey_patrol` | `yes` / `no`(巡回した?) | NULL | 質問対象日。翌日 12:00 JST までの遅延回答も対象日に帰属(夜アンケートは 2026-11-22 で送るのをやめたので、その日までの質問の答えだけ。GH#440) |
 | `survey_read_min` | 分数の整数文字列 | NULL | 同上 |
-| `followup_dig` | `yes` / `no`(深掘りした?) | 必須(🔖済みアイテム。take の記録では 🔖 の無い深掘りアイテムも) | 🔖 の reaction と同じ日(そのアイテムを配信した digest_date。KPI 06 の帰属)。**MVP で送信・記録する**(🔖 を押した翌日の夜に追い掛け1通。押した日は reaction の created_at を JST に直した日付で決め、配信日の signal_date では決めない。過去の digest に後から付けた 🔖 も追い掛けるため。GH#226。設計 04 §4。フェーズ2境界の「50%深掘り」判定に必要)。深掘りカードへの take(GH#106)と、カードの ✅ 読んだ(GH#398)でも `yes` を記録する(読んだを取り消すと `no`)。🔖 の無いアイテムは take の日・押した日(KPI 06 の分子には入れない) |
+| `followup_dig` | `yes` / `no`(深掘りした?) | 必須(🔖済みアイテム。take の記録では 🔖 の無い深掘りアイテムも。`intel reader apply` の読んだでは、一覧に出ているどの記事も) | 🔖 の reaction と同じ日(そのアイテムを配信した digest_date。KPI 06 の帰属)。**MVP で送信・記録する**(🔖 を押した翌日の夜に追い掛け1通。押した日は reaction の created_at を JST に直した日付で決め、配信日の signal_date では決めない。過去の digest に後から付けた 🔖 も追い掛けるため。GH#226。設計 04 §4。フェーズ2境界の「50%深掘り」判定に必要)。深掘りカードへの take(GH#106)と、カードの ✅ 読んだ(GH#398)でも `yes` を記録する(読んだを取り消すと `no`)。外のアプリの読んだ・未読に戻す(GH#824。設計 07 §11)でも `yes` / `no` を記録する。🔖 の無いアイテムは take の日・押した日・操作を実行した日(どれも JST の暦日。KPI 06 の分子には入れない) |
 
 - `callback_id`(migration 053)は NULL 可の列。受信デーモンが反応・夜アンケート・追い掛けの callback を記録するとき、その callback の id を入れる。NULL でない値だけ一意とし、同じ callback の再配達では行を足さない。既存行と callback 以外からの記録は NULL のまま。
 - 同一アイテムへの再タップは行を追加し、**集計は created_at 最新の行を採用**(同じ秒は id の大きい方。未消化 🔖 一覧が見る `followup_dig` も最新の行。GH#195)。理由: 上書きせず履歴を残すと、👍校正(遅延スポットチェック)の乖離分析材料になる。
@@ -499,6 +500,7 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
   - `translation_ja` は送る前に記帳し、送信に失敗しても LLM を呼び直さない。`sent_parts` は送り終えた通数で、途中で送れなくなったら続きから送る。`sent_at` は和訳か、作れなかった知らせを送り終えた時刻
   - `translated_at` は訳した時刻。同じ記事のほかの依頼や深掘りの対訳を使い回したときは、元の時刻を写す。使い回しで、§6 の削除ジョブが消す時期を延ばさないため
 - `item_keeps`(migration 060。GH#757)= 「⭐ 保存版」にした記事(設計 06 §11)。`item_id`(主キー。1 つの記事に 1 行)と `kept_at`(保存版にした時刻)を持つ。朝の記事・深掘りカード・追い掛けのどのメッセージから押しても同じ行になり、外すと行を消す。`signals` には書かないので、KPI、ソースの健康診断、今の重点、週の仮説の問いには影響しない。期限は無く、削除ジョブ(§6)の対象にしない
+- `reader_operations`(migration 067。GH#824)= 外のアプリから受け取った操作の結果(設計 07 §11)。`operation_id`(主キー。相手が付けた id)・`kind`(操作の種類)・`refused_reason`(断った理由。受け付けたなら NULL)・`processed_at` を持つ。操作の書き込みと同じトランザクションで入れ、同じ id が 2 度届いたら、実行せずにこの結果を返す。どの記事への操作かと、利用者の文は入れない。期限は無く、削除ジョブ(§6)の対象にしない。消すと、遅れて届いた同じ操作をもう一度実行するため
 - sources の行 `hn:focus`(GH#433 の 5 本目)= 今の重点の検索の語で Hacker News を検索した記事の帰属先(設計 02 §6)。type は rss(本文の抽出・保存の期間・ノートへの書き出しが RSS の記事と同じ)、config は `{"mode": "hn_focus"}`、enabled=0(collect の段では回さない。`x:bookmark` と同じ)。migration は無く、focus_collect 段が初めて走るときに作る。同じ名前で別の形の行があれば、記事を混ぜずに段の失敗にする
 
 ## 8. digests
