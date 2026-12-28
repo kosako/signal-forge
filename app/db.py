@@ -52,6 +52,12 @@ def _prepare_private_file(path: Path) -> None:
     _restrict_mode(path, 0o600)
 
 
+def _restrict_files(db_path: Path) -> None:
+    _restrict_mode(db_path.parent, 0o700)
+    for suffix in ("", "-wal", "-shm", ".bak", ".bak.retry"):
+        _restrict_mode(db_path.with_name(db_path.name + suffix), 0o600)
+
+
 def connect(db_path: Path, *, create: bool = True) -> sqlite3.Connection:
     """PRAGMA を一元設定した接続を返す(設計 01 §1)。
 
@@ -60,13 +66,13 @@ def connect(db_path: Path, *, create: bool = True) -> sqlite3.Connection:
     """
     if create:
         db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _restrict_mode(db_path.parent, 0o700)
-    if create:
         _prepare_private_file(db_path)
-    for suffix in ("", "-wal", "-shm", ".bak", ".bak.retry"):
-        _restrict_mode(db_path.with_name(db_path.name + suffix), 0o600)
-    name = db_path if create else f"{db_path.absolute().as_uri()}?mode=rw"
-    conn = sqlite3.connect(name, uri=not create, autocommit=True)
+        _restrict_files(db_path)
+        conn = sqlite3.connect(db_path, autocommit=True)
+    else:
+        uri = f"{db_path.absolute().as_uri()}?mode=rw"
+        conn = sqlite3.connect(uri, uri=True, autocommit=True)
+        _restrict_files(db_path)  # 開けた後。DB でないものの権限は変えない
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")

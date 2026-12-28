@@ -678,6 +678,12 @@ def test_a_digest_that_was_never_sent_can_have_a_daily_note(conn) -> None:
     assert candidate(render_withdraw(conn, [], [item]), "Daily の") == DAY
 
 
+def test_the_report_asks_to_search_the_vault_as_well(conn) -> None:
+    """送る前に作り直した配信の Daily は、DB から日付が分からない。"""
+    report = render_withdraw(conn, [], [add_item(conn, "対象")])
+    assert "記事の id、URL、話題の名前でも vault を探す\n" in report
+
+
 def test_a_card_from_before_a_forced_rebuild_is_still_in_the_daily_note(conn) -> None:
     item, other = add_item(conn, "対象"), add_item(conn, "ほか")
     later = add_digest(conn, [other], day="2026-12-21")

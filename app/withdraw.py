@@ -579,6 +579,9 @@ def report(conn: sqlite3.Connection, targets: Targets) -> str:
     ]
     lines += [f"  {label}: {_join(found)}" for label, found in _notes(conn, targets, mixed)]
     lines += [
+        # 朝の処理は、送る前にノートを書く。送る前に作り直すと、前の世代は DB に残らない
+        "  送る前に作り直した配信の Daily は、日付が出ないことがある。"
+        "記事の id、URL、話題の名前でも vault を探す",
         "",
         "候補(自動では対象にしない。当たるものは --item・--investigation・--week で足す)",
     ]

@@ -107,6 +107,11 @@ def test_connect_without_create_opens_only_an_existing_db(tmp_path: Path) -> Non
     with pytest.raises(sqlite3.OperationalError):
         connect(db_path, create=False)
     assert list(tmp_path.iterdir()) == []
+    db_path.mkdir(mode=0o755)  # DB を動かした後の場所に、別のものがある
+    with pytest.raises(sqlite3.OperationalError):
+        connect(db_path, create=False)
+    assert db_path.stat().st_mode & 0o777 == 0o755
+    db_path.rmdir()
     connect(db_path).close()
     db_path.chmod(0o644)
     conn = connect(db_path, create=False)
