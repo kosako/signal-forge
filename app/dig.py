@@ -651,13 +651,13 @@ def request_dig_now(
     if is_withdrawn_item(conn, item_id):
         return "duplicate" if telegram and waiting else "withdrawn"
     outside = _outside_status(conn, item_id)
-    # 外のアプリの依頼が待っているか作っている途中なら、前に作ったカードを送らずに、合流する
-    joins = outside in ("requested", "running")
+    # 待っているか作っている途中の依頼があれば、前に作ったカードを送らずに、合流する
+    joins = waiting or outside in ("requested", "running")
     if (
         telegram
         and status != "queued"
         and not joins
-        and _send_outside_card(conn, item_id, callback_id)
+        and _send_outside_card(conn, item_id, callback_id, same_angle=True)
     ):
         return "unsent"
     if status == "done":
@@ -670,7 +670,7 @@ def request_dig_now(
         )
         return "running" if queue["now_started_at"] is not None else "pending"
     if dug_on(conn, item_id, day):
-        sent = telegram and _send_outside_card(conn, item_id, callback_id)
+        sent = telegram and _send_outside_card(conn, item_id, callback_id, same_angle=False)
         return "unsent" if sent else "dug_today"
     # 本文が消えた記事も、リンク先から取り直せるなら受け付ける(`intel dig-now` が取り直す。GH#446)
     # 作っている途中の記事なら、本文がその間に消えていても、できたもので依頼に応える(GH#828)
@@ -707,20 +707,28 @@ def request_dig_now(
     return "accepted"
 
 
-def _send_outside_card(conn: sqlite3.Connection, item_id: int, callback_id: str | None) -> bool:
+def _send_outside_card(
+    conn: sqlite3.Connection, item_id: int, callback_id: str | None, *, same_angle: bool
+) -> bool:
     """最後の深掘りが外のアプリの依頼だけで作ったものなら、カードを送る側に変える。
 
-    押した callback の id も残す。残さないと、パス済みの記事への再配達が新しい依頼になる。
+    same_angle なら、キューの行と同じ観点で掘ったものだけを送る(後から別の観点を指定した記事は、
+    その観点で掘る)。このときパス済みの行は done にする(⚡ でパスは取り消され、このカードで
+    満たされる)。今日もう掘った記事では、観点が違っても今日のカードを送り、行の状態は変えない。
+    押した callback の id も残し、再配達を新しい依頼にしない。
     """
     changed = conn.execute(
         "UPDATE dig_results SET telegram = 1 WHERE telegram = 0 "
-        "AND id = (SELECT max(id) FROM dig_results WHERE item_id = ?)",
-        (item_id,),
+        "AND id = (SELECT max(id) FROM dig_results WHERE item_id = ?) "
+        "AND (NOT ? OR angle IS (SELECT angle FROM dig_queue WHERE item_id = dig_results.item_id))",
+        (item_id, same_angle),
     ).rowcount
     if changed == 0:
         return False
     conn.execute(
-        "UPDATE dig_queue SET now_callback_id = ? WHERE item_id = ?", (callback_id, item_id)
+        "UPDATE dig_queue SET now_callback_id = ?, status = iif(?, 'done', status) "
+        "WHERE item_id = ?",
+        (callback_id, same_angle, item_id),
     )
     return True
 
@@ -1018,12 +1026,16 @@ def close_failed_dig(
 ) -> bool:
     """作れなかった記事を待っている依頼を、両方とも閉じる(GH#828)。⚡ を閉じたら True。
 
+    作っている間に本人がパスした ⚡ は、明朝へ回さずに作り始めた印だけを消す(戻り値は False)。
+    印を残すと、朝の選定がこの行を選ばず、次の実行が、後から来た外のアプリの依頼まで閉じる。
     1 つのトランザクションで行う。片方だけ閉じて止まると、残った ⚡ を次の実行が作り直す。
     """
     conn.execute("BEGIN IMMEDIATE")
     try:
         fail_outside_request(conn, item_id, failure)
         closed = close_now_request(conn, item_id, now_started_at, to_morning=to_morning)
+        if not closed and to_morning:
+            close_now_request(conn, item_id, now_started_at, to_morning=False)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")

@@ -587,10 +587,6 @@ def _run_dig_now_locked(
             )
             _notify_now(config, api, logger, run_id, _NOW_FAILED.format(item_id=item_id))
             failures.append(f"item {item_id}: 前の実行が途中で止まった(明朝に回した)")
-        else:
-            # 作っている間に本人がパスした(依頼は取り消し済み)。作り始めた印だけを消す。残すと、
-            # 指定し直しても朝の選定がこの行を選ばない
-            close_now_request(conn, item_id, started_at, to_morning=False)
     for item_id in interrupted_outside_requests(conn):
         # 作っている間に押された ⚡ も、作り直さずに明朝へ回す
         pressed = close_failed_dig(conn, item_id, None, "interrupted", to_morning=True)

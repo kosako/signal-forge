@@ -5213,6 +5213,73 @@ def test_morning_without_candidates_while_an_outside_dig_is_made(conn, config, r
     assert ["今朝の深掘りはありません" in text for _, text in api.sent] == [True] * (not replied)
 
 
+def test_press_after_a_new_angle_and_a_pass_digs_with_the_angle(conn, config) -> None:
+    """アプリの依頼で掘った後に別の観点を指定した記事は、前のカードを送らずに掘り直す。"""
+    item = ja_item(conn)
+    request_outside(conn, config, item)
+    run_dig_now(conn, config, make_factory({}), FakeApi(), logger)
+    conn.execute("UPDATE dig_results SET dig_date = '2026-01-01', note_name = '前のノート'")
+    apply_instructions(conn, [DigInstruction(item, "request", "別の観点")])
+    apply_instructions(conn, [DigInstruction(item, "pass")])
+    assert [press_now(conn, config, item) for _ in range(2)] == ["accepted", "pending"]
+    api = FakeApi()
+    run_dig_now(conn, config, make_factory({}), api, logger)
+    [(_, card)] = api.sent
+    assert "観点「別の観点」" in card
+
+
+def test_press_twice_after_passing_a_dug_item(conn, config) -> None:
+    item = ja_item(conn)
+    request_outside(conn, config, item)
+    run_dig_now(conn, config, make_factory({}), FakeApi(), logger)
+    conn.execute("UPDATE dig_results SET dig_date = '2026-01-01'")
+    apply_instructions(conn, [DigInstruction(item, "pass")])
+    assert [press_now(conn, config, item) for _ in range(2)] == ["unsent", "unsent"]
+    assert queue_state(conn, item)["status"] == "done"
+
+
+@pytest.mark.parametrize("angle", [None, "別の観点"])
+def test_press_again_after_passing_a_dig_being_made(conn, config, angle) -> None:
+    """⚡ で作っている間にパスして、もう一度押す。前に作ったカードは送らない。"""
+    item = ja_item(conn)
+    request_outside(conn, config, item)
+    run_dig_now(conn, config, make_factory({}), FakeApi(), logger)
+    conn.execute("UPDATE dig_results SET dig_date = '2026-01-01', note_name = '前のノート'")
+    apply_instructions(conn, [DigInstruction(item, "request", angle)])
+    press_now(conn, config, item)
+    answers = []
+
+    def act() -> None:
+        apply_instructions(conn, [DigInstruction(item, "pass")])
+        answers.append(press_now(conn, config, item))
+
+    api = FakeApi()
+    run_dig_now(conn, config, lambda _effort: DuringDig(act), api, logger)
+    assert answers == ["running"]
+    [(_, card)] = api.sent
+    assert (f"観点「{angle}」" in card) == (angle is not None)
+    sent = conn.execute("SELECT telegram FROM dig_results ORDER BY id")
+    assert [row["telegram"] for row in sent] == [0, 1]
+
+
+def test_outside_request_after_a_passed_press_failed_is_made(conn, config) -> None:
+    """パスした ⚡ の印を残さない。残すと、後から来た依頼まで、作る前に失敗で閉じる。"""
+    item = ja_item(conn)
+    press_now(conn, config, item)
+    request_outside(conn, config, item)
+    engine = DuringDig(
+        lambda: apply_instructions(conn, [DigInstruction(item, "pass")]), fail_for={"DigDraft"}
+    )
+    api = FakeApi()
+    with pytest.raises(DigError, match="1 件失敗"):
+        run_dig_now(conn, config, lambda _effort: engine, api, logger)
+    row = queue_state(conn, item)
+    assert (row["status"], row["now_started_at"]) == ("passed", None) and api.sent == []
+    assert request_outside(conn, config, item) == "accepted"
+    assert run_dig_now(conn, config, make_factory({}), api, logger) is True
+    assert outside_state(conn, item) == ("done", None)
+
+
 def test_settling_an_outside_dig_closes_the_press_of_another_angle(conn) -> None:
     item = ja_item(conn)
     enqueue(conn, item, angle="別の観点", requested_at="2026-12-01T00:00:00Z")
@@ -5247,6 +5314,7 @@ def test_redelivered_press_after_passing_a_dug_item(conn, config) -> None:
     def press() -> str:
         return request_dig_now(conn, config, item, "2099-01-01", "same", from_backlog=False)
 
+    conn.execute("UPDATE dig_queue SET now_callback_id = '前に押した id'")
     assert [press(), press()] == ["unsent", "duplicate"]
 
 
