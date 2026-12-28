@@ -2641,8 +2641,12 @@ def test_refused_card_button_does_not_look_up_the_past_request(
 ) -> None:
     # 断る理由が決まった後の照会で失敗して、理由の代わりに押し直しを頼まない
     item_id, dig_id = add_dig_card(conn)
-    enqueue = "INSERT INTO dig_questions (dig_result_id, question, question_message_id)"
-    conn.execute(f"{enqueue} VALUES (?, '今日の 1 件目', 80)", (dig_id,))
+    now = datetime(2026, 12, 29, 3, 0, tzinfo=UTC)
+    conn.execute(
+        "INSERT INTO dig_questions (dig_result_id, question, question_message_id, created_at) "
+        "VALUES (?, '今日の 1 件目', 80, '2026-12-29T03:00:00Z')",
+        (dig_id,),
+    )
     if withdrawn:
         conn.execute("INSERT INTO withdrawals (kind, ref_id) VALUES ('item', ?)", (item_id,))
 
@@ -2652,7 +2656,7 @@ def test_refused_card_button_does_not_look_up_the_past_request(
     monkeypatch.setattr(poller_dig_cards, "failed_request_notice", unreadable)
     api = FakeApi([[dig_button(dig_id, "s")]])
 
-    poll_once(conn, answer_config(tmp_path, cap=cap), api, logger)
+    poll_once(conn, answer_config(tmp_path, cap=cap), api, logger, now_fn=lambda: now)
 
     assert api.answered == [("cb1", answer)]
 
