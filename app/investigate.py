@@ -958,21 +958,21 @@ def _material_block(material: Material, limit: int, nonce: str) -> str:
     番号・種別・媒体は囲みの始まりの行に置き、材料の書き手が決められる題と本文からは作れない
     ようにする(題と日時は別の行。設計 06 §9)。
     """
-    head = "\n".join(
-        [
-            f"<<<DATA-{nonce} [{material.number}] 種別: {_KIND_LABELS[material.kind]}"
-            f" | 媒体: {sanitize(material.host, 100, nonce) or '(不明)'}",
-            f"題: {sanitize(material.title, 200, nonce) or '(なし)'}",
-            f"日時: {sanitize(material.published_at, 30, nonce) or '(不明)'}",
-        ]
-    )
     body = material.body
     # 切り詰めてから除去する(深掘りの本文と同じ順。除去で範囲がずれない)
     if len(body) > limit:
         text = sanitize_body(body[:limit], nonce) + "\n(…以降は長さ上限で切り詰め)"
     else:
         text = sanitize_body(body, nonce) or "(本文なし)"
-    return f"{head}\n本文:\n{text}\nDATA-{nonce}>>>"
+    host = sanitize(material.host, 100, nonce) or "(不明)"
+    fields = (
+        f"[{material.number}] 種別: {_KIND_LABELS[material.kind]} | 媒体: {host}\n"
+        f"題: {sanitize(material.title, 200, nonce) or '(なし)'}\n"
+        f"日時: {sanitize(material.published_at, 30, nonce) or '(不明)'}\n"
+        f"本文:\n{text}"
+    )
+    # 除去で前後の字がつながり、nonce がまた現れることがある。囲みを付ける前に残りを空白にする
+    return f"<<<DATA-{nonce} {fields.replace(nonce, ' ')}\nDATA-{nonce}>>>"
 
 
 def clean_draft(draft: InvestigationDraft, materials: list[Material]) -> InvestigationDraft:
