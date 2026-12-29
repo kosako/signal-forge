@@ -50,7 +50,7 @@ from app.note_body import MATERIALS_HEADING, md_url
 from app.prompting import fill_template, load_writing_guide, sanitize, sanitize_body
 from app.withdrawals import is_withdrawn_url
 
-PROMPT_VERSION = "investigate-v002"
+PROMPT_VERSION = "investigate-v003"
 QUERY_PROMPT_VERSION = "investigate-query-v001"  # 検索の語を作る(GH#415 の 2 本目)
 _PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
@@ -195,7 +195,7 @@ class InvestigationReaction(BaseModel):
 
 
 class InvestigationDraft(BaseModel):
-    """LLM の出力(prompts/investigate-v002.md)。上限は暴走の歯止めで、表示の上限は別に切る。"""
+    """LLM の出力(prompts/investigate-v003.md)。上限は暴走の歯止めで、表示の上限は別に切る。"""
 
     title_ja: str = Field(max_length=500)
     what_happened: str = Field(max_length=4000)
@@ -943,7 +943,7 @@ def build_prompt(config: Config, request: InvestigationRequest, materials: list[
             "writing_guide": load_writing_guide(),  # 信頼される側(囲みの外。GH#381)
             "label": sanitize(request.label, 100, nonce),
             "summary": sanitize(request.summary, 300, nonce),
-            "materials": "\n---\n".join(
+            "materials": "\n\n".join(
                 _material_block(m, config.investigate.source_max_chars, nonce) for m in materials
             ),
             "schema": json.dumps(InvestigationDraft.model_json_schema(), ensure_ascii=False),
@@ -953,10 +953,15 @@ def build_prompt(config: Config, request: InvestigationRequest, materials: list[
 
 
 def _material_block(material: Material, limit: int, nonce: str) -> str:
-    head = " | ".join(
+    """材料 1 件を、nonce の付いた行で囲む。
+
+    番号・種別・媒体は囲みの始まりの行に置き、材料の書き手が決められる題と本文からは作れない
+    ようにする(題と日時は別の行。設計 06 §9)。
+    """
+    head = "\n".join(
         [
-            f"[{material.number}] 種別: {_KIND_LABELS[material.kind]}",
-            f"媒体: {sanitize(material.host, 100, nonce) or '(不明)'}",
+            f"<<<DATA-{nonce} [{material.number}] 種別: {_KIND_LABELS[material.kind]}"
+            f" | 媒体: {sanitize(material.host, 100, nonce) or '(不明)'}",
             f"題: {sanitize(material.title, 200, nonce) or '(なし)'}",
             f"日時: {sanitize(material.published_at, 30, nonce) or '(不明)'}",
         ]
@@ -967,7 +972,7 @@ def _material_block(material: Material, limit: int, nonce: str) -> str:
         text = sanitize_body(body[:limit], nonce) + "\n(…以降は長さ上限で切り詰め)"
     else:
         text = sanitize_body(body, nonce) or "(本文なし)"
-    return f"{head}\n本文:\n{text}"
+    return f"{head}\n本文:\n{text}\nDATA-{nonce}>>>"
 
 
 def clean_draft(draft: InvestigationDraft, materials: list[Material]) -> InvestigationDraft:
