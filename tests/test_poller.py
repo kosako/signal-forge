@@ -12,7 +12,7 @@ import pytest
 from app import dig_answer, item_feedback
 from app.config import Config, DigConfig, ObsidianConfig, TelegramConfig
 from app.db import apply_migrations, connect
-from app.delivery import poller_dig_cards, poller_messages
+from app.delivery import poller, poller_dig_cards, poller_messages
 from app.delivery.poller import (
     NO_URL_GUIDE,
     OFFSET_KEY,
@@ -737,15 +737,6 @@ def test_non_owner_message_discarded_without_reply(conn, tmp_path) -> None:
     )
 
 
-def test_message_with_malformed_chat_still_ingests(conn, tmp_path) -> None:
-    update = make_message_update("https://example.com/a")
-    update["message"]["chat"] = "broken"
-    api = FakeApi([[update]])
-    poll_once(conn, make_config(tmp_path), api, logger)
-    assert len(manual_items(conn)) == 1  # 投入は成立、返信のみ skip
-    assert api.sent == []
-
-
 def test_update_failure_does_not_kill_batch(conn, tmp_path) -> None:
     a = add_item(conn, "https://a/1")
     b = add_item(conn, "https://a/2")
@@ -1026,8 +1017,12 @@ def test_get_updates_api_payload_and_response() -> None:
     assert seen[0]["timeout"] == str(LONG_POLL_S)
     assert seen[0]["offset"] == "42"
     assert updates == [{"update_id": 1}, {"update_id": 2}]
-    api.get_updates(43, timeout=5)
-    assert seen[1] == {"timeout": "5", "offset": "43"}
+    # 受け取る種類は、処理する 2 つだけ
+    kinds = '["message", "callback_query"]'
+    assert seen[0]["allowed_updates"] == kinds
+    assert "limit" not in seen[0]
+    api.get_updates(43, timeout=5, limit=1)
+    assert seen[1] == {"timeout": "5", "offset": "43", "limit": "1", "allowed_updates": kinds}
     assert read_timeouts == [LONG_POLL_S + 10, 15]
 
 
@@ -1061,7 +1056,7 @@ def test_invalid_get_updates_does_not_advance_offset_or_success_time(
         )
 
     assert sleeps == [RECONNECT_BACKOFF_S, RECONNECT_BACKOFF_S]
-    assert get_state(conn, OFFSET_KEY) is None
+    assert saved_offset(conn) is None
     assert get_state(conn, poller.POLLER_LAST_OK_KEY) is None
     assert "getUpdates の応答に不正な update がある" in caplog.text
 
@@ -2055,22 +2050,167 @@ def test_reply_with_malformed_reply_to_is_url_flow(conn, tmp_path) -> None:
     assert api.sent == [(CHAT_ID, NO_URL_GUIDE), (CHAT_ID, NO_URL_GUIDE)]
 
 
-def test_reply_in_other_chat_not_matched_to_dm_ledger(conn, tmp_path) -> None:
-    # message_id は chat 単位(Codex must): owner が別チャットで同じ message_id に
-    # 返信しても、owner DM の台帳と突合してはならない(誤記帳防止)→ 従来 URL フロー
+@pytest.mark.parametrize("chat", [{"id": CHAT_ID + 1}, {"id": str(CHAT_ID)}, {}, "broken"])
+def test_message_outside_the_delivery_chat_is_dropped(conn, tmp_path, caplog, chat) -> None:
+    # 本人の発言でも、設定した配信先の chat でなければ、感想・URL のどちらも受け付けず返信もしない
     add_delivered_item(conn, "https://a/article", message_id=500)
-    update = make_reply_update("グループでの感想", 500)
-    update["message"]["chat"] = {"id": CHAT_ID + 1}  # owner DM 以外の chat
-    with_url = make_reply_update("グループから https://example.com/g", 500, update_id=2)
-    with_url["message"]["chat"] = {"id": CHAT_ID + 1}
-    api = FakeApi([[update, with_url]])
-    poll_once(conn, make_config(tmp_path), api, logger)
+    updates = [
+        make_reply_update("別の chat での感想", 500, update_id=1),
+        make_reply_update("別の chat から https://example.com/g", 500, update_id=2),
+        make_message_update("https://example.com/h", update_id=3),
+    ]
+    for update in updates:
+        update["message"]["chat"] = chat
+    api = FakeApi([updates])
+    with caplog.at_level("WARNING"):
+        poll_once(conn, make_config(tmp_path), api, logger)
 
     assert conn.execute("SELECT count(*) FROM item_notes").fetchone()[0] == 0
-    assert api.sent[0] == (CHAT_ID + 1, NO_URL_GUIDE)
-    # 従来の URL 投入フローへ正しくフォールスルーする(感想扱いで握られない)
+    assert manual_items(conn) == []
+    assert api.sent == []
+    assert caplog.messages == ["配信先でない chat の message を破棄"] * 3
+    assert saved_offset(conn) == "4"  # 破棄しても先へ進む
+
+
+def test_boolean_chat_id_is_not_the_delivery_chat(conn, tmp_path) -> None:
+    # True は 1 と等しいので、型まで見ないと、番号が 1 の配信先と取り違える
+    config = make_config(tmp_path)
+    config = replace(config, telegram=replace(config.telegram, owner_chat_id=1))
+    update = make_message_update("https://example.com/h", update_id=3)
+    for chat_id, count in ((True, 0), (1, 1)):
+        update["message"]["chat"] = {"id": chat_id}
+        api = FakeApi([[update]])
+        poll_once(conn, config, api, logger)
+        assert (len(manual_items(conn)), len(api.sent)) == (count, count)
+
+
+def big_updates(count: int, size: int) -> list[dict]:
+    """1 件あたり size 文字ほどの、処理しない種類の update。"""
+    return [{"update_id": n, "poll": {"id": "x" * size}} for n in range(1, count + 1)]
+
+
+def telegram_server(
+    updates: list[dict], seen: list[dict], *, broken: list[bytes] | None = None
+) -> TelegramApi:
+    """offset と limit を Telegram と同じに扱い、本文を少しずつ送る、HTTP の応答まで通す API。
+
+    broken は、先に返す応答の本文(エラーの応答など)。
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        query = dict(httpx.QueryParams(request.content.decode()))
+        seen.append({**query, "read": request.extensions["timeout"]["read"]})
+        if broken:
+            body = broken.pop(0)
+        else:
+            waiting = [u for u in updates if u["update_id"] >= int(query.get("offset", 0))]
+            result = waiting[: int(query.get("limit", 100))]
+            body = json.dumps({"ok": True, "result": result}).encode()
+        parts = (body[i : i + 100] for i in range(0, len(body), 100))
+        return httpx.Response(200, content=parts)
+
+    return TelegramApi("tok", transport=httpx.MockTransport(handler), sleep=lambda _s: None)
+
+
+def test_oversized_response_is_received_one_by_one(conn, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("app.http.MAX_RESPONSE_BYTES", 1000)
+    seen: list[dict] = []
+    poller._save_offset(conn, 1)
+    api = telegram_server(big_updates(3, 400), seen)
+    succeeded: list[int] = []
+    for _ in range(3):
+        poll_once(
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            on_get_updates_success=lambda: succeeded.append(1),
+        )
+    # 3 件は上限を超えるので 1 件だけ取り直し、残りの 2 件は次の周期でまとめて受け取る
+    assert [(q.get("offset"), q.get("limit")) for q in seen] == [
+        ("1", None),
+        ("1", "1"),
+        ("2", None),
+        ("4", None),
+    ]
+    assert saved_offset(conn) == "4"
+    assert len(succeeded) == 3
+    assert conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("offset", [None, 5, 7])
+def test_single_oversized_update_is_recorded_and_skipped(
+    conn, tmp_path, monkeypatch, offset
+) -> None:
+    # 記録する番号は応答の先頭から読む。初回(offset なし)でも、番号が飛んでいても、1 回で次へ進む
+    monkeypatch.setattr("app.http.MAX_RESPONSE_BYTES", 1000)
+    after = make_message_update("https://example.com/after", update_id=8)
+    if offset is not None:
+        poller._save_offset(conn, offset)
+    api = telegram_server([{"update_id": 7, "poll": {"id": "x" * 2000}}, after], [])
+    replies: list[str] = []
+    monkeypatch.setattr(api, "send_message", lambda _chat, text, **_kw: replies.append(text) or 1)
+
+    assert poll_once(conn, make_config(tmp_path), api, logger) == 0
+    assert saved_offset(conn) == "8"
+    row = conn.execute("SELECT * FROM failed_updates").fetchone()
+    assert (row["update_id"], row["update_kind"]) == (7, "other")
+    assert (row["error_class"], row["failure_path"]) == ("OversizedResponseError", "permanent")
+    assert poll_once(conn, make_config(tmp_path), api, logger) == 1  # 次の message は受け取れる
+    assert saved_offset(conn) == "9"
+    assert len(manual_items(conn)) == 1 and len(replies) == 1
+    assert conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        b'{"ok":false,"error_code":500,"description":"',
+        b'{"ok":false,"result":[{"update_id":7,"x":"',
+        b'{"ok":true,"result":[{"message":{},"update_id":7,"x":"',
+        b'{"ok":true,"result":[],"x":[{"update_id":7,"y":"',
+        b'<html>{"ok":true,"result":[{"update_id":7,"x":"',
+    ],
+)
+def test_oversized_response_without_a_readable_update_id_changes_nothing(
+    conn, tmp_path, monkeypatch, head
+) -> None:
+    # どの update を飛ばすかが決まらない応答では、受信位置も失敗の記録も変えない(待つ分を失わない)
+    monkeypatch.setattr("app.http.MAX_RESPONSE_BYTES", 1000)
+    waiting = make_message_update("https://example.com/waiting", update_id=7)
+    poller._save_offset(conn, 7)
+    api = telegram_server([waiting], [], broken=[head + b"x" * 2000] * 2)
+    monkeypatch.setattr(api, "send_message", lambda _chat, _text, **_kw: 1)
+    succeeded: list[int] = []
+
+    def poll() -> int:
+        return poll_once(
+            conn,
+            make_config(tmp_path),
+            api,
+            logger,
+            on_get_updates_success=lambda: succeeded.append(1),
+        )
+
+    with pytest.raises(DeliveryError):  # run_poller が待ってから、同じ所から受け取り直す
+        poll()
+    assert saved_offset(conn) == "7"
+    assert succeeded == []
+    assert conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0] == 0
+    assert poll() == 1
     assert len(manual_items(conn)) == 1
-    assert api.sent[1] == (CHAT_ID + 1, "✅ 1件受け付けました。明朝のダイジェストで分析します")
+
+
+def test_oversized_response_is_retried_with_the_same_timeout(conn, tmp_path, monkeypatch) -> None:
+    # 子に未処理の仕事が残る周期の短い待ちは、取り直しでも保つ
+    monkeypatch.setattr("app.http.MAX_RESPONSE_BYTES", 1000)
+    seen: list[dict] = []
+    api = telegram_server(big_updates(3, 400), seen)
+    poll_once(conn, make_config(tmp_path), api, logger, poll_timeout_s=poller.SHORT_POLL_S)
+    assert [(q["timeout"], q["read"], q.get("limit")) for q in seen] == [
+        ("5", 15, None),
+        ("5", 15, "1"),
+    ]
 
 
 def test_reply_to_header_records_digest_note(conn, tmp_path) -> None:

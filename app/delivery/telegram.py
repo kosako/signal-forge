@@ -35,7 +35,7 @@ from app.config import Config
 from app.deliver_lock import delivery_lock
 from app.dig import items_with_material
 from app.digest.builder import BOOKMARK_SECTION_MAX
-from app.http import FatalError, FetchDeadlineError, request_bounded
+from app.http import FatalError, FetchDeadlineError, ResponseTooLargeError, request_bounded
 from app.item_keep import kept_items
 from app.item_translation_ledger import translatable_items
 from app.language import language_mark
@@ -65,6 +65,11 @@ MAX_RETRIES = 3  # 初回 + リトライ3回(同上)
 MAX_RETRY_AFTER_S = 30  # 429 の待機上限(同上)
 BACKOFF_S = (1.0, 2.0, 4.0)
 LONG_POLL_S = 50  # getUpdates の long polling 秒(設計 05 §8)
+ALLOWED_UPDATES = ["message", "callback_query"]  # 受信デーモンが処理する update の種類
+# getUpdates の成功の応答の先頭。上限を超えて全部は読めない応答から、最初の update の番号だけを取る
+_FIRST_UPDATE = re.compile(
+    rb'\s*\{\s*"ok"\s*:\s*true\s*,\s*"result"\s*:\s*\[\s*\{\s*"update_id"\s*:\s*([0-9]+)\s*[,}]'
+)
 
 # 送信できた message の記帳だけのやり直し(GH#225)。待ちは BACKOFF_S
 RECORD_RETRIES = 3
@@ -139,6 +144,18 @@ class DeliveryError(Exception):
     """配信の失敗(設定不備・API エラー・リトライ上限)。"""
 
 
+class OversizedResponseError(DeliveryError):
+    """Bot API の応答が大きさの上限(app.http.MAX_RESPONSE_BYTES)を超えた。
+
+    first_update_id は、getUpdates の成功の応答の先頭にある update の番号。応答の先頭から読めた
+    ときだけ入る(エラーの応答や、形の違う応答では None)。
+    """
+
+    def __init__(self, message: str, *, first_update_id: int | None = None):
+        super().__init__(message)
+        self.first_update_id = first_update_id
+
+
 class TelegramApi:
     """Bot API の薄いラッパ。テストは transport(httpx.MockTransport)を注入する。"""
 
@@ -197,11 +214,22 @@ class TelegramApi:
             raise DeliveryError(f"getMe の応答形が不正: {type(result).__name__}")
         return result
 
-    def get_updates(self, offset: int | None, *, timeout: int = LONG_POLL_S) -> list[dict]:
-        """getUpdates(long polling。通常 50s。設計 05 §8)。update の list を返す。"""
-        payload: dict[str, object] = {"timeout": timeout}
+    def get_updates(
+        self, offset: int | None, *, timeout: int = LONG_POLL_S, limit: int | None = None
+    ) -> list[dict]:
+        """getUpdates(long polling。通常 50s。設計 05 §8)。update の list を返す。
+
+        受け取る種類は、処理する 2 つ(ALLOWED_UPDATES)に限る。limit は 1 回に受け取る件数で、
+        None なら Telegram の既定(100 件まで)。
+        """
+        payload: dict[str, object] = {
+            "timeout": timeout,
+            "allowed_updates": json.dumps(ALLOWED_UPDATES),
+        }
         if offset is not None:
             payload["offset"] = offset
+        if limit is not None:
+            payload["limit"] = limit
         # read timeout は long poll 秒より長く取る(通常の 30s では poll 中に切れる)
         result = self._post("getUpdates", payload, timeout=timeout + 10)
         if not isinstance(result, list):
@@ -249,6 +277,12 @@ class TelegramApi:
                     deadline_s=request_timeout + 30,
                     clock=self._clock,
                 )
+            except ResponseTooLargeError as e:
+                first = _FIRST_UPDATE.match(e.head)
+                raise OversizedResponseError(
+                    f"Telegram {method} の応答が失敗: {type(e).__name__}",
+                    first_update_id=int(first[1]) if first else None,
+                ) from None
             except (FetchDeadlineError, FatalError) as e:
                 raise DeliveryError(f"Telegram {method} の応答が失敗: {type(e).__name__}") from None
             except httpx.HTTPError as e:
