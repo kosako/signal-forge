@@ -685,6 +685,14 @@ def clean_profile_line(value: str | None) -> str | None:
     return line
 
 
+def is_clean_profile_line(line: str | None) -> bool:
+    """保存してある 1 行が、今の検査をそのまま通るか。案を作るときと足すときに、もう一度確かめる。
+
+    検査が厳しくなる前に保存した行も、画面で見た文と足す文が違うまま足さないため。
+    """
+    return line is not None and clean_profile_line(line) == line
+
+
 def focus_questions(conn: sqlite3.Connection, config: Config, now: datetime) -> list[Question]:
     """今の重点ごとに「来週も重点のままでいい?」を問う(GH#440 の 2 本目。❌ ちがう = 🎯 外す)。
 
@@ -815,7 +823,7 @@ def answer_effect(row: Mapping) -> str | None:
     """答えが次の手になる問いに、送るときに添える 1 行(固定の文言。GH#440 の 2 本目)。"""
     if row["focus_topic_id"] is not None:
         return "❌ ちがう と答えると、この話題を今の重点から外します(🎯 外すと同じ)"
-    if row["profile_line"] and row["kind"] in PROFILE_KINDS:
+    if is_clean_profile_line(row["profile_line"]) and row["kind"] in PROFILE_KINDS:
         return "⭕ そう と答えると、関心のメモに足す 1 行の案を送ります"
     return None
 
@@ -898,7 +906,8 @@ def record_weekly_answer(
                         focus_outcome = "kept"
             section = PROFILE_KINDS.get(known["kind"])
             current_value = value if recorded else previous
-            if current_value == "yes" and known["profile_line"] and section is not None:
+            has_line = section is not None and is_clean_profile_line(known["profile_line"])
+            if current_value == "yes" and has_line:
                 if not duplicate:
                     conn.execute(
                         "INSERT OR IGNORE INTO weekly_profile_proposals "

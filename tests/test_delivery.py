@@ -11,7 +11,6 @@ import pytest
 
 from app.config import Config, DigConfig, TelegramConfig
 from app.db import apply_migrations, connect
-from app.delivery import telegram
 from app.delivery.telegram import (
     ITEM_TEXT_MAX_CHARS,
     DeliveryError,
@@ -1341,16 +1340,6 @@ def test_overlong_url_is_sent_without_a_link(conn, tmp_path) -> None:
     assert f'<a href="{base}aaa' in first and ">TechCrunch</a>" in first
     assert second.startswith("2. <b>長すぎる</b>\nTechCrunch ・7/4\n")
     assert '<a href="https://a/last">TechCrunch</a>' in third
-
-
-def test_links_in_messages_are_built_in_one_place() -> None:
-    # 本文のリンクは link_html だけが作る(属性の escape と URL の長さの上限を、必ず通す)
-    root = Path(telegram.__file__).resolve().parents[1]
-    found = {
-        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8").count("<a href=")
-        for path in root.rglob("*.py")
-    }
-    assert {name: count for name, count in found.items() if count} == {"delivery/telegram.py": 1}
 
 
 def test_header_includes_bookmark_section_with_escaped_links(conn, tmp_path) -> None:

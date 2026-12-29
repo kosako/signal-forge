@@ -481,6 +481,35 @@ def test_card_escapes_and_lists_cited_materials(conn) -> None:
     assert "[4] " in card
 
 
+def test_card_shows_an_overlong_url_as_plain_text(conn) -> None:
+    # 記事も X の投稿も、URL が上限(2,048 字)を超えたら、媒体名と番号の文字だけを出す
+    add_digest(conn, ("A", "a。", [add_item(conn, "https://a.example/1")]))
+    request(conn)
+    claimed = claim_investigation(conn)
+    base = gather_materials(conn, claimed)[0]
+    materials = []
+    for number, (kind, length) in enumerate(
+        [("article", 2048), ("article", 2049), ("searched_post", 2048), ("searched_post", 2049)],
+        start=1,
+    ):
+        url = "https://h.example/".ljust(length, "u")
+        materials.append(replace(base, number=number, kind=kind, host="h.example", url=url))
+    cited = DRAFT.model_copy(
+        update={
+            "what_happened": "起きた[1][2]。",
+            "background": "",
+            "impact": "",
+            "coverage": "",
+            "reactions": [InvestigationReaction(stance="賛成", summary="よい", sources=[3, 4])],
+        }
+    )
+    card = render_card(claimed, clean_draft(cited, materials), materials)
+    assert f'[1] <a href="{materials[0].url}">h.example</a> ' in card
+    assert "\n[2] h.example " in card
+    assert f'X の投稿 <a href="{materials[2].url}">[3]</a> [4]' in card
+    assert card.count("<a href=") == 2
+
+
 def test_card_with_every_field_full_stays_within_telegram_limit(conn) -> None:
     ids = [
         add_item(conn, f"https://{'h' * 60}.{i}.example/" + "p" * 1900, title="😀" * 300)
