@@ -66,6 +66,10 @@ MAX_RETRY_AFTER_S = 30  # 429 の待機上限(同上)
 BACKOFF_S = (1.0, 2.0, 4.0)
 LONG_POLL_S = 50  # getUpdates の long polling 秒(設計 05 §8)
 ALLOWED_UPDATES = ["message", "callback_query"]  # 受信デーモンが処理する update の種類
+# getUpdates の成功の応答の先頭。上限を超えて全部は読めない応答から、最初の update の番号だけを取る
+_FIRST_UPDATE = re.compile(
+    rb'\s*\{\s*"ok"\s*:\s*true\s*,\s*"result"\s*:\s*\[\s*\{\s*"update_id"\s*:\s*([0-9]+)\s*[,}]'
+)
 
 # 送信できた message の記帳だけのやり直し(GH#225)。待ちは BACKOFF_S
 RECORD_RETRIES = 3
@@ -138,7 +142,15 @@ class DeliveryError(Exception):
 
 
 class OversizedResponseError(DeliveryError):
-    """Bot API の応答が大きさの上限(app.http.MAX_RESPONSE_BYTES)を超えた。"""
+    """Bot API の応答が大きさの上限(app.http.MAX_RESPONSE_BYTES)を超えた。
+
+    first_update_id は、getUpdates の成功の応答の先頭にある update の番号。応答の先頭から読めた
+    ときだけ入る(エラーの応答や、形の違う応答では None)。
+    """
+
+    def __init__(self, message: str, *, first_update_id: int | None = None):
+        super().__init__(message)
+        self.first_update_id = first_update_id
 
 
 class TelegramApi:
@@ -263,8 +275,10 @@ class TelegramApi:
                     clock=self._clock,
                 )
             except ResponseTooLargeError as e:
+                first = _FIRST_UPDATE.match(e.head)
                 raise OversizedResponseError(
-                    f"Telegram {method} の応答が失敗: {type(e).__name__}"
+                    f"Telegram {method} の応答が失敗: {type(e).__name__}",
+                    first_update_id=int(first[1]) if first else None,
                 ) from None
             except (FetchDeadlineError, FatalError) as e:
                 raise DeliveryError(f"Telegram {method} の応答が失敗: {type(e).__name__}") from None

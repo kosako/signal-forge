@@ -397,7 +397,7 @@ def poll_once(
         logger.warning(
             "受信の応答が大きさの上限を超えたため 1 件ずつ取り直す", extra={"stage": "poll"}
         )
-        updates = _get_one_update(conn, api, offset, logger)
+        updates = _get_one_update(conn, api, offset, poll_timeout_s, logger)
     if on_get_updates_success is not None:
         on_get_updates_success()
     for update in updates:
@@ -457,27 +457,31 @@ def poll_once(
 
 
 def _get_one_update(
-    conn: sqlite3.Connection, api: TelegramApi, offset: int | None, logger: logging.Logger
+    conn: sqlite3.Connection,
+    api: TelegramApi,
+    offset: int | None,
+    poll_timeout_s: int,
+    logger: logging.Logger,
 ) -> list[dict]:
     """先頭の 1 件だけを取り直す(残りは次の周期で受け取る)。
 
-    1 件でも上限を超えるなら、その update を失敗として記録し、offset を 1 つ進めてから例外を
-    投げ直す(run_poller が待ってから続ける)。中身を読めないので、番号は要求した offset とする。
-    確かめ終えた番号の次なので、まだ処理していない別の update を飛ばすことはない。offset が
-    無ければ番号が分からないので、進めずに投げ直す。
+    1 件でも上限を超えるなら、応答の先頭から読めた番号で失敗を記録し、次の番号へ進める。番号を
+    読めない応答(エラーの応答など)では、どの update を飛ばすかが決まらないので、何も変えずに
+    投げ直す(run_poller が待ってから、同じ所から受け取り直す)。
     """
     try:
-        return api.get_updates(offset, limit=1)
+        return api.get_updates(offset, timeout=poll_timeout_s, limit=1)
     except OversizedResponseError as e:
-        if offset is not None:
-            with db_in_use(conn):
-                _record_failed_update(conn, {}, offset, e, "permanent", logger)
-                _save_offset(conn, offset + 1)
-            logger.error(
-                f"大きさの上限を超える update を飛ばす: update_id={offset}",
-                extra={"stage": "poll"},
-            )
-        raise
+        update_id = e.first_update_id
+        if update_id is None:
+            raise
+        with db_in_use(conn):
+            _record_failed_update(conn, {}, update_id, e, "permanent", logger)
+            _save_offset(conn, update_id + 1)
+        logger.error(
+            f"大きさの上限を超える update を飛ばす: update_id={update_id}", extra={"stage": "poll"}
+        )
+        return []
 
 
 def _record_failed_update(

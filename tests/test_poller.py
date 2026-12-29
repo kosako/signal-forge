@@ -2077,16 +2077,25 @@ def big_updates(count: int, size: int) -> list[dict]:
     return [{"update_id": n, "poll": {"id": "x" * size}} for n in range(1, count + 1)]
 
 
-def telegram_server(updates: list[dict], seen: list[dict]) -> TelegramApi:
-    """offset と limit を Telegram と同じに扱う、HTTP の応答まで通す API。"""
+def telegram_server(
+    updates: list[dict], seen: list[dict], *, broken: list[bytes] | None = None
+) -> TelegramApi:
+    """offset と limit を Telegram と同じに扱い、本文を少しずつ送る、HTTP の応答まで通す API。
+
+    broken は、先に返す応答の本文(エラーの応答など)。
+    """
 
     def handler(request: httpx.Request) -> httpx.Response:
         query = dict(httpx.QueryParams(request.content.decode()))
-        seen.append(query)
-        waiting = [u for u in updates if u["update_id"] >= int(query.get("offset", 0))]
-        return httpx.Response(
-            200, json={"ok": True, "result": waiting[: int(query.get("limit", 100))]}
-        )
+        seen.append({**query, "read": request.extensions["timeout"]["read"]})
+        if broken:
+            body = broken.pop(0)
+        else:
+            waiting = [u for u in updates if u["update_id"] >= int(query.get("offset", 0))]
+            result = waiting[: int(query.get("limit", 100))]
+            body = json.dumps({"ok": True, "result": result}).encode()
+        parts = (body[i : i + 100] for i in range(0, len(body), 100))
+        return httpx.Response(200, content=parts)
 
     return TelegramApi("tok", transport=httpx.MockTransport(handler), sleep=lambda _s: None)
 
@@ -2117,14 +2126,49 @@ def test_oversized_response_is_received_one_by_one(conn, tmp_path, monkeypatch) 
     assert conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0] == 0
 
 
-def test_single_oversized_update_is_recorded_and_skipped(conn, tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("offset", [None, 5, 7])
+def test_single_oversized_update_is_recorded_and_skipped(
+    conn, tmp_path, monkeypatch, offset
+) -> None:
+    # 記録する番号は応答の先頭から読む。初回(offset なし)でも、番号が飛んでいても、1 回で次へ進む
     monkeypatch.setattr("app.http.MAX_RESPONSE_BYTES", 1000)
-    updates = [
-        {"update_id": 7, "poll": {"id": "x" * 2000}},
-        {"update_id": 8, "poll": {"id": "x"}},
-    ]
+    after = make_message_update("https://example.com/after", update_id=8)
+    if offset is not None:
+        poller._save_offset(conn, offset)
+    api = telegram_server([{"update_id": 7, "poll": {"id": "x" * 2000}}, after], [])
+    replies: list[str] = []
+    monkeypatch.setattr(api, "send_message", lambda _chat, text, **_kw: replies.append(text) or 1)
+
+    assert poll_once(conn, make_config(tmp_path), api, logger) == 0
+    assert saved_offset(conn) == "8"
+    row = conn.execute("SELECT * FROM failed_updates").fetchone()
+    assert (row["update_id"], row["update_kind"]) == (7, "other")
+    assert (row["error_class"], row["failure_path"]) == ("OversizedResponseError", "permanent")
+    assert poll_once(conn, make_config(tmp_path), api, logger) == 1  # 次の message は受け取れる
+    assert saved_offset(conn) == "9"
+    assert len(manual_items(conn)) == 1 and len(replies) == 1
+    assert conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        b'{"ok":false,"error_code":500,"description":"',
+        b'{"ok":false,"result":[{"update_id":7,"x":"',
+        b'{"ok":true,"result":[{"message":{},"update_id":7,"x":"',
+        b'{"ok":true,"result":[],"x":[{"update_id":7,"y":"',
+        b'<html>{"ok":true,"result":[{"update_id":7,"x":"',
+    ],
+)
+def test_oversized_response_without_a_readable_update_id_changes_nothing(
+    conn, tmp_path, monkeypatch, head
+) -> None:
+    # どの update を飛ばすかが決まらない応答では、受信位置も失敗の記録も変えない(待つ分を失わない)
+    monkeypatch.setattr("app.http.MAX_RESPONSE_BYTES", 1000)
+    waiting = make_message_update("https://example.com/waiting", update_id=7)
     poller._save_offset(conn, 7)
-    api = telegram_server(updates, [])
+    api = telegram_server([waiting], [], broken=[head + b"x" * 2000] * 2)
+    monkeypatch.setattr(api, "send_message", lambda _chat, _text, **_kw: 1)
     succeeded: list[int] = []
 
     def poll() -> int:
@@ -2136,24 +2180,25 @@ def test_single_oversized_update_is_recorded_and_skipped(conn, tmp_path, monkeyp
             on_get_updates_success=lambda: succeeded.append(1),
         )
 
-    with pytest.raises(DeliveryError):  # run_poller が待ってから続ける
+    with pytest.raises(DeliveryError):  # run_poller が待ってから、同じ所から受け取り直す
         poll()
-    assert saved_offset(conn) == "8"
+    assert saved_offset(conn) == "7"
     assert succeeded == []
-    row = conn.execute("SELECT * FROM failed_updates").fetchone()
-    assert (row["update_id"], row["update_kind"]) == (7, "other")
-    assert (row["error_class"], row["failure_path"]) == ("OversizedResponseError", "permanent")
-    assert poll() == 1  # 次の update は受け取れる
-    assert saved_offset(conn) == "9"
-
-
-def test_oversized_update_without_offset_is_not_skipped(conn, tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr("app.http.MAX_RESPONSE_BYTES", 1000)
-    api = telegram_server([{"update_id": 7, "poll": {"id": "x" * 2000}}], [])
-    with pytest.raises(DeliveryError):
-        poll_once(conn, make_config(tmp_path), api, logger)
-    assert saved_offset(conn) is None
     assert conn.execute("SELECT count(*) FROM failed_updates").fetchone()[0] == 0
+    assert poll() == 1
+    assert len(manual_items(conn)) == 1
+
+
+def test_oversized_response_is_retried_with_the_same_timeout(conn, tmp_path, monkeypatch) -> None:
+    # 子に未処理の仕事が残る周期の短い待ちは、取り直しでも保つ
+    monkeypatch.setattr("app.http.MAX_RESPONSE_BYTES", 1000)
+    seen: list[dict] = []
+    api = telegram_server(big_updates(3, 400), seen)
+    poll_once(conn, make_config(tmp_path), api, logger, poll_timeout_s=poller.SHORT_POLL_S)
+    assert [(q["timeout"], q["read"], q.get("limit")) for q in seen] == [
+        ("5", 15, None),
+        ("5", 15, "1"),
+    ]
 
 
 def test_reply_to_header_records_digest_note(conn, tmp_path) -> None:

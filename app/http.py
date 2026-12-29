@@ -53,6 +53,7 @@ MAX_RETRY_AFTER_S = 30
 # 展開器へ渡す受信データの 1 回分。gzip / deflate の展開比は最大でも約 1032 倍なので、上限の
 # 検査の前に 1 回で展開される量は 1 MiB 程度に収まる(GH#203)
 _RAW_SLICE_BYTES = 1024
+_HEAD_BYTES = 200  # 上限を超えた応答で、例外に残す本文の先頭
 # 展開比を抑えられる符号化だけを求める。httpx の既定は br / zstd の展開器を入れると求める
 # 符号化に加えるため、明示して固定する(GH#203)
 _ACCEPT_ENCODING = "gzip, deflate"
@@ -97,7 +98,12 @@ class DnsResolutionError(RetryableError):
 
 
 class ResponseTooLargeError(FatalError):
-    """応答の本文(展開後)が上限を超えた。読み直しても同じなので再試行しない(GH#203)。"""
+    """応答の本文(展開後)が上限を超えた。読み直しても同じなので再試行しない(GH#203)。
+
+    head は、上限に達するまでに読めた本文の先頭(1 字も読めていなければ空)。ログや文言には出さない。
+    """
+
+    head: bytes = b""
 
 
 class FetchDeadlineError(RetryableError):
@@ -427,14 +433,18 @@ def read_bounded_body(
     size = 0
     if strict_deadline:
         check_deadline()
-    for chunk in response.iter_bytes():
-        size += len(chunk)
-        if size > MAX_RESPONSE_BYTES:
-            raise ResponseTooLargeError(
-                f"応答の本文が上限({MAX_RESPONSE_BYTES} バイト)を超える{location}"
-            )
-        chunks.append(chunk)
-        check_deadline()
+    try:
+        for chunk in response.iter_bytes():
+            size += len(chunk)
+            chunks.append(chunk)
+            if size > MAX_RESPONSE_BYTES:
+                raise ResponseTooLargeError(
+                    f"応答の本文が上限({MAX_RESPONSE_BYTES} バイト)を超える{location}"
+                )
+            check_deadline()
+    except ResponseTooLargeError as e:
+        e.head = b"".join(chunks)[:_HEAD_BYTES]
+        raise
     if strict_deadline:
         check_deadline()
     # httpx に上限付きで読む公開の口がないため、read() と同様に内容を保持する。
