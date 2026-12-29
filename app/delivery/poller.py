@@ -895,7 +895,7 @@ def _handle_message(
     # 取り込まず、返信もしない(設計 04 §6)
     chat = message.get("chat")
     chat_id = chat.get("id") if isinstance(chat, dict) else None
-    if not isinstance(chat_id, int) or chat_id != config.telegram.owner_chat_id:
+    if type(chat_id) is not int or chat_id != config.telegram.owner_chat_id:
         logger.warning(
             "配信先でない chat の message を破棄",
             extra={"stage": "poll", "extra": {"kind": "message"}},

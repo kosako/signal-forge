@@ -430,6 +430,7 @@ def read_bounded_body(
         response.stream, label, check_deadline if strict_deadline else None
     )
     chunks: list[bytes] = []
+    head = bytearray()
     size = 0
     if strict_deadline:
         check_deadline()
@@ -437,13 +438,15 @@ def read_bounded_body(
         for chunk in response.iter_bytes():
             size += len(chunk)
             chunks.append(chunk)
+            if len(head) < _HEAD_BYTES:
+                head += chunk[: _HEAD_BYTES - len(head)]
             if size > MAX_RESPONSE_BYTES:
                 raise ResponseTooLargeError(
                     f"応答の本文が上限({MAX_RESPONSE_BYTES} バイト)を超える{location}"
                 )
             check_deadline()
     except ResponseTooLargeError as e:
-        e.head = b"".join(chunks)[:_HEAD_BYTES]
+        e.head = bytes(head)
         raise
     if strict_deadline:
         check_deadline()

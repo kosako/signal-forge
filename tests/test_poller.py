@@ -2072,6 +2072,18 @@ def test_message_outside_the_delivery_chat_is_dropped(conn, tmp_path, caplog, ch
     assert saved_offset(conn) == "4"  # 破棄しても先へ進む
 
 
+def test_boolean_chat_id_is_not_the_delivery_chat(conn, tmp_path) -> None:
+    # True は 1 と等しいので、型まで見ないと、番号が 1 の配信先と取り違える
+    config = make_config(tmp_path)
+    config = replace(config, telegram=replace(config.telegram, owner_chat_id=1))
+    update = make_message_update("https://example.com/h", update_id=3)
+    for chat_id, count in ((True, 0), (1, 1)):
+        update["message"]["chat"] = {"id": chat_id}
+        api = FakeApi([[update]])
+        poll_once(conn, config, api, logger)
+        assert (len(manual_items(conn)), len(api.sent)) == (count, count)
+
+
 def big_updates(count: int, size: int) -> list[dict]:
     """1 件あたり size 文字ほどの、処理しない種類の update。"""
     return [{"update_id": n, "poll": {"id": "x" * size}} for n in range(1, count + 1)]
