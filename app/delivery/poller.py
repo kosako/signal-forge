@@ -14,7 +14,8 @@
   items(source=manual)へ投入して即 ACK。重複判定は canonical_url のみ
   (manual は本文が無く content_hash が空になるため 24h 内容 dedup の対象外)
 - allowlist 不一致は WARN 1行(from.id・update 種別・受信時刻のみ。本文ペイロードは
-  保存しない)で破棄し、応答も返さない(bot の存在を確認させない。設計 04 §6)
+  保存しない)で破棄し、応答も返さない(bot の存在を確認させない。設計 04 §6)。配信先でない
+  chat の message も同じく破棄する
 - 夜アンケート(`q1:`/`q2:`)と追い掛け(`f:`)、未消化一覧の skip と今すぐのボタン(`b:`。
   GH#349・GH#388)、朝の digest の記事の今すぐと和訳のボタン(`g:`。GH#388・GH#719)の callback も
   本デーモンで処理する(送信は surveys.py の内蔵タイマー)。追い掛けにも、今すぐ・和訳・
@@ -126,6 +127,7 @@ from app.delivery.surveys import (
 from app.delivery.telegram import (
     LONG_POLL_S,
     DeliveryError,
+    OversizedResponseError,
     TelegramApi,
 )
 from app.jst import JST
@@ -386,10 +388,16 @@ def poll_once(
     if transient_failures is None:
         transient_failures = {}
     offset = _load_offset(conn, logger)
-    if poll_timeout_s == LONG_POLL_S:
-        updates = api.get_updates(offset)
-    else:
-        updates = api.get_updates(offset, timeout=poll_timeout_s)
+    try:
+        if poll_timeout_s == LONG_POLL_S:
+            updates = api.get_updates(offset)
+        else:
+            updates = api.get_updates(offset, timeout=poll_timeout_s)
+    except OversizedResponseError:
+        logger.warning(
+            "受信の応答が大きさの上限を超えたため 1 件ずつ取り直す", extra={"stage": "poll"}
+        )
+        updates = _get_one_update(conn, api, offset, logger)
     if on_get_updates_success is not None:
         on_get_updates_success()
     for update in updates:
@@ -446,6 +454,30 @@ def poll_once(
             _save_offset(conn, update_id + 1)
         transient_failures.pop(update_id, None)
     return len(updates)
+
+
+def _get_one_update(
+    conn: sqlite3.Connection, api: TelegramApi, offset: int | None, logger: logging.Logger
+) -> list[dict]:
+    """先頭の 1 件だけを取り直す(残りは次の周期で受け取る)。
+
+    1 件でも上限を超えるなら、その update を失敗として記録し、offset を 1 つ進めてから例外を
+    投げ直す(run_poller が待ってから続ける)。中身を読めないので、番号は要求した offset とする。
+    確かめ終えた番号の次なので、まだ処理していない別の update を飛ばすことはない。offset が
+    無ければ番号が分からないので、進めずに投げ直す。
+    """
+    try:
+        return api.get_updates(offset, limit=1)
+    except OversizedResponseError as e:
+        if offset is not None:
+            with db_in_use(conn):
+                _record_failed_update(conn, {}, offset, e, "permanent", logger)
+                _save_offset(conn, offset + 1)
+            logger.error(
+                f"大きさの上限を超える update を飛ばす: update_id={offset}",
+                extra={"stage": "poll"},
+            )
+        raise
 
 
 def _record_failed_update(
@@ -855,24 +887,27 @@ def _handle_message(
         )
         return
 
-    # 返信先は受信メッセージの chat(owner の DM。from.id 認可済み)。形不正なら返信なし
+    # 受け付けるのは、設定した配信先の chat の発言だけ。ほかの chat では、本人の発言でも
+    # 取り込まず、返信もしない(設計 04 §6)
     chat = message.get("chat")
     chat_id = chat.get("id") if isinstance(chat, dict) else None
+    if not isinstance(chat_id, int) or chat_id != config.telegram.owner_chat_id:
+        logger.warning(
+            "配信先でない chat の message を破棄",
+            extra={"stage": "poll", "extra": {"kind": "message"}},
+        )
+        return
 
     def reply(text: str) -> None:
-        if isinstance(chat_id, int):
-            api.send_message(chat_id, text)
-        else:
-            logger.warning("chat の形が不正なため返信を skip", extra={"stage": "poll"})
+        api.send_message(chat_id, text)
 
     text = message.get("text")
     # digest メッセージへのリプライ = 感想キャプチャ(記事 = GH#92 / ヘッダ = GH#96)。
     # 感想の正本は item_notes / digest_notes(Obsidian へは朝バッチ export が投影)。
     # この経路では URL 取込をしない(感想内の URL は感想の一部)。台帳に無いメッセージへの
-    # リプライ・非リプライは従来の URL 投入へ。message_id は chat 単位のため owner DM
-    # (配信先 chat)からのリプライに限定する(別チャットの同一 message_id との衝突 =
-    # 誤記帳を防ぐ。Codex must)
-    if isinstance(text, str) and text.strip() and chat_id == config.telegram.owner_chat_id:
+    # リプライ・非リプライは従来の URL 投入へ。message_id は chat 単位なので、上の chat の
+    # 照合が、別の chat の同じ message_id との取り違えも防ぐ
+    if isinstance(text, str) and text.strip():
         # 深掘りカード・その返事へのリプライ = 質問・感想(GH#126。take の記録は GH#106)
         thread = _replied_dig_thread(conn, message.get("reply_to_message"))
         if thread is not None:
@@ -922,7 +957,6 @@ def _handle_message(
             reply("📝 補足を記録しました。来週の仮説の材料にします")
             return
         # 未消化 🔖 一覧へのリプライ = 深掘り指定(GH#104 / 設計 06 §2)。
-        # 感想ルートと同じく owner DM 限定(message_id は chat 単位のため)
         if _replied_dig_backlog(conn, message.get("reply_to_message")):
             _handle_dig_reply(conn, text.strip(), chat_id, message, reply, logger)
             return
