@@ -39,10 +39,10 @@ from app.delivery.telegram import (
     DeliveryError,
     TelegramApi,
     escape_and_truncate,
-    escape_attr,
     escape_text,
     extra_button_rows,
     keep_button,
+    link_html,
     now_and_translation_buttons,
     pack_line_groups,
     visible_length,
@@ -1134,7 +1134,7 @@ def _linked_title(row: Mapping, budget: int) -> str:
     title = escape_and_truncate(
         (row["title_ja"] or row["title"] or "(タイトルなし)").strip(), budget
     )
-    return f'<a href="{escape_attr(row["canonical_url"])}">{title}</a>'
+    return link_html(row["canonical_url"], title)
 
 
 class BacklogMessage(NamedTuple):

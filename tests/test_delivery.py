@@ -11,6 +11,7 @@ import pytest
 
 from app.config import Config, DigConfig, TelegramConfig
 from app.db import apply_migrations, connect
+from app.delivery import telegram
 from app.delivery.telegram import (
     ITEM_TEXT_MAX_CHARS,
     DeliveryError,
@@ -1259,7 +1260,7 @@ def test_header_with_every_section_full_stays_within_telegram_limit(conn, tmp_pa
     from app.analysis.trend import TrendSummary, TrendTheme, _section
 
     links = [
-        add_item(conn, f"https://{'h' * 60}.{'d' * 60}.{i}.example/" + "p" * 2000) for i in range(5)
+        add_item(conn, f"https://{'h' * 60}.{'d' * 60}.{i}.example/" + "p" * 1800) for i in range(5)
     ]
     rows = {
         row["id"]: {"item_id": row["id"], "canonical_url": row["canonical_url"]}
@@ -1316,6 +1317,40 @@ def test_huge_source_name_keeps_item_within_telegram_limit(conn, tmp_path) -> No
     assert recorder.texts()[1].endswith("💡 示唆。")
     assert ">" + "長" * 79 + "…</a>" in recorder.texts()[1]  # ソース名は 80 字で切る(GH#356)
     assert conn.execute("SELECT delivery_status FROM digests").fetchone()[0] == "sent"
+
+
+def test_overlong_url_is_sent_without_a_link(conn, tmp_path) -> None:
+    # URL の長さは配信元が決める。上限(2,048 字)を超える 1 件があっても、題名とソース名だけを出し、
+    # 後ろの記事まで届ける
+    base = "https://long.example/"
+    fits = add_item(conn, base + "a" * (2048 - len(base)), title="ちょうど")
+    long_url = base + "b" * (2049 - len(base))
+    over = add_item(conn, long_url, title="長すぎる")
+    last = add_item(conn, "https://a/last", title="最後の記事")
+    news = news_json(("出来事", "要約。", [over, last]))
+    digest_id = add_digest(conn, [fits, over, last], bookmark_item_ids=[over], trend_json=news)
+    recorder = ApiRecorder()
+
+    sent = deliver_digest(conn, make_config(tmp_path), recorder.api(), digest_id, logger)
+
+    header, first, second, third = recorder.texts()
+    assert sent == 4
+    assert "bbb" not in header + second
+    assert 'long.example / <a href="https://a/last">a</a>' in header
+    assert "\n1. 長すぎる" in header  # 🔖 保存の行
+    assert f'<a href="{base}aaa' in first and ">TechCrunch</a>" in first
+    assert second.startswith("2. <b>長すぎる</b>\nTechCrunch ・7/4\n")
+    assert '<a href="https://a/last">TechCrunch</a>' in third
+
+
+def test_links_in_messages_are_built_in_one_place() -> None:
+    # 本文のリンクは link_html だけが作る(属性の escape と URL の長さの上限を、必ず通す)
+    root = Path(telegram.__file__).resolve().parents[1]
+    found = {
+        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8").count("<a href=")
+        for path in root.rglob("*.py")
+    }
+    assert {name: count for name, count in found.items() if count} == {"delivery/telegram.py": 1}
 
 
 def test_header_includes_bookmark_section_with_escaped_links(conn, tmp_path) -> None:

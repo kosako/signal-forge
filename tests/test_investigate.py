@@ -483,7 +483,7 @@ def test_card_escapes_and_lists_cited_materials(conn) -> None:
 
 def test_card_with_every_field_full_stays_within_telegram_limit(conn) -> None:
     ids = [
-        add_item(conn, f"https://{'h' * 60}.{i}.example/" + "p" * 2000, title="😀" * 300)
+        add_item(conn, f"https://{'h' * 60}.{i}.example/" + "p" * 1900, title="😀" * 300)
         for i in range(8)
     ]
     add_digest(conn, ("😀" * 40, "a。", ids))

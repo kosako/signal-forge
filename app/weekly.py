@@ -29,6 +29,7 @@ import logging
 import re
 import secrets
 import sqlite3
+import unicodedata
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -99,6 +100,12 @@ SIGNAL_LABELS = {
 }
 _REACTION_KINDS = {"useful": "tg_useful", "dig": "tg_dig", "known": "tg_known", "noise": "tg_noise"}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# 画面に出ない文字のうち、Unicode の分類(C = 制御・書式・私用・未割り当て)では見分けられないもの。
+# 異体字セレクタなどの結合文字と、空白に見える字
+_UNSEEN = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
+    "\U000e0100-\U000e01ef]"
+)
 
 
 class HypothesisDraft(BaseModel):
@@ -663,7 +670,8 @@ def clean_profile_line(value: str | None) -> str | None:
 
     1 行に潰し、先頭の箇条書き・見出しの記号を外す。長すぎる行と、prompt の囲み・コード・コメントの
     記号を含む行は捨てる(足した行は関心プロファイルとして分析の prompt に verbatim で入るため)。
-    中身の確かめは人がする(⭕ そう の後に案を送り、承認したときだけ足す)。
+    中身の確かめは人がする(⭕ そう の後に案を送り、承認したときだけ足す)。画面で見て承認する文と
+    足す文が同じになるよう、画面に出ない文字を含む行も捨てる。
     """
     if not value:
         return None
@@ -671,6 +679,8 @@ def clean_profile_line(value: str | None) -> str | None:
     if not line or len(line) > PROFILE_LINE_CHARS:
         return None
     if any(mark in line for mark in ("<<<", ">>>", "```", "<!--", "-->", "DATA-")):
+        return None
+    if _UNSEEN.search(line) or any(unicodedata.category(c).startswith("C") for c in line):
         return None
     return line
 

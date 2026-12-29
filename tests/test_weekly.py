@@ -410,8 +410,37 @@ def test_clean_profile_line_refuses_empty_and_fence_marks(value) -> None:
     assert clean_profile_line(value) is None
 
 
+@pytest.mark.parametrize(
+    "unseen",
+    [
+        "\u200b",  # 幅の無い空白
+        "\u202e",  # 向きの指定
+        "\u2066",  # 向きの指定の始まり
+        "\u00ad",  # 見えないハイフン
+        "\ufeff",  # BOM
+        "\u009b",  # C1 の制御文字
+        "\ue000",  # 私用
+        "\U000e0041",  # タグの文字
+        "\u0378",  # 未割り当て
+        "\u034f",  # 結合文字のつなぎ
+        "\ufe0f",  # 異体字セレクタ
+        "\U000e0100",  # 異体字セレクタ(補助)
+        "\u2800",  # 点字の空白
+        "\u3164",  # ハングルの埋め草
+    ],
+)
+def test_clean_profile_line_refuses_unseen_characters(unseen) -> None:
+    # 承認する人に見える文と、足す文を同じにする。文の途中・先頭・末尾のどこにあっても案にしない
+    assert clean_profile_line("道具の実運用の事例") == "道具の実運用の事例"
+    for line in (f"道具の{unseen}実運用", f"{unseen}道具", f"道具{unseen}"):
+        assert clean_profile_line(line) is None
+
+
 def test_clean_profile_line_flattens_to_one_line() -> None:
     assert clean_profile_line("## 道具の\n実運用の事例 ") == "道具の 実運用の事例"
+    # 日本語・記号・絵文字の見える文字は、そのまま残る
+    text = "「AI」の評価(eval)・α版、100% 🚀 が々ー"
+    assert clean_profile_line(text) == text
 
 
 def test_llm_does_not_judge_focus_topics() -> None:
