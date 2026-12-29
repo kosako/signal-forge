@@ -433,6 +433,29 @@ def test_dig_backlog_list_sent_before_followups(conn, tmp_path) -> None:
     assert texts.index(backlog) < followup_index  # 一覧は追い掛けより前
 
 
+def test_evening_lists_show_an_overlong_url_as_plain_text(conn, tmp_path) -> None:
+    # 上限(2,048 字)を超える URL の記事は、題名だけを出す。同じ 1 通の、ほかの記事のリンクは残る
+    now = jst_now("21:30")
+    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    silence_watchdog(conn)
+    fits = "https://a/" + "f" * (2048 - len("https://a/"))
+    over = "https://a/" + "o" * (2049 - len("https://a/"))
+    for url, title in ((fits, "ちょうど"), (over, "長すぎる")):
+        add_dig_reaction(conn, add_item(conn, url, title=title), yesterday)
+
+    api = FakeApi()
+    run_due_timers(conn, make_config(tmp_path), api, logger, now)
+
+    texts = [t for _, t in api.sent]
+    [backlog] = [t for t in texts if "まだ読んでいない記事" in t]
+    assert f'<a href="{fits}">ちょうど</a>' in backlog
+    assert "⚠️ 本文なし 長すぎる\n" in backlog
+    followups = [t for t in texts if t.startswith("🔖 深掘りした?")]
+    assert sorted(followups) == sorted(
+        ["🔖 深掘りした?\n長すぎる", f'🔖 深掘りした?\n<a href="{fits}">ちょうど</a>']
+    )
+
+
 def test_dig_backlog_follows_latest_followup_answer(conn, tmp_path) -> None:
     # GH#195: 一覧から外すのは最新の followup_dig が yes のときだけ。追い掛けのボタンで
     # 「はい」→「いいえ」と訂正すると一覧に戻り、「いいえ」→「はい」で消える

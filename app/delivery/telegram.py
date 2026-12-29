@@ -69,6 +69,9 @@ LONG_POLL_S = 50  # getUpdates の long polling 秒(設計 05 §8)
 # 送信できた message の記帳だけのやり直し(GH#225)。待ちは BACKOFF_S
 RECORD_RETRIES = 3
 
+# 送信が恒久失敗しないよう、これより長い URL には本文のリンクも URL のボタンも付けない
+_URL_MAX = 2048
+
 # 1通の上限(概算。頭の番号は数えない)。超過は要約側で吸収(設計 04 §2)
 ITEM_TEXT_MAX_CHARS = 1000
 # タイトルは RSS 由来で長さ未検証。異常に長い1件で Telegram の 4096 字上限を超えて
@@ -461,6 +464,17 @@ def escape_attr(value: str) -> str:
     return escape_text(value).replace('"', "&quot;").replace("'", "&#x27;")
 
 
+def link_html(url: str, label: str) -> str:
+    """label(escape 済みの HTML)を url へのリンクにする。本文のリンクは必ずこれで作る。
+
+    url の長さは記事の配信元が決めるので、ボタンと同じ上限(_URL_MAX)を超えたらリンクを付けず、
+    label だけを返す(1 件の長い URL で送信が失敗し、後ろの記事が届かなくなるのを防ぐ)。
+    """
+    if len(url) > _URL_MAX:
+        return label
+    return f'<a href="{escape_attr(url)}">{label}</a>'
+
+
 def _header_text(
     digest: sqlite3.Row,
     bookmark_rows: list[sqlite3.Row] = (),
@@ -493,7 +507,7 @@ def _header_text(
                 (row["title_ja"] or row["title"] or row["canonical_url"]).strip(),
                 BOOKMARK_TITLE_MAX_CHARS,
             )
-            lines.append(f'{position}. <a href="{escape_attr(row["canonical_url"])}">{title}</a>')
+            lines.append(f"{position}. {link_html(row['canonical_url'], title)}")
         if len(bookmark_rows) > BOOKMARK_SECTION_MAX:
             lines.append(f"(他 {len(bookmark_rows) - BOOKMARK_SECTION_MAX} 件は Items ノートへ)")
         header += "\n\n" + "\n".join(lines)
@@ -517,8 +531,10 @@ def _news_html(events: list[NewsEvent]) -> str:
             escape_and_truncate(event.summary, NEWS_SUMMARY_MAX_CHARS),
         ]
         links = [
-            f'<a href="{escape_attr(link.url)}">'
-            f"{escape_and_truncate(link_host(link.url) or '記事', NEWS_LINK_LABEL_MAX_CHARS)}</a>"
+            link_html(
+                link.url,
+                escape_and_truncate(link_host(link.url) or "記事", NEWS_LINK_LABEL_MAX_CHARS),
+            )
             for link in event.links[:NEWS_MAX_LINKS]
         ]
         if links:
@@ -682,9 +698,8 @@ def _item_text(row: sqlite3.Row) -> str:
     # 見出しは日本語タイトル優先(analyze-v002)。NULL / 空は原文に fallback
     raw_title = row["title_ja"] or row["title"] or "(タイトルなし)"
     title = escape_and_truncate(raw_title.strip(), TITLE_MAX_CHARS)
-    source_line = (
-        f'<a href="{escape_attr(row["canonical_url"])}">'
-        f"{escape_and_truncate(row['source_name'], SOURCE_NAME_MAX_CHARS)}</a>"
+    source_line = link_html(
+        row["canonical_url"], escape_and_truncate(row["source_name"], SOURCE_NAME_MAX_CHARS)
     )
     published = _published_md(row["published_at"])
     if published:
@@ -1003,7 +1018,6 @@ _DIG_UNDISMISS_BUTTON = ("↩️ 不要を取り消す", "y")
 # 🇯🇵 和訳(j。GH#708)。日本語以外の Web 記事で、深掘りのときに作った対訳の日本語の文が台帳に
 # あるカードにだけ付ける。返事を作らない(LLM を呼ばない)ので、返事をしない設定でも付ける
 _DIG_TRANSLATION_BUTTON = (_TRANSLATION_LABEL, "j")
-_URL_BUTTON_MAX = 2048  # 送信が恒久失敗しないよう、変な長さの URL にはボタンを付けない
 _HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
 
 
@@ -1056,7 +1070,7 @@ def _is_button_url(url: str | None) -> bool:
     http(s)・ASCII・空白や制御文字なし・ホスト名の文字が正しいものだけ(Telegram が拒否すると
     sendMessage が 400 になり、再送でも同じボタンを付けるのでカードが届かなくなる)。
     """
-    if url is None or len(url) > _URL_BUTTON_MAX or not url.isascii():
+    if url is None or len(url) > _URL_MAX or not url.isascii():
         return False
     if any(ch <= " " or ch == "\x7f" for ch in url):
         return False

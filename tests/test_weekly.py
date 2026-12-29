@@ -38,6 +38,7 @@ from app.weekly import (
     Material,
     Question,
     WeeklyDraft,
+    answer_effect,
     build_prompt,
     clean_profile_line,
     collect_signals,
@@ -410,8 +411,37 @@ def test_clean_profile_line_refuses_empty_and_fence_marks(value) -> None:
     assert clean_profile_line(value) is None
 
 
+@pytest.mark.parametrize(
+    "unseen",
+    [
+        "\u200b",  # 幅の無い空白
+        "\u202e",  # 向きの指定
+        "\u2066",  # 向きの指定の始まり
+        "\u00ad",  # 見えないハイフン
+        "\ufeff",  # BOM
+        "\u009b",  # C1 の制御文字
+        "\ue000",  # 私用
+        "\U000e0041",  # タグの文字
+        "\u0378",  # 未割り当て
+        "\u034f",  # 結合文字のつなぎ
+        "\ufe0f",  # 異体字セレクタ
+        "\U000e0100",  # 異体字セレクタ(補助)
+        "\u2800",  # 点字の空白
+        "\u3164",  # ハングルの埋め草
+    ],
+)
+def test_clean_profile_line_refuses_unseen_characters(unseen) -> None:
+    # 承認する人に見える文と、足す文を同じにする。文の途中・先頭・末尾のどこにあっても案にしない
+    assert clean_profile_line("道具の実運用の事例") == "道具の実運用の事例"
+    for line in (f"道具の{unseen}実運用", f"{unseen}道具", f"道具{unseen}"):
+        assert clean_profile_line(line) is None
+
+
 def test_clean_profile_line_flattens_to_one_line() -> None:
     assert clean_profile_line("## 道具の\n実運用の事例 ") == "道具の 実運用の事例"
+    # 日本語・記号・絵文字の見える文字は、そのまま残る
+    text = "「AI」の評価(eval)・α版、100% 🚀 が々ー"
+    assert clean_profile_line(text) == text
 
 
 def test_llm_does_not_judge_focus_topics() -> None:
@@ -1480,6 +1510,38 @@ def test_an_erased_proposal_can_be_neither_added_nor_declined(conn, tmp_path, de
     assert api.answered == [("cb1", "⚠️ この案には対応できません")]
     assert (tmp_path / "interest-profile.md").read_text(encoding="utf-8") == PROFILE
     assert [p[3] for p in proposals(conn)] == ["proposed"]
+
+
+UNSEEN_LINE = "道具の\u200b実運用"  # 検査が厳しくなる前に保存した行
+
+
+def test_a_stored_line_with_unseen_characters_is_not_proposed(conn, tmp_path) -> None:
+    _, _, up_q, _ = answer_week(conn, tmp_path)
+    conn.execute("UPDATE weekly_questions SET profile_line = ? WHERE id = ?", (UNSEEN_LINE, up_q))
+    row = conn.execute("SELECT * FROM weekly_questions WHERE id = ?", (up_q,)).fetchone()
+    assert answer_effect(row) is None  # 案を送ると書かない
+
+    api = poll(conn, tmp_path, answer_button(f"w:{up_q}:y", message_id=902))
+
+    assert api.answered == [("cb1", "⭕ そう と記録しました")]
+    assert proposals(conn) == []
+
+
+def test_a_pending_proposal_with_unseen_characters_is_not_added(conn, tmp_path) -> None:
+    proposal_id = sent_proposal(conn, tmp_path)
+    conn.execute("UPDATE weekly_profile_proposals SET line = ?", (UNSEEN_LINE,))
+
+    api = poll(conn, tmp_path, answer_button(f"p:{proposal_id}:a", message_id=904))
+    assert api.answered == [("cb1", "⚠️ この案には対応できません")]
+    assert (tmp_path / "interest-profile.md").read_text(encoding="utf-8") == PROFILE
+    assert [p[3] for p in proposals(conn)] == ["proposed"]
+
+    # やめるは受け付ける。すでに足した行の押し直しには、今までどおり答える
+    api = poll(conn, tmp_path, answer_button(f"p:{proposal_id}:x", message_id=904, update_id=2))
+    assert api.answered == [("cb2", "やめました。関心のメモは変えていません")]
+    conn.execute("UPDATE weekly_profile_proposals SET status = 'applied'")
+    api = poll(conn, tmp_path, answer_button(f"p:{proposal_id}:a", message_id=904, update_id=3))
+    assert api.answered == [("cb3", "✅ 足してあります")]
 
 
 def test_approving_without_the_section_changes_nothing(conn, tmp_path) -> None:

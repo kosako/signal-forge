@@ -39,7 +39,7 @@ from app.config import Config
 from app.connectors.gdelt import GdeltArticle, GdeltError, search_articles
 from app.connectors.google_news import GoogleNewsError, NewsHeadline, search_headlines
 from app.connectors.x_search import END_TIME_LAG, XPostsError, XPostsResult
-from app.delivery.telegram import escape_and_truncate, escape_attr
+from app.delivery.telegram import escape_and_truncate, link_html
 from app.export.neutralize import neutralize_markdown, neutralize_untrusted_links, source_urls
 from app.export.obsidian import FORBIDDEN_IN_SLUG, render_frontmatter
 from app.extraction.extractor import fetch_article_text
@@ -1173,16 +1173,13 @@ def render_card(
     if rows or posts:
         lines += ["", "<b>材料</b>"]
         lines += [
-            f'[{m.number}] <a href="{escape_attr(m.url)}">'
-            f"{escape_and_truncate(m.host or '記事', CARD_MATERIAL_HOST_MAX)}</a> "
+            f"[{m.number}] "
+            f"{link_html(m.url, escape_and_truncate(m.host or '記事', CARD_MATERIAL_HOST_MAX))} "
             f"{escape_and_truncate(m.title or '(題なし)', CARD_MATERIAL_TITLE_MAX)}"
             for m in rows
         ]
     if posts:
-        lines.append(
-            "X の投稿 "
-            + " ".join(f'<a href="{escape_attr(m.url)}">[{m.number}]</a>' for m in posts)
-        )
+        lines.append("X の投稿 " + " ".join(link_html(m.url, f"[{m.number}]") for m in posts))
     if search is not None:
         lines += ["", search_summary(search, x)]
     return "\n".join(lines)

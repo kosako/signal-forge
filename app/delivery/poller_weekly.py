@@ -18,7 +18,12 @@ from app.delivery.telegram import (
     TelegramApi,
 )
 from app.jst import JST
-from app.weekly import ANSWER_LABELS, latest_answer, record_weekly_answer
+from app.weekly import (
+    ANSWER_LABELS,
+    is_clean_profile_line,
+    latest_answer,
+    record_weekly_answer,
+)
 from app.withdrawals import ERASED
 
 
@@ -174,7 +179,7 @@ def _record_profile_proposal(
     節の末尾に足し(app.analysis.profile.append_profile_line)、案を applied にする。file の書き換えは
     案の状態の確認と同じトランザクションの中で行い、書けなければ状態を変えない。やめると declined に
     する(file は変えない)。やめた後に足すことはできる。足した後のやめるは、file を戻さず、直し方を
-    答える。
+    答える。今の検査(clean_profile_line)をそのまま通らない行は足さない。
     """
     from app.analysis.profile import ProfileError, append_profile_line
 
@@ -196,6 +201,13 @@ def _record_profile_proposal(
                 "WHERE id = ? AND message_id = ? AND line <> ?",
                 (proposal_id, message_id, ERASED),
             ).fetchone()
+            if (
+                row is not None
+                and decision == "applied"
+                and row["status"] != "applied"
+                and not is_clean_profile_line(row["line"])
+            ):
+                row = None  # 今の検査を通らない行は足さない(やめるは受け付ける)
             outcome = None
             status = row["status"] if row is not None else None
             if status is None:
