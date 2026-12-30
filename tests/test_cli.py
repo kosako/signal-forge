@@ -467,11 +467,11 @@ def _unsent_take(tmp_path) -> Path:
     conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'feed')")
     conn.execute(
         "INSERT INTO items (id, source_id, url, canonical_url, content_hash) "
-        "VALUES (1, 2, 'https://a/1', 'https://a/1', 'sha256:x')"
+        "VALUES (7, 2, 'https://a/1', 'https://a/1', 'sha256:x')"  # 番号を、ほかの表とずらす
     )
     conn.execute(
         "INSERT INTO dig_results (id, item_id, note_name, card_text, message_id) "
-        "VALUES (1, 1, 'note', 'カード', 700)"
+        "VALUES (1, 7, 'note', 'カード', 700)"
     )
     conn.execute(
         "INSERT INTO dig_questions (dig_result_id, question, question_message_id, status, kind, "
@@ -490,7 +490,7 @@ def test_answer_records_takes_after_replies(tmp_path, monkeypatch) -> None:
     recorded_at_send: list = []
 
     class Api:
-        def send_message(self, chat_id, text, *, reply_to_message_id=None):
+        def send_message(self, chat_id, text, *, reply_markup=None, reply_to_message_id=None):
             check = connect(tmp_path / "intel.db")
             recorded_at_send.append(
                 check.execute("SELECT take_recorded_at FROM dig_questions").fetchone()[0]
@@ -509,6 +509,51 @@ def test_answer_records_takes_after_replies(tmp_path, monkeypatch) -> None:
     assert "結論はこう" in text
 
 
+@pytest.mark.parametrize("command", ["answer", "translate"])
+@pytest.mark.parametrize(
+    ("done", "kept", "button"),
+    [
+        (True, False, ("⭐ 保存版", "a:7:k")),
+        (True, True, ("⭐ 保存版 ✓", "a:7:o")),
+        (False, False, None),  # 作れなかったという知らせ
+    ],
+)
+def test_replies_carry_the_keep_button(tmp_path, monkeypatch, command, done, kept, button) -> None:
+    import app.delivery.telegram as telegram
+    from app.db import connect
+
+    _unsent_take(tmp_path)
+    conn = connect(tmp_path / "intel.db")
+    if command == "translate":
+        conn.execute(
+            "INSERT INTO item_translations (item_id, reply_to_message_id, status, translation_ja) "
+            "VALUES (7, 81, 'done', '訳した文。')"
+        )
+    if not done:
+        conn.execute("UPDATE dig_questions SET status = 'failed', answer = NULL")
+        conn.execute(
+            "UPDATE item_translations SET status = 'failed', failure = 'empty', "
+            "translation_ja = NULL"
+        )
+    if kept:
+        conn.execute("INSERT INTO item_keeps (item_id) VALUES (7)")
+    conn.close()
+    sent: list[tuple[int | None, dict | None]] = []
+
+    class Api:
+        def send_message(self, chat_id, text, *, reply_markup=None, reply_to_message_id=None):
+            sent.append((reply_to_message_id, reply_markup))
+            return 82
+
+    monkeypatch.setattr(telegram, "create_api", lambda env: Api())
+
+    result = runner.invoke(app, [command, "--config-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    markup = button and {"inline_keyboard": [[{"text": button[0], "callback_data": button[1]}]]}
+    assert sent == [(81, markup)]
+
+
 def test_answer_keeps_lock_while_stalled_vault_thread_may_write(tmp_path, monkeypatch) -> None:
     # vault が止まったら、止まったスレッドが後から追記を終えうる間(プロセスの終了まで)
     # ロックを握り、次の answer に同じ take を書かせない(GH#145)
@@ -525,7 +570,7 @@ def test_answer_keeps_lock_while_stalled_vault_thread_may_write(tmp_path, monkey
     monkeypatch.setattr(vault_guard, "VaultGuard", lambda: real_guard(timeout_s=0.05))
 
     class Api:
-        def send_message(self, chat_id, text, *, reply_to_message_id=None):
+        def send_message(self, chat_id, text, *, reply_markup=None, reply_to_message_id=None):
             return 82
 
     monkeypatch.setattr(telegram, "create_api", lambda env: Api())
@@ -560,7 +605,7 @@ def test_answer_keeps_lock_when_interrupted_while_vault_thread_lives(tmp_path, m
     monkeypatch.setattr(vault_guard, "VaultGuard", InterruptedGuard)
 
     class Api:
-        def send_message(self, chat_id, text, *, reply_to_message_id=None):
+        def send_message(self, chat_id, text, *, reply_markup=None, reply_to_message_id=None):
             return 82
 
     monkeypatch.setattr(telegram, "create_api", lambda env: Api())

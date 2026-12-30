@@ -754,7 +754,8 @@ def _handle_callback(
                 dig_now_worker,
             )
             return
-        # ⭐ 保存版(GH#757)。朝の記事(g)・深掘りカード(d)・追い掛け(f)で共通の操作
+        # ⭐ 保存版(GH#757)。朝の記事(g)・深掘りカード(d)・追い掛け(f)と、和訳・詳しく・返事
+        # (a。GH#847)で共通の操作
         if prefix in KEEP_PREFIXES and arg.isdigit() and code in KEEP_CODES:
             _record_keep(
                 conn,

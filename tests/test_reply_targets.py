@@ -73,7 +73,9 @@ def translate(conn, config: Config, api: FakeApi, engine: Engine) -> None:
         conn,
         config,
         lambda _effort: engine,
-        lambda reply_to, text: api.send_message(CHAT_ID, text, reply_to_message_id=reply_to),
+        lambda reply_to, text, _item_id: api.send_message(
+            CHAT_ID, text, reply_to_message_id=reply_to
+        ),
         logger,
     )
 

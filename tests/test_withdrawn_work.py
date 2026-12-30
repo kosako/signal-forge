@@ -287,7 +287,7 @@ def _cards(conn, config, after) -> list[str]:
 
 def _answers(conn, config, after) -> list[str]:
     api = Api(after)
-    dig_answer._Sender(conn, api.send_message, logger).flush()
+    dig_answer._Sender(conn, lambda to, text, _item_id: api.send_message(to, text), logger).flush()
     return api.sent
 
 
@@ -313,7 +313,8 @@ def _takes(conn, config, after) -> list[str]:
 
 def _translations(conn, config, after) -> list[str]:
     api = Api(after)
-    item_translation._Sender(conn, 1, api.send_message, logger).flush()
+    send = lambda to, text, _item_id: api.send_message(to, text)  # noqa: E731
+    item_translation._Sender(conn, 1, send, logger).flush()
     return api.sent
 
 
@@ -483,7 +484,7 @@ def test_accepted_translations_of_withdrawn_items_are_closed_without_the_text(co
         conn,
         config,
         lambda effort: pytest.fail("LLM を呼んだ"),
-        lambda _to, t: sent.append(t),
+        lambda _to, t, _item_id: sent.append(t),
         logger,
     )
     (row,) = conn.execute("SELECT status, translation_ja FROM item_translations").fetchall()

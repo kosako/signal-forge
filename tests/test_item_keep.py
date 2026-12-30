@@ -12,10 +12,15 @@ import pytest
 
 from app.config import Config, DigConfig
 from app.db import apply_migrations, connect
-from app.delivery import surveys
+from app.delivery import poller_dig_cards, surveys
 from app.delivery.poller import poll_once
 from app.delivery.surveys import followup_keyboard, send_evening_survey
-from app.delivery.telegram import DeliveryError, dig_card_keyboard, reaction_keyboard
+from app.delivery.telegram import (
+    DeliveryError,
+    dig_card_keyboard,
+    keep_keyboard,
+    reaction_keyboard,
+)
 from tests.test_followup_buttons import (
     ENGLISH,
     MESSAGE_ID,
@@ -33,6 +38,7 @@ from tests.test_poller import (
     FakeWorker,
     add_dig_card,
     add_digest_item_messages,
+    add_translated_card,
     answer_config,
     dig_button,
     make_callback_update,
@@ -307,6 +313,119 @@ def test_followup_marks_are_decided_independently(conn, config, monkeypatch, unr
             for item in (plain, starred)
         ]
     )
+
+
+# --- 和訳・詳しく・返事(GH#847)---
+
+
+def reply_board(item: int, *, kept: bool = False) -> dict:
+    text, code = ("⭐ 保存版 ✓", "o") if kept else ("⭐ 保存版", "k")
+    return {"inline_keyboard": [[{"text": text, "callback_data": f"a:{item}:{code}"}]]}
+
+
+def reply_press(item: int, code: str, *, update_id: int = 1, markup: dict | None = None) -> dict:
+    update = make_callback_update(item, update_id=update_id, data=f"a:{item}:{code}")
+    update["callback_query"]["message"]["reply_markup"] = markup or reply_board(item)
+    return update
+
+
+def test_keep_and_undo_from_a_reply(conn, config) -> None:
+    # 送った通の台帳(reply_targets)に行が無くても、盤面のボタンで受け付ける
+    [item] = add_digest_item_messages(conn)
+    dig_id = add_dig_card_for(conn, item)
+    assert keep_keyboard(conn, item) == reply_board(item)
+    api = poll(conn, config, reply_press(item, "k"))
+
+    assert kept(conn) == [item]
+    assert api.answered == [("cb1", KEPT)]
+    assert api.edited == [(CHAT_ID, 55, reply_board(item, kept=True))]
+
+    board = keep_keyboard(conn, item)
+    assert board == reply_board(item, kept=True)
+    api = poll(
+        conn,
+        config,
+        # 続けて押すと、2 回目が届いたときに盤面はもう ✓ の付いた形に替わっていることがある
+        reply_press(item, "k", update_id=2, markup=board),
+        reply_press(item, "o", update_id=3, markup=board),
+        dig_button(dig_id, "o", update_id=4),  # 記録は、ほかのメッセージと同じ 1 つ
+    )
+
+    assert kept(conn) == []
+    assert [text for _, text in api.answered] == [
+        "⭐ 保存版にしてあります",
+        "保存版から外しました",
+        "保存版にはしていません",
+    ]
+    assert [markup for _, _, markup in api.edited][:2] == [board, reply_board(item)]
+
+
+@pytest.mark.parametrize("now_kept", [False, True])
+def test_only_the_last_part_of_a_translated_card_has_the_star(conn, config, now_kept) -> None:
+    add_digest_item_messages(conn)  # 記事の id と深掘りの id をずらす
+    item, dig_id = add_translated_card(conn, "\n\n".join("あ" * 3000 for _ in range(3)))
+    if now_kept:
+        conn.execute("INSERT INTO item_keeps (item_id) VALUES (?)", (item,))
+
+    api = poll(conn, config, dig_button(dig_id, "j"))
+
+    assert api.markups == [None, None, reply_board(item, kept=now_kept)]
+
+
+def test_star_of_a_translated_card_is_read_just_before_the_last_part(
+    conn, config, tmp_path
+) -> None:
+    # 1 通目を送った後に、外のアプリ(別の接続)が保存版にした
+    class KeptMeanwhile(FakeApi):
+        def send_message(self, chat_id, text, **options) -> int:
+            other = connect(tmp_path / "intel.db")
+            other.execute("INSERT OR IGNORE INTO item_keeps (item_id) VALUES (?)", (item,))
+            other.close()
+            return super().send_message(chat_id, text, **options)
+
+    item, dig_id = add_translated_card(conn, "\n\n".join("あ" * 3000 for _ in range(2)))
+    api = poll(conn, config, dig_button(dig_id, "j"), api=KeptMeanwhile())
+
+    assert api.markups == [None, reply_board(item, kept=True)]
+
+
+def test_translated_card_is_sent_once_even_if_the_star_cannot_be_read(
+    conn, config, monkeypatch
+) -> None:
+    def fail(*_args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(poller_dig_cards, "keep_keyboard", fail)
+    _item, dig_id = add_translated_card(conn, "\n\n".join("あ" * 3000 for _ in range(2)))
+    api = poll(conn, config, dig_button(dig_id, "j"), dig_button(dig_id, "j", update_id=2))
+
+    assert ["和訳 1/2" in text or "和訳 2/2" in text for _, text in api.sent] == [True, True]
+    assert api.markups == [None, None]
+
+
+def test_unfinished_translation_of_a_card_has_no_star(conn, config) -> None:
+    class FailsOnce(FakeApi):
+        def send_message(self, chat_id, text, **options) -> int:
+            self.fail_after = 1 if len(self.sent) == 1 and "和訳 2/" in text else None
+            return super().send_message(chat_id, text, **options)
+
+    _item, dig_id = add_translated_card(conn, "\n\n".join("あ" * 3000 for _ in range(2)))
+    api = poll(conn, config, dig_button(dig_id, "j"), api=FailsOnce())
+
+    assert ["送りきれませんでした" in text for _, text in api.sent] == [False, True]
+    assert api.markups == [None, None]
+
+
+@pytest.mark.parametrize("now_kept", [False, True])
+def test_followup_detail_has_the_star(conn, config, now_kept) -> None:
+    item = add_marked_item(conn)
+    if now_kept:
+        conn.execute("INSERT INTO item_keeps (item_id) VALUES (?)", (item,))
+    board = followup_keyboard(item, with_detail=True, kept=now_kept)
+
+    api = poll(conn, config, followup_press(item, "m", markup=board))
+
+    assert api.markups == [reply_board(item, kept=now_kept)]
 
 
 # --- 別のメッセージで付け外しした後の表示 ---
@@ -646,6 +765,25 @@ def test_button_on_another_message_is_rejected(conn, config, surface, change) ->
     api = poll(conn, config, other_message(update, **change))
 
     assert kept(conn) == []
+    assert api.answered == [("cb1", REJECTED)]
+    assert api.edited == []
+
+
+@pytest.mark.parametrize("code", ["k", "o"])
+@pytest.mark.parametrize("change", ["no_board", "another_item", "chat"])
+def test_reply_button_that_was_not_shown_is_rejected(conn, config, code, change) -> None:
+    item, other = add_digest_item_messages(conn, (54, 55))
+    conn.execute("INSERT INTO item_keeps (item_id) VALUES (?)", (other,))
+    update = reply_press(item, code)
+    if change == "no_board":
+        del update["callback_query"]["message"]["reply_markup"]
+    elif change == "another_item":
+        update = reply_press(item, code, markup=reply_board(other, kept=True))
+    else:
+        other_message(update, chat={"id": CHAT_ID + 1})
+    api = poll(conn, config, update)
+
+    assert kept(conn) == [other]
     assert api.answered == [("cb1", REJECTED)]
     assert api.edited == []
 

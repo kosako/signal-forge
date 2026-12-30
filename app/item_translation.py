@@ -39,8 +39,8 @@ _EXPIRED = "expired"  # 送り終える前に保存の期間が過ぎ、purge �
 _NOTICES = {_NO_SOURCE: NO_SOURCE_NOTICE, _EXPIRED: EXPIRED_NOTICE}
 
 
-# 返信を 1 通送る(返信先の message_id, HTML の本文)
-SendReply = Callable[[int, str], int]
+# 返信を 1 通送る(返信先の message_id, HTML の本文, ⭐ 保存版のボタンを付ける記事の id か None)
+SendReply = Callable[[int, str, int | None], int]
 
 
 def run_translations(
@@ -242,7 +242,12 @@ class _Sender:
             else:  # 知らせは 1 通。和訳を途中まで送ってから期限が過ぎた行でも送る
                 messages = [_NOTICES.get(row["failure"], FAILED_NOTICE)]
                 part = 1
-            message_id = self._send_reply(row["reply_to_message_id"], messages[part - 1])
+            finished = part == len(messages)
+            # ⭐ 保存版は、読み終えたところ(最後の 1 通)にだけ付ける。知らせには付けない(GH#847)
+            keep_item_id = row["item_id"] if finished and row["status"] == "done" else None
+            message_id = self._send_reply(
+                row["reply_to_message_id"], messages[part - 1], keep_item_id
+            )
             if row["status"] == "done":
                 # 送った数より先に残す。間で止まって送り直しても、どちらの通へのリプライも受け付ける
                 record_reply_target(
@@ -253,7 +258,6 @@ class _Sender:
                     self._logger,
                     _extra(row["item_id"]),
                 )
-            finished = part == len(messages)
             self._conn.execute(
                 "UPDATE item_translations SET sent_parts = ?, "
                 f"sent_at = iif(?, {_NOW_UTC}, NULL) WHERE id = ?",

@@ -141,8 +141,9 @@ _NOW_UTC = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 # take の記録が、受付の後の追い掛けの回答を古い take で上書きしないための照合に使う
 _RECEIVED_SIGNAL_MARK = "(SELECT coalesce(max(id), 0) FROM signals)"
 
-# (返信先 = 質問の message_id, プレーンテキスト) -> 送った message_id
-SendReply = Callable[[int, str], int]
+# (返信先 = 質問の message_id, プレーンテキスト, 返事なら記事の id・答えを作れなかった知らせなら
+# None) -> 送った message_id。記事の id は、送る側が ⭐ 保存版のボタンを付けるのに使う(GH#847)
+SendReply = Callable[[int, str, int | None], int]
 
 
 def has_visible_text(text: str) -> bool:
@@ -777,7 +778,7 @@ class _Sender:
         for row in each_row(
             self._conn,
             f"""
-            SELECT q.id, q.status, q.answer,
+            SELECT q.id, q.status, q.answer, r.item_id,
                    coalesce(q.question_message_id, r.message_id) AS reply_to
             FROM {LIVE_QUESTIONS}
             WHERE q.status <> 'pending' AND q.answer_message_id IS NULL AND q.telegram = 1
@@ -785,9 +786,12 @@ class _Sender:
             ORDER BY q.id LIMIT 1
             """,
         ):
-            text = row["answer"] if row["status"] == "answered" else FAILURE_TEXT
+            answered = row["status"] == "answered"
+            text = row["answer"] if answered else FAILURE_TEXT
             try:
-                message_id = self._send_reply(row["reply_to"], text)
+                message_id = self._send_reply(
+                    row["reply_to"], text, row["item_id"] if answered else None
+                )
             except Exception as e:
                 self._broken = True
                 self._logger.error(

@@ -1,8 +1,9 @@
 """受信した操作の「⭐ 保存版」の処理(GH#757。設計 04 §3・06 §11)。
 
-1 つの記事を扱う 3 つのメッセージ(朝の digest の記事・深掘りカード・🔖 の追い掛け)のボタンを受け
-付ける。記録は記事ごとに 1 つ(app.item_keep)で、どこから押しても同じ。ほかのメッセージの盤面は直さ
-ない(そのメッセージのボタンを押したときに、今の状態に直る)。
+1 つの記事を扱うメッセージ(朝の digest の記事・深掘りカード・🔖 の追い掛けと、和訳・📖 詳しく・
+深掘りカードへのリプライへの返事 = GH#847)のボタンを受け付ける。記録は記事ごとに 1 つ
+(app.item_keep)で、どこから押しても同じ。ほかのメッセージの盤面は直さない(そのメッセージのボタンを
+押したときに、今の状態に直る)。
 """
 
 from __future__ import annotations
@@ -19,16 +20,17 @@ from app.delivery.poller_common import (
     _edit_markup_best_effort,
     _latest_reaction_code,
     _mark_processed_callback,
+    _owner_message_id,
     _processed_callback_exists,
     _shown_callback_data,
 )
 from app.delivery.poller_dig_cards import _dig_card_board, _pressed_dig_card
 from app.delivery.poller_followup import _followup_board, _pressed_followup
-from app.delivery.telegram import DeliveryError, TelegramApi, keep_button
+from app.delivery.telegram import DeliveryError, TelegramApi, keep_button, keep_keyboard
 from app.dig_take import is_dismissed, is_read
 from app.item_keep import is_kept, mark_kept
 
-KEEP_PREFIXES = ("g", "d", "f")
+KEEP_PREFIXES = ("g", "d", "f", "a")
 KEEP_CODES = {"k": True, "o": False}  # 保存版にする・外す
 
 # ボタンの答え。(保存版にするか, 書いたか) で決める
@@ -136,7 +138,9 @@ def _pressed_item(
 
     arg は、深掘りカードでは dig_result の id、ほかは記事の id。追い掛けは、押されたメッセージの
     盤面と照合する(_pressed_followup)。続けて押したときに、盤面が先に差し替わっていても受け付けるよう、
-    する・外すのどちらかのボタンがあればよいことにする。
+    する・外すのどちらかのボタンがあればよいことにする。和訳・詳しく・返事(a)も盤面と照合する。
+    台帳(reply_targets・dig_questions)は送った後に書くので、書けなかった通と、別のプロセスが書く前の
+    通で、押せないボタンになるため。
     """
     if prefix == "g":
         if _digest_item_message(conn, config, callback, arg) is None:
@@ -148,6 +152,13 @@ def _pressed_item(
         if all(_pressed_followup(config, callback, arg, code) is None for code in KEEP_CODES):
             return None
         return arg, lambda: _followup_board(conn, callback, arg)
+    if prefix == "a":
+        shown = _shown_callback_data(callback)
+        if shown.isdisjoint(f"a:{arg}:{code}" for code in KEEP_CODES):
+            return None
+        if _owner_message_id(config, callback) is None:
+            return None
+        return arg, lambda: keep_keyboard(conn, arg)
     card = _pressed_dig_card(conn, config, callback, arg)
     if card is None:
         return None
