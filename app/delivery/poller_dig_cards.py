@@ -499,7 +499,13 @@ def _record_dig_translation(
             sent += 1
             # 1 通ごとに残す(途中で送れなくなっても、届いた分へのリプライを受け付けるため)
             record_reply_target(
-                conn, message_id, card["item_id"], logger, log_extra, dig_result_id=dig_result_id
+                conn,
+                chat_id,
+                message_id,
+                card["item_id"],
+                logger,
+                log_extra,
+                dig_result_id=dig_result_id,
             )
     except DeliveryError as e:
         logger.error(f"和訳を送りきれなかった({sent}/{len(messages)} 通): {e}", extra=log_extra)

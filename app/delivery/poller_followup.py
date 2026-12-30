@@ -178,14 +178,13 @@ def _send_followup_detail(
         logger.warning("分析の無い記事の詳しくを破棄", extra=log_extra)
         return True, "⚠️ この記事の要約が見つかりません"
     try:
-        sent_id = api.send_message(
-            config.telegram.owner_chat_id, text, reply_to_message_id=message_id
-        )
+        chat_id = config.telegram.owner_chat_id
+        sent_id = api.send_message(chat_id, text, reply_to_message_id=message_id)
     except DeliveryError as e:
         # Telegram が受け取った後に応答だけを失ったときも、ここに来る。届いていないとは言い切れない
         logger.error(f"詳しくの送信を確認できなかった: {e}", extra=log_extra)
         return False, "⚠️ 送信を確認できませんでした。届いていなければ、もう一度押してください"
-    record_reply_target(conn, sent_id, item_id, logger, log_extra)
+    record_reply_target(conn, chat_id, sent_id, item_id, logger, log_extra)
     try:
         _mark_processed_callback(conn, callback_id, "followup_detail")
     except sqlite3.Error as e:

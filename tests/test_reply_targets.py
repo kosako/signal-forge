@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -242,11 +243,27 @@ def test_notice_of_a_failed_translation_is_not_linked(conn, config) -> None:
 
 
 def test_reused_message_id_belongs_to_the_newer_article(conn, config) -> None:
-    # 配信先の chat を変えると、同じ番号が出うる
+    # bot を替えると番号が最初からになり、同じ chat でも重なりうる
     send(conn, config, "card")
     item, _ = send(conn, config, "article")
     assert reply(conn, config, 901) == [NOTED]
     assert (notes(conn), questions(conn)) == ([(item, "よさそう")], [])
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_reply_in_another_chat_is_not_matched(conn, config, source) -> None:
+    # message_id は chat ごとの番号。配信先を変えた後の同じ番号は、別のメッセージ
+    item, _ = send(conn, config, source)
+    moved = replace(config, telegram=replace(config.telegram, owner_chat_id=CHAT_ID + 1))
+    update = card_reply("もう一度", 901)
+    update["message"]["chat"] = {"id": CHAT_ID + 1}
+    api = FakeApi([[update]])
+    poll_once(conn, moved, api, logger)
+    assert api.sent == [(CHAT_ID + 1, NO_URL_GUIDE)]
+    assert (notes(conn), questions(conn)) == ([], [])
+
+    assert len(reply(conn, config, 901)) == 1  # 元の chat では、今までどおり受け付ける
+    assert notes(conn) == [(item, "よさそう")]
 
 
 @pytest.mark.parametrize("dig", [False, True])
@@ -254,8 +271,9 @@ def test_reused_message_id_belongs_to_the_newer_article(conn, config) -> None:
 def test_malformed_reply_target_is_not_matched(conn, config, malformed, dig) -> None:
     item, dig_id = add_translated_card(conn)
     conn.execute(
-        "INSERT INTO reply_targets (message_id, item_id, dig_result_id) VALUES (1, ?, ?)",
-        (item, dig_id if dig else None),
+        "INSERT INTO reply_targets (chat_id, message_id, item_id, dig_result_id) "
+        "VALUES (?, 1, ?, ?)",
+        (CHAT_ID, item, dig_id if dig else None),
     )
     assert reply(conn, config, malformed) == [NO_URL_GUIDE]
     assert notes(conn) == []

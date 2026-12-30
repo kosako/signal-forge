@@ -16,6 +16,7 @@ import sqlite3
 
 def record_reply_target(
     conn: sqlite3.Connection,
+    chat_id: int | None,
     message_id: int,
     item_id: int,
     logger: logging.Logger,
@@ -29,12 +30,13 @@ def record_reply_target(
     そのメッセージへのリプライは、記録していないと案内する。
     """
     try:
-        # 配信先の chat を変えると同じ番号が出うる。新しい方に結び付ける
+        # bot を替えると、同じ chat でも番号が最初からになり、重なりうる。新しい方に結び付ける
         conn.execute(
-            "INSERT INTO reply_targets (message_id, item_id, dig_result_id) VALUES (?, ?, ?) "
-            "ON CONFLICT (message_id) DO UPDATE SET item_id = excluded.item_id, "
+            "INSERT INTO reply_targets (chat_id, message_id, item_id, dig_result_id) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (chat_id, message_id) DO UPDATE SET item_id = excluded.item_id, "
             "dig_result_id = excluded.dig_result_id, sent_at = excluded.sent_at",
-            (message_id, item_id, dig_result_id),
+            (chat_id, message_id, item_id, dig_result_id),
         )
     except sqlite3.Error as e:
         logger.warning(
@@ -44,8 +46,11 @@ def record_reply_target(
         )
 
 
-def find_reply_target(conn: sqlite3.Connection, message_id: int) -> sqlite3.Row | None:
+def find_reply_target(
+    conn: sqlite3.Connection, chat_id: int, message_id: int
+) -> sqlite3.Row | None:
     """そのメッセージの記事(item_id)と、深掘りカード(dig_result_id。無ければ NULL)。"""
     return conn.execute(
-        "SELECT item_id, dig_result_id FROM reply_targets WHERE message_id = ?", (message_id,)
+        "SELECT item_id, dig_result_id FROM reply_targets WHERE chat_id = ? AND message_id = ?",
+        (chat_id, message_id),
     ).fetchone()

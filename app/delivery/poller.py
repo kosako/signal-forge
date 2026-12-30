@@ -914,7 +914,7 @@ def _handle_message(
     if isinstance(text, str) and text.strip():
         # 深掘りカード・その返事・カードの和訳へのリプライ = 質問・感想(GH#126・GH#841。
         # take の記録は GH#106)
-        thread = _replied_dig_thread(conn, message.get("reply_to_message"))
+        thread = _replied_dig_thread(conn, message.get("reply_to_message"), chat_id)
         if thread is not None:
             _handle_dig_card_reply(
                 conn,
@@ -929,7 +929,7 @@ def _handle_message(
                 answer_worker,
             )
             return
-        note_item_id = _replied_item_id(conn, message.get("reply_to_message"))
+        note_item_id = _replied_item_id(conn, message.get("reply_to_message"), chat_id)
         if note_item_id is not None:
             _handle_item_note(conn, note_item_id, message, chat_id, text.strip(), reply, logger)
             return

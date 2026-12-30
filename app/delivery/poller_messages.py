@@ -329,7 +329,7 @@ def _replied_dig_backlog(conn: sqlite3.Connection, replied: object) -> bool:
     )
 
 
-def _replied_item_id(conn: sqlite3.Connection, replied: object) -> int | None:
+def _replied_item_id(conn: sqlite3.Connection, replied: object, chat_id: int) -> int | None:
     """リプライ先が digest の記事メッセージか、記事の和訳・詳しくなら item_id を返す。
 
     外部 API 由来のネスト値は形を仮定しない(型不正は「記事へのリプライでない」扱い)。
@@ -341,25 +341,27 @@ def _replied_item_id(conn: sqlite3.Connection, replied: object) -> int | None:
     """
     row = _replied_ledger_row(conn, replied, "item_id IS NOT NULL")
     if row is None:
-        row = _replied_target(conn, replied)
+        row = _replied_target(conn, replied, chat_id)
     return row["item_id"] if row is not None else None
 
 
-def _replied_target(conn: sqlite3.Connection, replied: object) -> sqlite3.Row | None:
+def _replied_target(conn: sqlite3.Connection, replied: object, chat_id: int) -> sqlite3.Row | None:
     """リプライ先が和訳か 📖 詳しくのメッセージなら、その記事とカードを返す(GH#841)。"""
     if not isinstance(replied, dict):
         return None
     message_id = replied.get("message_id")
     if type(message_id) is not int:  # bool は int の派生型のため isinstance では素通りする
         return None
-    return find_reply_target(conn, message_id)
+    return find_reply_target(conn, chat_id, message_id)
 
 
-def _replied_dig_thread(conn: sqlite3.Connection, replied: object) -> tuple[int, int] | None:
+def _replied_dig_thread(
+    conn: sqlite3.Connection, replied: object, chat_id: int
+) -> tuple[int, int] | None:
     """リプライ先が深掘り概要カードかその返事、カードから送った和訳なら (dig_result_id, item_id) を
     返す(GH#126・GH#841)。
 
-    どれも owner chat にしか送っていないため message_id 単独で引ける。返事と和訳への
+    カードと返事は owner chat にしか送っていないため message_id 単独で引ける。返事と和訳への
     リプライは、元のカードに帰属させる(同じカードのやり取りとして続ける)。
     """
     if not isinstance(replied, dict):
@@ -378,7 +380,7 @@ def _replied_dig_thread(conn: sqlite3.Connection, replied: object) -> tuple[int,
         ).fetchone()
     if row is not None:
         return row["id"], row["item_id"]
-    target = find_reply_target(conn, message_id)
+    target = find_reply_target(conn, chat_id, message_id)
     if target is None or target["dig_result_id"] is None:
         return None
     return target["dig_result_id"], target["item_id"]
