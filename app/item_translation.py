@@ -19,6 +19,7 @@ from app.config import Config
 from app.db_lock import db_side_lock
 from app.delivery.telegram import translation_messages
 from app.item_translation_ledger import UNSENT, TranslationSource, translation_source
+from app.reply_targets import record_reply_target
 
 # DB の隣の `<DB>.translate.lock`(ほかの実行のロックと同じ名付け。設計 05 §1.2)
 _LOCK_SUFFIX = ".translate.lock"
@@ -39,7 +40,7 @@ _NOTICES = {_NO_SOURCE: NO_SOURCE_NOTICE, _EXPIRED: EXPIRED_NOTICE}
 
 
 # 返信を 1 通送る(返信先の message_id, HTML の本文)
-SendReply = Callable[[int, str], object]
+SendReply = Callable[[int, str], int]
 
 
 def run_translations(
@@ -58,7 +59,7 @@ def run_translations(
     最後の依頼を終えてからロックを放すまでの間に頼まれた分は、頼んだ側の実行がロックを取れずに
     終わっている。放した後に台帳を見直し、残っていればもう一度回る。
     """
-    sender = _Sender(conn, send_reply, logger)
+    sender = _Sender(conn, config.telegram.owner_chat_id, send_reply, logger)
     ran = False
     while True:
         with db_side_lock(conn, _LOCK_SUFFIX) as acquired:
@@ -190,9 +191,14 @@ class _Sender:
     """
 
     def __init__(
-        self, conn: sqlite3.Connection, send_reply: SendReply, logger: logging.Logger
+        self,
+        conn: sqlite3.Connection,
+        chat_id: int | None,
+        send_reply: SendReply,
+        logger: logging.Logger,
     ) -> None:
         self._conn = conn
+        self._chat_id = chat_id  # send_reply の送り先
         self._send_reply = send_reply
         self._logger = logger
         self._failed: set[int] = set()
@@ -236,7 +242,17 @@ class _Sender:
             else:  # 知らせは 1 通。和訳を途中まで送ってから期限が過ぎた行でも送る
                 messages = [_NOTICES.get(row["failure"], FAILED_NOTICE)]
                 part = 1
-            self._send_reply(row["reply_to_message_id"], messages[part - 1])
+            message_id = self._send_reply(row["reply_to_message_id"], messages[part - 1])
+            if row["status"] == "done":
+                # 送った数より先に残す。間で止まって送り直しても、どちらの通へのリプライも受け付ける
+                record_reply_target(
+                    self._conn,
+                    self._chat_id,
+                    message_id,
+                    row["item_id"],
+                    self._logger,
+                    _extra(row["item_id"]),
+                )
             finished = part == len(messages)
             self._conn.execute(
                 "UPDATE item_translations SET sent_parts = ?, "

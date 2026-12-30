@@ -40,6 +40,7 @@ from app.dig_take import (
 )
 from app.item_keep import is_kept
 from app.jst import JST
+from app.reply_targets import record_reply_target
 from app.withdrawals import is_withdrawn_item
 
 # 深掘りカードのボタン(GH#141)の code → 台帳の request と、受け付けたときの知らせ
@@ -494,8 +495,18 @@ def _record_dig_translation(
     sent = 0
     try:
         for text in messages:
-            api.send_message(chat_id, text, reply_to_message_id=row["message_id"])
+            message_id = api.send_message(chat_id, text, reply_to_message_id=row["message_id"])
             sent += 1
+            # 1 通ごとに残す(途中で送れなくなっても、届いた分へのリプライを受け付けるため)
+            record_reply_target(
+                conn,
+                chat_id,
+                message_id,
+                card["item_id"],
+                logger,
+                log_extra,
+                dig_result_id=dig_result_id,
+            )
     except DeliveryError as e:
         logger.error(f"和訳を送りきれなかった({sent}/{len(messages)} 通): {e}", extra=log_extra)
         with contextlib.suppress(DeliveryError):

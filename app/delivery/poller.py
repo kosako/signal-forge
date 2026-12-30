@@ -912,8 +912,9 @@ def _handle_message(
     # リプライ・非リプライは従来の URL 投入へ。message_id は chat 単位なので、上の chat の
     # 照合が、別の chat の同じ message_id との取り違えも防ぐ
     if isinstance(text, str) and text.strip():
-        # 深掘りカード・その返事へのリプライ = 質問・感想(GH#126。take の記録は GH#106)
-        thread = _replied_dig_thread(conn, message.get("reply_to_message"))
+        # 深掘りカード・その返事・カードの和訳へのリプライ = 質問・感想(GH#126・GH#841。
+        # take の記録は GH#106)
+        thread = _replied_dig_thread(conn, message.get("reply_to_message"), chat_id)
         if thread is not None:
             _handle_dig_card_reply(
                 conn,
@@ -928,7 +929,7 @@ def _handle_message(
                 answer_worker,
             )
             return
-        note_item_id = _replied_item_id(conn, message.get("reply_to_message"))
+        note_item_id = _replied_item_id(conn, message.get("reply_to_message"), chat_id)
         if note_item_id is not None:
             _handle_item_note(conn, note_item_id, message, chat_id, text.strip(), reply, logger)
             return
@@ -967,6 +968,11 @@ def _handle_message(
 
     urls = _extract_urls(text, message.get("entities")) if isinstance(text, str) else []
     if not urls:
+        # どの記事か分からず、何も記録しない。本文は残さない(GH#841)
+        replied = message.get("reply_to_message") is not None
+        logger.info(
+            "記録しないメッセージに案内を返す", extra={"stage": "poll", "extra": {"reply": replied}}
+        )
         reply(NO_URL_GUIDE)
         return
 

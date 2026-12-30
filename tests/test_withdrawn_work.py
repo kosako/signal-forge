@@ -313,7 +313,7 @@ def _takes(conn, config, after) -> list[str]:
 
 def _translations(conn, config, after) -> list[str]:
     api = Api(after)
-    item_translation._Sender(conn, api.send_message, logger).flush()
+    item_translation._Sender(conn, 1, api.send_message, logger).flush()
     return api.sent
 
 

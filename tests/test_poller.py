@@ -687,7 +687,7 @@ def test_message_without_url_gets_guide(conn, tmp_path, no_url_text) -> None:
     api = FakeApi([[make_message_update(no_url_text)]])
     poll_once(conn, make_config(tmp_path), api, logger)
     assert manual_items(conn) == []
-    assert api.sent == [(CHAT_ID, "URL を送ると翌朝のダイジェスト候補になります")]
+    assert api.sent == [(CHAT_ID, NO_URL_GUIDE)]
 
 
 @pytest.mark.parametrize(

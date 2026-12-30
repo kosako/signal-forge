@@ -35,6 +35,7 @@ from app.normalize import (
     normalize_text_for_hash,
     normalize_url,
 )
+from app.reply_targets import find_reply_target
 
 _URL_RE = re.compile(r"https?://\S+")
 # URL の抜き出し(設計 04 §5。GH#227)。URL を終える文字 = URL に生のまま現れない `<>"` と、
@@ -61,7 +62,14 @@ _URL_BRACKETS = {
 }
 # scheme の後ろの authority(最初の `/` `?` `#` まで)。`@` を含めば userinfo 付き
 _URL_AUTHORITY_RE = re.compile(r"https?://([^/?#]*)")
-NO_URL_GUIDE = "URL を送ると翌朝のダイジェスト候補になります"
+# どの記事か分からず、URL も無いメッセージへの案内。記録しなかったことを伝える(GH#841)
+NO_URL_GUIDE = (
+    "⚠️ このメッセージは記録していません。感想は、記事か深掘りカードへのリプライで残せます。"
+    "URL を送ると翌朝のダイジェスト候補になります"
+)
+# 感想を記録した返事。Obsidian への反映は、export が投影する記事のときだけ約束する(GH#229)
+NOTED = "📝 感想を記録しました"
+NOTED_PROJECTED = f"{NOTED}。明朝の export で Obsidian ノートに反映します"
 
 
 def _extract_urls(text: str, entities: object) -> list[str]:
@@ -321,23 +329,40 @@ def _replied_dig_backlog(conn: sqlite3.Connection, replied: object) -> bool:
     )
 
 
-def _replied_item_id(conn: sqlite3.Connection, replied: object) -> int | None:
-    """リプライ先が digest の記事メッセージなら item_id を返す。
+def _replied_item_id(conn: sqlite3.Connection, replied: object, chat_id: int) -> int | None:
+    """リプライ先が digest の記事メッセージか、記事の和訳・詳しくなら item_id を返す。
 
     外部 API 由来のネスト値は形を仮定しない(型不正は「記事へのリプライでない」扱い)。
     digest_messages は owner chat にしか送っていないため message_id 単独で一意に引ける。
+    和訳と 📖 詳しくは reply_targets で引く(GH#841)。カードから送った和訳は、先に呼ぶ
+    _replied_dig_thread が受ける。
     ヘッダは _replied_digest_id(GH#96)・深掘りカードとその返事は _replied_dig_thread
     (GH#126)・台帳に無いメッセージ(追い掛け・アンケート等)は対象外。
     """
     row = _replied_ledger_row(conn, replied, "item_id IS NOT NULL")
+    if row is None:
+        row = _replied_target(conn, replied, chat_id)
     return row["item_id"] if row is not None else None
 
 
-def _replied_dig_thread(conn: sqlite3.Connection, replied: object) -> tuple[int, int] | None:
-    """リプライ先が深掘り概要カードかその返事なら (dig_result_id, item_id) を返す(GH#126)。
+def _replied_target(conn: sqlite3.Connection, replied: object, chat_id: int) -> sqlite3.Row | None:
+    """リプライ先が和訳か 📖 詳しくのメッセージなら、その記事とカードを返す(GH#841)。"""
+    if not isinstance(replied, dict):
+        return None
+    message_id = replied.get("message_id")
+    if type(message_id) is not int:  # bool は int の派生型のため isinstance では素通りする
+        return None
+    return find_reply_target(conn, chat_id, message_id)
 
-    どちらも owner chat にしか送っていないため message_id 単独で引ける。返事への
-    リプライは、その返事が答えたカードに帰属させる(同じカードのやり取りとして続ける)。
+
+def _replied_dig_thread(
+    conn: sqlite3.Connection, replied: object, chat_id: int
+) -> tuple[int, int] | None:
+    """リプライ先が深掘り概要カードかその返事、カードから送った和訳なら (dig_result_id, item_id) を
+    返す(GH#126・GH#841)。
+
+    カードと返事は owner chat にしか送っていないため message_id 単独で引ける。返事と和訳への
+    リプライは、元のカードに帰属させる(同じカードのやり取りとして続ける)。
     """
     if not isinstance(replied, dict):
         return None
@@ -353,7 +378,12 @@ def _replied_dig_thread(conn: sqlite3.Connection, replied: object) -> tuple[int,
             "JOIN dig_results r ON r.id = q.dig_result_id WHERE q.answer_message_id = ?",
             (message_id,),
         ).fetchone()
-    return (row["id"], row["item_id"]) if row is not None else None
+    if row is not None:
+        return row["id"], row["item_id"]
+    target = find_reply_target(conn, chat_id, message_id)
+    if target is None or target["dig_result_id"] is None:
+        return None
+    return target["dig_result_id"], target["item_id"]
 
 
 def _handle_dig_card_reply(
@@ -421,11 +451,7 @@ def _handle_dig_card_reply(
             return
         case "noted":
             logger.info("感想を記録", extra=log_extra)
-            reply(
-                "📝 感想を記録しました。明朝の export で Obsidian ノートに反映します"
-                if projected
-                else "📝 感想を記録しました"
-            )
+            reply(NOTED_PROJECTED if projected else NOTED)
             return
         case "capped":
             logger.warning(f"質問の上限({cap} 件/日)に達したため返事を作らない", extra=log_extra)
@@ -456,12 +482,16 @@ def _handle_item_note(
     reply: Callable[[str], None],
     logger: logging.Logger,
 ) -> None:
-    """記事のメッセージへのリプライ = 感想(GH#92)。取り下げた記事への感想は残さない(設計 07 §7)。"""
+    """記事のメッセージと、その和訳・詳しくへのリプライ = 感想(GH#92・GH#841)。
+
+    取り下げた記事への感想は残さない(設計 07 §7)。
+    """
     conn.execute("BEGIN IMMEDIATE")
     try:
         outcome = record_item_note(
             conn, item_id, text, chat_id=chat_id, message_id=_message_key(message)
         )
+        projected = note_projection_date(conn, item_id) is not None
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
@@ -475,7 +505,7 @@ def _handle_item_note(
         logger.info("記録済みの感想の再配達を破棄", extra=log_extra)
         return
     logger.info("感想を記録", extra=log_extra)
-    reply("📝 感想を記録しました。明朝の export で Obsidian ノートに反映します")
+    reply(NOTED_PROJECTED if projected else NOTED)
 
 
 def _refuse_withdrawn_note(
