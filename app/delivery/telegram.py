@@ -36,7 +36,7 @@ from app.deliver_lock import delivery_lock
 from app.dig import items_with_material
 from app.digest.builder import BOOKMARK_SECTION_MAX
 from app.http import FatalError, FetchDeadlineError, ResponseTooLargeError, request_bounded
-from app.item_keep import kept_items
+from app.item_keep import is_kept, kept_items
 from app.item_translation_ledger import translatable_items
 from app.language import language_mark
 from app.models import (
@@ -121,7 +121,8 @@ _DIG_NOW_LABEL = "⚡ 今すぐ深掘り"
 # 和訳のボタン。digest の記事(GH#719。callback_data `g:{item_id}:j`)と深掘りカード(GH#708)で共通
 _TRANSLATION_LABEL = "🇯🇵 和訳"
 # 保存版のボタン(GH#757)。digest の記事(`g:{item_id}`)・深掘りカード(`d:{dig_result_id}`)・追い掛け
-# (`f:{item_id}`)で共通。code は k(保存版にする)と o(外す)で、正本は設計 04 §3
+# (`f:{item_id}`)と、和訳・詳しく・返事(`a:{item_id}`。GH#847)で共通。code は k(保存版にする)と
+# o(外す)で、正本は設計 04 §3
 _KEEP_LABEL = "⭐ 保存版"
 _KEEP_CODE = {False: "k", True: "o"}  # 今の状態(保存版にしてあるか)→ 押したときの操作
 # 反応の行の下のボタンは、1 行に 2 つまで(3 つ並べると、携帯の幅で文言が切れる。GH#720)
@@ -1014,6 +1015,11 @@ def keep_button(prefix: str, kept: bool) -> dict:
         "text": f"{_KEEP_LABEL} ✓" if kept else _KEEP_LABEL,
         "callback_data": f"{prefix}:{_KEEP_CODE[kept]}",
     }
+
+
+def keep_keyboard(conn: sqlite3.Connection, item_id: int) -> dict:
+    """「⭐ 保存版」だけの盤面(GH#847)。和訳・📖 詳しく・返事に付ける。✓ は今の状態。"""
+    return {"inline_keyboard": [[keep_button(f"a:{item_id}", is_kept(conn, item_id))]]}
 
 
 def now_and_translation_buttons(

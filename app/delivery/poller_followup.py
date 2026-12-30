@@ -25,7 +25,7 @@ from app.delivery.poller_common import (
 )
 from app.delivery.poller_translation import _accept_translation
 from app.delivery.surveys import followup_keyboard
-from app.delivery.telegram import DeliveryError, TelegramApi, item_card_text
+from app.delivery.telegram import DeliveryError, TelegramApi, item_card_text, keep_keyboard
 from app.dig import dig_now_marked
 from app.item_keep import is_kept
 from app.item_translation_ledger import translation_accepted
@@ -172,6 +172,7 @@ def _send_followup_detail(
             logger.info("取り下げた記事の詳しくを破棄", extra=log_extra)
             return True, WITHDRAWN_ANSWER
         text = item_card_text(conn, item_id)
+        keyboard = keep_keyboard(conn, item_id)
     except sqlite3.Error as e:
         logger.error(f"詳しくの本文を読めなかった: {type(e).__name__}: {e}", extra=log_extra)
         return True, "⚠️ 読み込みに失敗、もう一度押してください"
@@ -180,7 +181,9 @@ def _send_followup_detail(
         return True, "⚠️ この記事の要約が見つかりません"
     try:
         chat_id = config.telegram.owner_chat_id
-        sent_id = api.send_message(chat_id, text, reply_to_message_id=message_id)
+        sent_id = api.send_message(
+            chat_id, text, reply_markup=keyboard, reply_to_message_id=message_id
+        )
     except DeliveryError as e:
         # Telegram が受け取った後に応答だけを失ったときも、ここに来る。届いていないとは言い切れない
         logger.error(f"詳しくの送信を確認できなかった: {e}", extra=log_extra)

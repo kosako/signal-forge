@@ -104,14 +104,16 @@ class Replies:
 
     def __init__(self, fail_at: int | None = None):
         self.sent: list[tuple[int, str]] = []
+        self.keep_items: list[int | None] = []  # sent と同じ順の、⭐ 保存版を付ける記事
         self._calls = 0
         self._fail_at = fail_at
 
-    def __call__(self, reply_to: int, text: str) -> int:
+    def __call__(self, reply_to: int, text: str, item_id: int | None) -> int:
         self._calls += 1
         if self._calls == self._fail_at:
             raise RuntimeError("送信失敗")
         self.sent.append((reply_to, text))
+        self.keep_items.append(item_id)
         return 900 + len(self.sent)
 
 
@@ -270,6 +272,7 @@ def test_failure_is_notified_and_can_be_requested_again(conn, config) -> None:
     assert run(conn, config, engine, replies)
 
     assert replies.sent == [(100, FAILED_NOTICE), (101, FAILED_NOTICE)]  # 1 件の失敗で止まらない
+    assert replies.keep_items == [None, None]  # 知らせに ⭐ 保存版は付けない
     rows = conn.execute("SELECT status, failure, sent_at FROM item_translations").fetchall()
     assert [(r["status"], r["failure"]) for r in rows] == [("failed", "RuntimeError")] * 2
     assert all(r["sent_at"] is not None for r in rows)
@@ -327,6 +330,8 @@ def test_send_failure_resumes_from_the_unsent_part(conn, config) -> None:
         f"<b>🇯🇵 和訳 {n}/{total}" for n in range(1, total + 1)
     ]
     assert request(conn, config, item) == "done"
+    # ⭐ 保存版は、送り直しても最後の 1 通にだけ付ける(GH#847)
+    assert first.keep_items + second.keep_items == [None] * (total - 1) + [item]
 
 
 def test_send_failure_of_one_item_does_not_stop_the_next(conn, config) -> None:
@@ -379,7 +384,7 @@ def test_purge_while_sending_another_item_is_respected(conn, config) -> None:
     conn.execute("UPDATE item_translations SET sent_at = NULL, sent_parts = 0")
     sent: list[tuple[int, str]] = []
 
-    def send(reply_to: int, text: str) -> None:
+    def send(reply_to: int, text: str, _item_id: int | None) -> None:
         if not sent:
             purge(conn, config)
         sent.append((reply_to, text))
@@ -395,7 +400,7 @@ def test_purge_between_parts_stops_the_rest_and_notifies(conn, config) -> None:
     request(conn, config, add_item(conn))
     sent: list[str] = []
 
-    def send(_reply_to: int, text: str) -> None:
+    def send(_reply_to: int, text: str, _item_id: int | None) -> None:
         sent.append(text)
         if len(sent) == 1:
             purge(conn, config)
@@ -415,7 +420,7 @@ def test_purge_during_the_last_part_leaves_the_request_done(conn, config) -> Non
     sent: list[str] = []
     during: list[str] = []
 
-    def send(_reply_to: int, text: str) -> None:
+    def send(_reply_to: int, text: str, _item_id: int | None) -> None:
         sent.append(text)
         purge(conn, config)
         during.append(request(conn, config, item))  # 送っている間の頼み直しも、新しい行にしない

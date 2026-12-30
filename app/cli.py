@@ -358,6 +358,7 @@ def answer(
         create_api,
         format_answer_text,
         is_telegram_configured,
+        keep_keyboard,
     )
     from app.dig_answer import answer_pending
     from app.dig_take import record_takes
@@ -392,9 +393,10 @@ def answer(
             conn,
             config,
             fallback_engine_factory(conn, config, env, logger, stage="answer"),  # GH#156
-            lambda reply_to, text: api.send_message(
+            lambda reply_to, text, item_id: api.send_message(
                 chat_id,
                 format_answer_text(text, ANSWER_TEXT_MAX_CHARS),
+                reply_markup=None if item_id is None else keep_keyboard(conn, item_id),
                 reply_to_message_id=reply_to,
             ),
             logger,
@@ -421,7 +423,7 @@ def translate(
     """頼まれた記事の和訳を作り、Telegram の記事のメッセージへの返信で送る(GH#719)。"""
     from app.analysis.fallback import fallback_engine_factory
     from app.config import load_config, load_env
-    from app.delivery.telegram import DeliveryError, create_api
+    from app.delivery.telegram import DeliveryError, create_api, keep_keyboard
     from app.item_translation import run_translations
     from app.item_translation_ledger import latest_digest_message, request_translation
     from app.logs import DEFAULT_LOG_DIR, setup_logging
@@ -473,7 +475,12 @@ def translate(
         config,
         # 予備の台帳(llm_fallback_calls)の段は、同じ prompt を使う深掘りと同じにする
         fallback_engine_factory(conn, config, env, logger, stage="dig"),
-        lambda reply_to, text: api.send_message(chat_id, text, reply_to_message_id=reply_to),
+        lambda reply_to, text, item_id: api.send_message(
+            chat_id,
+            text,
+            reply_markup=None if item_id is None else keep_keyboard(conn, item_id),
+            reply_to_message_id=reply_to,
+        ),
         logger,
     )
     if not ran:  # 依頼は台帳に残り、動いている実行が作る

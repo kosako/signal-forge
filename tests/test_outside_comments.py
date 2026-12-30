@@ -66,7 +66,7 @@ def work(conn, config, engine: answers.Engine | None = None) -> list[tuple[int, 
     """intel answer の 1 回分。Telegram に送ったものを返す。"""
     sent: list[tuple[int, str]] = []
 
-    def send(reply_to: int, text: str) -> int:
+    def send(reply_to: int, text: str, _item_id: int | None) -> int:
         sent.append((reply_to, text))
         return (
             9000 + conn.execute("SELECT count(answer_message_id) FROM dig_questions").fetchone()[0]

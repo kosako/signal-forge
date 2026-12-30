@@ -156,14 +156,16 @@ class Engine:
 class Sender:
     def __init__(self, fail: bool = False):
         self.sent: list[tuple[int, str]] = []
+        self.keep_items: list[int | None] = []  # sent と同じ順の、⭐ 保存版を付ける記事
         self.attempts = 0
         self.fail = fail
 
-    def __call__(self, reply_to: int, text: str) -> int:
+    def __call__(self, reply_to: int, text: str, item_id: int | None) -> int:
         self.attempts += 1
         if self.fail:
             raise RuntimeError("送信失敗")
         self.sent.append((reply_to, text))
+        self.keep_items.append(item_id)
         return 900 + len(self.sent)
 
 
@@ -258,6 +260,9 @@ def test_failure_is_recorded_and_told_then_next_question_continues(conn, config)
 
     assert sent == 2
     assert sender.sent == [(71, FAILURE_TEXT), (72, "返事3")]
+    # ⭐ 保存版は返事にだけ付ける(GH#847)。渡すのはカードの番号ではなく、記事の番号
+    item_id = conn.execute("SELECT item_id FROM dig_results WHERE id = ?", (dig_id,)).fetchone()[0]
+    assert sender.keep_items == [None, item_id]
     first, second = rows(conn)
     assert (first["status"], first["answer"]) == ("failed", None)
     assert "壊れた出力" in first["error"]
@@ -343,10 +348,10 @@ class RawAnswers(Engine):
         return parse_structured(json.dumps({"answer": next(self._answers)}), schema)
 
 
-def telegram_reply(recorder: ApiRecorder) -> Callable[[int, str], int]:
+def telegram_reply(recorder: ApiRecorder) -> Callable[[int, str, int | None], int]:
     """`intel answer` と同じ送り方(recorder は、空の本文を Telegram と同じく 400 で断る)。"""
     api = recorder.api()
-    return lambda reply_to, text: api.send_message(
+    return lambda reply_to, text, _item_id: api.send_message(
         10, format_answer_text(text, ANSWER_TEXT_MAX_CHARS), reply_to_message_id=reply_to
     )
 
@@ -582,7 +587,7 @@ def test_answer_and_failure_are_committed_before_sending(conn, config, tmp_path)
     ask(conn, dig_id, "答えられない質問", 72)
     seen: list[tuple[str, str | None]] = []
 
-    def checking_sender(reply_to: int, text: str) -> int:
+    def checking_sender(reply_to: int, text: str, _item_id: int | None) -> int:
         other = connect(tmp_path / "intel.db")
         row = other.execute(
             "SELECT status, answer FROM dig_questions WHERE question_message_id = ?",

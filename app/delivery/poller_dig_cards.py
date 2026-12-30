@@ -22,6 +22,7 @@ from app.delivery.telegram import (
     DeliveryError,
     TelegramApi,
     dig_card_keyboard,
+    keep_keyboard,
     translation_messages,
 )
 from app.dig import (
@@ -472,6 +473,7 @@ def _record_dig_translation(
         ).fetchone()
         duplicate = _processed_callback_exists(conn, callback_id)
         withdrawn = is_withdrawn_item(conn, card["item_id"])
+        keyboard = keep_keyboard(conn, card["item_id"])
     except sqlite3.Error as e:
         logger.error(f"和訳を読めなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 読み込みに失敗、もう一度")
@@ -495,7 +497,13 @@ def _record_dig_translation(
     sent = 0
     try:
         for text in messages:
-            message_id = api.send_message(chat_id, text, reply_to_message_id=row["message_id"])
+            message_id = api.send_message(
+                chat_id,
+                text,
+                # ⭐ 保存版は、読み終えたところ(最後の 1 通)にだけ付ける(GH#847)
+                reply_markup=keyboard if sent + 1 == len(messages) else None,
+                reply_to_message_id=row["message_id"],
+            )
             sent += 1
             # 1 通ごとに残す(途中で送れなくなっても、届いた分へのリプライを受け付けるため)
             record_reply_target(
