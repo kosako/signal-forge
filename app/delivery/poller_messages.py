@@ -561,15 +561,27 @@ def _handle_digest_note(
     """ダイジェストのヘッダへのリプライ = その日の感想(GH#96)。
 
     unmatched は、どの記事か分からないリプライを、最新のダイジェストへの感想にするとき(GH#844)。
+    記録済みのリプライの再配達は、行き先を決める前に _digest_note_recorded で破棄してある。
     """
-    log_extra = {"stage": "poll", "extra": {"unmatched": unmatched}}
-    recorded = _insert_note(conn, _DIGEST_NOTE_SQL, digest_id, text, chat_id, message)
+    _insert_note(conn, _DIGEST_NOTE_SQL, digest_id, text, chat_id, message)
     conn.commit()
-    if not recorded:
-        logger.info("記録済みのダイジェスト感想の再配達を破棄", extra=log_extra)
-        return
-    logger.info("ダイジェスト感想を記録", extra=log_extra)
+    logger.info(
+        "ダイジェスト感想を記録", extra={"stage": "poll", "extra": {"unmatched": unmatched}}
+    )
     reply(UNMATCHED_NOTED if unmatched else DIGEST_NOTED)
+
+
+def _digest_note_recorded(conn: sqlite3.Connection, chat_id: int, message: dict) -> bool:
+    """このメッセージを、ダイジェストへの感想として記録済みか(再配達。GH#193・GH#844)。
+
+    行き先を決める前に見る。どの記事か分からずに記録した後、再配達までに記事との対応が書かれると、
+    行き先が変わって、記事への感想としてもう一度記録してしまうため。
+    """
+    row = conn.execute(
+        "SELECT 1 FROM digest_notes WHERE chat_id = ? AND message_id = ?",
+        (chat_id, _message_key(message)),
+    ).fetchone()
+    return row is not None
 
 
 def _latest_sent_digest_id(conn: sqlite3.Connection) -> int | None:

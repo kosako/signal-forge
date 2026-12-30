@@ -388,14 +388,13 @@ def test_followups_are_sent_even_if_they_cannot_be_linked(conn, config, caplog) 
 @pytest.mark.parametrize(
     "text", ["よさそう", "  よさそう https://b.example/1 ", "https://b.example/1"]
 )
-@pytest.mark.parametrize("replied", [999, True, None])  # 台帳に無い番号と、番号の形が不正なもの
-def test_unmatched_reply_is_a_note_on_the_latest_sent_digest(conn, config, text, replied) -> None:
+def test_unmatched_reply_is_a_note_on_the_latest_sent_digest(conn, config, text) -> None:
     latest = add_sent_digest(conn, "2026-12-22")
     add_sent_digest(conn, "2026-12-21")  # 後から作った古い日の行を選ばない
     add_sent_digest(conn, "2026-12-23", "pending")
     add_sent_digest(conn, "2026-12-24", "failed")
 
-    assert reply(conn, config, replied, text) == [UNMATCHED_NOTED]
+    assert reply(conn, config, 999, text) == [UNMATCHED_NOTED]
     assert digest_notes(conn) == [(latest, text.strip())]
     assert (notes(conn), questions(conn), manual_urls(conn)) == ([], [], [])
 
@@ -414,9 +413,55 @@ def test_redelivered_unmatched_reply_is_recorded_once(conn, config, caplog) -> N
     lines = [json.loads(JsonLinesFormatter().format(record)) for record in caplog.records]
     assert [(line["msg"], line["extra"]) for line in lines] == [
         ("ダイジェスト感想を記録", {"unmatched": True}),
-        ("記録済みのダイジェスト感想の再配達を破棄", {"unmatched": True}),
+        ("記録済みのダイジェスト感想の再配達を破棄", None),
     ]
     assert "秘密" not in json.dumps(lines, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("ledger", ["article", "card", "weekly", "backlog"])
+def test_redelivered_reply_is_not_recorded_again_once_its_target_is_known(
+    conn, config, ledger
+) -> None:
+    # 記録してから offset を保存する前に止まり、再配達までに送る側が対応を書いた
+    digest_id = add_sent_digest(conn, "2026-12-22")
+    item, dig_id = add_translated_card(conn)
+    text = f"{item} をコストの観点で"
+    api = RedeliveringApi([card_reply(text, 999, update_id=5)])
+    poll_once(conn, config, api, logger)
+    conn.execute("DELETE FROM telegram_state")
+    if ledger == "article":
+        conn.execute(
+            "INSERT INTO digest_messages (digest_id, item_id, message_id) VALUES (?, ?, 999)",
+            (digest_id, item),
+        )
+    elif ledger == "card":
+        conn.execute("UPDATE dig_results SET message_id = 999 WHERE id = ?", (dig_id,))
+    elif ledger == "weekly":
+        conn.execute(
+            "INSERT INTO weekly_questions "
+            "(week_date, position, kind, question, prompt_version, message_id) "
+            "VALUES ('2026-12-20', 1, 'other', '問い', 'v1', 999)"
+        )
+    else:
+        conn.execute("INSERT INTO dig_backlog_messages VALUES (999, '2026-12-22', NULL)")
+    poll_once(conn, config, api, logger)
+
+    assert api.sent == [(CHAT_ID, UNMATCHED_NOTED)]
+    assert digest_notes(conn) == [(digest_id, text)]
+    assert (notes(conn), questions(conn)) == ([], [])
+    others = "SELECT (SELECT count(*) FROM weekly_question_notes), count(*) FROM dig_queue"
+    assert tuple(conn.execute(others).fetchone()) == (0, 0)
+
+
+def test_note_from_another_chat_is_not_taken_as_a_redelivery(conn, config) -> None:
+    # message_id は chat ごとの番号。配信先を変えた後の同じ番号は、別のメッセージ
+    digest_id = add_sent_digest(conn, "2026-12-22")
+    conn.execute(
+        "INSERT INTO digest_notes (digest_id, note, chat_id, message_id) VALUES (?, '前', ?, 81)",
+        (digest_id, CHAT_ID + 1),
+    )
+    assert reply(conn, config, 999, message_id=81) == [UNMATCHED_NOTED]
+    assert digest_notes(conn) == [(digest_id, "前"), (digest_id, "よさそう")]
 
 
 def test_reply_to_an_older_header_stays_on_that_digest(conn, config) -> None:
@@ -450,7 +495,10 @@ def test_url_is_submitted_unless_the_message_is_a_note(conn, config, digest, is_
         ("ただの文", None),
         ("   ", {"message_id": 999}),
         (None, {"message_id": 999}),  # 写真など、文の無いリプライ
-        ("よさそう", "999"),  # リプライ先の形が不正
+        ("よさそう", "999"),  # ここから、リプライ先の形が不正なもの
+        ("よさそう", {}),
+        ("よさそう", {"message_id": True}),
+        ("よさそう", {"message_id": "999"}),
     ],
 )
 def test_message_that_is_not_a_note_gets_the_guide(conn, config, text, replied) -> None:
