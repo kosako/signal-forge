@@ -467,11 +467,11 @@ def _unsent_take(tmp_path) -> Path:
     conn.execute("INSERT INTO sources (type, name) VALUES ('rss', 'feed')")
     conn.execute(
         "INSERT INTO items (id, source_id, url, canonical_url, content_hash) "
-        "VALUES (1, 2, 'https://a/1', 'https://a/1', 'sha256:x')"
+        "VALUES (7, 2, 'https://a/1', 'https://a/1', 'sha256:x')"  # 番号を、ほかの表とずらす
     )
     conn.execute(
         "INSERT INTO dig_results (id, item_id, note_name, card_text, message_id) "
-        "VALUES (1, 1, 'note', 'カード', 700)"
+        "VALUES (1, 7, 'note', 'カード', 700)"
     )
     conn.execute(
         "INSERT INTO dig_questions (dig_result_id, question, question_message_id, status, kind, "
@@ -513,8 +513,8 @@ def test_answer_records_takes_after_replies(tmp_path, monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("done", "kept", "button"),
     [
-        (True, False, ("⭐ 保存版", "a:1:k")),
-        (True, True, ("⭐ 保存版 ✓", "a:1:o")),
+        (True, False, ("⭐ 保存版", "a:7:k")),
+        (True, True, ("⭐ 保存版 ✓", "a:7:o")),
         (False, False, None),  # 作れなかったという知らせ
     ],
 )
@@ -527,7 +527,7 @@ def test_replies_carry_the_keep_button(tmp_path, monkeypatch, command, done, kep
     if command == "translate":
         conn.execute(
             "INSERT INTO item_translations (item_id, reply_to_message_id, status, translation_ja) "
-            "VALUES (1, 81, 'done', '訳した文。')"
+            "VALUES (7, 81, 'done', '訳した文。')"
         )
     if not done:
         conn.execute("UPDATE dig_questions SET status = 'failed', answer = NULL")
@@ -536,7 +536,7 @@ def test_replies_carry_the_keep_button(tmp_path, monkeypatch, command, done, kep
             "translation_ja = NULL"
         )
     if kept:
-        conn.execute("INSERT INTO item_keeps (item_id) VALUES (1)")
+        conn.execute("INSERT INTO item_keeps (item_id) VALUES (7)")
     conn.close()
     sent: list[tuple[int | None, dict | None]] = []
 

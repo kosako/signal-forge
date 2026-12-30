@@ -473,7 +473,6 @@ def _record_dig_translation(
         ).fetchone()
         duplicate = _processed_callback_exists(conn, callback_id)
         withdrawn = is_withdrawn_item(conn, card["item_id"])
-        keyboard = keep_keyboard(conn, card["item_id"])
     except sqlite3.Error as e:
         logger.error(f"和訳を読めなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 読み込みに失敗、もう一度")
@@ -497,12 +496,11 @@ def _record_dig_translation(
     sent = 0
     try:
         for text in messages:
+            keyboard = None
+            if sent + 1 == len(messages):  # ⭐ 保存版は、読み終えたところ(最後の 1 通)にだけ付ける
+                keyboard = _keep_keyboard_best_effort(conn, card["item_id"], logger, log_extra)
             message_id = api.send_message(
-                chat_id,
-                text,
-                # ⭐ 保存版は、読み終えたところ(最後の 1 通)にだけ付ける(GH#847)
-                reply_markup=keyboard if sent + 1 == len(messages) else None,
-                reply_to_message_id=row["message_id"],
+                chat_id, text, reply_markup=keyboard, reply_to_message_id=row["message_id"]
             )
             sent += 1
             # 1 通ごとに残す(途中で送れなくなっても、届いた分へのリプライを受け付けるため)
@@ -528,6 +526,18 @@ def _record_dig_translation(
         return True
     logger.info(f"和訳を送った({len(messages)} 通)", extra=log_extra)
     return True
+
+
+def _keep_keyboard_best_effort(
+    conn: sqlite3.Connection, item_id: int, logger: logging.Logger, log_extra: dict
+) -> dict | None:
+    """「⭐ 保存版」の盤面(GH#847)。読めなければ None(ボタンを付けずに送る。途中まで送った和訳を
+    ここで止めると、次に押したときに初めから送り直すため)。"""
+    try:
+        return keep_keyboard(conn, item_id)
+    except sqlite3.Error as e:
+        logger.error(f"保存版の状態を読めなかった: {type(e).__name__}: {e}", extra=log_extra)
+        return None
 
 
 def _mark_translation_sent(

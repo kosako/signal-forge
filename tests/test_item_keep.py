@@ -12,7 +12,7 @@ import pytest
 
 from app.config import Config, DigConfig
 from app.db import apply_migrations, connect
-from app.delivery import surveys
+from app.delivery import poller_dig_cards, surveys
 from app.delivery.poller import poll_once
 from app.delivery.surveys import followup_keyboard, send_evening_survey
 from app.delivery.telegram import (
@@ -370,6 +370,37 @@ def test_only_the_last_part_of_a_translated_card_has_the_star(conn, config, now_
     api = poll(conn, config, dig_button(dig_id, "j"))
 
     assert api.markups == [None, None, reply_board(item, kept=now_kept)]
+
+
+def test_star_of_a_translated_card_is_read_just_before_the_last_part(
+    conn, config, tmp_path
+) -> None:
+    # 1 通目を送った後に、外のアプリ(別の接続)が保存版にした
+    class KeptMeanwhile(FakeApi):
+        def send_message(self, chat_id, text, **options) -> int:
+            other = connect(tmp_path / "intel.db")
+            other.execute("INSERT OR IGNORE INTO item_keeps (item_id) VALUES (?)", (item,))
+            other.close()
+            return super().send_message(chat_id, text, **options)
+
+    item, dig_id = add_translated_card(conn, "\n\n".join("あ" * 3000 for _ in range(2)))
+    api = poll(conn, config, dig_button(dig_id, "j"), api=KeptMeanwhile())
+
+    assert api.markups == [None, reply_board(item, kept=True)]
+
+
+def test_translated_card_is_sent_once_even_if_the_star_cannot_be_read(
+    conn, config, monkeypatch
+) -> None:
+    def fail(*_args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(poller_dig_cards, "keep_keyboard", fail)
+    _item, dig_id = add_translated_card(conn, "\n\n".join("あ" * 3000 for _ in range(2)))
+    api = poll(conn, config, dig_button(dig_id, "j"), dig_button(dig_id, "j", update_id=2))
+
+    assert ["和訳 1/2" in text or "和訳 2/2" in text for _, text in api.sent] == [True, True]
+    assert api.markups == [None, None]
 
 
 def test_unfinished_translation_of_a_card_has_no_star(conn, config) -> None:

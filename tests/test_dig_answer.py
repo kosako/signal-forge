@@ -250,6 +250,11 @@ def test_question_cannot_forge_fence(conn, config, monkeypatch) -> None:
 
 
 def test_failure_is_recorded_and_told_then_next_question_continues(conn, config) -> None:
+    # 記事・カード・質問の番号をずらす
+    conn.execute(
+        "INSERT INTO items (id, source_id, url, canonical_url, content_hash) "
+        "VALUES (40, 2, 'https://a.example/40', 'https://a.example/40', 'sha256:x')"
+    )
     dig_id = add_dig(conn, config)
     ask(conn, dig_id, "一つ目", 71)
     ask(conn, dig_id, "二つ目", 72)
@@ -263,6 +268,7 @@ def test_failure_is_recorded_and_told_then_next_question_continues(conn, config)
     # ⭐ 保存版は返事にだけ付ける(GH#847)。渡すのはカードの番号ではなく、記事の番号
     item_id = conn.execute("SELECT item_id FROM dig_results WHERE id = ?", (dig_id,)).fetchone()[0]
     assert sender.keep_items == [None, item_id]
+    assert item_id not in (dig_id, *[row["id"] for row in rows(conn)])
     first, second = rows(conn)
     assert (first["status"], first["answer"]) == ("failed", None)
     assert "壊れた出力" in first["error"]
