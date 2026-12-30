@@ -1,4 +1,8 @@
-"""和訳と 📖 詳しくのメッセージへのリプライを、記事への感想として受け付ける(GH#841)。"""
+"""リプライを感想として受け付ける(GH#841・GH#844)。
+
+和訳・📖 詳しく・夜の追い掛けへのリプライは記事への感想、行き先の決まらないリプライは最新の
+ダイジェストへの感想になる。
+"""
 
 from __future__ import annotations
 
@@ -13,10 +17,17 @@ import pytest
 from app.config import Config
 from app.db import apply_migrations, connect
 from app.delivery.poller import poll_once
-from app.delivery.poller_messages import NO_URL_GUIDE, NOTED, NOTED_PROJECTED
+from app.delivery.poller_messages import (
+    DIGEST_NOTED,
+    NO_URL_GUIDE,
+    NOTED,
+    NOTED_PROJECTED,
+    UNMATCHED_NOTED,
+)
+from app.delivery.surveys import send_evening_survey
 from app.item_translation import FAILED_NOTICE, run_translations
 from app.logs import JsonLinesFormatter
-from tests.test_followup_buttons import add_marked_item, press
+from tests.test_followup_buttons import NOW, add_marked_item, press
 from tests.test_item_translation import ENGLISH, Engine, request
 from tests.test_item_translation import add_item as add_article
 from tests.test_poller import (
@@ -301,3 +312,203 @@ def test_unrecorded_message_leaves_a_trace_without_its_text(
         ("記録しないメッセージに案内を返す", {"reply": replied})
     ]
     assert "秘密" not in json.dumps(lines, ensure_ascii=False)
+
+
+# --- 夜の追い掛け(深掘りした?)へのリプライ(GH#844) ---
+
+
+def send_followups(conn, config: Config) -> dict[int, int]:
+    """夜の送信をして、追い掛けの message_id と記事の番号の対応を返す。"""
+    api = FakeApi()
+    send_evening_survey(conn, config, api, logger, NOW)
+    return {
+        message_id: int(markup["inline_keyboard"][0][0]["callback_data"].split(":")[1])
+        for message_id, (_, text), markup in zip(sent_ids(api), api.sent, api.markups, strict=True)
+        if "深掘りした?" in text
+    }
+
+
+def digest_notes(conn) -> list[tuple]:
+    return [
+        tuple(row) for row in conn.execute("SELECT digest_id, note FROM digest_notes ORDER BY id")
+    ]
+
+
+def manual_urls(conn) -> list[str]:
+    rows = conn.execute(
+        "SELECT canonical_url FROM items JOIN sources ON sources.id = items.source_id "
+        "WHERE sources.type = 'manual' ORDER BY items.id"
+    )
+    return [row[0] for row in rows]
+
+
+def add_sent_digest(conn, day: str, status: str = "sent") -> int:
+    return conn.execute(
+        "INSERT INTO digests (digest_date, markdown, item_ids, item_count, delivery_status) "
+        "VALUES (?, '# md', '[]', 0, ?)",
+        (day, status),
+    ).lastrowid
+
+
+def test_reply_to_a_followup_is_a_note_on_its_article(conn, config) -> None:
+    items = [add_marked_item(conn, f"https://a.example/{n}") for n in (1, 2)]
+    add_sent_digest(conn, "2026-12-22")  # 記事が分かるので、こちらには残さない
+    followups = send_followups(conn, config)
+    assert sorted(followups.values()) == items
+
+    expected = []
+    for index, (message_id, item) in enumerate(followups.items()):
+        text = f"感想 {index} https://b.example/{index}"
+        assert reply(conn, config, message_id, text, message_id=80 + index) == [NOTED]
+        expected.append((item, text))
+    assert notes(conn) == expected
+    assert (questions(conn), digest_notes(conn), manual_urls(conn)) == ([], [], [])
+
+
+def test_followups_are_sent_even_if_they_cannot_be_linked(conn, config, caplog) -> None:
+    items = [add_marked_item(conn, f"https://a.example/{n}") for n in (1, 2)]
+    conn.execute(
+        "CREATE TRIGGER broken BEFORE INSERT ON reply_targets "
+        "BEGIN SELECT RAISE(ABORT, '故障'); END"
+    )
+    with caplog.at_level(logging.WARNING):
+        followups = send_followups(conn, config)
+    assert sorted(followups.values()) == items
+    warned = [record for record in caplog.records if "結び付けられなかった" in record.message]
+    assert [record.item_id for record in warned] == items
+
+    digest_id = add_sent_digest(conn, "2026-12-22")
+    assert reply(conn, config, min(followups)) == [UNMATCHED_NOTED]
+    assert (notes(conn), digest_notes(conn)) == ([], [(digest_id, "よさそう")])
+
+
+# --- 行き先の決まらないリプライ(GH#844) ---
+
+
+@pytest.mark.parametrize(
+    "text", ["よさそう", "  よさそう https://b.example/1 ", "https://b.example/1"]
+)
+def test_unmatched_reply_is_a_note_on_the_latest_sent_digest(conn, config, text) -> None:
+    latest = add_sent_digest(conn, "2026-12-22")
+    add_sent_digest(conn, "2026-12-21")  # 後から作った古い日の行を選ばない
+    add_sent_digest(conn, "2026-12-23", "pending")
+    add_sent_digest(conn, "2026-12-24", "failed")
+
+    assert reply(conn, config, 999, text) == [UNMATCHED_NOTED]
+    assert digest_notes(conn) == [(latest, text.strip())]
+    assert (notes(conn), questions(conn), manual_urls(conn)) == ([], [], [])
+
+
+def test_redelivered_unmatched_reply_is_recorded_once(conn, config, caplog) -> None:
+    first = add_sent_digest(conn, "2026-12-22")
+    api = RedeliveringApi([card_reply("秘密の感想", 999, update_id=5)])
+    with caplog.at_level(logging.INFO):
+        poll_once(conn, config, api, logger)
+        conn.execute("DELETE FROM telegram_state")  # offset を保存する前に止まった
+        add_sent_digest(conn, "2026-12-23")  # 再配達までに次の朝が来ても、増やさない
+        poll_once(conn, config, api, logger)
+
+    assert api.sent == [(CHAT_ID, UNMATCHED_NOTED)]
+    assert digest_notes(conn) == [(first, "秘密の感想")]
+    lines = [json.loads(JsonLinesFormatter().format(record)) for record in caplog.records]
+    assert [(line["msg"], line["extra"]) for line in lines] == [
+        ("ダイジェスト感想を記録", {"unmatched": True}),
+        ("記録済みのダイジェスト感想の再配達を破棄", None),
+    ]
+    assert "秘密" not in json.dumps(lines, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("ledger", ["article", "card", "weekly", "backlog"])
+def test_redelivered_reply_is_not_recorded_again_once_its_target_is_known(
+    conn, config, ledger
+) -> None:
+    # 記録してから offset を保存する前に止まり、再配達までに送る側が対応を書いた
+    digest_id = add_sent_digest(conn, "2026-12-22")
+    item, dig_id = add_translated_card(conn)
+    text = f"{item} をコストの観点で"
+    api = RedeliveringApi([card_reply(text, 999, update_id=5)])
+    poll_once(conn, config, api, logger)
+    conn.execute("DELETE FROM telegram_state")
+    if ledger == "article":
+        conn.execute(
+            "INSERT INTO digest_messages (digest_id, item_id, message_id) VALUES (?, ?, 999)",
+            (digest_id, item),
+        )
+    elif ledger == "card":
+        conn.execute("UPDATE dig_results SET message_id = 999 WHERE id = ?", (dig_id,))
+    elif ledger == "weekly":
+        conn.execute(
+            "INSERT INTO weekly_questions "
+            "(week_date, position, kind, question, prompt_version, message_id) "
+            "VALUES ('2026-12-20', 1, 'other', '問い', 'v1', 999)"
+        )
+    else:
+        conn.execute("INSERT INTO dig_backlog_messages VALUES (999, '2026-12-22', NULL)")
+    poll_once(conn, config, api, logger)
+
+    assert api.sent == [(CHAT_ID, UNMATCHED_NOTED)]
+    assert digest_notes(conn) == [(digest_id, text)]
+    assert (notes(conn), questions(conn)) == ([], [])
+    others = "SELECT (SELECT count(*) FROM weekly_question_notes), count(*) FROM dig_queue"
+    assert tuple(conn.execute(others).fetchone()) == (0, 0)
+
+
+def test_note_from_another_chat_is_not_taken_as_a_redelivery(conn, config) -> None:
+    # message_id は chat ごとの番号。配信先を変えた後の同じ番号は、別のメッセージ
+    digest_id = add_sent_digest(conn, "2026-12-22")
+    conn.execute(
+        "INSERT INTO digest_notes (digest_id, note, chat_id, message_id) VALUES (?, '前', ?, 81)",
+        (digest_id, CHAT_ID + 1),
+    )
+    assert reply(conn, config, 999, message_id=81) == [UNMATCHED_NOTED]
+    assert digest_notes(conn) == [(digest_id, "前"), (digest_id, "よさそう")]
+
+
+def test_reply_to_an_older_header_stays_on_that_digest(conn, config) -> None:
+    older = add_sent_digest(conn, "2026-12-21")
+    add_sent_digest(conn, "2026-12-22")
+    conn.execute(
+        "INSERT INTO digest_messages (digest_id, item_id, message_id) VALUES (?, NULL, 400)",
+        (older,),
+    )
+    assert reply(conn, config, 400) == [DIGEST_NOTED]
+    assert digest_notes(conn) == [(older, "よさそう")]
+
+
+@pytest.mark.parametrize("digest", [True, False])
+@pytest.mark.parametrize("is_reply", [True, False])
+def test_url_is_submitted_unless_the_message_is_a_note(conn, config, digest, is_reply) -> None:
+    # 投入するのは、リプライでないメッセージと、残す先のダイジェストがまだ無いときのリプライ
+    if digest:
+        add_sent_digest(conn, "2026-12-22")
+    url = "https://b.example/1"
+    update = card_reply(url, 999) if is_reply else make_message_update(url)
+    poll_once(conn, config, FakeApi([[update]]), logger)
+    recorded = digest and is_reply
+    assert len(digest_notes(conn)) == recorded
+    assert manual_urls(conn) == ([] if recorded else [url])
+
+
+@pytest.mark.parametrize(
+    ("text", "replied"),
+    [
+        ("ただの文", None),
+        ("   ", {"message_id": 999}),
+        (None, {"message_id": 999}),  # 写真など、文の無いリプライ
+        ("よさそう", "999"),  # ここから、リプライ先の形が不正なもの
+        ("よさそう", {}),
+        ("よさそう", {"message_id": True}),
+        ("よさそう", {"message_id": "999"}),
+        ("よさそう", {"message_id": 0}),
+        ("よさそう", {"message_id": -1}),
+    ],
+)
+def test_message_that_is_not_a_note_gets_the_guide(conn, config, text, replied) -> None:
+    add_sent_digest(conn, "2026-12-22")
+    update = make_message_update(text)
+    if replied is not None:
+        update["message"]["reply_to_message"] = replied
+    api = FakeApi([[update]])
+    poll_once(conn, config, api, logger)
+    assert api.sent == [(CHAT_ID, NO_URL_GUIDE)]
+    assert digest_notes(conn) == []

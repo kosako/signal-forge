@@ -61,6 +61,7 @@ from app.dig_take import dismissed_items, read_items
 from app.item_keep import kept_items
 from app.item_translation_ledger import translatable_items
 from app.jst import JST, jst_day_bounds_utc, today_jst
+from app.reply_targets import record_reply_target
 from app.source_health import X_FAILURE_ALERT, source_failure_alerts
 from app.weekly import (
     ANSWER_CODES,
@@ -876,11 +877,15 @@ def send_evening_survey(
                 i: followup_keyboard(i, with_detail=True, kept=i in kept) for i in followup_ids
             }
         for row in followups:
-            api.send_message(
+            item_id = row["item_id"]
+            message_id = api.send_message(
                 chat_id,
                 f"🔖 深掘りした?\n{_linked_title(row, TITLE_MAX_CHARS)}",
-                reply_markup=keyboards[row["item_id"]],
+                reply_markup=keyboards[item_id],
             )
+            # 追い掛けへのリプライを、その記事への感想にする(GH#844)
+            log_extra = {"stage": "poll", "item_id": item_id}
+            record_reply_target(conn, chat_id, message_id, item_id, logger, log_extra)
     except Exception as e:
         failures.append(e)
     else:

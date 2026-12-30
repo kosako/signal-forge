@@ -38,8 +38,7 @@ _ANSWERS = {
     (False, True): "保存版から外しました",
     (False, False): "保存版にはしていません",
 }
-# 朝の記事と深掘りカードへのリプライは感想として残る(設計 04 §5・06 §6)。追い掛けへのリプライは
-# 受け付けていないので、追い掛けでは案内しない
+# ボタンの付くどのメッセージへのリプライも、感想として残る(設計 04 §5・06 §6)
 _REPLY_HINT = "。良かった点は、このメッセージへのリプライで残せます"
 
 
@@ -95,7 +94,7 @@ def _record_keep(
         extra=log_extra,
     )
     answer = _ANSWERS[(current if duplicate else kept, written)]
-    if kept and written and prefix != "f":
+    if kept and written:
         answer += _REPLY_HINT
     _answer_best_effort(api, callback_id, answer, logger, log_extra)
     _edit_markup_best_effort(api, callback, board(), logger)
@@ -135,8 +134,8 @@ def _pressed_item(
 ) -> tuple[int, Callable[[], dict]] | None:
     """押されたメッセージの記事の id と、その盤面を今の状態で作り直す関数。結び付かなければ None。
 
-    arg は、深掘りカードでは dig_result の id、ほかは記事の id。追い掛けは台帳が無いので、押された
-    メッセージの盤面と照合する。続けて押したときに、盤面が先に差し替わっていても受け付けるよう、
+    arg は、深掘りカードでは dig_result の id、ほかは記事の id。追い掛けは、押されたメッセージの
+    盤面と照合する(_pressed_followup)。続けて押したときに、盤面が先に差し替わっていても受け付けるよう、
     する・外すのどちらかのボタンがあればよいことにする。
     """
     if prefix == "g":

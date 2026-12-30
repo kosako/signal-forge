@@ -36,8 +36,9 @@ from app.withdrawals import is_withdrawn_item
 def _pressed_followup(config: Config, callback: dict, item_id: int, code: str) -> int | None:
     """押されたのが owner の chat の追い掛けで、その盤面に押したボタンがあるなら、メッセージの id。
 
-    送った追い掛けの台帳は無いので、押されたメッセージの盤面(Telegram が付けて送る)と照合する
-    (夜の一覧の行のボタンと同じ考え)。`f:` のボタンは追い掛けにしか付けない。
+    押されたメッセージの盤面(Telegram が付けて送る)と照合する(夜の一覧の行のボタンと同じ考え)。
+    リプライの帰属に使う reply_targets とは照合しない。残し始める前(GH#844)の追い掛けと、
+    書けなかった追い掛けの行が無いため。`f:` のボタンは追い掛けにしか付けない。
     """
     if f"f:{item_id}:{code}" not in _shown_callback_data(callback):
         return None
