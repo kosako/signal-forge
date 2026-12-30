@@ -1996,6 +1996,7 @@ def test_run_poller_retries_reception_after_short_wait_failure(conn, tmp_path) -
 
 
 def test_reply_outside_item_ledger_falls_back_to_url_flow(conn, tmp_path) -> None:
+    # 送信済みのダイジェストが無い(この digest は送信前)ので、残す先が無い(GH#844)
     item_id = add_item(conn, "https://a/article")
     digest_id = add_digest(conn, [item_id])
     conn.execute(  # ヘッダメッセージ(item_id IS NULL)

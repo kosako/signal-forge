@@ -81,15 +81,16 @@ from app.delivery.poller_keep import (
     _refresh_keep_button,
 )
 from app.delivery.poller_messages import (
-    _DIGEST_NOTE_SQL,
     _WEEKLY_NOTE_SQL,
     NO_URL_GUIDE,
     _extract_urls,
     _handle_dig_card_reply,
     _handle_dig_reply,
+    _handle_digest_note,
     _handle_item_note,
     _ingest_manual_urls,
     _insert_note,
+    _latest_sent_digest_id,
     _replied_dig_backlog,
     _replied_dig_thread,
     _replied_digest_id,
@@ -908,9 +909,9 @@ def _handle_message(
     text = message.get("text")
     # digest メッセージへのリプライ = 感想キャプチャ(記事 = GH#92 / ヘッダ = GH#96)。
     # 感想の正本は item_notes / digest_notes(Obsidian へは朝バッチ export が投影)。
-    # この経路では URL 取込をしない(感想内の URL は感想の一部)。台帳に無いメッセージへの
-    # リプライ・非リプライは従来の URL 投入へ。message_id は chat 単位なので、上の chat の
-    # 照合が、別の chat の同じ message_id との取り違えも防ぐ
+    # リプライでは URL 取込をしない(感想内の URL は感想の一部)。リプライでないメッセージと、
+    # 残す先のダイジェストがまだ無いときのリプライは、URL 投入へ。message_id は chat 単位なので、
+    # 上の chat の照合が、別の chat の同じ message_id との取り違えも防ぐ
     if isinstance(text, str) and text.strip():
         # 深掘りカード・その返事・カードの和訳へのリプライ = 質問・感想(GH#126・GH#841。
         # take の記録は GH#106)
@@ -935,17 +936,7 @@ def _handle_message(
             return
         note_digest_id = _replied_digest_id(conn, message.get("reply_to_message"))
         if note_digest_id is not None:
-            recorded = _insert_note(
-                conn, _DIGEST_NOTE_SQL, note_digest_id, text.strip(), chat_id, message
-            )
-            conn.commit()
-            if not recorded:
-                logger.info("記録済みのダイジェスト感想の再配達を破棄", extra={"stage": "poll"})
-                return
-            logger.info("ダイジェスト感想を記録", extra={"stage": "poll"})
-            reply(
-                "📝 ダイジェストへの感想を記録しました。明朝の export で Daily ノートに反映します"
-            )
+            _handle_digest_note(conn, note_digest_id, message, chat_id, text.strip(), reply, logger)
             return
         # 週の仮説の問いへのリプライ = 補足(GH#440)。次の週の仮説の材料にする
         weekly_question_id = _replied_weekly_question(conn, message.get("reply_to_message"))
@@ -965,6 +956,22 @@ def _handle_message(
         if _replied_dig_backlog(conn, message.get("reply_to_message")):
             _handle_dig_reply(conn, text.strip(), chat_id, message, reply, logger)
             return
+        # 行き先の決まらないリプライも感想として残す。本人はリプライの形でだけ感想を書くので、
+        # URL があっても投入しない(GH#844)
+        if isinstance(message.get("reply_to_message"), dict):
+            latest_digest_id = _latest_sent_digest_id(conn)
+            if latest_digest_id is not None:
+                _handle_digest_note(
+                    conn,
+                    latest_digest_id,
+                    message,
+                    chat_id,
+                    text.strip(),
+                    reply,
+                    logger,
+                    unmatched=True,
+                )
+                return
 
     urls = _extract_urls(text, message.get("entities")) if isinstance(text, str) else []
     if not urls:

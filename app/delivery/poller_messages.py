@@ -70,6 +70,13 @@ NO_URL_GUIDE = (
 # 感想を記録した返事。Obsidian への反映は、export が投影する記事のときだけ約束する(GH#229)
 NOTED = "📝 感想を記録しました"
 NOTED_PROJECTED = f"{NOTED}。明朝の export で Obsidian ノートに反映します"
+DIGEST_NOTED = "📝 ダイジェストへの感想を記録しました。明朝の export で Daily ノートに反映します"
+# どの記事か分からないリプライを、ダイジェストへの感想にした返事(GH#844)
+UNMATCHED_NOTED = (
+    "📝 感想を記録しました。どの記事のことか分からないので、最新のダイジェストへの感想として、"
+    "明朝の export で Daily ノートに反映します。記事への感想にするには、記事か深掘りカードへの"
+    "リプライで送ってください"
+)
 
 
 def _extract_urls(text: str, entities: object) -> list[str]:
@@ -334,10 +341,10 @@ def _replied_item_id(conn: sqlite3.Connection, replied: object, chat_id: int) ->
 
     外部 API 由来のネスト値は形を仮定しない(型不正は「記事へのリプライでない」扱い)。
     digest_messages は owner chat にしか送っていないため message_id 単独で一意に引ける。
-    和訳と 📖 詳しくは reply_targets で引く(GH#841)。カードから送った和訳は、先に呼ぶ
-    _replied_dig_thread が受ける。
+    和訳・📖 詳しく・夜の追い掛けは reply_targets で引く(GH#841・GH#844)。カードから送った和訳は、
+    先に呼ぶ _replied_dig_thread が受ける。
     ヘッダは _replied_digest_id(GH#96)・深掘りカードとその返事は _replied_dig_thread
-    (GH#126)・台帳に無いメッセージ(追い掛け・アンケート等)は対象外。
+    (GH#126)・台帳に無いメッセージ(知らせ・出来事の調査のカードなど)は対象外。
     """
     row = _replied_ledger_row(conn, replied, "item_id IS NOT NULL")
     if row is None:
@@ -346,7 +353,7 @@ def _replied_item_id(conn: sqlite3.Connection, replied: object, chat_id: int) ->
 
 
 def _replied_target(conn: sqlite3.Connection, replied: object, chat_id: int) -> sqlite3.Row | None:
-    """リプライ先が和訳か 📖 詳しくのメッセージなら、その記事とカードを返す(GH#841)。"""
+    """リプライ先が和訳・📖 詳しく・夜の追い掛けなら、その記事とカードを返す(GH#841・GH#844)。"""
     if not isinstance(replied, dict):
         return None
     message_id = replied.get("message_id")
@@ -482,7 +489,7 @@ def _handle_item_note(
     reply: Callable[[str], None],
     logger: logging.Logger,
 ) -> None:
-    """記事のメッセージと、その和訳・詳しくへのリプライ = 感想(GH#92・GH#841)。
+    """記事のメッセージと、その和訳・詳しく・追い掛けへのリプライ = 感想(GH#92・GH#841・GH#844)。
 
     取り下げた記事への感想は残さない(設計 07 §7)。
     """
@@ -538,6 +545,39 @@ def _insert_note(
     message_id が int でない(Telegram は必ず付ける)ときは、キーなしで記帳する。
     """
     return conn.execute(sql, (parent_id, note, chat_id, _message_key(message))).rowcount == 1
+
+
+def _handle_digest_note(
+    conn: sqlite3.Connection,
+    digest_id: int,
+    message: dict,
+    chat_id: int,
+    text: str,
+    reply: Callable[[str], None],
+    logger: logging.Logger,
+    *,
+    unmatched: bool = False,
+) -> None:
+    """ダイジェストのヘッダへのリプライ = その日の感想(GH#96)。
+
+    unmatched は、どの記事か分からないリプライを、最新のダイジェストへの感想にするとき(GH#844)。
+    """
+    log_extra = {"stage": "poll", "extra": {"unmatched": unmatched}}
+    recorded = _insert_note(conn, _DIGEST_NOTE_SQL, digest_id, text, chat_id, message)
+    conn.commit()
+    if not recorded:
+        logger.info("記録済みのダイジェスト感想の再配達を破棄", extra=log_extra)
+        return
+    logger.info("ダイジェスト感想を記録", extra=log_extra)
+    reply(UNMATCHED_NOTED if unmatched else DIGEST_NOTED)
+
+
+def _latest_sent_digest_id(conn: sqlite3.Connection) -> int | None:
+    """送信済みの最新のダイジェスト。1 つも無ければ None。"""
+    row = conn.execute(
+        "SELECT id FROM digests WHERE delivery_status = 'sent' ORDER BY digest_date DESC LIMIT 1"
+    ).fetchone()
+    return row["id"] if row else None
 
 
 def _message_key(message: dict) -> int | None:
