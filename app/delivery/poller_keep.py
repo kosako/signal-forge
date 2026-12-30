@@ -38,8 +38,7 @@ _ANSWERS = {
     (False, True): "保存版から外しました",
     (False, False): "保存版にはしていません",
 }
-# 朝の記事と深掘りカードへのリプライは感想として残る(設計 04 §5・06 §6)。追い掛けへのリプライは
-# 受け付けていないので、追い掛けでは案内しない
+# ボタンの付くどのメッセージへのリプライも、感想として残る(設計 04 §5・06 §6)
 _REPLY_HINT = "。良かった点は、このメッセージへのリプライで残せます"
 
 
@@ -95,7 +94,7 @@ def _record_keep(
         extra=log_extra,
     )
     answer = _ANSWERS[(current if duplicate else kept, written)]
-    if kept and written and prefix != "f":
+    if kept and written:
         answer += _REPLY_HINT
     _answer_best_effort(api, callback_id, answer, logger, log_extra)
     _edit_markup_best_effort(api, callback, board(), logger)

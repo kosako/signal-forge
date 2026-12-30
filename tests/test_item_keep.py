@@ -41,8 +41,7 @@ from tests.test_poller import (
 
 logger = logging.getLogger("test-item-keep")
 
-KEPT = "⭐ 保存版にしました"
-KEPT_WITH_HINT = f"{KEPT}。良かった点は、このメッセージへのリプライで残せます"
+KEPT = "⭐ 保存版にしました。良かった点は、このメッセージへのリプライで残せます"
 REJECTED = "⚠️ この記事には対応できません"
 
 
@@ -104,7 +103,7 @@ def test_keep_and_undo_from_digest_item(conn, config) -> None:
     api = poll(conn, config, digest_press(item, "k"))
 
     assert kept(conn) == [item]
-    assert api.answered == [("cb1", KEPT_WITH_HINT)]
+    assert api.answered == [("cb1", KEPT)]
     assert api.edited == [(CHAT_ID, 55, reaction_keyboard(item, kept=True))]
 
     api = poll(conn, config, digest_press(item, "o", update_id=2))
@@ -128,7 +127,7 @@ def test_keep_and_undo_from_dig_card(conn, tmp_path, answer_daily_cap) -> None:
             dig_id, "https://a/dig/700", with_requests=with_requests, kept=kept
         )
 
-    assert api.answered == [("cb1", KEPT_WITH_HINT), ("cb2", "保存版から外しました")]
+    assert api.answered == [("cb1", KEPT), ("cb2", "保存版から外しました")]
     assert api.edited == [(CHAT_ID, 700, board(kept=True)), (CHAT_ID, 700, board(kept=False))]
     assert kept(conn) == []
 
@@ -149,7 +148,6 @@ def test_keep_and_undo_from_followup(conn, config) -> None:
     api = poll(conn, config, followup_press(item, "k", markup=sent))
 
     assert kept(conn) == [item]
-    # 追い掛けへのリプライは受け付けていないので、案内しない
     assert api.answered == [("cb1", KEPT)]
     board = followup_keyboard(
         item, with_now=True, with_translation=True, with_detail=True, kept=True
@@ -179,7 +177,7 @@ def test_messages_of_the_same_item_share_one_record(conn, config) -> None:
     )
 
     assert [text for _, text in api.answered] == [
-        KEPT_WITH_HINT,
+        KEPT,
         "⭐ 保存版にしてあります",
         "保存版から外しました",
     ]

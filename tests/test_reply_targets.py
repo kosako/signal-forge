@@ -499,6 +499,8 @@ def test_url_is_submitted_unless_the_message_is_a_note(conn, config, digest, is_
         ("よさそう", {}),
         ("よさそう", {"message_id": True}),
         ("よさそう", {"message_id": "999"}),
+        ("よさそう", {"message_id": 0}),
+        ("よさそう", {"message_id": -1}),
     ],
 )
 def test_message_that_is_not_a_note_gets_the_guide(conn, config, text, replied) -> None:

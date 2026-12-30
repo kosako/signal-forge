@@ -962,9 +962,10 @@ def _handle_message(
             _handle_dig_reply(conn, text.strip(), chat_id, message, reply, logger)
             return
         # 行き先の決まらないリプライも感想として残す。本人はリプライの形でだけ感想を書くので、
-        # URL があっても投入しない(GH#844)。番号の形が不正なら、リプライとして扱わない
+        # URL があっても投入しない(GH#844)。番号が正の整数でなければ、リプライとして扱わない
         replied_to = message.get("reply_to_message")
-        if isinstance(replied_to, dict) and _message_key(replied_to) is not None:
+        replied_id = _message_key(replied_to) if isinstance(replied_to, dict) else None
+        if replied_id is not None and replied_id > 0:
             latest_digest_id = _latest_sent_digest_id(conn)
             if latest_digest_id is not None:
                 _handle_digest_note(
