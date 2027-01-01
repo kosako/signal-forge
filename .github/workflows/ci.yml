@@ -32,6 +32,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kosako/engineering-catalog/actions/python-uv-ci@961ffc83aded667e6b217577ab59213e5a5cefa8 # v0.4.0
+      - uses: kosako/engineering-catalog/actions/python-uv-ci@4e61f7f3aa9f57d350d4f7295a7edf4b97ed5393 # v0.4.1
         with:
           type-check: "false"
