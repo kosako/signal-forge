@@ -517,20 +517,52 @@ def test_regeneration_adds_only_missing_keys(conn, tmp_path) -> None:
     # 後の版で増えたキーの無いノートには、本人の行の後ろに足す
     front = {"id": 1, "title": "題: #1", "reaction": None}
     merge = obsidian_module._merge_frontmatter
-    assert merge("時刻: 12:30\n# 終わり", front) == (
-        "時刻: 12:30\n# 終わり\nid: 1\ntitle: '題: #1'\nreaction: null"
+    assert merge("時刻: 12:30\n# 終わり\n", front) == (
+        "時刻: 12:30\n# 終わり\nid: 1\ntitle: '題: #1'\nreaction: null\n"
     )
-    assert merge("reaction:\nid:\ntitle: |\n  前\n\n# 注", front) == (
-        "reaction:\nid: 1\ntitle: '題: #1'\n\n# 注"
-    )
-    # 見た目が同じでも、型が違えば書き直す
-    assert merge("title: 80", {"title": "80"}) == "title: '80'"
+    assert merge("reaction:\nid:\ntitle: x\n", front) == "reaction:\nid: 1\ntitle: '題: #1'\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("title: 前  # 注\n", "title: 新題  # 注\n"),
+        ("title:\n# 注\n  前\n時刻: 12:30\n", "title:\n# 注\n  新題\n時刻: 12:30\n"),
+        ("title:  # 注\n", "title: 新題  # 注\n"),
+        ("title: |\n  前\n\n# 注\n", "title: 新題\n\n# 注\n"),
+        ("title: >-\n  前\n  後\n時刻: 12:30\n", "title: 新題\n時刻: 12:30\n"),
+        ("title: |\n  新題\n", "title: 新題\n"),  # 最後に改行の付いた、別の値
+        ("title: '新題'\n", "title: '新題'\n"),  # 書き方だけが違う
+        ("{title: 前, a: 1} # 注\n", "{title: 新題, a: 1} # 注\n"),
+        ("? title\n: 前\r\n時刻: 12:30\r\n", "? title\n: 新題\r\n時刻: 12:30\r\n"),
+    ],
+)
+def test_only_the_text_of_the_value_is_replaced(before, after) -> None:
+    assert obsidian_module._merge_frontmatter(before, {"title": "新題"}) == after
+
+
+@pytest.mark.parametrize(
+    "value", ["事例:\u3000", "80", "", "題 # 1", "1 行目\n2 行目", "- a", "長い 題" * 40, 7.5, None]
+)
+@pytest.mark.parametrize(
+    "before", ["title: 70.0\u3000 # 注\n", "title:\n", "title: 80\n", "a: 1\n"]
+)
+def test_every_value_is_read_back_as_it_was(before, value) -> None:
+    merged = obsidian_module._merge_frontmatter(before, {"title": value})
+    assert yaml.safe_load(merged)["title"] == value
+    assert type(yaml.safe_load(merged)["title"]) is type(value)
+    assert ("# 注\n" in merged) == ("# 注\n" in before)
 
 
 @pytest.mark.parametrize(
     "text",
     [
         "a: &x 5\nid: *x",  # 値が別の行を指す
+        "メモ: [&v 旧, &k title]\n*k : *v",  # キーも別の行を指す
+        "a: &x [*x]\nid: 5",  # 自分自身を指す
+        "<<: {title: 前}",  # 直接は書かれていない値を継ぐ
+        "id: 3\nid: 4",
+        "title: |  # 注\n  前",
         "id: &x 5\na: *x",  # 本人の行が機械の値を指す
         "id:\n- 5\n# 注",
         "  id: 5",  # 字下げがあり、足すキーとそろわない
@@ -545,7 +577,28 @@ def test_regeneration_adds_only_missing_keys(conn, tmp_path) -> None:
     ],
 )
 def test_frontmatter_it_cannot_place_values_in_is_left_to_conflict(text) -> None:
-    assert obsidian_module._merge_frontmatter(text, {"id": 1, "title": "t"}) is None
+    assert obsidian_module._merge_frontmatter(text + "\n", {"id": 1, "title": "t"}) is None
+
+
+def test_value_cut_short_by_its_surroundings_is_left_to_conflict() -> None:
+    # キーの並びが同じでも、書いた値がそのまま読み戻せなければ使わない
+    merge = obsidian_module._merge_frontmatter
+    assert merge("{title: 前}\n", {"title": "新"}) == "{title: 新}\n"
+    assert merge("{title: 前}\n", {"title": "新,"}) is None
+
+
+def test_regeneration_keeps_the_line_endings(conn, tmp_path) -> None:
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    front, rest = note.read_bytes().split(b"<!--", 1)
+    front = front.replace(b"---\n", b"---\n# memo\n", 1).replace(b"\n", b"\r\n")
+    note.write_bytes(front + b"<!--" + rest + b"memo\r\n")
+    conn.execute("UPDATE analyses SET total_score = 95")
+    export_digest(conn, config, digest_id, logger)
+    assert note.read_bytes() == front.replace(b"80.0", b"95.0") + b"<!--" + rest + b"memo\r\n"
 
 
 @pytest.mark.parametrize("extra", [b"\xff", b"a: ["])

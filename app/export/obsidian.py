@@ -27,6 +27,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from functools import partial
+from itertools import chain
 from pathlib import Path
 
 import yaml
@@ -53,7 +54,9 @@ GENERATED_END = "<!-- GENERATED:END -->"
 EXCERPT_MAX_CHARS = 300  # RSS/manual の抜粋の長さ(恒久保存は要約が正本で、抜粋は補助)
 
 _FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s]+')
-_FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
+_FRONT_MATTER = re.compile(r"\A---\r?\n(.*?\r?\n)---\r?\n", re.DOTALL)
+# 複数行の文(YAML の `|`・`>`)の書き始めの行。コメントの無いものだけに合う
+_BLOCK_SCALAR = re.compile(r"[|>][0-9+-]*[ \t]*\r?\n")
 # Items ノートのファイル名の形(`YYYYMMDD-{item_id}-{slug}.md`)
 _ITEM_NOTE_FILE = re.compile(r"\d{8}-\d+-.*\.md")
 
@@ -137,8 +140,7 @@ def export_digest(
 
     if conflicts:
         logger.warning(
-            f"GENERATED マーカー欠損または読み取り後の変更のため {conflicts} 件を "
-            ".conflict.md に退避",
+            f"更新できないノートの新版 {conflicts} 件を .conflict.md に退避(理由は前の WARN)",
             extra={"run_id": run_id, "stage": "export"},
         )
     logger.info(
@@ -277,8 +279,7 @@ def export_pending_notes(
             conn.commit()
     if conflicts:
         logger.warning(
-            f"GENERATED マーカー欠損または読み取り後の変更のため {conflicts} 件を "
-            ".conflict.md に退避",
+            f"更新できないノートの新版 {conflicts} 件を .conflict.md に退避(理由は前の WARN)",
             extra={"run_id": run_id, "stage": "export"},
         )
     logger.info(
@@ -660,7 +661,9 @@ def _merge_existing(existing: str, frontmatter: dict, generated_body: str) -> st
     pre = body[:begin]  # BEGIN より前の手書きも verbatim 保持
     post = body[end + len(GENERATED_END) :]
     return (
-        f"---\n{front}\n---\n"
+        existing[: m.start(1)]
+        + front
+        + existing[m.end(1) : m.end()]
         + pre
         + GENERATED_BEGIN
         + "\n"
@@ -694,9 +697,9 @@ def _unchanged(dir_fd: int, name: str, snapshot: bytes | None) -> bool:
 
 
 def _decode_note(raw: bytes) -> str | None:
-    """ノートの文。UTF-8 でなければ None。改行は read_text と同じく \\n にそろえる。"""
+    """ノートの文。UTF-8 でなければ None。本人の行を変えないよう、改行もそのまま残す。"""
     try:
-        return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        return raw.decode("utf-8")
     except UnicodeDecodeError:
         return None
 
@@ -721,43 +724,81 @@ def _merge_frontmatter(text: str, frontmatter: dict) -> str | None:
     ほかの行は元の文字列のまま残す(GH#859)。値として読んで書き戻すと、時刻・先頭 0 の数・
     on / no が別の値に変わり、コメントは消える。機械管理キーの行も、値が同じなら触らない。
     """
-    existing = _top_level_nodes(text)
-    if existing is None:
+    nodes = _top_level_nodes(text)
+    if nodes is None:
         return None
-    keys = [k.value for k, _ in existing]
-    lines = {key: _dump_yaml({key: value}) for key, value in frontmatter.items()}
+    keys = [key for key, _ in nodes]
+    lines = {
+        key: _dump_yaml({key: value})
+        for key, value in frontmatter.items()
+        if key not in keys or key not in _USER_OWNED_KEYS  # ユーザー編集(reaction 等)を保持
+    }
+    if any(keys.count(key) > 1 for key in lines):
+        return None  # どちらを書き直すか決められない
+    new = {key: _meaning(_top_level_nodes(line)[0][1]) for key, line in lines.items()}
     merged = text
-    for k, old in reversed(existing):  # 後ろから置き換え、前の位置をずらさない
-        if k.value not in lines or k.value in _USER_OWNED_KEYS:
-            continue  # 本人の行と、ユーザー編集(reaction 等)を保持
-        ((_, wanted),) = _top_level_nodes(lines[k.value])
-        if not isinstance(old, yaml.ScalarNode):
-            return None  # 一覧などになっていれば、どこまでが値か決めない
-        if (old.tag, old.value) != (wanted.tag, wanted.value):
-            end = len(text[: old.end_mark.index].rstrip())  # 値の後ろ(コメントなど)は残す
-            merged = merged[: k.start_mark.index] + lines[k.value] + merged[end:]
+    for key, node in reversed(nodes):  # 後ろから置き換え、前の位置をずらさない
+        if key not in lines or _meaning(node) == new[key]:
+            continue
+        span = _value_span(text, node)
+        if span is None:
+            return None
+        value = lines[key].removeprefix(f"{key}: ")
+        if span[0] == span[1]:  # 値の無いキー(`title:`)は、コロンの直後を指す
+            value = f" {value}"
+        merged = merged[: span[0]] + value + merged[span[1] :]
     added = [key for key in lines if key not in keys]
-    merged = "\n".join([merged, *(lines[key] for key in added)])
-    # 値が別の行を指していた・足した行の字下げが合わない、などを、読み直して確かめる
+    merged += "".join(f"{lines[key]}\n" for key in added)
+    # 読み直して、機械管理キーが新しい値で、ほかが元の値のままのときだけ使う
+    wanted = [(key, new.get(key) or _meaning(node)) for key, node in nodes]
+    wanted += [(key, new[key]) for key in added]
     result = _top_level_nodes(merged)
-    return merged if result and [k.value for k, _ in result] == keys + added else None
+    return merged if result and [(k, _meaning(v)) for k, v in result] == wanted else None
 
 
-def _top_level_nodes(text: str) -> list[tuple[yaml.ScalarNode, yaml.Node]] | None:
-    """YAML の 1 段目のキーと値の組(値は型に直さない)。キーと値の並びとして読めなければ None。"""
+def _value_span(text: str, node: yaml.Node) -> tuple[int, int] | None:
+    """置き換えてよい値の範囲。値の中に本人のコメントがありうる形なら None。"""
+    if not isinstance(node, yaml.ScalarNode):
+        return None
+    begin, end = node.start_mark.index, node.end_mark.index
+    if node.style in ("|", ">"):
+        if not _BLOCK_SCALAR.match(text, begin):
+            return None
+        end = begin + len(text[begin:end].rstrip("\r\n"))  # 後ろの空行は残す
+    return begin, end
+
+
+def _top_level_nodes(text: str) -> list[tuple[str, yaml.Node]] | None:
+    """YAML の 1 段目のキーと値の組(値は型に直さない)。キーと値の並びとして読めなければ None。
+
+    別名の参照(`&`・`*`)とマージ(`<<`)があれば None。値がどの行のものかが、位置から決まらない
+    (自分自身を指す参照では、中身もたどり終わらない)。
+    """
     try:
+        if any(getattr(e, "anchor", None) for e in yaml.parse(text, Loader=yaml.SafeLoader)):
+            return None
         root = yaml.compose(text, Loader=yaml.SafeLoader)
     except (yaml.YAMLError, ValueError, OverflowError, RecursionError):
         return None
     if not isinstance(root, yaml.MappingNode):
         return None
-    return root.value if all(isinstance(k, yaml.ScalarNode) for k, _ in root.value) else None
+    if any(not isinstance(k, yaml.ScalarNode) or k.tag.endswith(":merge") for k, _ in root.value):
+        return None
+    return [(key.value, node) for key, node in root.value]
+
+
+def _meaning(node: yaml.Node) -> tuple[str, object]:
+    """書き方によらない、型と値。"""
+    if isinstance(node, yaml.ScalarNode):
+        return node.tag, node.value
+    nodes = chain.from_iterable(node.value) if isinstance(node, yaml.MappingNode) else node.value
+    return node.tag, [_meaning(child) for child in nodes]
 
 
 def _dump_yaml(frontmatter: dict) -> str:
     return yaml.safe_dump(
         frontmatter, allow_unicode=True, sort_keys=False, default_flow_style=False
-    ).rstrip()
+    ).removesuffix("\n")
 
 
 def render_frontmatter(frontmatter: dict) -> str:
