@@ -132,7 +132,7 @@ CSV に出す API 由来の文字列(本文・ユーザー名・id・時刻)は�
 ## 3. RSS コネクタ(`connectors/rss.py`)
 
 - **取得**: httpx で GET し、レスポンスボディを feedparser に渡す(feedparser 内蔵HTTPは使わない。理由: timeout・UA・エラー分類・条件付きGETを全コネクタで httpx に統一)。本文はストリーム(`BytesIO`)で渡し、必ずフィードの中身として読ませる(feedparser は文字列やバイト列を URL・ファイル名としても解釈するため)。timeout とリトライは設計 05 §8 の共通規約(connect 10s / read 30s)。
-- **壊れた記事(GH#852)**: 1 件の記事の壊れた文字参照や日時で、同じフィードのほかの記事を失わない。feedparser が例外を出したときは、記事を 1 件ずつ読み直す。読めない記事は、数値文字参照を直して(サロゲートの組は 1 文字に、文字を表さない参照は置換文字 U+FFFD に)もう一度だけ読み、それでも読めなければ飛ばして件数を WARN に出す。全体を読めたフィードには何もしない。読み直す量が 20 MiB を超えるフィードと、1 件も読めないフィードは、今までどおりソースの失敗にする。datetime で表せない日時は無いものとして扱い、記事は残す。Google ニュースの検索も同じ関数(`connectors/feed.py`)で読む。
+- **壊れた記事(GH#852)**: 1 件の記事の壊れた文字参照や日時で、同じフィードのほかの記事を失わない。feedparser が例外を出すのは、数値文字参照を文字に直す関数と、日時の書式を試す関数なので、`connectors/feed.py` がその 2 か所で例外を受ける。文字を表さない参照は置換文字(U+FFFD)に、サロゲートの組で書いた絵文字は 1 文字に直し、読めない日時は無いものとして扱って、記事は残す。datetime で表せない日時(年が 10000 など)も同じ。feedparser の内部の関数を包むので、更新で名前が変われば import で失敗し、CI で気づける。Google ニュースの検索も同じ関数で読む。
 - **相対リンク(GH#185)**: 相対の記事リンクは、取得した URL(リダイレクト後の最終 URL)を基準に絶対 URL へ解決する。`xml:base` があればそちらを優先する。解決は feedparser に任せ、基準は content-location として渡す(文字コードの推定は変えない)。同じ基準で、本文(content / summary)の中の相対リンクと、URI として扱う id(`isPermaLink="false"` でない guid など)も絶対化される。基準と合わせて分解できない記事リンクは feedparser が空にするので、その entry は取り込まない(link の無い entry と同じ扱い。error 行も残らない)。
 - **条件付き GET**: `cursor = {"etag": str|None, "last_modified": str|None}` を保存し、`If-None-Match` / `If-Modified-Since` を送る。304 は正常 no-op(collect_runs に `status='ok'`・`items_fetched=0` で記録。error 列には書かない正常系。01 の status CHECK に値を増やさない)。
 - **重複排除キー**: entry の `id`(guid)を external_id に。無ければ正規化 URL の hash にフォールバック。

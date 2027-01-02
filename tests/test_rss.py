@@ -1,5 +1,3 @@
-import logging
-
 import httpx
 import pytest
 
@@ -196,6 +194,7 @@ def test_body_is_always_read_as_content(tmp_path) -> None:
         ("&#xDE00;&#xD83D;", "\ufffd\ufffd"),
         ("&#xD83D; &#xDE00;", "\ufffd \ufffd"),  # 間に文字があれば組にしない
         ("&#x110000;", "\ufffd"),
+        ("&#99999999999;", "\ufffd"),
         ("&#" + "9" * 5000 + ";", "\ufffd"),
         ("&#xD83D;&#x0001F600;&#12354;&#65;", "\ufffd😀あA"),  # 正しい参照は変えない
     ],
@@ -210,16 +209,17 @@ def test_broken_character_reference_does_not_drop_the_feed(written, read) -> Non
 
 
 @pytest.mark.parametrize(
-    "broken",
+    ("broken", "content"),
     [
-        "<updated>Fri, 2026/13/15 08:19:53 EDT</updated>",  # feedparser の中で IndexError
-        '<summary type="html">&amp;#' + "9" * 5000 + ";</summary>",  # 2 回目に読むときの参照
-        "<summary type='html'><![CDATA[&#" + "0" * 5000 + "65;]]></summary>",
+        ("<updated>Fri, 2026/13/15 08:19:53 EDT</updated>", None),  # feedparser の中で IndexError
+        ('<summary type="html">&amp;#' + "9" * 5000 + ";</summary>", "&#xfffd;"),
+        ("<summary type='html'><![CDATA[&#" + "0" * 5000 + "65;]]></summary>", "&#xfffd;"),
+        ("<summary>&#xD83D;&#xDE00;<![CDATA[字面 &#xD83D;]]></summary>", "😀字面 &#xD83D;"),
     ],
 )
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
-def test_entry_that_cannot_be_read_is_skipped(caplog, broken, encoding) -> None:
-    # 直しようの無い記事は 1 件だけを飛ばす。ほかの記事は、全体を読めたときと同じ中身になる
+def test_broken_entry_does_not_change_the_others(broken, content, encoding) -> None:
+    # 壊れた参照や日時は、その場所だけを読めないものにする。ほかの記事は、無いときと同じ中身になる
     def fetch(body: str) -> list:
         connector = make_connector(lambda r: httpx.Response(200, content=body.encode(encoding)))
         return connector.fetch(make_source(), {}).items
@@ -231,34 +231,20 @@ def test_entry_that_cannot_be_read_is_skipped(caplog, broken, encoding) -> None:
     )
     bad = f'<entry><title>悪い</title><link href="https://example.com/bad"/>{broken}</entry>'
     first = feed.index("<entry>")
-    with caplog.at_level(logging.WARNING, logger="intel"):
-        items = fetch(feed[:first] + bad + feed[first:])
-    assert items == fetch(feed)
-    assert (items[0].title, items[0].url) == ("記事1", "https://base.example/articles/1")
-    assert "読めない記事 1 件" in caplog.text
+    bad_item, *others = fetch(feed[:first] + bad + feed[first:])
+    assert others == fetch(feed)
+    assert (others[0].title, others[0].url) == ("記事1", "https://base.example/articles/1")
+    assert (bad_item.title, bad_item.published_at) == ("悪い", None)
+    assert bad_item.raw_content == content
 
 
 def test_character_reference_shown_as_text_is_not_changed() -> None:
-    # 例外にならないフィードは直さない(文字参照の書き方を説明する題など)
+    # 文字どおりに書いた参照は変えない(文字参照の書き方を説明する題など)
     body = FEED.replace("記事1", "<![CDATA[例 &#xD83D;]]>").encode()
     result = make_connector(lambda request: httpx.Response(200, content=body)).fetch(
         make_source(), {}
     )
     assert result.items[0].title == "例 &#xD83D;"
-
-
-def test_feed_stays_an_error_when_no_entry_can_be_read() -> None:
-    date = "<entry><updated>Fri, 2026/13/15 08:19:53 EDT</updated>"
-    body = FEED.replace("<entry>", date).encode()
-    with pytest.raises(IndexError):
-        make_connector(lambda request: httpx.Response(200, content=body)).fetch(make_source(), {})
-
-
-def test_feed_too_large_to_read_entry_by_entry_stays_an_error(monkeypatch) -> None:
-    monkeypatch.setattr("app.connectors.feed.MAX_REREAD_BYTES", len(FEED))
-    body = FEED.replace("記事1", "&#xD83D;").encode()
-    with pytest.raises(UnicodeEncodeError):
-        make_connector(lambda request: httpx.Response(200, content=body)).fetch(make_source(), {})
 
 
 def test_unrepresentable_date_drops_only_the_date() -> None:

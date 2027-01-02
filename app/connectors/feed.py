@@ -1,35 +1,79 @@
 """受け取ったフィードを feedparser で読む(RSS コネクタと Google ニュースで共用)。
 
-feedparser は、1 件の記事の壊れた文字参照や日時でもフィード全体の例外にする。1 件のために
-同じフィードのほかの記事を失わないよう、例外になったときは記事を 1 件ずつ読む(GH#852)。
+feedparser は、1 件の記事の壊れた文字参照や日時でも例外を出し、フィードを 1 件も読めなくする。
+例外が出るのは、数値文字参照を文字に直す関数と、日時の書式を 1 つずつ試す関数なので、そこで受けて、
+その参照や日時だけを読めないものとして扱う(GH#852)。例外にならない文書の読み方は変えない。
 """
 
 from __future__ import annotations
 
-import codecs
-import logging
-import re
-import time
 from calendar import timegm
 from collections.abc import Callable
 from datetime import UTC, datetime
-from functools import partial
+from functools import wraps
 from io import BytesIO
+from time import struct_time
 
 import feedparser
+from feedparser.datetimes import _date_handlers
+from feedparser.html import _BaseHTMLProcessor
+from feedparser.mixin import _FeedParserMixin
 from feedparser.util import FeedParserDict
 
-# 記事の要素の始まりと終わり(RSS の item と Atom の entry)
-_ENTRY_TAG = re.compile(rb"<(/?)(?:[\w.-]+:)?(?:item|entry)(?:\s[^<>]*)?>")
-_XML_DECLARATION = re.compile(r"\A\ufeff?\s*<\?xml[^<>]*\?>")
-_UTF16_BOMS = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
-# 1 件ずつ読むときに読む量の上限。記事ごとに前後の部分も読むので、両方が大きいと終わらなくなる
-MAX_REREAD_BYTES = 20 * 1024 * 1024
-# 続けて書かれた数値文字参照(絵文字をサロゲート 2 つの参照で書いた文を、組として直すため)
-_CHARREFS = re.compile(rb"(?:&#(?:[xX][0-9a-fA-F]+|[0-9]+);?)+")
-_CHARREF = re.compile(rb"&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));?")
-_LAST_CODE_POINT = 0x10FFFF
-_REPLACEMENT = b"&#xFFFD;"
+_REPLACEMENT = "\ufffd"
+
+
+class _HighSurrogate(str):
+    """上位サロゲートの参照の代わりに置く置換文字。すぐ後ろに下位の参照が続けば、1 文字に直す。"""
+
+    surrogate: str
+
+
+def _tolerate_charref(cls: type) -> None:
+    """文字を表さない数値文字参照(サロゲート・範囲の外・長すぎる桁)を、例外でなく置換文字にする。"""
+    original = cls.handle_charref
+
+    @wraps(original)
+    def handle_charref(self, ref: str) -> None:
+        try:
+            original(self, ref)
+        except UnicodeEncodeError as e:  # サロゲート(絵文字を 2 つの参照に分けて書いたもの)
+            pieces, surrogate = self.elementstack[-1][2], e.object
+            if surrogate < "\udc00":
+                pieces.append(_HighSurrogate(_REPLACEMENT))
+                pieces[-1].surrogate = surrogate
+            elif pieces and isinstance(pieces[-1], _HighSurrogate):
+                pair = pieces[-1].surrogate + surrogate
+                pieces[-1] = pair.encode("utf-16", "surrogatepass").decode("utf-16")
+            else:
+                pieces.append(_REPLACEMENT)
+        except (ValueError, OverflowError):
+            original(self, f"x{ord(_REPLACEMENT):x}")
+
+    cls.handle_charref = handle_charref
+
+
+def _tolerate_date(
+    handler: Callable[[str], struct_time | None],
+) -> Callable[[str], struct_time | None]:
+    """日時の書式を試す関数の例外を、その書式では読めないこと(None)にする。
+
+    feedparser も同じ扱いをするが、受ける例外の型が足りない(月が 13 の日時の IndexError など)。
+    """
+
+    @wraps(handler)
+    def read(date: str) -> struct_time | None:
+        try:
+            return handler(date)
+        except Exception:
+            return None
+
+    return read
+
+
+_tolerate_charref(_FeedParserMixin)
+_tolerate_charref(_BaseHTMLProcessor)  # 記事の本文の HTML を読み直すところ
+_date_handlers[:] = [_tolerate_date(handler) for handler in _date_handlers]
 
 
 def parse_feed(content: bytes, *, base_url: str | None = None) -> FeedParserDict:
@@ -39,67 +83,14 @@ def parse_feed(content: bytes, *, base_url: str | None = None) -> FeedParserDict
     - 基準 URI を渡す口は response_headers の content-location だけ。headers を渡すと content-type
       の無い応答は既定の文字コードが iso-8859-1 になり、XML 宣言の無い UTF-8 の属性(href 等)が
       化ける。headers なしの推定(BOM・XML 宣言・既定 utf-8)と同じになる application/xml を添える
-    - 読めない記事があれば飛ばして、ほかの記事を返す。1 件も読めなければ元の例外のまま
     """
     headers = {"content-type": "application/xml"}
     if base_url is not None:
         headers["content-location"] = base_url
-    parse = partial(_parse, headers=headers)
-    try:
-        return parse(content)
-    except Exception as e:  # feedparser が壊れた記事で出す例外の型は、場所によって違う
-        entries, unread = _parse_each_entry(content, parse)
-        if not entries:
-            raise
-        logging.getLogger("intel").warning(
-            f"フィードの読めない記事 {unread} 件を飛ばした({type(e).__name__})",
-            extra={"extra": {"entries": len(entries), "url": base_url}},
-        )
-        return FeedParserDict(bozo=True, bozo_exception=e, entries=entries)
-
-
-def _parse(content: bytes, *, headers: dict[str, str]) -> FeedParserDict:
     return feedparser.parse(BytesIO(content), response_headers=headers)
 
 
-def _parse_each_entry(
-    content: bytes, parse: Callable[[bytes], FeedParserDict]
-) -> tuple[list[FeedParserDict], int]:
-    """記事を 1 件ずつ、フィードの前後の部分に挟んで読む(読めた記事, 読めなかった件数)。
-
-    読めない記事は、数値文字参照を直してもう一度だけ読む。
-    """
-    if content.startswith(_UTF16_BOMS):  # 下の正規表現はバイト列の ASCII の文字を探す
-        content = _XML_DECLARATION.sub("", content.decode("utf-16", "replace")).encode()
-    spans: list[tuple[int, int]] = []
-    start = None
-    for tag in _ENTRY_TAG.finditer(content):
-        if not tag[1]:
-            start = tag.start() if start is None else start
-        elif start is not None:
-            spans.append((start, tag.end()))
-            start = None
-    if not spans:
-        return [], 0
-    head, tail = content[: spans[0][0]], content[spans[-1][1] :]
-    if len(content) + len(spans) * (len(head) + len(tail)) > MAX_REREAD_BYTES:
-        return [], len(spans)
-    entries: list[FeedParserDict] = []
-    unread = 0
-    for begin, end in spans:
-        entry = content[begin:end]
-        for written in (entry, _CHARREFS.sub(_readable_charrefs, entry)):
-            try:
-                entries += parse(head + written + tail).entries
-                break
-            except Exception:  # noqa: S112(数えて呼び出し元が WARN に出す)
-                continue
-        else:
-            unread += 1
-    return entries, unread
-
-
-def entry_time(parsed: time.struct_time | None) -> datetime | None:
+def entry_time(parsed: struct_time | None) -> datetime | None:
     """feedparser が読んだ日時(UTC)。無いか、datetime で表せない(年が 10000 など)なら None。"""
     if not parsed:
         return None
@@ -107,26 +98,3 @@ def entry_time(parsed: time.struct_time | None) -> datetime | None:
         return datetime.fromtimestamp(timegm(parsed), tz=UTC)
     except (ValueError, OverflowError, OSError):
         return None
-
-
-def _readable_charrefs(run: re.Match[bytes]) -> bytes:
-    """サロゲートの組は 1 文字の参照に、文字を表さない参照は置換文字に直す。ほかは変えない。"""
-    fixed: list[bytes] = []
-    high: int | None = None  # 直前の参照が上位サロゲートなら、その値
-    for ref in _CHARREF.finditer(run[0]):
-        code = _code_point(ref)
-        if high is not None and 0xDC00 <= code <= 0xDFFF:
-            fixed[-1] = b"&#x%X;" % (0x10000 + ((high - 0xD800) << 10) + (code - 0xDC00))
-            high = None
-            continue
-        high = code if 0xD800 <= code <= 0xDBFF else None
-        readable = code <= _LAST_CODE_POINT and not 0xD800 <= code <= 0xDFFF
-        fixed.append(ref[0] if readable else _REPLACEMENT)
-    return b"".join(fixed)
-
-
-def _code_point(ref: re.Match[bytes]) -> int:
-    digits, base = (ref[1], 16) if ref[1] else (ref[2], 10)
-    digits = digits.lstrip(b"0") or b"0"
-    # 7 桁を超えれば必ず範囲の外(int() は 10 進の長い桁数を受け付けない)
-    return int(digits, base) if len(digits) <= 7 else _LAST_CODE_POINT + 1
