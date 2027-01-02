@@ -315,7 +315,7 @@ def test_followup_prefers_title_ja(conn, tmp_path) -> None:
 def test_evening_messages_use_the_latest_analysis(conn, tmp_path, by) -> None:
     # 直した分析があるときは、夜の一覧も追い掛けも直した題で示す(GH#857)
     now = jst_now("21:30")
-    silence_watchdog(conn)
+    add_sent_watchdog_digest(conn, now)
     item = add_item(conn, "https://a/1", title_ja="直す前の題")
     add_corrected_analysis(conn, item, by=by)
     add_dig_reaction(conn, item, (now - timedelta(days=1)).strftime("%Y-%m-%d"))

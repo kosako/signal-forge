@@ -495,7 +495,7 @@ def test_missing_marker_writes_conflict_file_without_overwriting(conn, tmp_path)
     assert note.with_suffix(".conflict-2.md").exists()
 
 
-@pytest.mark.parametrize("case", ["two begins", "two ends", "reversed"])
+@pytest.mark.parametrize("case", ["two begins", "two ends", "reversed", "two blocks"])
 def test_ambiguous_markers_write_conflict_without_overwriting(conn, tmp_path, case) -> None:
     # ノートを手で複製・編集して境界がどこか決まらないときも、間の手書きを消さない(GH#850)
     begin, end = obsidian_module.GENERATED_BEGIN, obsidian_module.GENERATED_END
@@ -508,6 +508,7 @@ def test_ambiguous_markers_write_conflict_without_overwriting(conn, tmp_path, ca
     broken = {
         "two begins": text.replace(begin, f"{begin}\n手書き\n{begin}"),
         "two ends": text.replace(end, f"{end}\n手書き\n{end}"),
+        "two blocks": f"{text}\n手書き\n{text[text.index(begin) :]}",
         "reversed": text.replace(begin, "@").replace(end, begin).replace("@", f"{end}\n手書き"),
     }[case]
     note.write_text(broken)

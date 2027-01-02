@@ -86,12 +86,15 @@ def add_corrected_analysis(conn, item_id, *, by: str) -> None:
     """別の AI の確認で直した分析を足す(設計 03 §3.6)。by は最新と決まる理由。
 
     time は時刻が新しく、id は時刻が同じで後から足した行。time では、足した順では最後になる
-    古い行も置き、時刻で選ぶことを見る。
+    古い行も置き、時刻で選ぶことを見る。id では索引の並びを変え、id で選ぶことを見る(元の索引を
+    逆順に読むと、id を指定しなくても後の行が先に出る)。
     """
     rows = [("直した題", "直した要約", "+1 hour")] if by == "time" else []
     rows.append(("古い題", "古い要約", "-1 hour"))
     if by == "id":
         rows.append(("直した題", "直した要約", "+0 hours"))
+        conn.execute("DROP INDEX ix_analyses_item")
+        conn.execute("CREATE INDEX ix_analyses_item ON analyses(item_id, analyzed_at DESC, id)")
     for n, (title_ja, summary, shift) in enumerate(rows):
         conn.execute(
             "INSERT INTO analyses (item_id, title_ja, summary, category, relevance_score, novelty, "
