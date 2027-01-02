@@ -776,6 +776,8 @@ def _value_span(text: str, node: yaml.Node) -> tuple[int, int] | None:
 def _top_level_nodes(text: str) -> list[tuple[str, yaml.Node]] | None:
     """YAML の 1 段目のキーと値の組(値は型に直さない)。キーと値の並びとして読めなければ None。
 
+    文書の区切り(`---`・`...`)があれば None。BOM の後の `---` のように、行の見た目では分からない
+    区切りもあり、本文まで取り込んでいるかもしれない。
     型のタグの付いたキー(`!!binary` など)も None。機械管理キーと同じキーかが、読み方で変わる。
     別名の参照(`&`・`*`)とマージ(`<<`)も None。値がどの行のものかが、位置から決まらない
     (自分自身を指す参照では、中身もたどり終わらない)。
@@ -783,8 +785,9 @@ def _top_level_nodes(text: str) -> list[tuple[str, yaml.Node]] | None:
     try:
         # 先に compose を通す(深すぎる入れ子は、ここで早く RecursionError になる)
         root = yaml.compose(text, Loader=yaml.SafeLoader)
-        if any(getattr(e, "anchor", None) for e in yaml.parse(text, Loader=yaml.SafeLoader)):
-            return None
+        for event in yaml.parse(text, Loader=yaml.SafeLoader):
+            if getattr(event, "anchor", None) or getattr(event, "explicit", None):
+                return None
     except (yaml.YAMLError, ValueError, OverflowError, RecursionError):
         return None
     if not isinstance(root, yaml.MappingNode) or root.tag != "tag:yaml.org,2002:map":

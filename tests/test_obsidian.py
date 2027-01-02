@@ -615,6 +615,15 @@ def test_frontmatter_closed_in_an_unusual_way_is_left_to_conflict(front) -> None
 
 
 @pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_marker_after_a_bom_does_not_hide_the_body(eol) -> None:
+    # YAML は先頭の BOM を読み飛ばすので、行の見た目と違い、ここで frontmatter が閉じている
+    body = f"# 手書き\nscore: 3\n---\n{obsidian_module.GENERATED_BEGIN}\n"
+    body += obsidian_module.GENERATED_END
+    note = f"---\n\N{ZERO WIDTH NO-BREAK SPACE}---\n{body}".replace("\n", eol)
+    assert obsidian_module._merge_existing(note, {"score": 4}, "新しい要約") is None
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
 def test_empty_frontmatter_does_not_reach_into_the_body(eol) -> None:
     body = f"# 手書き\nscore: 3\n---\n{obsidian_module.GENERATED_BEGIN}\n"
     body += obsidian_module.GENERATED_END
