@@ -14,6 +14,7 @@ import logging
 import time
 from calendar import timegm
 from datetime import UTC, datetime
+from io import BytesIO
 
 import feedparser
 
@@ -68,9 +69,10 @@ class RssConnector:
         # xml:base があればそちらを優先する(feedparser の解決。GH#185)。基準 URI を渡す口は
         # response_headers の content-location だけ。headers を渡すと content-type の無い応答は
         # 既定の文字コードが iso-8859-1 になり、XML 宣言の無い UTF-8 の属性(href 等)が化ける。
-        # headers なしの今の推定(BOM・XML 宣言・既定 utf-8)と同じになる application/xml を添える
+        # headers なしの今の推定(BOM・XML 宣言・既定 utf-8)と同じになる application/xml を添える。
+        # 本文はストリームで渡す(feedparser は str / bytes を URL やファイル名としても解釈する)
         feed = feedparser.parse(
-            response.content,
+            BytesIO(response.content),
             response_headers={
                 "content-location": fetched.final_url,
                 "content-type": "application/xml",
