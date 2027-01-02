@@ -1430,7 +1430,7 @@ def test_requeue_in_same_second_is_still_detected(conn, config) -> None:
 
 
 def test_card_note_path_is_html_escaped(conn, config) -> None:
-    # タイトル由来 slug の `&` は FORBIDDEN_IN_SLUG の対象外で note_name に残る。
+    # タイトル由来 slug の `&` は note_slug で置き換えず note_name に残る。
     # parse_mode=HTML で未エスケープだと送信が 400 で恒久失敗する(Codex P1)
     item = add_item(conn, "https://blog.example/rd", title="R&D Report", language="ja")
     enqueue(conn, item)

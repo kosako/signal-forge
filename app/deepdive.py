@@ -132,7 +132,7 @@ from app.dig_publish import (
     _PublishLock as _PublishLock,
 )
 from app.export.neutralize import neutralize_markdown, neutralize_untrusted_links, source_urls
-from app.export.obsidian import FORBIDDEN_IN_SLUG, render_frontmatter
+from app.export.obsidian import note_slug, render_frontmatter
 from app.http import HttpClient
 from app.investigate import FAILED_NOTICE as _INVESTIGATE_FAILED
 from app.investigate import NO_MATERIAL_NOTICE as _INVESTIGATE_NO_MATERIAL
@@ -1959,7 +1959,7 @@ def _card_text(
     suffix = ""
     if source_note_name is not None:
         suffix = "(対訳あり)" if "対訳" in source_note_name else "(原文ノートあり)"
-    # note_name はタイトル由来 slug を含み `&` 等が残る(FORBIDDEN_IN_SLUG の対象外)。
+    # note_name はタイトル由来 slug を含み `&` 等が残る(note_slug で置き換えない)。
     # parse_mode=HTML で送るため未エスケープだと送信自体が 400 で恒久失敗する(Codex P1)
     note_path = escape_text(f"{config.obsidian.folder}/{DEEPDIVE_FOLDER}/{note_name}.md")
     note_line = f"📄 ノート: {note_path}{suffix}"
@@ -2025,7 +2025,7 @@ def _note_slug(candidate: DigCandidate) -> str:
     # 原文タイトルの無い item(X の投稿)は、分析の日本語の見出しから名前を付ける(GH#167)。
     # ノート名は台帳(dig_results.note_name)に残して引くので、既存のノートとの対応は崩れない
     for text in (candidate.title, candidate.title_ja):
-        slug = FORBIDDEN_IN_SLUG.sub("-", text or "").strip("-")[:40]
+        slug = note_slug(text or "")
         if slug:
             return slug
     return "untitled"

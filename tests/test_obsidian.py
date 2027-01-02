@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from app import run as run_module
 from app import vault_guard as vault_guard_module
@@ -587,6 +589,105 @@ def test_marker_inside_frontmatter_goes_to_conflict(conn, tmp_path) -> None:
     export_digest(conn, config, digest_id, logger)
     assert note.read_text() == text  # 誤接合せず元ファイルに触れない
     assert note.with_suffix(".conflict.md").exists()
+
+
+# 境界の文字列の断片と、本文の中でコードになる形。つなぎ方によらず、境界が増えないことを見る
+_MARKER_PIECES = st.lists(
+    st.sampled_from(
+        [
+            "<!-- GENERATED:BEGIN -->",
+            "<!-- GENERATED:END -->",
+            "<!--",
+            "<!-- GENE",
+            "RATED:BEGIN -->",
+            "RATED:END -->",
+            " ",
+            "`",
+            "\n```\n",
+            "\n",
+            "文",
+        ]
+    ),
+    max_size=14,
+).map("".join)
+
+
+@settings(deadline=None)
+@given(title=_MARKER_PIECES, text=_MARKER_PIECES)
+def test_note_stays_updatable_whatever_text_it_shows(title: str, text: str) -> None:
+    def generated(content: str) -> str:
+        return obsidian_module.neutralize_markdown(obsidian_module._strip_markers(content))
+
+    front = {"title": title, "reaction": None}
+    note = obsidian_module._render(front, generated(text)) + "手書き\n"
+    merged = obsidian_module._merge_existing(note, front, generated("新しい要約" + text))
+    assert merged is not None  # 境界が 1 組と読めて、退避に回らない
+    assert "新しい要約" in merged
+    assert merged.endswith("手書き\n")
+    assert obsidian_module._parse_frontmatter(merged.split("\n---\n", 1)[0][4:]) == front
+
+
+@pytest.mark.parametrize("where", ["title", "body"])
+def test_note_with_marker_text_is_updated_in_place(conn, tmp_path, where) -> None:
+    marker = "<!-- GENERATED:END -->"
+    text = {"title": f"題 {marker}", "body": f"`{marker[:5]}{marker}{marker[5:]}`"}[where]
+    item = add_digested(conn, "https://a/1", **{where: text})
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    conn.execute("UPDATE analyses SET summary = '更新後の要約'")
+    export_digest(conn, config, digest_id, logger)
+
+    [note] = (tmp_path / "vault" / "SignalForge" / "Items").glob("*.md")  # .conflict は無い
+    assert "更新後の要約" in note.read_text()
+
+
+def test_nul_is_not_used_in_note_names(conn, tmp_path) -> None:
+    # 題は外から受けた文のまま DB に入る。NUL があっても、その日のノートをすべて書く。ほかの
+    # 制御文字はファイルを開けるので、既存のノートの名前と変えない(GH#242)
+    items = [
+        add_digested(conn, "https://a/1", title="前\x00後"),
+        add_digested(conn, "https://a/2", title="前\x7f後"),
+    ]
+    digest_id = add_digest(conn, items)
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    export_digest(conn, config, digest_id, logger)
+
+    folder = tmp_path / "vault" / "SignalForge"
+    assert sorted(p.name for p in (folder / "Items").iterdir()) == [
+        f"20260706-{items[0]}-前-後.md",
+        f"20260706-{items[1]}-前\x7f後.md",
+    ]
+    assert f"[[20260706-{items[0]}-前-後]]" in (folder / "Daily" / "2026-07-06.md").read_text()
+
+
+@settings(deadline=None)
+@given(title=st.text(alphabet="aあ-/ \x00\x7f", max_size=60))
+def test_note_slug_changes_only_names_that_cannot_be_opened(title: str) -> None:
+    # NUL を置き換える前の規則。既存のノートの名前はこれで付いている
+    before = re.sub(r'[/\\:*?"<>|#^\[\]\s]+', "-", title).strip("-")[:40]
+    slug = obsidian_module.note_slug(title)
+    assert "\x00" not in slug
+    assert slug == before or "\x00" in before
+
+
+def test_nul_after_the_cut_keeps_the_existing_note(conn, tmp_path) -> None:
+    # 40 字で切って NUL が残らない題のノートは、前から作れている。同じノートを更新し続ける(GH#242)
+    item = add_digested(conn, "https://a/1", title="a" * 39 + "-\x00")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    folder = tmp_path / "vault" / "SignalForge"
+    name = f"20260706-{item}-{'a' * 39}-"  # 前の規則で付いていた名前
+    export_digest(conn, config, digest_id, logger)
+    note = folder / "Items" / f"{name}.md"
+    note.write_text(note.read_text() + "手書きのメモ\n")
+
+    conn.execute("UPDATE analyses SET summary = '更新後の要約'")
+    export_digest(conn, config, digest_id, logger)
+    assert [p.name for p in (folder / "Items").iterdir()] == [note.name]
+    assert "更新後の要約" in note.read_text() and "手書きのメモ" in note.read_text()
+    assert f"[[{name}]]" in (folder / "Daily" / "2026-07-06.md").read_text()
 
 
 def test_broken_frontmatter_goes_to_conflict(conn, tmp_path) -> None:
