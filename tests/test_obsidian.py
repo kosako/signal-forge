@@ -574,7 +574,7 @@ def test_conflict_names_written_by_others(conn, tmp_path, monkeypatch, rename) -
 
     if rename == "decomposed":  # 濁点を分けた名前に変わっても、同じ退避とみなす
         name = unicodedata.normalize("NFD", first.name)
-        assert name != first.name
+        assert name != unicodedata.normalize("NFC", name)
         first.rename(first.with_name(name))
     else:  # `.conflict-1.md` は退避の名前でないので、一覧の並びによらず比べない
         first.write_text("別の中身")
@@ -586,6 +586,23 @@ def test_conflict_names_written_by_others(conn, tmp_path, monkeypatch, rename) -
     export_digest(conn, config, digest_id, logger)
     second = note.with_suffix(".conflict-2.md")
     assert second.exists() == (rename == "numbered_one")
+
+
+@pytest.mark.parametrize("stem_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("first_form", ["NFC", "NFD"])
+def test_conflict_is_compared_with_the_name_written_like_the_note(
+    monkeypatch, stem_form, first_form
+) -> None:
+    # 濁点を分けた名前と分けない名前を別々に置ける環境でも、一覧の並びで比べる相手が変わらない
+    forms = ["NFC", "NFD"] if first_form == "NFC" else ["NFD", "NFC"]
+    names = [unicodedata.normalize(form, "ガ.conflict.md") for form in forms]
+    compared = []
+    monkeypatch.setattr(os, "listdir", lambda fd: names)
+    monkeypatch.setattr(
+        obsidian_module, "_same_file_content", lambda fd, name, content: compared.append(name) or 1
+    )
+    obsidian_module._write_conflict(-1, unicodedata.normalize(stem_form, "ガ.md"), "本文")
+    assert compared == [unicodedata.normalize(stem_form, "ガ.conflict.md")]
 
 
 def test_note_symlink_is_not_followed_and_goes_to_conflict(conn, tmp_path, caplog) -> None:

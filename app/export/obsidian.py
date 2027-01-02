@@ -710,7 +710,9 @@ def _write_conflict(dir_fd: int, name: str, content: str) -> bool:
     stem = Path(name).stem
     # 濁点を分けた名前に変えるファイルシステムや同期ツールがあるので、正規化してから照合する
     pattern = re.compile(re.escape(_nfc(stem)) + r"\.conflict(?:-([2-9]|[1-9][0-9]+))?\.md")
-    used = {int(m[1] or 1): n for n in os.listdir(dir_fd) if (m := pattern.fullmatch(_nfc(n)))}
+    # 同じ番号が両方の表記であれば、ノートと同じ表記のものを使う(後に見たものが残る)
+    names = sorted(os.listdir(dir_fd), key=lambda n: n.startswith(stem))
+    used = {int(m[1] or 1): n for n in names if (m := pattern.fullmatch(_nfc(n)))}
     last = max(used, default=0)  # 途中の番号が消されていても、最後の退避より後ろに書く
     if last and _same_file_content(dir_fd, used[last], content.encode("utf-8")):
         return False
