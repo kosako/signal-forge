@@ -1625,6 +1625,7 @@ def test_plan_failure_is_none(conn, config) -> None:
 
 def test_query_prompt_fences_event_and_titles(conn, config) -> None:
     on, claimed, materials = search_inputs(conn, config)
+    materials[0] = replace(materials[0], original_title="Microsoft 365 outage hits users")
     engine = DraftEngine()
     plan_search(on, factory(engine), claimed, materials, x=False)
     [prompt] = engine.plans
@@ -1632,6 +1633,9 @@ def test_query_prompt_fences_event_and_titles(conn, config) -> None:
     fenced = prompt.split(f"<<<DATA-{nonce}\n")[1].split(f"DATA-{nonce}>>>")[0]
     assert "見出し: Microsoft 365 で障害" in fenced
     assert "記事の題: Microsoft 365 の障害" in fenced
+    # 送る前の検査を通る英語の語が分かるように、原題も渡す。題と同じなら繰り返さない(GH#854)
+    assert "記事の原題: Microsoft 365 outage hits users" in fenced
+    assert fenced.count("記事の原題: ") == 1
     assert engine.efforts == ["low"]
 
 

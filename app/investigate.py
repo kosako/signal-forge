@@ -51,7 +51,7 @@ from app.prompting import fill_template, load_writing_guide, sanitize, sanitize_
 from app.withdrawals import is_withdrawn_url
 
 PROMPT_VERSION = "investigate-v003"
-QUERY_PROMPT_VERSION = "investigate-query-v001"  # 検索の語を作る(GH#415 の 2 本目)
+QUERY_PROMPT_VERSION = "investigate-query-v002"  # 検索の語を作る(GH#415 の 2 本目)
 _PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
 # 知らせ(固定の文言だけ。外部由来の見出しを入れない。今すぐの深掘りの知らせと同じ考え)
@@ -143,7 +143,7 @@ class NoMaterialError(Exception):
 
 
 class SearchPlan(BaseModel):
-    """検索の語(prompts/investigate-query-v001.md)。
+    """検索の語(prompts/investigate-query-v002.md)。
 
     news_query は GDELT(英語)、news_query_ja は予備の Google ニュース(日本語)、x_query は X の反応
     (GH#415 の 3 本目)で使う。
@@ -751,6 +751,12 @@ def build_query_prompt(request: InvestigationRequest, materials: list[Material])
         f"見出し: {sanitize(request.label, 100, nonce)}",
         f"要約: {sanitize(request.summary, 300, nonce)}",
         *(f"記事の題: {sanitize(m.title, 200, nonce)}" for m in materials if m.title),
+        # 送る前の検査(_ground_query)は原題の語も通す。どの英語の語が残るかを LLM にも見せる(GH#854)
+        *(
+            f"記事の原題: {sanitize(m.original_title, 200, nonce)}"
+            for m in materials
+            if m.original_title and m.original_title != m.title
+        ),
     ]
     return fill_template(
         template,
