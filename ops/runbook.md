@@ -1231,6 +1231,7 @@ grep -hF 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log*
    見回りが DB のロック競合で失敗したときは、内蔵タイマーと違い、その周期の受信を行わずに 30 秒待つ。競合が続く間は受信も止まる。
    `poller.log` には「DB ロック競合(30s 後に再開)」の ERROR が残る。
    失敗した処理の名前・例外の型・発生した file と行は、`poller.log` の「定時の処理 … 失敗」の ERROR で分かる。
+   前の日の失敗は日付の付いた file にあるので、下の `grep` で両方から探す。
 3. 原因を直し、`launchctl kickstart -k` で poller を起動し直す。1 が `Could not find service` で終わったとき(ジョブが外れている)は、
    `kickstart` では起動しないので、§2 の `launchctl bootstrap` を poller だけに行う。朝バッチのジョブは触らない。
 4. getUpdates が成功した後に、下の最後の行で doctor を再実行し、#8 が PASS になることを確かめる(ジョブ用の codex で動かす。
@@ -1246,6 +1247,7 @@ grep -hF 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log*
 launchctl print "gui/$(id -u)/com.intel.poller"
 tail -n 100 ~/.local/state/intel/logs/poller-launchd.log
 tail -n 100 ~/.local/state/intel/logs/poller.log
+grep -hF '定時の処理' ~/.local/state/intel/logs/poller.log*
 launchctl kickstart -k "gui/$(id -u)/com.intel.poller"
 PATH="${HOME}/.local/share/intel-codex/bin:${PATH}" uv run intel doctor
 ```
