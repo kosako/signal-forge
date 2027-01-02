@@ -21,8 +21,9 @@ import sqlite3
 from collections.abc import Iterable
 from contextlib import nullcontext
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from app.analysis.llm import (
     DEFAULT_TIMEOUT_S,
@@ -52,7 +53,7 @@ MIN_ITEMS = 5  # これ未満は全体の出来事として意味が出ないの
 # 関心の低い大きいニュースを relevance の順で削らない(GH#413)
 MAX_INPUT_ITEMS = 200
 MAX_EVENTS = NEWS_MAX_EVENTS
-MAX_LABEL = 40
+MAX_LABEL = 40  # 見出しの字数。prompt で指示し、超えた分は応答を読むときに切る
 # prompt(v004) の 120 字は目標で、code では強制しない。160 字は Telegram の
 # ヘッダ 1 通を 4096 字に収める安全網。超過時は十分な長さの文末を優先する。
 MAX_SUMMARY = 160
@@ -63,8 +64,17 @@ MAX_LINKS = NEWS_MAX_LINKS
 _SOCIAL_HOSTS = frozenset({"x.com", "twitter.com", "mobile.twitter.com"})
 
 
+def _cut_label(value: object) -> object:
+    """長い見出しを字数に切る。検証で弾くと、1 件が 1 字超えただけで全部の出来事を失う(GH#864)。"""
+    if isinstance(value, str) and len(value) > MAX_LABEL:
+        value = value.strip()
+        if len(value) > MAX_LABEL:
+            return value[: MAX_LABEL - 1].rstrip() + "…"
+    return value
+
+
 class TrendTheme(BaseModel):
-    label: str = Field(max_length=MAX_LABEL)
+    label: Annotated[str, BeforeValidator(_cut_label)] = Field(max_length=MAX_LABEL)
     summary: str
     item_ids: list[int]
 
