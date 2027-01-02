@@ -470,6 +470,213 @@ def test_regeneration_preserves_handwritten_and_user_frontmatter(conn, tmp_path)
     assert read_front(note)["score"] == 80  # 機械管理キーは更新対象
 
 
+# YAML として読んで書き戻すと値か書き方が変わる、本人の行(GH#859)。2027-02-30 は値に直せない(GH#860)
+OWNER_LINES = """# 自分のコメント
+時刻: 12:30
+番号: 0123
+公開: on
+回答: no
+版: 1.10
+日時: 2027-01-02T10:00:00
+予定: 2027-02-30
+
+一覧: [a,  'b']  # 行末のコメント
+メモ: |
+  1 行目
+
+  # 2 行目
+"入れ子":
+    - 名前: x
+"""
+
+
+@pytest.mark.parametrize("before", ["id:", "score:", "reaction:", "---\n<!--"])
+def test_regeneration_keeps_the_owners_frontmatter_lines_verbatim(conn, tmp_path, before) -> None:
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    text = note.read_text().replace(f"\n{before}", f"\n{OWNER_LINES}{before}", 1)
+    text = text.replace("score: 80.0\n", "score: 80.0  # 自分の注\n").replace(
+        "reaction: null", "reaction: useful # 良い"
+    )
+    text = text.replace("source: feed-a", 'source: "feed-a"')  # 書き方だけが違う
+    note.write_text(text)
+
+    conn.execute("UPDATE analyses SET summary = '更新された要約', total_score = 95")
+    export_digest(conn, config, digest_id, logger)
+
+    assert OWNER_LINES in text and "# 自分の注" in text and 'source: "feed-a"' in text
+    assert note.read_text() == text.replace("score: 80.0", "score: 95.0").replace(
+        "要約文", "更新された要約"
+    )
+
+
+def test_regeneration_adds_only_missing_keys(conn, tmp_path) -> None:
+    # 後の版で増えたキーの無いノートには、本人の行の後ろに足す
+    front = {"id": 1, "title": "題: #1", "reaction": None}
+    merge = obsidian_module._merge_frontmatter
+    assert merge("時刻: 12:30\n# 終わり\n", front) == (
+        "時刻: 12:30\n# 終わり\nid: 1\ntitle: '題: #1'\nreaction: null\n"
+    )
+    assert merge("reaction:\nid:\ntitle: x\n", front) == "reaction:\nid: 1\ntitle: '題: #1'\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("title: 前  # 注\n", "title: 新題  # 注\n"),
+        ("title:\n# 注\n  前\n時刻: 12:30\n", "title:\n# 注\n  新題\n時刻: 12:30\n"),
+        ("title:  # 注\n", "title: 新題  # 注\n"),
+        ("title: |\n  前\n\n# 注\n", "title: 新題\n\n# 注\n"),
+        ("title: |-\r\n  前\r\n \r\n# 注\r\n", "title: 新題\r\n \r\n# 注\r\n"),
+        ("title: !!str 新題\n", "title: !!str 新題\n"),
+        ("2026: 前\n", "2026: 前\ntitle: 新題\n"),
+        ("title: >-\n  前\n  後\n時刻: 12:30\n", "title: 新題\n時刻: 12:30\n"),
+        ("title: |\n  新題\n", "title: 新題\n"),  # 最後に改行の付いた、別の値
+        ("title: '新題'\n", "title: '新題'\n"),  # 書き方だけが違う
+        ("{title: 前, a: 1} # 注\n", "{title: 新題, a: 1} # 注\n"),
+        ("? title\n: 前\r\n時刻: 12:30\r\n", "? title\n: 新題\r\n時刻: 12:30\r\n"),
+    ],
+)
+def test_only_the_text_of_the_value_is_replaced(before, after) -> None:
+    assert obsidian_module._merge_frontmatter(before, {"title": "新題"}) == after
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        *["事例:\u3000", "80", "", "題 # 1", "1 行目\n2 行目", "- a", "長い 題" * 40, 7.5, None],
+        *["前\u0085後", "前\u2028後 # 1", "\u2029"],
+    ],
+)
+@pytest.mark.parametrize(
+    "before", ["title: 70.0\u3000 # 注\n", "title:\n", "title: 80\n", "a: 1\n"]
+)
+def test_every_value_is_read_back_as_it_was(before, value) -> None:
+    merged = obsidian_module._merge_frontmatter(before, {"title": value})
+    assert yaml.safe_load(merged)["title"] == value
+    assert type(yaml.safe_load(merged)["title"]) is type(value)
+    assert ("# 注\n" in merged) == ("# 注\n" in before)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a: &x 5\nid: *x",  # 値が別の行を指す
+        "メモ: [&v 旧, &k title]\n*k : *v",  # キーも別の行を指す
+        "a: &x [*x]\nid: 5",  # 自分自身を指す
+        "<<: {title: 前}",  # 直接は書かれていない値を継ぐ
+        "id: 3\nid: 4",
+        "title: |  # 注\n  前",
+        "title: !!str\n# 注\n  前",
+        "title: !!str |\n  前",
+        "id: &x 5\na: *x",  # 本人の行が機械の値を指す
+        "id:\n- 5\n# 注",
+        "  id: 5",  # 字下げがあり、足すキーとそろわない
+        "{id: 5}",
+        "- id",
+        "? [a]\n: 5",
+        "a: [",
+        'a: "\\UFFFFFFFF"',
+        'a: "\\U00110000"',
+        "a: " + "[" * 5000,
+        "!!set\n? memo",
+        "!!binary id: 5",  # 型のタグの付いたキーは、同じキーとみなすかが読み方で変わる
+        "!!value id: 5",
+        "a: 1\n...",  # 文書の終わりの後には、キーを足せない
+        "# コメントだけ",
+        "",
+    ],
+)
+def test_frontmatter_it_cannot_place_values_in_is_left_to_conflict(text) -> None:
+    assert obsidian_module._merge_frontmatter(text + "\n", {"id": 1, "title": "t"}) is None
+
+
+def test_value_cut_short_by_its_surroundings_is_left_to_conflict() -> None:
+    # キーの並びが同じでも、書いた値がそのまま読み戻せなければ使わない
+    merge = obsidian_module._merge_frontmatter
+    assert merge("{title: 前}\n", {"title": "新"}) == "{title: 新}\n"
+    assert merge("{title: 前}\n", {"title": "新,"}) is None
+
+
+@pytest.mark.parametrize(
+    "front",
+    [
+        *["a: 1\n--- \n", "a: 1\n---\rb: 2\n", "a: 1\r---\rb: 2\n", "----\n"],
+        *["# 注\x85---\n", "# 注\u2028---\n", "# 注\u2029---\n"],
+    ],
+)
+def test_frontmatter_closed_in_an_unusual_way_is_left_to_conflict(front) -> None:
+    # どこで閉じるか決められないとき、本文の後ろにある `---` まで frontmatter とみなさない
+    note = f"---\n{front}score: 3\n---\n"
+    assert obsidian_module._FRONT_MATTER.match(note) is None
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_marker_after_a_bom_does_not_hide_the_body(eol) -> None:
+    # YAML は先頭の BOM を読み飛ばすので、行の見た目と違い、ここで frontmatter が閉じている
+    body = f"# 手書き\nscore: 3\n---\n{obsidian_module.GENERATED_BEGIN}\n"
+    body += obsidian_module.GENERATED_END
+    note = f"---\n\N{ZERO WIDTH NO-BREAK SPACE}---\n{body}".replace("\n", eol)
+    assert obsidian_module._merge_existing(note, {"score": 4}, "新しい要約") is None
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_empty_frontmatter_does_not_reach_into_the_body(eol) -> None:
+    body = f"# 手書き\nscore: 3\n---\n{obsidian_module.GENERATED_BEGIN}\n"
+    body += obsidian_module.GENERATED_END
+    note = f"---\n---\n{body}".replace("\n", eol)
+    assert obsidian_module._FRONT_MATTER.match(note)[1] == ""
+    assert obsidian_module._merge_existing(note, {"score": 4}, "新しい要約") is None
+
+
+def test_deeply_nested_frontmatter_is_given_up_early(monkeypatch) -> None:
+    # 入れ子の深さの 2 乗の時間がかかる読み方へ進む前に、読めないと決める(vault の時間の上限を
+    # 超えると、後ろのノートも書けない)
+    monkeypatch.setattr(yaml, "parse", lambda *args, **kwargs: pytest.fail("最後まで読んだ"))
+    assert obsidian_module._top_level_nodes("a: " + "[" * 5000 + "\n") is None
+
+
+def test_regeneration_keeps_the_line_endings(conn, tmp_path) -> None:
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    front, rest = note.read_bytes().split(b"<!--", 1)
+    front = front.replace(b"---\n", b"---\n# memo\n", 1).replace(b"\n", b"\r\n")
+    note.write_bytes(front + b"<!--" + rest + b"memo\r\n")
+    conn.execute("UPDATE analyses SET total_score = 95")
+    export_digest(conn, config, digest_id, logger)
+    assert note.read_bytes() == front.replace(b"80.0", b"95.0") + b"<!--" + rest + b"memo\r\n"
+
+
+@pytest.mark.parametrize("extra", [b"\xff", b"a: ["])
+def test_unreadable_note_goes_to_conflict_and_the_next_note_is_written(
+    conn, tmp_path, caplog, extra
+) -> None:
+    # 読めないノートが 1 つあっても、後ろのノートを書く。どのノートかは WARN で分かる(GH#860)
+    items = [add_digested(conn, f"https://a/{n}") for n in (1, 2)]
+    digest_id = add_digest(conn, items)
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    notes = (tmp_path / "vault" / "SignalForge" / "Items").glob("*.md")
+    first, second = sorted(notes, key=lambda p: int(p.name.split("-")[1]))
+    broken = first.read_bytes().replace(b"---\n", b"---\n" + extra + b"\n", 1)
+    first.write_bytes(broken)
+    conn.execute("UPDATE analyses SET summary = '更新された要約'")
+
+    with caplog.at_level(logging.WARNING, logger="test-obsidian"):
+        export_digest(conn, config, digest_id, logger)
+
+    assert first.read_bytes() == broken
+    assert "更新された要約" in first.with_suffix(".conflict.md").read_text()
+    assert "更新された要約" in second.read_text()
+    assert first.name in caplog.text and second.name not in caplog.text
+
+
 def test_missing_marker_writes_conflict_file_without_overwriting(conn, tmp_path) -> None:
     item = add_digested(conn, "https://a/1")
     digest_id = add_digest(conn, [item])
@@ -624,7 +831,7 @@ def test_note_stays_updatable_whatever_text_it_shows(title: str, text: str) -> N
     assert merged is not None  # 境界が 1 組と読めて、退避に回らない
     assert "新しい要約" in merged
     assert merged.endswith("手書き\n")
-    assert obsidian_module._parse_frontmatter(merged.split("\n---\n", 1)[0][4:]) == front
+    assert yaml.safe_load(merged.split("\n---\n", 1)[0][4:]) == front
 
 
 @pytest.mark.parametrize("where", ["title", "body"])
