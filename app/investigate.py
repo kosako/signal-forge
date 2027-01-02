@@ -663,6 +663,11 @@ def search_x(
     query = _ground_query(
         clean_x_query(plan.x_query), _event_text(request, materials), plan.x_query
     )
+    # X は記号で語を分けるので、ハイフンを含む語は引用符で囲んで 1 語として探す
+    words = [f'"{word}"' if "-" in word else word for word in query.split()]
+    while len(" ".join(words)) > _X_QUERY_MAX:
+        words.pop()
+    query = " ".join(words)
     if not query:
         return [], XOutcome("none")
     now = now or clock()
@@ -867,7 +872,8 @@ def _clean_words(text: str, tokens_max: int, chars_max: int) -> str:
     for token in flat.split(" ")[: tokens_max * 2]:
         if ":" in token or token.startswith("-"):
             continue
-        word = "".join(ch for ch in token if ch.isalnum() or ch in ".&+・ー")
+        # 語の中のハイフン(GPT-4)は残す。前後に残ると除外の演算子になるので、そこだけ外す
+        word = "".join(ch for ch in token if ch.isalnum() or ch in ".&+・ー-").strip("-")
         # 記号を外した後の語でも演算子を検査する(`(OR)` が `OR` として残らない)
         if len(word) < _JA_MIN_WORD or word.upper() in _NEWS_OPERATORS:
             continue
