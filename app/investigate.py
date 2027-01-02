@@ -664,7 +664,10 @@ def search_x(
         clean_x_query(plan.x_query), _event_text(request, materials), plan.x_query
     )
     # X は記号で語を分けるので、ハイフンを含む語は引用符で囲んで 1 語として探す
-    query = " ".join(f'"{word}"' if "-" in word else word for word in query.split())
+    words = [f'"{word}"' if "-" in word else word for word in query.split()]
+    while len(" ".join(words)) > _X_QUERY_MAX:
+        words.pop()
+    query = " ".join(words)
     if not query:
         return [], XOutcome("none")
     now = now or clock()

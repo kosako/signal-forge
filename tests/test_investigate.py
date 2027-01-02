@@ -1289,6 +1289,18 @@ def test_hyphenated_name_survives_to_the_search(conn, config) -> None:
     assert [query for query, *_ in sent] == ['"GPT-4" 障害'] and outcome.query == '"GPT-4" 障害'
 
 
+def test_quotes_count_toward_the_x_query_limit(conn, config) -> None:
+    on, claimed, materials = search_inputs(conn, config)
+    names = ["gpt-4o-2024-05-13", "gpt-4o-2024-08-06", "gpt-4o-mini-2024-07-18"]  # 囲むと 64 字
+    for extra, count in ((names[2], 2), (names[2][:18], 3)):  # 64 字と、ちょうど 60 字
+        words = [*names[:2], extra]
+        materials[0] = replace(materials[0], title=" ".join(words))
+        plan = SearchPlan(news_query="", news_query_ja="", x_query=" ".join(words))
+        sent: list[tuple] = []
+        search_x(conn, on, x_reader([], sent=sent), claimed, materials, plan)
+        assert [query for query, *_ in sent] == [" ".join(f'"{word}"' for word in words[:count])]
+
+
 def test_x_skips_when_no_event_words_remain(conn, config) -> None:
     on, claimed, materials = search_inputs(conn, config)
     called = []
