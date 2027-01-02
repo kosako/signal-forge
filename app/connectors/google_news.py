@@ -14,15 +14,14 @@
 
 from __future__ import annotations
 
-from calendar import timegm
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
-from io import BytesIO
+from datetime import date
 from urllib.parse import urlencode
 
 import feedparser
 
 from app.connectors.base import FatalError, RetryableError
+from app.connectors.feed import entry_time, parse_feed
 from app.http import HttpClient
 from app.models import link_host
 from app.normalize import UrlError, normalize_url
@@ -67,10 +66,7 @@ def search_headlines(
     status = fetched.response.status_code
     if status != 200:
         raise GoogleNewsError(f"HTTP {status}")
-    # 本文はストリームで渡す(feedparser は str / bytes を URL やファイル名としても解釈する)
-    feed = feedparser.parse(
-        BytesIO(fetched.response.content), response_headers={"content-type": "application/xml"}
-    )
+    feed = parse_feed(fetched.response.content)
     if feed.bozo and not feed.entries:
         raise GoogleNewsError("RSS を読めない")
     headlines = (_headline(entry) for entry in feed.entries[:max_items])
@@ -95,16 +91,11 @@ def _headline(entry: feedparser.util.FeedParserDict) -> NewsHeadline | None:
     if not flat:
         return None
     href = source.get("href")
-    parsed = entry.get("published_parsed")
-    published = (
-        datetime.fromtimestamp(timegm(parsed), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        if parsed
-        else None
-    )
+    published = entry_time(entry.get("published_parsed"))
     return NewsHeadline(
         url=url,
         title=flat,
         outlet=outlet,
         outlet_host=link_host(href) if isinstance(href, str) else "",
-        published_at=published,
+        published_at=published.strftime("%Y-%m-%dT%H:%M:%SZ") if published else None,
     )

@@ -182,6 +182,81 @@ def test_body_is_always_read_as_content(tmp_path) -> None:
         connector.fetch(make_source(), {})
 
 
+@pytest.mark.parametrize(
+    ("written", "read"),
+    [
+        ("&#xD83D;&#xDE00;", "😀"),  # 絵文字をサロゲートの組で書いた参照
+        ("&#55357;&#56832;", "😀"),
+        ("&#xd83d;&#56832;!", "😀!"),
+        ("&#xD83D;&#xD83D;&#xDE00;", "\ufffd😀"),  # 組にならない上位は 1 つずつ直す
+        ("&#xD83D;&#xDE00;&#xDE00;", "😀\ufffd"),  # 組にした上位を次の下位には使わない
+        ("&#xD83D;", "\ufffd"),
+        ("&#xDE00;&#xD83D;", "\ufffd\ufffd"),
+        ("&#xD83D; &#xDE00;", "\ufffd \ufffd"),  # 間に文字があれば組にしない
+        ("&#x110000;", "\ufffd"),
+        ("&#99999999999;", "\ufffd"),
+        ("&#" + "9" * 5000 + ";", "\ufffd"),
+        ("&#xD83D;&#x0001F600;&#12354;&#65;", "\ufffd😀あA"),  # 正しい参照は変えない
+    ],
+)
+def test_broken_character_reference_does_not_drop_the_feed(written, read) -> None:
+    # 1 件の題の参照が文字を表さなくても、そのフィードの記事をすべて取り込む(GH#852)
+    body = FEED.replace("記事1", f"題{written}").encode()
+    result = make_connector(lambda request: httpx.Response(200, content=body)).fetch(
+        make_source(), {}
+    )
+    assert [item.title for item in result.items] == [f"題{read}", "記事2(id なし・summary のみ)"]
+
+
+@pytest.mark.parametrize(
+    ("broken", "content"),
+    [
+        ("<updated>Fri, 2026/13/15 08:19:53 EDT</updated>", None),  # feedparser の中で IndexError
+        ('<summary type="html">&amp;#' + "9" * 5000 + ";</summary>", "&#xfffd;"),
+        ("<summary type='html'><![CDATA[&#" + "0" * 5000 + "65;]]></summary>", "&#xfffd;"),
+        ("<summary>&#xD83D;&#xDE00;<![CDATA[字面 &#xD83D;]]></summary>", "😀字面 &#xD83D;"),
+    ],
+)
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_broken_entry_does_not_change_the_others(broken, content, encoding) -> None:
+    # 壊れた参照や日時は、その場所だけを読めないものにする。ほかの記事は、無いときと同じ中身になる
+    def fetch(body: str) -> list:
+        connector = make_connector(lambda r: httpx.Response(200, content=body.encode(encoding)))
+        return connector.fetch(make_source(), {}).items
+
+    feed = (
+        FEED.replace("utf-8", encoding)
+        .replace("<feed ", '<feed xml:base="https://base.example/" ')
+        .replace("https://example.com/articles/1", "/articles/1")
+    )
+    bad = f'<entry><title>悪い</title><link href="https://example.com/bad"/>{broken}</entry>'
+    first = feed.index("<entry>")
+    bad_item, *others = fetch(feed[:first] + bad + feed[first:])
+    assert others == fetch(feed)
+    assert (others[0].title, others[0].url) == ("記事1", "https://base.example/articles/1")
+    assert (bad_item.title, bad_item.published_at) == ("悪い", None)
+    assert bad_item.raw_content == content
+
+
+def test_character_reference_shown_as_text_is_not_changed() -> None:
+    # 文字どおりに書いた参照は変えない(文字参照の書き方を説明する題など)
+    body = FEED.replace("記事1", "<![CDATA[例 &#xD83D;]]>").encode()
+    result = make_connector(lambda request: httpx.Response(200, content=body)).fetch(
+        make_source(), {}
+    )
+    assert result.items[0].title == "例 &#xD83D;"
+
+
+def test_unrepresentable_date_drops_only_the_date() -> None:
+    # UTC に直すと年が 10000 になる日時は表せない。日時だけを落として、記事は残す(GH#852)
+    body = FEED.replace("2026-07-05T09:00:00Z", "9999-12-31T23:59:59-10:00").encode()
+    result = make_connector(lambda request: httpx.Response(200, content=body)).fetch(
+        make_source(), {}
+    )
+    assert [item.published_at for item in result.items] == [None, None]
+    assert result.items[0].title == "記事1"
+
+
 def test_oversized_feed_is_fatal() -> None:
     # 上限を超える応答は解析に渡さず、そのソースの失敗にする(collect がスキップして続ける。
     # GH#203)

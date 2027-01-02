@@ -91,6 +91,20 @@ def test_body_is_always_read_as_content(tmp_path) -> None:
         search_headlines(http, "語", after=date(2026, 11, 12), before=date(2026, 11, 15))
 
 
+def test_one_broken_entry_does_not_drop_the_others() -> None:
+    # 壊れた文字参照と、表せない日時があっても、見出しをすべて返す(GH#852)
+    body = RSS.replace("媒体名の無い見出し", "壊れた&#xD83D;見出し").replace(
+        "Fri, 13 Nov 2026 20:43:24 GMT", "Fri, 31 Dec 9999 23:59:59 -1000"
+    )
+    found = search_headlines(
+        make_http(responder(body=body)), "語", after=date(2026, 11, 12), before=date(2026, 11, 15)
+    )
+    assert [(h.title, h.published_at) for h in found] == [
+        ("マイクロソフト365障害、20時間経て広範に復旧", None),
+        ("壊れた\ufffd見出し", None),
+    ]
+
+
 def test_search_without_results_is_empty() -> None:
     empty = '<?xml version="1.0"?><rss version="2.0"><channel><title>t</title></channel></rss>'
     found = search_headlines(
