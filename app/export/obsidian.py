@@ -54,7 +54,8 @@ GENERATED_END = "<!-- GENERATED:END -->"
 EXCERPT_MAX_CHARS = 300  # RSS/manual の抜粋の長さ(恒久保存は要約が正本で、抜粋は補助)
 
 _FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s]+')
-_FRONT_MATTER = re.compile(r"\A---\r?\n(.*?\r?\n)---\r?\n", re.DOTALL)
+# 最初の `---` の行で閉じる。中身が空でも、本文にある後ろの `---` までは進まない
+_FRONT_MATTER = re.compile(r"\A---\r?\n((?:(?!---\r?\n).*\n)*)---\r?\n")
 # 複数行の文(YAML の `|`・`>`)の書き始めの行。コメントの無いものだけに合う
 _BLOCK_SCALAR = re.compile(r"[|>][0-9+-]*[ \t]*\r?\n")
 # Items ノートのファイル名の形(`YYYYMMDD-{item_id}-{slug}.md`)
@@ -735,7 +736,7 @@ def _merge_frontmatter(text: str, frontmatter: dict) -> str | None:
     }
     if any(keys.count(key) > 1 for key in lines):
         return None  # どちらを書き直すか決められない
-    new = {key: _meaning(_top_level_nodes(line)[0][1]) for key, line in lines.items()}
+    new = {key: _meaning(_represent(frontmatter[key])) for key in lines}
     merged = text
     for key, node in reversed(nodes):  # 後ろから置き換え、前の位置をずらさない
         if key not in lines or _meaning(node) == new[key]:
@@ -764,7 +765,9 @@ def _value_span(text: str, node: yaml.Node) -> tuple[int, int] | None:
     if node.style in ("|", ">"):
         if not _BLOCK_SCALAR.match(text, begin):
             return None
-        end = begin + len(text[begin:end].rstrip("\r\n"))  # 後ろの空行は残す
+        end = begin + len(text[begin:end].rstrip(" \t\r\n"))  # 後ろの空行は残す
+    elif text.startswith("!", begin):  # 型のタグと値の間にも、コメントを書ける
+        return None
     return begin, end
 
 
@@ -775,9 +778,10 @@ def _top_level_nodes(text: str) -> list[tuple[str, yaml.Node]] | None:
     (自分自身を指す参照では、中身もたどり終わらない)。
     """
     try:
+        # 先に compose を通す(深すぎる入れ子は、ここで早く RecursionError になる)
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
         if any(getattr(e, "anchor", None) for e in yaml.parse(text, Loader=yaml.SafeLoader)):
             return None
-        root = yaml.compose(text, Loader=yaml.SafeLoader)
     except (yaml.YAMLError, ValueError, OverflowError, RecursionError):
         return None
     if not isinstance(root, yaml.MappingNode):
@@ -795,9 +799,30 @@ def _meaning(node: yaml.Node) -> tuple[str, object]:
     return node.tag, [_meaning(child) for child in nodes]
 
 
+class _Dumper(yaml.SafeDumper):
+    """読み直しても同じ値になる YAML を書く。"""
+
+
+def _represent_str(dumper: yaml.SafeDumper, value: str) -> yaml.Node:
+    # この 3 文字は改行として扱われ、そのまま書くと空白に変わる。二重引用符の中では記号で書かれる
+    style = '"' if any(c in value for c in "\x85\u2028\u2029") else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
+
+
+_Dumper.add_representer(str, _represent_str)
+
+
+def _represent(value: object) -> yaml.Node:
+    return _Dumper("").represent_data(value)
+
+
 def _dump_yaml(frontmatter: dict) -> str:
-    return yaml.safe_dump(
-        frontmatter, allow_unicode=True, sort_keys=False, default_flow_style=False
+    return yaml.dump(
+        frontmatter,
+        Dumper=_Dumper,
+        allow_unicode=True,
+        sort_keys=False,
+        default_flow_style=False,
     ).removesuffix("\n")
 
 

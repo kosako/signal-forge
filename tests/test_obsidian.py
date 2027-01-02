@@ -530,6 +530,8 @@ def test_regeneration_adds_only_missing_keys(conn, tmp_path) -> None:
         ("title:\n# 注\n  前\n時刻: 12:30\n", "title:\n# 注\n  新題\n時刻: 12:30\n"),
         ("title:  # 注\n", "title: 新題  # 注\n"),
         ("title: |\n  前\n\n# 注\n", "title: 新題\n\n# 注\n"),
+        ("title: |-\r\n  前\r\n \r\n# 注\r\n", "title: 新題\r\n \r\n# 注\r\n"),
+        ("title: !!str 新題\n", "title: !!str 新題\n"),
         ("title: >-\n  前\n  後\n時刻: 12:30\n", "title: 新題\n時刻: 12:30\n"),
         ("title: |\n  新題\n", "title: 新題\n"),  # 最後に改行の付いた、別の値
         ("title: '新題'\n", "title: '新題'\n"),  # 書き方だけが違う
@@ -542,7 +544,11 @@ def test_only_the_text_of_the_value_is_replaced(before, after) -> None:
 
 
 @pytest.mark.parametrize(
-    "value", ["事例:\u3000", "80", "", "題 # 1", "1 行目\n2 行目", "- a", "長い 題" * 40, 7.5, None]
+    "value",
+    [
+        *["事例:\u3000", "80", "", "題 # 1", "1 行目\n2 行目", "- a", "長い 題" * 40, 7.5, None],
+        *["前\u0085後", "前\u2028後 # 1", "\u2029"],
+    ],
 )
 @pytest.mark.parametrize(
     "before", ["title: 70.0\u3000 # 注\n", "title:\n", "title: 80\n", "a: 1\n"]
@@ -563,6 +569,8 @@ def test_every_value_is_read_back_as_it_was(before, value) -> None:
         "<<: {title: 前}",  # 直接は書かれていない値を継ぐ
         "id: 3\nid: 4",
         "title: |  # 注\n  前",
+        "title: !!str\n# 注\n  前",
+        "title: !!str |\n  前",
         "id: &x 5\na: *x",  # 本人の行が機械の値を指す
         "id:\n- 5\n# 注",
         "  id: 5",  # 字下げがあり、足すキーとそろわない
@@ -574,6 +582,7 @@ def test_every_value_is_read_back_as_it_was(before, value) -> None:
         'a: "\\U00110000"',
         "a: " + "[" * 5000,
         "# コメントだけ",
+        "",
     ],
 )
 def test_frontmatter_it_cannot_place_values_in_is_left_to_conflict(text) -> None:
@@ -585,6 +594,22 @@ def test_value_cut_short_by_its_surroundings_is_left_to_conflict() -> None:
     merge = obsidian_module._merge_frontmatter
     assert merge("{title: 前}\n", {"title": "新"}) == "{title: 新}\n"
     assert merge("{title: 前}\n", {"title": "新,"}) is None
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_empty_frontmatter_does_not_reach_into_the_body(eol) -> None:
+    body = f"# 手書き\nscore: 3\n---\n{obsidian_module.GENERATED_BEGIN}\n"
+    body += obsidian_module.GENERATED_END
+    note = f"---\n---\n{body}".replace("\n", eol)
+    assert obsidian_module._FRONT_MATTER.match(note)[1] == ""
+    assert obsidian_module._merge_existing(note, {"score": 4}, "新しい要約") is None
+
+
+def test_deeply_nested_frontmatter_is_given_up_early(monkeypatch) -> None:
+    # 入れ子の深さの 2 乗の時間がかかる読み方へ進む前に、読めないと決める(vault の時間の上限を
+    # 超えると、後ろのノートも書けない)
+    monkeypatch.setattr(yaml, "parse", lambda *args, **kwargs: pytest.fail("最後まで読んだ"))
+    assert obsidian_module._top_level_nodes("a: " + "[" * 5000 + "\n") is None
 
 
 def test_regeneration_keeps_the_line_endings(conn, tmp_path) -> None:
