@@ -36,7 +36,7 @@ TODAY = "2026-07-06"
 TODAY_START = "2026-07-05T15:00:00Z"  # TODAY の JST 0:00
 TODAY_AT = "2026-07-06T00:00:00Z"  # TODAY の JST 9:00
 JUST_BEFORE_TODAY = "2026-07-05T14:59:59Z"  # 前日の JST 23:59:59
-PAST = "2026-01-01T00:00:00Z"  # 選外で analyzed のまま残った過去の記事
+PAST = "2026-07-04T00:00:00Z"  # 選外で analyzed のまま残った、まだ候補の期限内の記事
 
 
 @pytest.fixture
