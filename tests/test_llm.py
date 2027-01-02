@@ -113,6 +113,7 @@ def test_json_limit_errors_are_retried_as_parse_failures(tmp_path: Path, case: s
     with pytest.raises(LLMError) as excinfo:
         engine.complete_structured("p", Verdict)
     assert str(excinfo.value) == f"JSON パース失敗({cause})"
+    assert excinfo.value.__context__ is None
     assert _primary_failure_kind(excinfo.value) == "JSON パース失敗"
 
     (tmp_path / "called").unlink()
@@ -127,7 +128,7 @@ def test_anthropic_json_limit_errors_are_parse_failures(case: str) -> None:
     with pytest.raises(LLMError) as excinfo:
         engine.complete_structured("p", Verdict)
     assert str(excinfo.value) == f"Anthropic API の応答が JSON でない({cause})"
-    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__cause__ is None and excinfo.value.__context__ is None
 
 
 def test_engine_returns_validated_model(tmp_path: Path) -> None:
@@ -604,6 +605,7 @@ def test_engine_failure_does_not_echo_stderr_or_reply(tmp_path: Path, case: str)
     assert type(excinfo.value) is error_type
     assert str(excinfo.value) == message
     assert excinfo.value.__cause__ is None  # 本文を持つ原因の例外もつながない
+    assert excinfo.value.__context__ is None
     rendered = "".join(traceback.format_exception(excinfo.value))
     assert "SECRET" not in rendered
     assert "記事の本文" not in rendered
@@ -1093,7 +1095,7 @@ def test_anthropic_parse_failure_does_not_echo_reply_body() -> None:
         engine = anthropic_engine(lambda request, reply=reply: httpx.Response(200, json=reply))
         with pytest.raises(LLMError, match=expected) as excinfo:
             engine.complete_structured("p", Verdict)
-        assert excinfo.value.__cause__ is None
+        assert excinfo.value.__cause__ is None and excinfo.value.__context__ is None
         assert marker not in "".join(traceback.format_exception(excinfo.value))
 
 
