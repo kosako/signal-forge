@@ -82,6 +82,28 @@ def add_item(
     return item_id
 
 
+def add_corrected_analysis(conn, item_id, *, by: str) -> None:
+    """別の AI の確認で直した分析を足す(設計 03 §3.6)。by は最新と決まる理由。
+
+    time は時刻が新しく、id は時刻が同じで後から足した行。time では、足した順では最後になる
+    古い行も置き、時刻で選ぶことを見る。
+    """
+    rows = [("直した題", "直した要約", "+1 hour")] if by == "time" else []
+    rows.append(("古い題", "古い要約", "-1 hour"))
+    if by == "id":
+        rows.append(("直した題", "直した要約", "+0 hours"))
+    for n, (title_ja, summary, shift) in enumerate(rows):
+        conn.execute(
+            "INSERT INTO analyses (item_id, title_ja, summary, category, relevance_score, novelty, "
+            "recommendation_reason, implication, engine, model, prompt_version, input_hash, "
+            "analyzed_at) SELECT item_id, ?, ?, category, relevance_score, novelty, "
+            "recommendation_reason, implication, engine, model, prompt_version, ?, "
+            "strftime('%Y-%m-%dT%H:%M:%SZ', analyzed_at, ?) "
+            "FROM analyses WHERE id = (SELECT MIN(id) FROM analyses WHERE item_id = ?)",
+            (title_ja, summary, f"sha256:corrected-{n}", shift, item_id),
+        )
+
+
 def add_digest(
     conn,
     item_ids,
@@ -383,6 +405,24 @@ def test_title_ja_preferred_in_item_text(conn, tmp_path) -> None:
     text = recorder.texts()[1]
     assert "<b>日本語の見出し</b>" in text
     assert "English Title" not in text
+
+
+@pytest.mark.parametrize("by", ["time", "id"])
+def test_digest_uses_the_latest_analysis(conn, tmp_path, by) -> None:
+    # 直した分析があるのに、直す前の要約を送らない。記事の 1 通と 🔖 保存節の両方で見る(GH#857)
+    item = add_item(conn, "https://a/1", title_ja="直す前の題", summary="直す前の要約")
+    saved = add_item(conn, "https://a/2", title_ja="直す前の題", summary="直す前の要約")
+    for item_id in (item, saved):
+        add_corrected_analysis(conn, item_id, by=by)
+    digest_id = add_digest(conn, [item], bookmark_item_ids=[saved])
+    recorder = ApiRecorder()
+    deliver_digest(conn, make_config(tmp_path), recorder.api(), digest_id, logger)
+
+    header, card = recorder.texts()
+    assert "直した題" in header.split("🔖")[1]
+    assert "直した題" in card and "直した要約" in card
+    for text in (header, card):
+        assert "直す前" not in text and "古い" not in text
 
 
 def test_recommendation_reason_shown_between_summary_and_implication(conn, tmp_path) -> None:

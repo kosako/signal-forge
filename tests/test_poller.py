@@ -1061,13 +1061,28 @@ def test_invalid_get_updates_does_not_advance_offset_or_success_time(
     assert "getUpdates の応答に不正な update がある" in caplog.text
 
 
-def test_answer_and_edit_accept_bool_result() -> None:
+def test_answer_and_edit_send_the_fields_telegram_reads() -> None:
+    # 応答は result が true だけで、例外にならない。送る中身は poller の FakeApi を通らない(GH#858)
+    sent = []
+
     def handler(request: httpx.Request) -> httpx.Response:
+        form = dict(httpx.QueryParams(request.content.decode()))
+        sent.append((request.url.path.rsplit("/", 1)[-1], form))
         return httpx.Response(200, json={"ok": True, "result": True})
 
     api = TelegramApi("tok", transport=httpx.MockTransport(handler), sleep=lambda _s: None)
-    api.answer_callback_query("cb1", text="ok")  # 例外にならない
+    api.answer_callback_query("cb1", text="記録しました")
+    api.answer_callback_query("cb2")
     api.edit_message_reply_markup(1, 2, reaction_keyboard(3))
+
+    answers, (method, edited) = sent[:2], sent[2]
+    assert answers == [
+        ("answerCallbackQuery", {"callback_query_id": "cb1", "text": "記録しました"}),
+        ("answerCallbackQuery", {"callback_query_id": "cb2"}),
+    ]
+    assert method == "editMessageReplyMarkup"
+    assert json.loads(edited.pop("reply_markup")) == reaction_keyboard(3)
+    assert edited == {"chat_id": "1", "message_id": "2"}
 
 
 def test_reaction_keyboard_selected_marks_only_one() -> None:

@@ -495,6 +495,30 @@ def test_missing_marker_writes_conflict_file_without_overwriting(conn, tmp_path)
     assert note.with_suffix(".conflict-2.md").exists()
 
 
+@pytest.mark.parametrize("case", ["two begins", "two ends", "reversed"])
+def test_ambiguous_markers_write_conflict_without_overwriting(conn, tmp_path, case) -> None:
+    # ノートを手で複製・編集して境界がどこか決まらないときも、間の手書きを消さない(GH#850)
+    begin, end = obsidian_module.GENERATED_BEGIN, obsidian_module.GENERATED_END
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    text = note.read_text()
+    broken = {
+        "two begins": text.replace(begin, f"{begin}\n手書き\n{begin}"),
+        "two ends": text.replace(end, f"{end}\n手書き\n{end}"),
+        "reversed": text.replace(begin, "@").replace(end, begin).replace("@", f"{end}\n手書き"),
+    }[case]
+    note.write_text(broken)
+    conn.execute("UPDATE analyses SET summary = '更新された要約'")
+
+    export_digest(conn, config, digest_id, logger)
+
+    assert note.read_text() == broken
+    assert "更新された要約" in note.with_suffix(".conflict.md").read_text()
+
+
 def test_note_symlink_is_not_followed_and_goes_to_conflict(conn, tmp_path, caplog) -> None:
     # ノート自体が外への symlink なら、辿って読み書きせず、リンクも置き換えずに新版を
     # .conflict.md に退避する(マーカー欠損と同じ fail-safe。GH#204)
