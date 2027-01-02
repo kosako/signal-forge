@@ -138,21 +138,22 @@ def test_old_unselected_item_does_not_drop_todays_item_on_same_topic(conn, tmp_p
 
 
 @pytest.mark.parametrize("source", ["rss", "manual"])
-@pytest.mark.parametrize("published", ["none", "ancient", "fresh"])
+@pytest.mark.parametrize("published", ["none", "ancient", "future"])
 def test_candidate_window_uses_published_or_analyzed_time(
     conn, tmp_path, source, published
 ) -> None:
     source_id = conn.execute("SELECT id FROM sources WHERE type = ?", (source,)).fetchone()[0]
-    published_at = {"none": None, "ancient": "2020-01-01T00:00:00Z", "fresh": OLDEST}[published]
+    times = {"none": None, "ancient": "2020-01-01T00:00:00Z", "future": "2099-01-01T00:00:00Z"}
+    published_at = times[published]
     kept = add_analyzed(conn, "https://a/kept", source_id=source_id)
     set_times(conn, kept, published_at=published_at, analyzed_at=OLDEST)
     other = add_analyzed(conn, "https://a/other", source_id=source_id)
     set_times(conn, other, published_at=published_at, analyzed_at=TOO_OLD)
 
     found = candidates(conn, make_config(tmp_path))
-    if source == "rss" and published != "none":
-        assert found == ([kept, other] if published == "fresh" else [])
-    else:  # 事前選別が鮮度で落とさない記事は、分析した日の候補から外さない
+    if source == "rss" and published == "ancient":
+        assert found == []
+    else:  # 事前選別が鮮度で落とさない記事と、公開日時が未来の記事(GH#891)は、分析した時刻で見る
         assert found == [kept]
 
 
@@ -175,6 +176,15 @@ def test_candidate_window_follows_freshness_hours_and_keeps_included_items(conn,
         edge,
         past,
     ]
+
+
+def test_future_published_date_gets_the_freshness_penalty_by_analyzed_time(conn, tmp_path) -> None:
+    item = add_analyzed(conn, "https://a/1", published_hours_ago=-720)
+    rank_for_digest(conn, make_config(tmp_path))
+    assert score_of(conn, item) == 80
+    conn.execute("UPDATE analyses SET analyzed_at = ?", (iso_hours_ago(30),))
+    rank_for_digest(conn, make_config(tmp_path))
+    assert score_of(conn, item) == 75
 
 
 def test_min_score_gate(conn, tmp_path) -> None:

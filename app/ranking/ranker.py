@@ -130,7 +130,8 @@ def digest_candidates(
     公開された(GH#777)。選外の記事は analyzed のまま残るので、期限が無いと、何日も前の記事が今日の
     記事を重複の減点で落とす。「今」でなく 0 時から数えるので、同じ日の再走で候補が減らず、事前選別
     (stage1 の鮮度)を同じ日に通った記事も落ちない。公開の時刻が無い記事と、本人が入れた URL
-    (manual)は、事前選別が鮮度で落とさないので、分析した時刻で見る。
+    (manual)は、事前選別が鮮度で落とさないので、分析した時刻で見る。公開の時刻が分析した時刻より
+    後の記事(日時を誤ったフィード)も、分析した時刻で見る(GH#891)。
 
     通常のランキングと LLM 全滅(degraded)の判定は同じ集合を見る必要があるので、候補の条件は
     ここにだけ置く(GH#112)。全滅の判定はこのうち当日に分析されたものだけを見る
@@ -160,8 +161,13 @@ def digest_candidates(
         )
         WHERE (
             items.status = 'analyzed'
+            -- min の片方が NULL なら NULL。未来の公開の時刻は分析した時刻に置き換える
             AND COALESCE(
-                CASE WHEN sources.type <> 'manual' THEN items.published_at END, analyses.analyzed_at
+                min(
+                    CASE WHEN sources.type <> 'manual' THEN items.published_at END,
+                    analyses.analyzed_at
+                ),
+                analyses.analyzed_at
             ) >= ?
             OR items.status IN ('analyzed', 'digested') AND items.id IN ({include_marks})
           )
@@ -196,11 +202,13 @@ def _base_score(row: sqlite3.Row, config: Config) -> float:
 def _freshness_penalty(row: sqlite3.Row, config: Config) -> float:
     """24h以内=0 / 24〜48h / 48〜72h。manual は常に 0。
 
-    published_at 不明(NULL)も 0(判定不能に減点しない — stage1 の方針と同じ)。
+    published_at 不明(NULL)も 0(判定不能に減点しない — stage1 の方針と同じ)。分析した時刻より
+    後の published_at は、分析した時刻とみなす(GH#891)。
     """
     if row["source_type"] == "manual" or row["published_at"] is None:
         return 0.0
-    published = datetime.strptime(row["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    published_at = min(row["published_at"], row["analyzed_at"])
+    published = datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     age_hours = (datetime.now(UTC) - published).total_seconds() / 3600
     if age_hours < 24:
         return 0.0
