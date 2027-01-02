@@ -743,6 +743,7 @@ poller が起動する `intel answer` は codex を使う。poller.plist の PAT
   更新後に、その知らせへ「もう一度」とリプライすれば、元の質問に答え直す(GH#236。元の質問を返事の
   材料に添える)。
 - 1 日の上限は `[dig].answer_daily_cap`(既定 20)。`0` にすると返事をせず感想の記録だけになる。
+  poller は設定を起動のときに読むので、変えたら §2 の手順で入れ直す。
 - カードのボタン(GH#141): 📖 詳しく は質問と同じ流れ(同じ 1 日の上限・同じ `answer.log`)。📝 要約は新しいカードに付かない(GH#403)。既に送ったカードに残る分は、同じ流れで受け付ける。作れなかった依頼は、ボタンを押し直しても作り直さない。「答えを作れませんでした」の知らせへのリプライでやり直す(GH#730)。
 - 調べ直しの依頼(GH#137): 「この観点でもう一度調べて」のようなリプライは、返事の末尾に「次の朝の深掘りで調べ直します」が付き、`dig_queue` に積まれる(観点 = リプライの原文)。次の朝の深掘り(`[dig].daily_cap` を共有)で、新しい解説ノートとカードが届く(前回のノートには frontmatter の `previous` でつながる)。積まれなかった依頼は `answer.log` に ERROR が出る。取り消すには、未消化一覧(どの日のものでもよい)へのリプライで「<番号> パス」と送る(番号はカードの「🔎 深掘り #番号」)。返事が届く前(返事を作っている間)にパス・指定し直しをしたときは、その操作が残り、調べ直しは積まれない。返事に知らせは付かず、`answer.log` には INFO が出る(GH#235)。元記事の本文が保存の期間(既定で RSS 30 日・X 7 日)を過ぎて DB に無い記事は、調べ直せない。返事の末尾に「元記事の本文の保存の期間が過ぎて材料が無いため、この記事は調べ直せません」が付き、積まれない(`answer.log` には INFO。GH#197)。
 - take の記録(GH#106): LLM が結論・感想(take)と分けたリプライは(分けるのは本人のリプライだけを渡す
@@ -1197,6 +1198,8 @@ SQL
 原因を確かめるときは、DB の `failed_updates` で対象の `update_id` と UTC の `failed_at` を引く。
 その ID と時刻を使い、`poller.log` の「update 処理失敗」または「隔離」の行を探す。
 どちらの行も `update_id=<ID>` で検索できる。
+`poller.log` は日ごとに切り替わり、前の日の分は `poller.log.<日付>` に移る(14 日分が残る)。
+翌日に届いた通知の失敗も見つかるよう、下の command は日付の付いた file も探す。
 記録には本文や URL が無いので、必要なら自分が行った操作と時刻を照合する。
 
 `[storage].db_path` を設定していれば、`db=` の値をその path に替える。
@@ -1204,7 +1207,7 @@ SQL
 ```sh
 db=~/.local/share/intel/intel.db
 sqlite3 -readonly "$db" 'SELECT update_id, update_kind, error_class, failure_path, failed_at FROM failed_updates ORDER BY failed_at DESC LIMIT 20;'
-rg -F 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log
+grep -hF 'update_id=<確認した ID>' ~/.local/state/intel/logs/poller.log*
 ```
 
 ## 20. 受信デーモンの停止を知らされたとき(GH#528)
@@ -1268,6 +1271,7 @@ uv run intel translate
 - 記事の番号は `items.id`。ダイジェストで送った記事だけを受け付ける(返信先のメッセージが要るため)。
 - 「和訳しない記事」と出るのは、X の投稿・日本語の記事・本文が無いか短い記事・言語が決まらない記事。
 - 1 日の上限は `[dig].translation_daily_cap`(既定 20)。`0` にすると受け付けない。
+  poller は設定を起動のときに読むので、変えたら §2 の手順で入れ直す(上の `intel translate` は毎回読む)。
 - 詳細ログは `~/.local/state/intel/logs/translate.log`。
 - 「和訳を作れませんでした。もう一度頼むと、作り直します」が届いたら、もう一度頼む。続くときは
   `translate.log` の ERROR を見る(codex の失敗なら §11 の PATH と §14 の予備を確かめる)。訳している途中で
