@@ -868,6 +868,32 @@ def test_kind_isolation_on_auth_failure(conn, tmp_path) -> None:
     assert json.loads(run["outcomes"]) == {"bookmark": "failed", "like": "ok", "self_rt": "ok"}
 
 
+@pytest.mark.parametrize("content", [b"<html>busy</html>", b'["a"]', b"", b"\xff"])
+def test_unreadable_page_is_isolated_to_its_kind(conn, tmp_path, content) -> None:
+    # 200 でも JSON として読めない応答は、その種類の失敗にして後ろの種類へ進む(GH#853)
+    session = session_with([page(tw("1"))], [page(tw("2"))], [page(rt("100", "9"))])
+    get = session.get
+
+    def unreadable_bookmarks(url: str, params: dict | None = None) -> httpx.Response:
+        response = get(url, params)
+        return httpx.Response(200, content=content) if "bookmarks" in url else response
+
+    session.get = unreadable_bookmarks
+    collect_x_signals(conn, make_config(tmp_path), session, logger)
+    kinds = [row["kind"] for row in conn.execute("SELECT kind FROM x_signals ORDER BY id")]
+    assert kinds == ["like", "self_rt"]
+    run = conn.execute("SELECT status, error, outcomes FROM x_signal_runs").fetchone()
+    assert "bookmark: X 応答の JSON 解析失敗" in run["error"]
+    assert json.loads(run["outcomes"])["bookmark"] == "failed"
+
+
+def test_unreadable_me_response_is_classified(conn, tmp_path) -> None:
+    session = session_with([], [])
+    session.get = lambda url, params=None: httpx.Response(200, content=b"<html>")
+    with pytest.raises(XSignalsError, match="users/me"):
+        collect_x_signals(conn, make_config(tmp_path), session, logger)
+
+
 def test_empty_result_is_success_not_failure(conn, tmp_path) -> None:
     # 0 件は正常な結果(全滅判定に「成功した kind の有無」を使う。SF82-04)
     session = session_with([403], [page()])  # like は 200 の空

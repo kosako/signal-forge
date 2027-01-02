@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import os
 import stat
 import threading
@@ -206,6 +207,43 @@ def test_missing_refresh_token_in_response_rejected() -> None:
             refresh_token="rt",
             fallback_scope=" ".join(OAUTH2_SCOPES),
         )
+
+
+def _without(key: str) -> dict:
+    return {k: v for k, v in token_response(1).items() if k != key}
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"<html>access-1</html>", "JSON のオブジェクトとして読めない"),
+        (b'["access-1"]', "JSON のオブジェクトとして読めない"),
+        (b"\xff\xfeaccess-1", "JSON のオブジェクトとして読めない"),
+        (b"[" * 200_000, "JSON のオブジェクトとして読めない"),
+        (json.dumps(_without("access_token")).encode(), "access_token がない"),
+        (json.dumps(token_response(1) | {"access_token": 1}).encode(), "access_token がない"),
+        (json.dumps(token_response(1) | {"refresh_token": None}).encode(), "refresh_token がない"),
+        (json.dumps(token_response(1) | {"scope": ["tweet.read"]}).encode(), "scope を読めない"),
+        (json.dumps(token_response(1) | {"expires_in": None}).encode(), "expires_in を読めない"),
+        (json.dumps(token_response(1) | {"expires_in": 10**30}).encode(), "expires_in を読めない"),
+    ],
+)
+def test_unreadable_token_response_is_classified_without_leaking(content, message) -> None:
+    # 200 でも読めない応答は、分類済みの失敗にする。token は例外のどこにも残さない(GH#853)
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, content=content))
+    )
+    with pytest.raises(XOAuth2Error, match=message) as caught:
+        refresh_token_grant(
+            client,
+            client_id="cid",
+            client_secret=None,
+            refresh_token="rt",
+            fallback_scope=" ".join(OAUTH2_SCOPES),
+        )
+    assert caught.value.__cause__ is None
+    chained = caught.value.__context__
+    assert "access-1" not in f"{caught.value}{chained!r}{getattr(chained, 'doc', '')}"
 
 
 def test_scope_shrink_rejected_without_leaking(tmp_path: Path) -> None:

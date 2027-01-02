@@ -281,12 +281,17 @@ def _post_token(
         raise XOAuth2Error(
             f"token エンドポイント {response.status_code}: {_safe_error_detail(response)}"
         )
-    body = response.json()
-    if "refresh_token" not in body:
+    body = _token_body(response)
+    access_token, refresh_token = body.get("access_token"), body.get("refresh_token")
+    if not refresh_token or not isinstance(refresh_token, str):
         raise XOAuth2Error(
             "応答に refresh_token がない(offline.access scope が付与されているか確認)"
         )
+    if not access_token or not isinstance(access_token, str):
+        raise XOAuth2Error("応答に access_token がない")
     scope = body.get("scope") or fallback_scope
+    if not isinstance(scope, str):
+        raise XOAuth2Error("token の応答の scope を読めない")
     missing = set(OAUTH2_SCOPES) - set(scope.split())
     if missing:
         # scope 縮小を「認可完了」として保存しない(S1b の取込だけが後で失敗する事故防止)
@@ -294,13 +299,31 @@ def _post_token(
             f"必要な scope が付与されていない: {' '.join(sorted(missing))}"
             "(portal の App permissions と認可画面を確認)"
         )
-    expires_at = _to_iso(now() + timedelta(seconds=int(body.get("expires_in", 7200))))
+    try:
+        expires_at = _to_iso(now() + timedelta(seconds=int(body.get("expires_in", 7200))))
+    except (TypeError, ValueError, OverflowError):
+        raise XOAuth2Error("token の応答の expires_in を読めない") from None
     return XOAuth2Token(
-        access_token=body["access_token"],
-        refresh_token=body["refresh_token"],
+        access_token=access_token,
+        refresh_token=refresh_token,
         expires_at=expires_at,
         scope=scope,
     )
+
+
+def _token_body(response: httpx.Response) -> dict:
+    """token の応答の JSON。読めなければ XOAuth2Error にする(GH#853)。
+
+    応答は token を持つので、本文を持つ解析の例外は残さない(except の節を抜けてから送出し、
+    __context__ にもつながない)。
+    """
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        body = None
+    if not isinstance(body, dict):
+        raise XOAuth2Error("token の応答を JSON のオブジェクトとして読めない")
+    return body
 
 
 # RFC 6749 §5.2 + X が返す既知の error code。これ以外の値は表示しない
