@@ -13,6 +13,7 @@ import sqlite3
 from collections.abc import Callable
 
 from app.config import Config
+from app.db import write_transaction
 from app.delivery.poller_common import (
     _answer_best_effort,
     _digest_item_keyboard,
@@ -70,19 +71,13 @@ def _record_keep(
     item_id, board = target
     log_extra = {"stage": "poll", "item_id": item_id, "extra": {"kept": kept}}
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             duplicate = _processed_callback_exists(conn, callback_id)
             written = False
             if not duplicate:
                 written = mark_kept(conn, item_id, kept)
                 _mark_processed_callback(conn, callback_id, "item_keep")
             current = is_kept(conn, item_id)
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(f"保存版のボタンを記録できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")

@@ -9,7 +9,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from app.config import Config
-from app.db import insert_item_with_dedup
+from app.db import insert_item_with_dedup, write_transaction
 from app.delivery.answer_worker import AnswerWorker
 from app.delivery.surveys import (
     pending_dig_items,
@@ -246,15 +246,11 @@ def _handle_dig_reply(
     # requested_at が動き、生成中の深掘りの compare-and-set(deepdive)が外れて同じ依頼を
     # 翌朝も掘ってしまうため。反映の後、offset を保存する前に止まったときの再配達は、
     # リプライの記帳で見分ける(記帳と反映を同じトランザクションに入れる。GH#335)
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with write_transaction(conn):
         recorded = _record_dig_backlog_reply(conn, chat_id, message)
         refused = apply_instructions(conn, instructions) if recorded else set()
-        # 全部の番号を断ったら、記帳も残さない
-        conn.execute("ROLLBACK" if len(refused) == len(instructions) else "COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
+        if len(refused) == len(instructions):  # 全部の番号を断ったら、記帳も残さない
+            conn.execute("ROLLBACK")
     if not recorded:
         logger.info("反映済みの深掘り指定の再配達を破棄", extra={"stage": "poll"})
         return
@@ -423,8 +419,7 @@ def _handle_dig_card_reply(
         # 受け付け済みなら何もしない(感想も返事も二重にしない)
         logger.info("受け付け済みの質問の再配達を破棄", extra={"stage": "poll", "item_id": item_id})
         return
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with write_transaction(conn):
         receipt = receive_question(
             conn,
             config,
@@ -440,11 +435,6 @@ def _handle_dig_card_reply(
         # Obsidian への反映は、export が感想を投影する item のときだけ案内する。🔖 保存節にだけ
         # 載った X ブックマークのカードなど、対象外の item への感想は item_notes に残るだけ(GH#229)
         projected = receipt.outcome == "noted" and note_projection_date(conn, item_id) is not None
-        conn.execute("COMMIT")
-    except BaseException:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
     log_extra = {"stage": "poll", "item_id": item_id}
     cap = config.dig.answer_daily_cap
     match receipt.outcome:
@@ -493,17 +483,11 @@ def _handle_item_note(
 
     取り下げた記事への感想は残さない(設計 07 §7)。
     """
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with write_transaction(conn):
         outcome = record_item_note(
             conn, item_id, text, chat_id=chat_id, message_id=_message_key(message)
         )
         projected = note_projection_date(conn, item_id) is not None
-        conn.execute("COMMIT")
-    except BaseException:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
     log_extra = {"stage": "poll", "item_id": item_id}
     if outcome == "withdrawn":
         _refuse_withdrawn_note(item_id, reply, logger)

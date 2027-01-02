@@ -7,6 +7,7 @@ import sqlite3
 from datetime import datetime
 
 from app.config import Config
+from app.db import write_transaction
 from app.delivery.poller_common import (
     _REACTION_VALUES,
     _answer_best_effort,
@@ -53,14 +54,8 @@ def _record_reaction(
         if reaction_recorded(conn, callback_id):
             reaction = Reaction("repeated")
         else:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
+            with write_transaction(conn):
                 reaction = record_reaction(conn, item_id, value, callback_id)
-                conn.execute("COMMIT")
-            except BaseException:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                raise
     except sqlite3.Error as e:
         logger.error(f"reaction を記録できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")

@@ -8,6 +8,7 @@ import sqlite3
 from datetime import UTC, datetime
 
 from app.config import Config
+from app.db import write_transaction
 from app.delivery.answer_worker import AnswerWorker
 from app.delivery.poller_common import (
     ACCEPTED_BEFORE_WITHDRAWAL_ANSWER,
@@ -88,8 +89,7 @@ def _record_dig_request(
     log_extra = {"stage": "poll", "item_id": card["item_id"], "extra": {"request": request}}
     cap = config.dig.answer_daily_cap
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             outcome = receive_request(
                 conn, config, dig_result_id, card["item_id"], request, now=now
             )
@@ -99,11 +99,6 @@ def _record_dig_request(
                     if is_withdrawn_item(conn, card["item_id"])
                     else _DIG_REQUEST_REPEATED[failed_request_notice(conn, dig_result_id, request)]
                 )
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(f"深掘りのボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 受け付けに失敗、もう一度")
@@ -220,8 +215,7 @@ def _record_dig_discuss(
         api.answer_callback_query(callback_id, text="返事をしない設定です")
         return
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             started = start_discussion(conn, dig_result_id)
             withdrawn = is_withdrawn_item(conn, card["item_id"])
             if started and withdrawn:
@@ -229,11 +223,6 @@ def _record_dig_discuss(
                 logger.info("取り下げた記事の話すのボタンを破棄", extra=log_extra)
                 api.answer_callback_query(callback_id, text=WITHDRAWN_ANSWER)
                 return
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(f"議論を開けなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
@@ -281,8 +270,7 @@ def _record_dig_read(
         return
     log_extra = {"stage": "poll", "item_id": card["item_id"], "extra": {"read": read}}
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             duplicate = _processed_callback_exists(conn, callback_id)
             written = False
             if not duplicate:
@@ -293,11 +281,6 @@ def _record_dig_read(
             current_read = is_read(conn, card["item_id"])
             dismissed = is_dismissed(conn, card["item_id"])
             kept = is_kept(conn, card["item_id"])
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(f"読んだのボタンを記録できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
@@ -373,8 +356,7 @@ def _record_dig_dismiss(
         return
     log_extra = {"stage": "poll", "item_id": card["item_id"], "extra": {"dismissed": dismissed}}
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             duplicate = _processed_callback_exists(conn, callback_id)
             written = False
             passed = False
@@ -385,11 +367,6 @@ def _record_dig_dismiss(
             read = is_read(conn, card["item_id"])
             current_dismissed = is_dismissed(conn, card["item_id"])
             kept = is_kept(conn, card["item_id"])
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(f"不要のボタンを記録できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 記録失敗、もう一度")
@@ -551,8 +528,7 @@ def _mark_translation_sent(
     """和訳を送り終えた印(translation_sent_at = sent_at)と callback の再配達の印を書く。書けたら
     True。"""
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             conn.execute(
                 "UPDATE dig_results SET translation_sent_at = ?"
                 " WHERE id = ? AND translation_sent_at IS NULL",
@@ -560,11 +536,6 @@ def _mark_translation_sent(
             )
             if not _processed_callback_exists(conn, callback_id):
                 _mark_processed_callback(conn, callback_id, "dig_translation")
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(f"和訳を送った印を書けなかった: {type(e).__name__}: {e}", extra=log_extra)
         return False

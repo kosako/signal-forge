@@ -7,6 +7,7 @@ import sqlite3
 from datetime import UTC, datetime
 
 from app.config import Config
+from app.db import write_transaction
 from app.delivery.poller_common import _edit_markup_best_effort
 from app.delivery.surveys import (
     proposal_keyboard,
@@ -194,8 +195,7 @@ def _record_profile_proposal(
         return
     stamp = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             row = conn.execute(
                 "SELECT section, line, status FROM weekly_profile_proposals "
                 "WHERE id = ? AND message_id = ? AND line <> ?",
@@ -230,11 +230,6 @@ def _record_profile_proposal(
                     "UPDATE weekly_profile_proposals SET status = ?, decided_at = ? WHERE id = ?",
                     (decision, stamp, proposal_id),
                 )
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except (ProfileError, OSError) as e:
         logger.error(f"関心のメモに足せなかった: {type(e).__name__}", extra=log_extra)
         api.answer_callback_query(
