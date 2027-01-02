@@ -52,7 +52,8 @@ GENERATED_END = "<!-- GENERATED:END -->"
 
 EXCERPT_MAX_CHARS = 300  # RSS/manual の抜粋の長さ(恒久保存は要約が正本で、抜粋は補助)
 
-FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s]+')
+# ノート名に使わない文字: Obsidian の禁止文字・空白・制御文字(NUL を含む名前ではファイルを開けない)
+FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s\x00-\x1f\x7f]+')
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 # Items ノートのファイル名の形(`YYYYMMDD-{item_id}-{slug}.md`)
 _ITEM_NOTE_FILE = re.compile(r"\d{8}-\d+-.*\.md")
@@ -627,21 +628,20 @@ def _write_note(
 
 def _merge_existing(existing: str, frontmatter: dict, generated_body: str) -> str | None:
     """既存ノートの GENERATED 内だけを置き換えた全文。構造が判定不能なら None(退避)。"""
-    # 境界判定は fail-safe: BEGIN/END がちょうど1個ずつで正順のときだけ置換する
-    if existing.count(GENERATED_BEGIN) != 1 or existing.count(GENERATED_END) != 1:
-        return None
-    begin = existing.find(GENERATED_BEGIN)
-    end = existing.find(GENERATED_END)
-    if end < begin:
-        return None
-
     m = _FRONT_MATTER.match(existing)
     current = _parse_frontmatter(m.group(1)) if m else None
     if current is None:
         # frontmatter 欠落/破損時に {} で再構成するとユーザー追加キーが消えるため退避
         return None
-    if begin < m.end():
-        # マーカーが frontmatter 内にある等、境界が本文領域にない場合も誤接合せず退避
+
+    # 境界判定は fail-safe: BEGIN/END がちょうど1個ずつで正順のときだけ置換する。数えるのは
+    # frontmatter の後ろだけ(題などの値に同じ文字列があっても、境界とみなさない)
+    body = existing[m.end() :]
+    if body.count(GENERATED_BEGIN) != 1 or body.count(GENERATED_END) != 1:
+        return None
+    begin = body.find(GENERATED_BEGIN)
+    end = body.find(GENERATED_END)
+    if end < begin:
         return None
 
     merged = dict(current)
@@ -651,8 +651,8 @@ def _merge_existing(existing: str, frontmatter: dict, generated_body: str) -> st
         else:
             merged[key] = value  # 機械管理キーは更新
 
-    pre = existing[m.end() : begin]  # BEGIN より前の手書きも verbatim 保持
-    post = existing[end + len(GENERATED_END) :]
+    pre = body[:begin]  # BEGIN より前の手書きも verbatim 保持
+    post = body[end + len(GENERATED_END) :]
     return (
         render_frontmatter(merged)
         + pre
@@ -736,8 +736,13 @@ def _render(frontmatter: dict, generated_body: str) -> str:
 
 
 def _strip_markers(content: str) -> str:
-    """生成コンテンツ(LLM 出力は untrusted の影響下)からマーカー文字列を除去する。"""
-    return content.replace(GENERATED_BEGIN, "").replace(GENERATED_END, "")
+    """生成コンテンツ(LLM 出力は untrusted の影響下)からマーカー文字列を除去する。
+
+    除いた前後の文がつながって、また境界の文字列になることがあるので、無くなるまで繰り返す。
+    """
+    while GENERATED_BEGIN in content or GENERATED_END in content:
+        content = content.replace(GENERATED_BEGIN, "").replace(GENERATED_END, "")
+    return content
 
 
 def atomic_write(
