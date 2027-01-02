@@ -216,20 +216,27 @@ def _without(key: str) -> dict:
 @pytest.mark.parametrize(
     ("content", "message"),
     [
-        (b"<html>access-1</html>", "JSON のオブジェクトとして読めない"),
-        (b'["access-1"]', "JSON のオブジェクトとして読めない"),
-        (b"\xff\xfeaccess-1", "JSON のオブジェクトとして読めない"),
+        (b"<html>at-1</html>", "JSON のオブジェクトとして読めない"),
+        (b'["at-1"]', "JSON のオブジェクトとして読めない"),
+        (b"\xff\xfeat-1", "JSON のオブジェクトとして読めない"),
         (b"[" * 200_000, "JSON のオブジェクトとして読めない"),
         (json.dumps(_without("access_token")).encode(), "access_token がない"),
         (json.dumps(token_response(1) | {"access_token": 1}).encode(), "access_token がない"),
         (json.dumps(token_response(1) | {"refresh_token": None}).encode(), "refresh_token がない"),
         (json.dumps(token_response(1) | {"scope": ["tweet.read"]}).encode(), "scope を読めない"),
+        (json.dumps(token_response(1) | {"scope": []}).encode(), "scope を読めない"),
+        (json.dumps(token_response(1) | {"scope": ""}).encode(), "必要な scope が付与されていない"),
         (json.dumps(token_response(1) | {"expires_in": None}).encode(), "expires_in を読めない"),
+        (json.dumps(token_response(1) | {"expires_in": "at-1"}).encode(), "expires_in を読めない"),
         (json.dumps(token_response(1) | {"expires_in": 10**30}).encode(), "expires_in を読めない"),
+        (b"at-1" + b" " * 300_000, "token 応答失敗: ResponseTooLargeError"),
     ],
 )
-def test_unreadable_token_response_is_classified_without_leaking(content, message) -> None:
-    # 200 でも読めない応答は、分類済みの失敗にする。token は例外のどこにも残さない(GH#853)
+def test_unreadable_token_response_is_classified_without_leaking(
+    monkeypatch, content, message
+) -> None:
+    # 200 でも読めない応答は、分類済みの失敗にする。token を持つ元の例外も残さない(GH#853)
+    monkeypatch.setattr("app.http.MAX_RESPONSE_BYTES", 250_000)
     client = httpx.Client(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, content=content))
     )
@@ -241,9 +248,8 @@ def test_unreadable_token_response_is_classified_without_leaking(content, messag
             refresh_token="rt",
             fallback_scope=" ".join(OAUTH2_SCOPES),
         )
-    assert caught.value.__cause__ is None
-    chained = caught.value.__context__
-    assert "access-1" not in f"{caught.value}{chained!r}{getattr(chained, 'doc', '')}"
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert "at-1" not in str(caught.value) and "rt-1" not in str(caught.value)
 
 
 def test_scope_shrink_rejected_without_leaking(tmp_path: Path) -> None:
@@ -336,8 +342,7 @@ def test_token_endpoint_transport_error_is_classified_without_chaining() -> None
             fallback_scope=" ".join(OAUTH2_SCOPES),
         )
     assert "secret-in-transport-message" not in str(caught.value)
-    assert caught.value.__cause__ is None
-    assert caught.value.__suppress_context__  # traceback に元の例外を出さない
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
 
 
 def test_session_refresh_transport_error_guides_reauth(tmp_path: Path) -> None:

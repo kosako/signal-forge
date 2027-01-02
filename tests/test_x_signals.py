@@ -868,7 +868,9 @@ def test_kind_isolation_on_auth_failure(conn, tmp_path) -> None:
     assert json.loads(run["outcomes"]) == {"bookmark": "failed", "like": "ok", "self_rt": "ok"}
 
 
-@pytest.mark.parametrize("content", [b"<html>busy</html>", b'["a"]', b"", b"\xff"])
+@pytest.mark.parametrize(
+    "content", [b"<html>busy</html>", b'["a"]', b"", b"\xff", b"[" * 200_000], ids=range(5)
+)
 def test_unreadable_page_is_isolated_to_its_kind(conn, tmp_path, content) -> None:
     # 200 でも JSON として読めない応答は、その種類の失敗にして後ろの種類へ進む(GH#853)
     session = session_with([page(tw("1"))], [page(tw("2"))], [page(rt("100", "9"))])

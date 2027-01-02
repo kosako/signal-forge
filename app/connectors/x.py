@@ -303,7 +303,7 @@ def parse_x_json_object(response: httpx.Response, url: str) -> dict:
     """ページ応答の JSON 解析失敗を、要求先つきの一時的な失敗に変える。"""
     try:
         body = response.json()
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:  # RecursionError は入れ子の上限を超えたとき
         raise RetryableError(f"X 応答の JSON 解析失敗: {url}") from e
     if not isinstance(body, dict):
         raise RetryableError(f"X 応答の JSON 解析失敗: {url}") from ValueError(
