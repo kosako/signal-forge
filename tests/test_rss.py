@@ -173,6 +173,15 @@ def test_garbage_body_is_retryable() -> None:
         connector.fetch(make_source(), {})
 
 
+def test_body_is_always_read_as_content(tmp_path) -> None:
+    # 受け取った本文は、どんな文でもフィードの中身として読む(ファイル名として解釈しない)
+    local = tmp_path / "feed.xml"
+    local.write_text(FEED)
+    connector = make_connector(lambda request: httpx.Response(200, content=str(local).encode()))
+    with pytest.raises(RetryableError, match="パース失敗"):
+        connector.fetch(make_source(), {})
+
+
 def test_oversized_feed_is_fatal() -> None:
     # 上限を超える応答は解析に渡さず、そのソースの失敗にする(collect がスキップして続ける。
     # GH#203)

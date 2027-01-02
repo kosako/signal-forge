@@ -17,6 +17,7 @@ from __future__ import annotations
 from calendar import timegm
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from io import BytesIO
 from urllib.parse import urlencode
 
 import feedparser
@@ -66,8 +67,9 @@ def search_headlines(
     status = fetched.response.status_code
     if status != 200:
         raise GoogleNewsError(f"HTTP {status}")
+    # 本文はストリームで渡す(feedparser は str / bytes を URL やファイル名としても解釈する)
     feed = feedparser.parse(
-        fetched.response.content, response_headers={"content-type": "application/xml"}
+        BytesIO(fetched.response.content), response_headers={"content-type": "application/xml"}
     )
     if feed.bozo and not feed.entries:
         raise GoogleNewsError("RSS を読めない")

@@ -82,6 +82,15 @@ def test_search_failure_raises(status, body) -> None:
         )
 
 
+def test_body_is_always_read_as_content(tmp_path) -> None:
+    # 受け取った本文は、どんな文でも RSS の中身として読む(ファイル名として解釈しない)
+    local = tmp_path / "news.xml"
+    local.write_text(RSS)
+    http = make_http(responder(body=str(local)))
+    with pytest.raises(GoogleNewsError, match="RSS を読めない"):
+        search_headlines(http, "語", after=date(2026, 11, 12), before=date(2026, 11, 15))
+
+
 def test_search_without_results_is_empty() -> None:
     empty = '<?xml version="1.0"?><rss version="2.0"><channel><title>t</title></channel></rss>'
     found = search_headlines(
