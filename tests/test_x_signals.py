@@ -858,6 +858,28 @@ def test_non_rt_posts_are_not_signals(conn, tmp_path) -> None:
     assert rows(conn, "self_rt") == []  # 自分の発信は興味シグナルでない
 
 
+def test_excerpt_is_cut_from_the_same_text_as_the_article(conn, tmp_path) -> None:
+    # X が置き換えた記号を戻してから切る。長文ポストは全文の頭から切る(GH#863)
+    escaped = "a -&gt; b &amp; c &lt;d&gt;"
+    long_post = tw("2", text="途中まで… https://t.co/x") | {
+        "note_tweet": {"text": "&lt; は書いたまま" + "長" * 300}
+    }
+    source = {"id": "9", "author_id": "u9", "text": escaped}
+    session = session_with(
+        [page(tw("1", text=escaped), long_post)],
+        [page(tw("3", text="&amp;" * 300))],
+        [page(rt("100", "9"), ref_tweets=[source])],
+    )
+    collect_x_signals(conn, make_config(tmp_path, cap=50), session, logger)
+    excerpts = dict(conn.execute("SELECT tweet_id, text_excerpt FROM x_signals").fetchall())
+    assert excerpts == {
+        "1": "a -> b & c <d>",
+        "2": ("&lt; は書いたまま" + "長" * 300)[:280],
+        "3": "&" * 280,  # 切った後に戻すと、ここが短くなる
+        "9": "a -> b & c <d>",
+    }
+
+
 def test_kind_isolation_on_auth_failure(conn, tmp_path) -> None:
     session = session_with([403], [page(tw("l1"))])
     totals = collect_x_signals(conn, make_config(tmp_path), session, logger)

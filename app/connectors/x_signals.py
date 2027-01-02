@@ -534,7 +534,7 @@ def _to_signal_row(
             str(tweet["id"]),
             author_id,
             users.get(author_id),
-            (tweet.get("text") or "")[:EXCERPT_MAX] or None,
+            _excerpt(tweet),
             tweet.get("created_at"),
         )
     retweeted = next(
@@ -549,9 +549,14 @@ def _to_signal_row(
         str(retweeted["id"]),
         author_id,
         users.get(author_id),
-        (source.get("text") or "")[:EXCERPT_MAX] or None,
+        _excerpt(source),
         source.get("created_at"),
     )
+
+
+def _excerpt(tweet: dict) -> str | None:
+    """抜粋。記事の本文と同じ文(置き換えられた記号を戻し、長文は全文)の頭から切る(GH#863)。"""
+    return (tweet_full_text(tweet) or "")[:EXCERPT_MAX] or None
 
 
 # --- ブックマークの item 化(GH#99) ---
