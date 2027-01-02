@@ -427,7 +427,7 @@ Telegram 反応(**活用** = 提示済みへの評価)とは出所が違う**探
 - `item_id`(NULL 可): bookmark の保存アイテム参照(GH#99)。like / self_rt と item 化導入前の既存 bookmark 行は NULL(過去分は `--backfill --kind bookmark` の再読取で遡って紐付く)
 - `UNIQUE (kind, tweet_id)` + INSERT OR IGNORE で再観測を吸収(差分検出は「新→旧に読み既知 id 到達で打ち切り」。bookmarks / liked_tweets は since_id 非対応のため)
 - `observed_at` = 初回観測時刻。`bookmarked_at` 等を API が提供しないため、**直近性の代理**とする(cold start の --backfill 一括取込分は「直近」として扱えない制約を含む)
-- `text_excerpt`(≤280字)は **TTL キャッシュのみ**(purge が `x_cache_ttl_days` で NULL 化。§6 の X 本文非保持ポリシー準拠)。恒久保存は id・著者・時刻
+- `text_excerpt`(≤280字。記事の本文と同じく `&amp;` などを元の文字に戻した文から切る。GH#863)は **TTL キャッシュのみ**(purge が `x_cache_ttl_days` で NULL 化。§6 の X 本文非保持ポリシー準拠)。恒久保存は id・著者・時刻
 - 取込コストは `x_signal_runs`(collect_runs は sources 行が前提のため独立の台帳)に記録し、doctor #9 が合算する(§9)。`backfill`(migration 023。GH#178)は `intel x-signals --backfill` の取込なら 1、通常の取込なら 0(既存の行は 0)。取込の日次の上限は同じ日(JST)の通常の取込の行の `api_reads` の合計から残りを出すので、backfill の行はそこから外す(日次の上限の外の別枠。費用の集計には入る。設計 02 §2)。`outcomes`(migration 066。GH#781)は、試した種類と成否の JSON(`{"bookmark": "failed", "like": "ok"}`)。枠が無く試さなかった種類は入れない。migration より前の行は NULL
 
 ### 深掘りキュー(dig_queue / dig_outside_requests / dig_backlog_messages / dig_backlog_replies・migration 009・022・026・027・029・071。GH#104 / GH#388 / GH#828 / 設計 06 §2〜3)
