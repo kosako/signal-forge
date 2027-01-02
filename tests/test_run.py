@@ -1763,6 +1763,34 @@ def test_digest_stage_passes_fallback_budget_to_trend_timeout(
     assert timeouts == [expected_timeout]
 
 
+def test_half_an_emoji_in_the_news_does_not_stop_the_digest(conn, tmp_path) -> None:
+    # 片方だけのサロゲートは UTF-8 にできず、保存で落ちる。応答の失敗にして、節だけを省く(GH#887)
+    from app.analysis.llm import parse_structured
+    from app.run import digest_stage
+    from tests.test_ranking import add_analyzed
+
+    ids = [add_analyzed(conn, f"https://trend.example/{i}", source_id=1) for i in range(5)]
+    conn.execute("UPDATE analyses SET analyzed_at = '2026-07-06T00:00:00Z'")
+    event = {"label": "出来事", "summary": "要約\ud83d。", "item_ids": ids[:1]}
+
+    class HalfEmojiEngine:
+        name, model = "codex-cli", "fake"
+
+        def complete_structured(self, prompt, schema, timeout_s=120):
+            return parse_structured(json.dumps({"themes": [event]}), schema)
+
+    digest_stage(
+        conn,
+        make_config(tmp_path),
+        {},
+        logger,
+        primary=lambda _effort: HalfEmojiEngine(),
+        digest_date="2026-07-06",
+    )
+    [row] = conn.execute("SELECT trend_json, item_ids FROM digests").fetchall()
+    assert row["trend_json"] is None and json.loads(row["item_ids"])
+
+
 def test_digest_stage_keeps_one_date_when_jst_day_changes(conn, tmp_path, monkeypatch) -> None:
     from dataclasses import replace
 
