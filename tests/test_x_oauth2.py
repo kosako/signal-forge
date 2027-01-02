@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import os
 import stat
 import threading
@@ -208,6 +209,66 @@ def test_missing_refresh_token_in_response_rejected() -> None:
         )
 
 
+def _without(key: str) -> dict:
+    return {k: v for k, v in token_response(1).items() if k != key}
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"<html>at-1</html>", "JSON のオブジェクトとして読めない"),
+        (b'["at-1"]', "JSON のオブジェクトとして読めない"),
+        (b"\xff\xfeat-1", "JSON のオブジェクトとして読めない"),
+        (b"[" * 200_000, "JSON のオブジェクトとして読めない"),
+        (json.dumps(_without("access_token")).encode(), "access_token がない"),
+        (json.dumps(token_response(1) | {"access_token": 1}).encode(), "access_token がない"),
+        (json.dumps(token_response(1) | {"refresh_token": None}).encode(), "refresh_token がない"),
+        (json.dumps(token_response(1) | {"scope": ["tweet.read"]}).encode(), "scope を読めない"),
+        (json.dumps(token_response(1) | {"scope": []}).encode(), "scope を読めない"),
+        (json.dumps(token_response(1) | {"scope": ""}).encode(), "必要な scope が付与されていない"),
+        (json.dumps(token_response(1) | {"expires_in": None}).encode(), "expires_in を読めない"),
+        (json.dumps(token_response(1) | {"expires_in": "at-1"}).encode(), "expires_in を読めない"),
+        (json.dumps(token_response(1) | {"expires_in": 10**30}).encode(), "expires_in を読めない"),
+        (b"at-1" + b" " * 300_000, "token 応答失敗: ResponseTooLargeError"),
+    ],
+)
+def test_unreadable_token_response_is_classified_without_leaking(
+    monkeypatch, content, message
+) -> None:
+    # 200 でも読めない応答は、分類済みの失敗にする。token を持つ元の例外も残さない(GH#853)
+    monkeypatch.setattr("app.http.MAX_RESPONSE_BYTES", 250_000)
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, content=content))
+    )
+    with pytest.raises(XOAuth2Error, match=message) as caught:
+        refresh_token_grant(
+            client,
+            client_id="cid",
+            client_secret=None,
+            refresh_token="rt",
+            fallback_scope=" ".join(OAUTH2_SCOPES),
+        )
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert "at-1" not in str(caught.value) and "rt-1" not in str(caught.value)
+
+
+@pytest.mark.parametrize("content", [b"<html>at-1</html>", b"[" * 200_000, b'["at-1"]'])
+def test_unreadable_error_response_is_classified(content) -> None:
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(400, content=content))
+    )
+    with pytest.raises(XOAuth2Error, match="400: ") as caught:
+        refresh_token_grant(
+            client,
+            client_id="cid",
+            client_secret=None,
+            refresh_token="rt",
+            fallback_scope=" ".join(OAUTH2_SCOPES),
+        )
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert "at-1" not in str(caught.value)
+
+
 def test_scope_shrink_rejected_without_leaking(tmp_path: Path) -> None:
     # scope 縮小を「認可完了」で保存しない(S1b の取込だけが後で失敗する事故防止)
     body = {**token_response(1), "scope": "users.read offline.access"}
@@ -298,8 +359,7 @@ def test_token_endpoint_transport_error_is_classified_without_chaining() -> None
             fallback_scope=" ".join(OAUTH2_SCOPES),
         )
     assert "secret-in-transport-message" not in str(caught.value)
-    assert caught.value.__cause__ is None
-    assert caught.value.__suppress_context__  # traceback に元の例外を出さない
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
 
 
 def test_session_refresh_transport_error_guides_reauth(tmp_path: Path) -> None:

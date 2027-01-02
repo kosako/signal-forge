@@ -259,6 +259,7 @@ def _post_token(
     else:
         # public client(Native App 型)は body の client_id
         data = {**data, "client_id": client_id}
+    failure = None
     try:
         response = request_bounded(
             client,
@@ -271,22 +272,32 @@ def _post_token(
             clock=clock,
         )
     except (FetchDeadlineError, FatalError) as e:
-        raise XOAuth2Error(f"token 応答失敗: {type(e).__name__}") from None
+        failure = f"token 応答失敗: {type(e).__name__}"
     except httpx.HTTPError as e:
         # 通信の失敗も分類済みの例外にする(GET 側の _request_with_retry と同じ。素の httpx の
         # 例外は取込の kind 単位の隔離を抜け、台帳の記録を飛ばす。GH#330)。要求は refresh token
-        # と client の資格情報を持つので、元の例外はつながず型の名前だけを残す
-        raise XOAuth2Error(f"token エンドポイントに接続できない: {type(e).__name__}") from None
+        # と client の資格情報を、応答は token を持つので、元の例外はつながず型の名前だけを残す
+        # (except の節の中で送出すると、from None でも __context__ に残る)
+        failure = f"token エンドポイントに接続できない: {type(e).__name__}"
+    if failure is not None:
+        raise XOAuth2Error(failure)
     if response.status_code != 200:
         raise XOAuth2Error(
             f"token エンドポイント {response.status_code}: {_safe_error_detail(response)}"
         )
-    body = response.json()
-    if "refresh_token" not in body:
+    body = _token_body(response)
+    access_token, refresh_token = body.get("access_token"), body.get("refresh_token")
+    if not refresh_token or not isinstance(refresh_token, str):
         raise XOAuth2Error(
             "応答に refresh_token がない(offline.access scope が付与されているか確認)"
         )
-    scope = body.get("scope") or fallback_scope
+    if not access_token or not isinstance(access_token, str):
+        raise XOAuth2Error("応答に access_token がない")
+    scope = body.get("scope")
+    if scope is None:  # 省略は、要求した scope のまま(RFC 6749 §5.1)
+        scope = fallback_scope
+    if not isinstance(scope, str):
+        raise XOAuth2Error("token の応答の scope を読めない")
     missing = set(OAUTH2_SCOPES) - set(scope.split())
     if missing:
         # scope 縮小を「認可完了」として保存しない(S1b の取込だけが後で失敗する事故防止)
@@ -294,13 +305,33 @@ def _post_token(
             f"必要な scope が付与されていない: {' '.join(sorted(missing))}"
             "(portal の App permissions と認可画面を確認)"
         )
-    expires_at = _to_iso(now() + timedelta(seconds=int(body.get("expires_in", 7200))))
+    try:
+        expires_at = _to_iso(now() + timedelta(seconds=int(body.get("expires_in", 7200))))
+    except (TypeError, ValueError, OverflowError):
+        expires_at = None
+    if expires_at is None:
+        raise XOAuth2Error("token の応答の expires_in を読めない")
     return XOAuth2Token(
-        access_token=body["access_token"],
-        refresh_token=body["refresh_token"],
+        access_token=access_token,
+        refresh_token=refresh_token,
         expires_at=expires_at,
         scope=scope,
     )
+
+
+def _token_body(response: httpx.Response) -> dict:
+    """token の応答の JSON。読めなければ XOAuth2Error にする(GH#853)。
+
+    応答は token を持つので、本文を持つ解析の例外は残さない(except の節を抜けてから送出し、
+    __context__ にもつながない)。
+    """
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        body = None
+    if not isinstance(body, dict):
+        raise XOAuth2Error("token の応答を JSON のオブジェクトとして読めない")
+    return body
 
 
 # RFC 6749 §5.2 + X が返す既知の error code。これ以外の値は表示しない
@@ -328,7 +359,7 @@ def _safe_error_detail(response: httpx.Response) -> str:
     """
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return "(本文非表示)"
     if isinstance(body, dict):
         code = body.get("error")

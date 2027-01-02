@@ -51,10 +51,17 @@ import sqlite3
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
+import httpx
+
 from app.collect import collection_lock
 from app.config import X_SIGNALS_MIN_PAGE, Config, XConfig
-from app.connectors.base import FatalError
-from app.connectors.x import raise_for_auth, rate_limit_exhausted, tweet_full_text
+from app.connectors.base import FatalError, RetryableError
+from app.connectors.x import (
+    parse_x_json_object,
+    raise_for_auth,
+    rate_limit_exhausted,
+    tweet_full_text,
+)
 from app.connectors.x_oauth2 import USERS_ME_URL, XOAuth2Error, XOAuth2Session
 from app.db import insert_item_with_dedup
 from app.dig import enqueue_bookmark
@@ -337,10 +344,19 @@ def _get_me_id(session: XOAuth2Session) -> str:
     response = session.get(USERS_ME_URL)
     if response.status_code != 200:
         raise XSignalsError(f"users/me が HTTP {response.status_code}")
-    me_id = response.json().get("data", {}).get("id")
+    data = _json_object(response, "users/me").get("data")
+    me_id = data.get("id") if isinstance(data, dict) else None
     if not me_id:
         raise XSignalsError("users/me の応答に id がない")
     return str(me_id)
+
+
+def _json_object(response: httpx.Response, name: str) -> dict:
+    """応答の JSON。読めなければ、種類ごとに受け止められる失敗にする(GH#853)。"""
+    try:
+        return parse_x_json_object(response, name)
+    except RetryableError as e:
+        raise XSignalsError(str(e)) from e
 
 
 def _collect_kind(
@@ -400,7 +416,7 @@ def _collect_kind(
         raise_for_auth(response, f"x_signals {kind}")
         if response.status_code != 200:
             raise XSignalsError(f"{kind} が HTTP {response.status_code}")
-        body = response.json()
+        body = _json_object(response, kind)
         # includes の物は読取の上限に数えず、費用の見積もりにだけ足す(GH#386)
         count_includes(body, includes)
         tweets = body.get("data", [])
