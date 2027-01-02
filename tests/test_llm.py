@@ -83,25 +83,37 @@ def test_parse_structured_rejects_bad_json_and_schema() -> None:
         parse_structured('{"score": "high"}', Verdict)
 
 
-# JSON の読み取りの上限に当たる応答(JSONDecodeError にならない)
-_OVER_JSON_LIMITS = {
+# JSONDecodeError にならない、使えない応答(読み取りの上限と、UTF-8 にできない文字)
+_UNUSABLE_JSON = {
     "digits": ('{"score": ' + "9" * 5_000 + "}", "ValueError"),
     "nesting": ('{"score": ' + "[" * 200_000 + "]" * 200_000 + "}", "RecursionError"),
+    "half_emoji": (VALID.replace("}", ', "\\ud83d": ["\\ud83d"]}'), "UnicodeEncodeError"),
 }
 
 
-@pytest.mark.parametrize("case", sorted(_OVER_JSON_LIMITS))
-def test_parse_structured_normalizes_json_limit_errors(case: str) -> None:
+@pytest.mark.parametrize("case", sorted(_UNUSABLE_JSON))
+def test_parse_structured_normalizes_unusable_json(case: str) -> None:
     with pytest.raises(LLMError, match="JSON パース失敗"):
-        parse_structured(_OVER_JSON_LIMITS[case][0], Verdict)
+        parse_structured(_UNUSABLE_JSON[case][0], Verdict)
 
 
-@pytest.mark.parametrize("case", sorted(_OVER_JSON_LIMITS))
-def test_json_limit_errors_are_retried_as_parse_failures(tmp_path: Path, case: str) -> None:
+def test_parse_structured_keeps_whole_emoji() -> None:
+    reply = '{"score": 80, "reason": "\\ud83d\\ude00 と 😀"}'
+    assert parse_structured(reply, Verdict).reason == "😀 と 😀"
+
+
+def test_parse_structured_ignores_half_emoji_dropped_by_json() -> None:
+    # 同じキーが 2 回あると、json は先の値を捨てる。保存にも送信にも使わないので、失敗にしない
+    reply = '{"score": 80, "reason": "\\ud83d", "reason": "ok"}'
+    assert parse_structured(reply, Verdict).reason == "ok"
+
+
+@pytest.mark.parametrize("case", sorted(_UNUSABLE_JSON))
+def test_unusable_json_is_retried_as_parse_failure(tmp_path: Path, case: str) -> None:
     # 呼び出し側(やり直し・予備への切り替え・チャンクごとの劣化)は LLMError だけを受ける
     from app.analysis.fallback import _primary_failure_kind
 
-    reply, cause = _OVER_JSON_LIMITS[case]
+    reply, cause = _UNUSABLE_JSON[case]
     (tmp_path / "broken.txt").write_text(reply)
     codex = fake_codex(
         tmp_path,
@@ -120,9 +132,9 @@ def test_json_limit_errors_are_retried_as_parse_failures(tmp_path: Path, case: s
     assert complete_with_retry(engine, "p", Verdict).score == 80
 
 
-@pytest.mark.parametrize("case", sorted(_OVER_JSON_LIMITS))
-def test_anthropic_json_limit_errors_are_parse_failures(case: str) -> None:
-    text, cause = _OVER_JSON_LIMITS[case]
+@pytest.mark.parametrize("case", sorted(_UNUSABLE_JSON))
+def test_anthropic_unusable_json_is_parse_failure(case: str) -> None:
+    text, cause = _UNUSABLE_JSON[case]
     reply = anthropic_reply(text=text)
     engine = anthropic_engine(lambda request: httpx.Response(200, json=reply))
     with pytest.raises(LLMError) as excinfo:

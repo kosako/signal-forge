@@ -139,6 +139,10 @@ def parse_structured[M: BaseModel](raw: str, schema: type[M]) -> M:
         text = m.group(1)
     try:
         data = json.loads(text)
+        # 片方だけのサロゲート(絵文字の半分)は JSON としては読めるが、UTF-8 にできず、保存や
+        # 送信で落ちる。ここで失敗にして、やり直す(UnicodeEncodeError は ValueError の一種)。
+        # 見るのは読んだ後の値だけ。同じキーの先の値のように捨てられた文字は、使わないので見ない
+        json.dumps(data, ensure_ascii=False).encode("utf-8")
     except (ValueError, RecursionError) as e:
         # json は JSONDecodeError のほかに、整数の桁数の上限で ValueError、入れ子の深さの上限で
         # RecursionError を出す。どれも応答が読めない失敗なので、同じ LLMError にする
