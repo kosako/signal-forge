@@ -54,13 +54,12 @@ GENERATED_END = "<!-- GENERATED:END -->"
 EXCERPT_MAX_CHARS = 300  # RSS/manual の抜粋の長さ(恒久保存は要約が正本で、抜粋は補助)
 
 _FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s]+')
-# 最初の `---` の行で閉じる(中身は空でもよい)。`---` で始まる別の形の行や、単独の CR があれば
-# どこで閉じるか決められないので合わない(本文にある後ろの `---` まで進まない)
-_FRONT_MATTER = re.compile(r"\A---\r?\n((?:(?!---)[^\r\n]*\r?\n)*)---\r?\n")
+_RARE_BREAKS = "\x85\u2028\u2029"  # YAML だけが改行として扱う文字
+# 最初の `---` の行で閉じる(中身は空でもよい)。`---` で始まる別の形の行か、LF・CRLF でない改行が
+# あれば、どこで閉じるか決められないので合わない(本文にある後ろの `---` まで進まない)
+_FRONT_MATTER = re.compile(rf"\A---\r?\n((?:(?!---)[^\r\n{_RARE_BREAKS}]*\r?\n)*)---\r?\n")
 # 複数行の文(YAML の `|`・`>`)の書き始めの行。コメントの無いものだけに合う
 _BLOCK_SCALAR = re.compile(r"[|>][0-9+-]*[ \t]*\r?\n")
-_YAML_BREAKS = "\r\n\x85\u2028\u2029"  # YAML が改行として扱う文字
-_YAML_STR, _YAML_MAP = "tag:yaml.org,2002:str", "tag:yaml.org,2002:map"
 # Items ノートのファイル名の形(`YYYYMMDD-{item_id}-{slug}.md`)
 _ITEM_NOTE_FILE = re.compile(r"\d{8}-\d+-.*\.md")
 
@@ -768,7 +767,7 @@ def _value_span(text: str, node: yaml.Node) -> tuple[int, int] | None:
     if node.style in ("|", ">"):
         if not _BLOCK_SCALAR.match(text, begin):
             return None
-        end = begin + len(text[begin:end].rstrip(" \t" + _YAML_BREAKS))  # 後ろの空行は残す
+        end = begin + len(text[begin:end].rstrip(" \t\r\n"))  # 後ろの空行は残す
     elif text.startswith("!", begin):  # 型のタグと値の間にも、コメントを書ける
         return None
     return begin, end
@@ -777,8 +776,8 @@ def _value_span(text: str, node: yaml.Node) -> tuple[int, int] | None:
 def _top_level_nodes(text: str) -> list[tuple[str, yaml.Node]] | None:
     """YAML の 1 段目のキーと値の組(値は型に直さない)。キーと値の並びとして読めなければ None。
 
-    文字列でないキー(`2026:` や `!!binary` の付いたキー)は、型を前に付けて文字列のキーと分ける。
-    別名の参照(`&`・`*`)とマージ(`<<`)があれば None。値がどの行のものかが、位置から決まらない
+    型のタグの付いたキー(`!!binary` など)も None。機械管理キーと同じキーかが、読み方で変わる。
+    別名の参照(`&`・`*`)とマージ(`<<`)も None。値がどの行のものかが、位置から決まらない
     (自分自身を指す参照では、中身もたどり終わらない)。
     """
     try:
@@ -788,14 +787,14 @@ def _top_level_nodes(text: str) -> list[tuple[str, yaml.Node]] | None:
             return None
     except (yaml.YAMLError, ValueError, OverflowError, RecursionError):
         return None
-    if not isinstance(root, yaml.MappingNode) or root.tag != _YAML_MAP:
+    if not isinstance(root, yaml.MappingNode) or root.tag != "tag:yaml.org,2002:map":
         return None
-    if any(not isinstance(k, yaml.ScalarNode) or k.tag.endswith(":merge") for k, _ in root.value):
-        return None
-    return [
-        (key.value if key.tag == _YAML_STR else f"{key.tag} {key.value}", node)
-        for key, node in root.value
-    ]
+    for key, _ in root.value:
+        if not isinstance(key, yaml.ScalarNode) or key.tag.endswith(":merge"):
+            return None
+        if text.startswith("!", key.start_mark.index):
+            return None
+    return [(key.value, node) for key, node in root.value]
 
 
 def _meaning(node: yaml.Node) -> tuple[str, object]:
@@ -811,9 +810,9 @@ class _Dumper(yaml.SafeDumper):
 
 
 def _represent_str(dumper: yaml.SafeDumper, value: str) -> yaml.Node:
-    # `\n` でない改行は、そのまま書くと空白などに変わる。二重引用符の中では記号で書かれる
-    style = '"' if any(c in value for c in _YAML_BREAKS.replace("\n", "")) else None
-    return dumper.represent_scalar(_YAML_STR, value, style=style)
+    # そのまま書くと空白に変わる。二重引用符の中では記号で書かれる
+    style = '"' if any(c in value for c in _RARE_BREAKS) else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
 
 
 _Dumper.add_representer(str, _represent_str)

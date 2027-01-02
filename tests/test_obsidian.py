@@ -531,9 +531,7 @@ def test_regeneration_adds_only_missing_keys(conn, tmp_path) -> None:
         ("title:  # 注\n", "title: 新題  # 注\n"),
         ("title: |\n  前\n\n# 注\n", "title: 新題\n\n# 注\n"),
         ("title: |-\r\n  前\r\n \r\n# 注\r\n", "title: 新題\r\n \r\n# 注\r\n"),
-        ("title: |-\n  前\n \n\u2028\n# 注\n", "title: 新題\n \n\u2028\n# 注\n"),
         ("title: !!str 新題\n", "title: !!str 新題\n"),
-        ("!!binary title: 前\n", "!!binary title: 前\ntitle: 新題\n"),  # 文字列でない、別のキー
         ("2026: 前\n", "2026: 前\ntitle: 新題\n"),
         ("title: >-\n  前\n  後\n時刻: 12:30\n", "title: 新題\n時刻: 12:30\n"),
         ("title: |\n  新題\n", "title: 新題\n"),  # 最後に改行の付いた、別の値
@@ -585,6 +583,9 @@ def test_every_value_is_read_back_as_it_was(before, value) -> None:
         'a: "\\U00110000"',
         "a: " + "[" * 5000,
         "!!set\n? memo",
+        "!!binary id: 5",  # 型のタグの付いたキーは、同じキーとみなすかが読み方で変わる
+        "!!value id: 5",
+        "a: 1\n...",  # 文書の終わりの後には、キーを足せない
         "# コメントだけ",
         "",
     ],
@@ -601,7 +602,11 @@ def test_value_cut_short_by_its_surroundings_is_left_to_conflict() -> None:
 
 
 @pytest.mark.parametrize(
-    "front", ["a: 1\n--- \n", "a: 1\n---\rb: 2\n", "a: 1\r---\rb: 2\n", "----\n"]
+    "front",
+    [
+        *["a: 1\n--- \n", "a: 1\n---\rb: 2\n", "a: 1\r---\rb: 2\n", "----\n"],
+        *["# 注\x85---\n", "# 注\u2028---\n", "# 注\u2029---\n"],
+    ],
 )
 def test_frontmatter_closed_in_an_unusual_way_is_left_to_conflict(front) -> None:
     # どこで閉じるか決められないとき、本文の後ろにある `---` まで frontmatter とみなさない
