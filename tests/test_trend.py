@@ -196,7 +196,13 @@ def test_summary_truncated_to_bound(conn) -> None:
 def test_long_label_is_cut_and_keeps_every_event(conn) -> None:
     # 見出しの 1 件が字数を超えても、呼び直しにも節の省略にもせず、切って全部を出す(GH#864)
     ids = seed_six(conn)
-    labels = ["短い見出し", "あ" * MAX_LABEL, "い" * (MAX_LABEL + 1), "う" * 300]
+    labels = [
+        " " * (MAX_LABEL + 1),  # 空白だけの見出しは、長くても出来事にしない
+        "短い見出し" + " " * MAX_LABEL,
+        "あ" * MAX_LABEL,
+        "い" * (MAX_LABEL + 1),
+        "う" * 300,
+    ]
     reply = {"themes": [{"label": x, "summary": "要約。", "item_ids": [ids[0]]} for x in labels]}
     result = parse_structured(json.dumps(reply), TrendSummary)
     section = synthesize_trend(conn, FakeEngine(result), logger)

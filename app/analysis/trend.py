@@ -67,7 +67,9 @@ _SOCIAL_HOSTS = frozenset({"x.com", "twitter.com", "mobile.twitter.com"})
 def _cut_label(value: object) -> object:
     """長い見出しを字数に切る。検証で弾くと、1 件が 1 字超えただけで全部の出来事を失う(GH#864)。"""
     if isinstance(value, str) and len(value) > MAX_LABEL:
-        return value[: MAX_LABEL - 1].rstrip() + "…"
+        value = value.strip()
+        if len(value) > MAX_LABEL:
+            return value[: MAX_LABEL - 1].rstrip() + "…"
     return value
 
 
