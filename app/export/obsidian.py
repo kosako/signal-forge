@@ -52,8 +52,9 @@ GENERATED_END = "<!-- GENERATED:END -->"
 
 EXCERPT_MAX_CHARS = 300  # RSS/manual の抜粋の長さ(恒久保存は要約が正本で、抜粋は補助)
 
-# ノート名に使わない文字: Obsidian の禁止文字・空白・制御文字(NUL を含む名前ではファイルを開けない)
-FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s\x00-\x1f\x7f]+')
+# ノート名に使わない文字: Obsidian の禁止文字・空白・NUL(含む名前ではファイルを開けない)。文字を
+# 足すと、その文字を含む題の既存のノートと名前が合わなくなる(GH#242)
+FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s\x00]+')
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 # Items ノートのファイル名の形(`YYYYMMDD-{item_id}-{slug}.md`)
 _ITEM_NOTE_FILE = re.compile(r"\d{8}-\d+-.*\.md")

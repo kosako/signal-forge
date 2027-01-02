@@ -642,11 +642,12 @@ def test_note_with_marker_text_is_updated_in_place(conn, tmp_path, where) -> Non
     assert "更新後の要約" in note.read_text()
 
 
-def test_control_characters_are_not_used_in_note_names(conn, tmp_path) -> None:
-    # 題は外から受けた文のまま DB に入る。制御文字があっても、その日のノートをすべて書く
+def test_nul_is_not_used_in_note_names(conn, tmp_path) -> None:
+    # 題は外から受けた文のまま DB に入る。NUL があっても、その日のノートをすべて書く。ほかの
+    # 制御文字はファイルを開けるので、既存のノートの名前と変えない(GH#242)
     items = [
-        add_digested(conn, "https://a/1", title="前\x00\x08\x7f後"),
-        add_digested(conn, "https://a/2", title="ふつうの題"),
+        add_digested(conn, "https://a/1", title="前\x00後"),
+        add_digested(conn, "https://a/2", title="前\x7f後"),
     ]
     digest_id = add_digest(conn, items)
     config = make_config(tmp_path)
@@ -656,7 +657,7 @@ def test_control_characters_are_not_used_in_note_names(conn, tmp_path) -> None:
     folder = tmp_path / "vault" / "SignalForge"
     assert sorted(p.name for p in (folder / "Items").iterdir()) == [
         f"20260706-{items[0]}-前-後.md",
-        f"20260706-{items[1]}-ふつうの題.md",
+        f"20260706-{items[1]}-前\x7f後.md",
     ]
     assert f"[[20260706-{items[0]}-前-後]]" in (folder / "Daily" / "2026-07-06.md").read_text()
 
