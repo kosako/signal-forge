@@ -3,6 +3,7 @@
 import json
 import logging
 import sqlite3
+import unicodedata
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,7 +35,6 @@ from app.purge import purge_expired
 from app.weekly import (
     PATROL_FALLBACK,
     PROMPT_VERSION,
-    SIGNAL_LABELS,
     HypothesisDraft,
     Material,
     Question,
@@ -534,14 +534,20 @@ def test_previous_answer_can_back_only_the_patrol_question(conn, tmp_path) -> No
 
 
 def test_prompt_explains_every_icon_in_the_stats(conn, tmp_path) -> None:
-    # 集計の行に出る印は、どれも prompt に意味がある(📌 と X の 🔖 を読み違えない。GH#865)
+    # 集計の行に出る絵文字は、どれも prompt に意味がある(📌 と X の 🔖 を読み違えない。GH#865)
     busy_week(conn)
-    stats = collect_stats(conn, weekly_config(tmp_path), SUNDAY_MORNING)
-    prompt = build_prompt(weekly_config(tmp_path), stats, [], "abcd1234")
-    legend = prompt.split("# 週の集計\n")[1].split("<<<DATA-")[0]
-    used = {icon for icon, _ in SIGNAL_LABELS.values() if any(icon in m.text for m in stats)}
-    assert {"📌", "🔖", "❤️", "🔁", "👍", "✅", "👎"} <= used
-    assert all(icon in legend for icon in used)
+    config = replace(weekly_config(tmp_path), focus=FocusConfig(enabled=True))
+    conn.execute(
+        "INSERT INTO focus_topics (name, terms, status, activated_at) "
+        "VALUES ('話題A', '[]', 'active', ?)",
+        (at(SUNDAY_MORNING - timedelta(days=2)),),
+    )
+    stats = collect_stats(conn, config, SUNDAY_MORNING)
+    legend = build_prompt(config, stats, [], "abcd1234").split("# 週の集計\n")[1]
+    legend = legend.split("<<<DATA-")[0]
+    used = {ch for m in stats for ch in m.text if unicodedata.category(ch) == "So"}
+    assert used >= set("📌🔖❤🔁👍✅👎🎯")
+    assert used <= set(legend)
 
 
 # --- run_weekly(台帳に残す) ---
