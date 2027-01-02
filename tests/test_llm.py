@@ -83,6 +83,53 @@ def test_parse_structured_rejects_bad_json_and_schema() -> None:
         parse_structured('{"score": "high"}', Verdict)
 
 
+# JSON の読み取りの上限に当たる応答(JSONDecodeError にならない)
+_OVER_JSON_LIMITS = {
+    "digits": ('{"score": ' + "9" * 5_000 + "}", "ValueError"),
+    "nesting": ('{"score": ' + "[" * 200_000 + "]" * 200_000 + "}", "RecursionError"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_OVER_JSON_LIMITS))
+def test_parse_structured_normalizes_json_limit_errors(case: str) -> None:
+    with pytest.raises(LLMError, match="JSON パース失敗"):
+        parse_structured(_OVER_JSON_LIMITS[case][0], Verdict)
+
+
+@pytest.mark.parametrize("case", sorted(_OVER_JSON_LIMITS))
+def test_json_limit_errors_are_retried_as_parse_failures(tmp_path: Path, case: str) -> None:
+    # 呼び出し側(やり直し・予備への切り替え・チャンクごとの劣化)は LLMError だけを受ける
+    from app.analysis.fallback import _primary_failure_kind
+
+    reply, cause = _OVER_JSON_LIMITS[case]
+    (tmp_path / "broken.txt").write_text(reply)
+    codex = fake_codex(
+        tmp_path,
+        OUT_FILE_SNIPPET
+        + f"if [[ -e '{tmp_path}/called' ]]; then echo '{VALID}' > \"$out\"\n"
+        + f"else touch '{tmp_path}/called'; cp '{tmp_path}/broken.txt' \"$out\"; fi\n",
+    )
+    engine = CodexCliEngine(codex_bin=codex)
+    with pytest.raises(LLMError) as excinfo:
+        engine.complete_structured("p", Verdict)
+    assert str(excinfo.value) == f"JSON パース失敗({cause})"
+    assert _primary_failure_kind(excinfo.value) == "JSON パース失敗"
+
+    (tmp_path / "called").unlink()
+    assert complete_with_retry(engine, "p", Verdict).score == 80
+
+
+@pytest.mark.parametrize("case", sorted(_OVER_JSON_LIMITS))
+def test_anthropic_json_limit_errors_are_parse_failures(case: str) -> None:
+    text, cause = _OVER_JSON_LIMITS[case]
+    reply = anthropic_reply(text=text)
+    engine = anthropic_engine(lambda request: httpx.Response(200, json=reply))
+    with pytest.raises(LLMError) as excinfo:
+        engine.complete_structured("p", Verdict)
+    assert str(excinfo.value) == f"Anthropic API の応答が JSON でない({cause})"
+    assert excinfo.value.__cause__ is None
+
+
 def test_engine_returns_validated_model(tmp_path: Path) -> None:
     codex = fake_codex(tmp_path, OUT_FILE_SNIPPET + f"echo '{VALID}' > \"$out\"\n")
     result = CodexCliEngine(codex_bin=codex).complete_structured("prompt", Verdict)
@@ -504,6 +551,12 @@ def test_engine_discards_stdout_and_bounds_stderr(tmp_path: Path, monkeypatch) -
 
 # (偽の codex の本文, 例外の型, 例外の文言, 予備の側が読む主の失敗の種類)
 _CODEX_LEAK_CASES = {
+    "not_utf8": (
+        OUT_FILE_SNIPPET + f"printf '{LEAK_MARKER}\\xff' > \"$out\"\n",
+        LLMError,
+        "JSON パース失敗(UTF-8 でない)",
+        "JSON パース失敗",
+    ),
     "nonzero_exit": (
         f"echo 'boom {LEAK_MARKER}' >&2\nexit 3\n",
         LLMError,

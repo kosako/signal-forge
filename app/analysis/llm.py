@@ -139,7 +139,9 @@ def parse_structured[M: BaseModel](raw: str, schema: type[M]) -> M:
         text = m.group(1)
     try:
         data = json.loads(text)
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:
+        # json は JSONDecodeError のほかに、整数の桁数の上限で ValueError、入れ子の深さの上限で
+        # RecursionError を出す。どれも応答が読めない失敗なので、同じ LLMError にする
         raise LLMError(f"JSON パース失敗: {e}(先頭: {text[:120]!r})") from e
     try:
         return schema.model_validate(data)
@@ -270,7 +272,11 @@ class CodexCliEngine:
             if len(response) > _CODEX_MAX_OUTPUT_BYTES:
                 raise LLMError("codex 最終応答の大きさが上限(4 MiB)を超えた")
             try:
-                return parse_structured(response.decode("utf-8"), schema)
+                text = response.decode("utf-8")
+            except UnicodeDecodeError:
+                raise LLMError(f"{_CODEX_PARSE_LABELS[0]}(UTF-8 でない)") from None
+            try:
+                return parse_structured(text, schema)
             except LLMError as e:
                 # 応答の本文(外部の記事の文・本人の質問を含みうる)を例外 = ログ・DB に載せない。
                 # 種類と合わない場所だけにし、本文を持つ原因の例外もつながない(GH#202。
@@ -881,6 +887,8 @@ def _content_free_parse_error(error: LLMError, labels: tuple[str, str, str]) -> 
         ]
         detail = re.sub(r"[^\w.:/ -]", "", " / ".join(places))[:200]
         return f"{schema_mismatch}({detail})"
+    if isinstance(cause, ValueError | RecursionError):  # 桁数・入れ子の上限(JSON としての失敗)
+        return f"{not_json}({type(cause).__name__})"
     return other
 
 
