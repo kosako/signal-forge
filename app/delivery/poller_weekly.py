@@ -7,7 +7,7 @@ import sqlite3
 from datetime import UTC, datetime
 
 from app.config import Config
-from app.delivery.poller_common import _edit_markup_best_effort
+from app.delivery.poller_common import _edit_markup_best_effort, _owner_message_id
 from app.delivery.surveys import (
     proposal_keyboard,
     proposal_text,
@@ -52,12 +52,9 @@ def _record_weekly_answer(
     まだ送れていなければ answer の後に送る。
     送れなかったら、もう一度 ⭕ そう を押したときに送り直す。
     """
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    chat = message.get("chat") if isinstance(message, dict) else None
-    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    message_id = _owner_message_id(config, callback)
     log_extra = {"stage": "poll", "extra": {"question_id": question_id}}
-    if chat_id != config.telegram.owner_chat_id or type(message_id) is not int:
+    if message_id is None:
         logger.warning("週の仮説の問いと結び付かないボタンを破棄", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ この問いには対応できません")
         return
@@ -183,12 +180,9 @@ def _record_profile_proposal(
     """
     from app.analysis.profile import ProfileError, append_profile_line
 
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    chat = message.get("chat") if isinstance(message, dict) else None
-    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    message_id = _owner_message_id(config, callback)
     log_extra = {"stage": "poll", "extra": {"proposal_id": proposal_id}}
-    if chat_id != config.telegram.owner_chat_id or type(message_id) is not int:
+    if message_id is None:
         logger.warning("関心のメモの案と結び付かないボタンを破棄", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ この案には対応できません")
         return

@@ -19,6 +19,7 @@ from app.delivery.poller_common import (
     _answer_best_effort,
     _edit_markup_best_effort,
     _mark_processed_callback,
+    _message_key,
     _owner_message_id,
     _processed_callback_exists,
     _shown_callback_data,
@@ -54,8 +55,7 @@ def _followup_board(conn: sqlite3.Connection, callback: dict, item_id: int) -> d
     shown = _shown_callback_data(callback)
     with_now = f"f:{item_id}:w" in shown
     with_translation = f"f:{item_id}:j" in shown
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
+    message_id = _message_key(callback.get("message"))
     latest = conn.execute(
         "SELECT value FROM signals WHERE kind = 'followup_dig' AND item_id = ? "
         "ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -68,7 +68,7 @@ def _followup_board(conn: sqlite3.Connection, callback: dict, item_id: int) -> d
         now_marked=with_now and item_id in dig_now_marked(conn, [item_id]),
         with_translation=with_translation,
         translation_marked=with_translation
-        and type(message_id) is int
+        and message_id is not None
         and translation_accepted(conn, item_id, message_id),
         with_detail=f"f:{item_id}:m" in shown,
         kept=is_kept(conn, item_id),

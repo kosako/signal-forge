@@ -59,13 +59,22 @@ def _latest_reaction_code(conn: sqlite3.Connection, item_id: int) -> str | None:
     return _REACTION_CODES.get(row["value"]) if row is not None else None
 
 
+def _message_key(message: object) -> int | None:
+    """メッセージ(受信した文・リプライ先・ボタンの付いたもの)の id。int でなければ None。
+
+    外部 API 由来の値は形を仮定しない。bool は int の派生型なので、isinstance では素通りする。
+    """
+    message_id = message.get("message_id") if isinstance(message, dict) else None
+    return message_id if type(message_id) is int else None
+
+
 def _owner_message_id(config: Config, callback: dict) -> int | None:
     """押されたメッセージが owner の chat にあれば、その id(正の整数)。形が不正なら None。"""
     message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
+    message_id = _message_key(message)
     chat = message.get("chat") if isinstance(message, dict) else None
     chat_id = chat.get("id") if isinstance(chat, dict) else None
-    if type(message_id) is not int or message_id < 1:
+    if message_id is None or message_id < 1:
         return None
     return message_id if chat_id == config.telegram.owner_chat_id else None
 
@@ -113,9 +122,8 @@ def _is_another_items_message(
     shown = _shown_callback_data(callback)
     if shown and f"s:{item_id}:{code}" not in shown:
         return True
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    if type(message_id) is not int:
+    message_id = _message_key(callback.get("message"))
+    if message_id is None:
         return False
     sent_items = {
         row["item_id"]
@@ -137,10 +145,9 @@ def _digest_item_keyboard(
     (ボタンができる前の配信でも、どれかのボタンを押すと付く)。
     """
     shown = _shown_callback_data(callback)
-    message = callback.get("message")
     with_now = f"g:{item_id}:n" in shown
     with_translation = f"g:{item_id}:j" in shown
-    message_id = message.get("message_id") if isinstance(message, dict) else None
+    message_id = _message_key(callback.get("message"))
     return reaction_keyboard(
         item_id,
         selected=selected,
@@ -148,7 +155,7 @@ def _digest_item_keyboard(
         now_marked=with_now and item_id in dig_now_marked(conn, [item_id]),
         with_translation=with_translation,
         translation_marked=with_translation
-        and type(message_id) is int
+        and message_id is not None
         and translation_accepted(conn, item_id, message_id),
         kept=is_kept(conn, item_id),
     )
