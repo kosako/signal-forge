@@ -52,7 +52,7 @@ from app.withdrawals import (
     withdrawn_signal,
 )
 
-PROMPT_VERSION = "weekly-v003"
+PROMPT_VERSION = "weekly-v004"
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / f"{PROMPT_VERSION}.md"
 
 WEEKDAY = 6  # datetime.weekday() の日曜。作る朝と送る夜
@@ -98,6 +98,8 @@ SIGNAL_LABELS = {
     "x_self_rt": ("🔁", "X のリポスト"),
     "investigation": ("🔎", "出来事の調査の依頼"),
 }
+# 見出しの無い根拠の種類と、送るときの言い方
+UNTITLED_EVIDENCE = {"stat": "週の集計", "previous": "前の週までの答え"}
 _REACTION_KINDS = {"useful": "tg_useful", "dig": "tg_dig", "known": "tg_known", "noise": "tg_noise"}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 # 画面に出ない文字のうち、Unicode の分類(C = 制御・書式・私用・未割り当て)では見分けられないもの。
@@ -111,7 +113,7 @@ _UNSEEN = re.compile(
 class HypothesisDraft(BaseModel):
     kind: DraftKind
     question: str
-    evidence: list[str]  # 材料の id("s3")と集計の id("k1")
+    evidence: list[str]  # 材料の id("s3")と集計の id("k1")。patrol は前の週までの答え("p1")も
     profile_line: str | None = None  # interest_shift・fatigue のときの、関心プロファイルに足す 1 行
 
 
@@ -121,8 +123,8 @@ class WeeklyDraft(BaseModel):
 
 @dataclass(frozen=True)
 class Material:
-    key: str  # prompt の中の id(材料は s1…、集計は k1…)
-    kind: str  # SIGNAL_LABELS の種類か "stat"
+    key: str  # prompt の中の id(材料は s1…、集計は k1…、前の週までの答えは p1…。答えが無ければ空)
+    kind: str  # SIGNAL_LABELS か UNTITLED_EVIDENCE の種類
     text: str  # prompt に入れる本文(材料は外部由来。集計はコードの文だが、話題の名前を含みうる)
     title: str | None = None  # 送るときの例に使う見出し(外部由来。見出しの無い X の投稿は None)
     at: str = ""  # 材料の時刻(UTC の 'YYYY-MM-DDTHH:MM:SSZ')
@@ -189,15 +191,18 @@ def run_weekly(
         )
         return result, []
     materials = signals + collect_stats(conn, config, now)
+    previous = previous_questions(conn, week_date)
     nonce = secrets.token_hex(4)
-    prompt = build_prompt(config, materials, previous_questions(conn, week_date), nonce)
+    prompt = build_prompt(config, materials, previous, nonce)
     try:
         draft = complete_with_retry(engine, prompt, WeeklyDraft)
     except LLMError as e:
         result.llm_failed = True
         logger.warning(f"今週の仮説を作れなかった: {type(e).__name__}", extra=extra)
         return result, []
-    questions, result.dropped = select_questions(draft, materials, config.weekly.max_questions)
+    questions, result.dropped = select_questions(
+        draft, materials + [m for m in previous if m.key], config.weekly.max_questions
+    )
     questions = numbered(focus_questions(conn, config, now) + questions)
     result.questions = len(questions)
     if store:
@@ -540,8 +545,11 @@ def collect_stats(conn: sqlite3.Connection, config: Config, now: datetime) -> li
     ]
 
 
-def previous_questions(conn: sqlite3.Connection, week_date: str) -> list[str]:
-    """前の週まで(PREVIOUS_WEEKS 週)の問いと、最新の答え・補足(新しい週から MAX_PREVIOUS 件)。"""
+def previous_questions(conn: sqlite3.Connection, week_date: str) -> list[Material]:
+    """前の週まで(PREVIOUS_WEEKS 週)の問いと、最新の答え・補足(新しい週から MAX_PREVIOUS 件)。
+
+    答えか補足のある問いにだけ id を付ける(巡回の仮説の根拠にできる。GH#866)。
+    """
     since = (datetime.strptime(week_date, "%Y-%m-%d") - timedelta(weeks=PREVIOUS_WEEKS)).strftime(
         "%Y-%m-%d"
     )
@@ -557,7 +565,8 @@ def previous_questions(conn: sqlite3.Connection, week_date: str) -> list[str]:
         """,
         (week_date, since, ERASED, MAX_PREVIOUS),
     ).fetchall()
-    lines = []
+    found: list[Material] = []
+    answered = 0
     for row in rows:
         notes = [
             _one_line(note["note"])[:MAX_NOTE]
@@ -570,11 +579,15 @@ def previous_questions(conn: sqlite3.Connection, week_date: str) -> list[str]:
         line = f"{row['week_date']} [{answer}] {row['question']}"
         if notes:
             line += " / 補足: " + " / ".join(notes)
-        lines.append(line)
-    return lines
+        has_answer = bool(row["answer"] or notes)
+        answered += has_answer
+        found.append(Material(f"p{answered}" if has_answer else "", "previous", line))
+    return found
 
 
-def build_prompt(config: Config, materials: list[Material], previous: list[str], nonce: str) -> str:
+def build_prompt(
+    config: Config, materials: list[Material], previous: list[Material], nonce: str
+) -> str:
     from app.analysis.profile import ProfileError, load_interest_profile
 
     template = PROMPT_PATH.read_text(encoding="utf-8")
@@ -592,7 +605,10 @@ def build_prompt(config: Config, materials: list[Material], previous: list[str],
     stat_lines = "\n".join(
         f"[{m.key}] {sanitize(m.text, 400, nonce)}" for m in materials if m.kind == "stat"
     )
-    previous_lines = "\n".join(sanitize(line, 400, nonce) for line in previous) or "(まだ無い)"
+    previous_lines = (
+        "\n".join((f"[{m.key}] " if m.key else "") + sanitize(m.text, 400, nonce) for m in previous)
+        or "(まだ無い)"
+    )
     mapping = {
         "profile": profile,
         "stats": stat_lines,
@@ -610,8 +626,9 @@ def select_questions(
 ) -> tuple[list[Question], int]:
     """LLM の仮説から送る問いを選ぶ(選んだ問い, 捨てた数)。
 
-    根拠の id は材料と集計の一覧にあるものだけを残し、根拠の無い仮説・長すぎる問い・同じ問いは
-    捨てる。巡回についての仮説は 1 つだけにし、無ければ PATROL_FALLBACK を最後に足す(上限の中で。
+    根拠の id は一覧にあるものだけを残し、根拠の無い仮説・長すぎる問い・同じ問いは捨てる。
+    前の週までの答えを根拠にできるのは、巡回の仮説だけ(ほかの仮説は今週の行動から立てる)。
+    巡回についての仮説は 1 つだけにし、無ければ PATROL_FALLBACK を最後に足す(上限の中で。
     上限に達していれば最後の仮説と入れ替える)。関心プロファイルに足す 1 行は、interest_shift と
     fatigue の仮説のものだけを clean_profile_line に通して残す(通らなければ問いだけを残す)。
     """
@@ -622,7 +639,11 @@ def select_questions(
     has_patrol = False
     for hypothesis in draft.hypotheses:
         question = _one_line(hypothesis.question)
-        keys = [key for key in dict.fromkeys(hypothesis.evidence) if key in by_key]
+        keys = [
+            key
+            for key in dict.fromkeys(hypothesis.evidence)
+            if key in by_key and (by_key[key].kind != "previous" or hypothesis.kind == "patrol")
+        ]
         if (
             not question
             or len(question) > MAX_QUESTION_CHARS
@@ -636,9 +657,9 @@ def select_questions(
         seen.add(question)
         has_patrol = has_patrol or hypothesis.kind == "patrol"
         evidence = [
-            {"kind": by_key[key].kind, "title": by_key[key].title}
-            if by_key[key].kind != "stat"
-            else {"kind": "stat"}
+            {"kind": by_key[key].kind}
+            if by_key[key].kind in UNTITLED_EVIDENCE
+            else {"kind": by_key[key].kind, "title": by_key[key].title}
             for key in keys
         ]
         profile_line = (
@@ -780,7 +801,7 @@ def save_questions(
 def evidence_line(evidence_json: str) -> str | None:
     """送るときの根拠の 1 行(`根拠: 📌 3・👍 2(例: 「…」「…」)`)。根拠が無ければ None。
 
-    件数は台帳に写した根拠の種類から数える。集計だけが根拠なら「週の集計」と出す。
+    件数は台帳に写した根拠の種類から数える。集計と前の週までの答えは、件数でなく言葉で出す。
     """
     try:
         evidence = json.loads(evidence_json)
@@ -791,10 +812,9 @@ def evidence_line(evidence_json: str) -> str | None:
     kinds = Counter(
         e["kind"] for e in evidence if isinstance(e, dict) and e.get("kind") in SIGNAL_LABELS
     )
-    has_stat = any(isinstance(e, dict) and e.get("kind") == "stat" for e in evidence)
+    untitled = [e.get("kind") for e in evidence if isinstance(e, dict)]
     parts = [f"{SIGNAL_LABELS[kind][0]} {n}" for kind, n in kinds.most_common()]
-    if has_stat:
-        parts.append("週の集計")
+    parts += [label for kind, label in UNTITLED_EVIDENCE.items() if kind in untitled]
     if not parts:
         return None
     titles: list[str] = []

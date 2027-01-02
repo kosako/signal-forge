@@ -18,7 +18,7 @@ from typing import NamedTuple
 from app.models import parse_news_json
 from app.normalize import content_hash, is_x_url, normalize_url
 from app.note_body import MATERIALS_HEADING, md_url
-from app.weekly import PATROL_FALLBACK, SIGNAL_LABELS, WINDOW_DAYS
+from app.weekly import PATROL_FALLBACK, SIGNAL_LABELS, UNTITLED_EVIDENCE, WINDOW_DAYS
 from app.withdraw_mixed import (
     Unreadable,
     erase_digest,
@@ -479,9 +479,9 @@ def _evidence(text: str) -> str | None:
 
 
 def _is_evidence(entry: object) -> bool:
-    """app/weekly.py の select_questions が書く、集計か材料の根拠。"""
+    """app/weekly.py の select_questions が書く根拠(題のある材料か、題の無い集計・前の答え)。"""
     match entry:
-        case {"kind": "stat", **rest}:
+        case {"kind": str(kind), **rest} if kind in UNTITLED_EVIDENCE:
             return not rest
         case {"kind": str(kind), "title": str() | None, **rest}:
             return kind in SIGNAL_LABELS and not rest
