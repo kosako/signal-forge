@@ -24,6 +24,7 @@ import logging
 import os
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from functools import partial
@@ -703,15 +704,40 @@ def _decode_note(raw: bytes) -> str:
 def _write_conflict(dir_fd: int, name: str, content: str) -> bool:
     """新版を空いている .conflict 名に退避する(既存 conflict を上書きしない)。
 
-    symlink は辿らず、名前があれば使用中とみなす(GH#204)。
+    symlink は辿らず、名前があれば使用中とみなす(GH#204)。最後の退避と中身が同じなら書かない。
+    感想を反映できないノートは毎朝試し直すので、同じ file が増え続けるため(GH#892)。
     """
-    candidate = Path(name).with_suffix(".conflict.md").name
-    counter = 2
-    while entry_exists(dir_fd, candidate):
-        candidate = Path(name).with_suffix(f".conflict-{counter}.md").name
-        counter += 1
-    atomic_write(dir_fd, candidate, content)
-    return False
+    stem = Path(name).stem
+    # 濁点を分けた名前に変えるファイルシステムや同期ツールがあるので、正規化してから照合する
+    pattern = re.compile(re.escape(_nfc(stem)) + r"\.conflict(?:-([2-9]|[1-9][0-9]+))?\.md")
+    # 同じ番号が両方の表記であれば、ノートと同じ表記のものを使う(後に見たものが残る)
+    names = sorted(os.listdir(dir_fd), key=lambda n: n.startswith(stem))
+    used = {int(m[1] or 1): n for n in names if (m := pattern.fullmatch(_nfc(n)))}
+    last = max(used, default=0)  # 途中の番号が消されていても、最後の退避より後ろに書く
+    if last and _same_file_content(dir_fd, used[last], content.encode("utf-8")):
+        return False
+    while True:
+        last += 1
+        candidate = f"{stem}.conflict-{last}.md" if last > 1 else f"{stem}.conflict.md"
+        if not entry_exists(dir_fd, candidate):
+            atomic_write(dir_fd, candidate, content)
+            return False
+
+
+def _nfc(name: str) -> str:
+    return unicodedata.normalize("NFC", name)
+
+
+def _same_file_content(dir_fd: int, name: str, content: bytes) -> bool:
+    """name が通常のファイルで、中身が content と同じか(1 バイト長いところまでだけ読む)。
+
+    symlink・通常のファイルでないもの・開けないものは、違うとみなす(辿らない。GH#204)。
+    """
+    try:
+        with os.fdopen(open_regular(dir_fd, name), "rb") as f:
+            return f.read(len(content) + 1) == content
+    except OSError:
+        return False
 
 
 def _parse_frontmatter(text: str) -> dict | None:

@@ -3,9 +3,11 @@ import logging
 import os
 import re
 import signal
+import socket
 import sqlite3
 import stat
 import threading
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -488,11 +490,119 @@ def test_missing_marker_writes_conflict_file_without_overwriting(conn, tmp_path)
     conflict = note.with_suffix(".conflict.md")
     assert conflict.exists()
 
-    # 既存 conflict も上書きせず連番で退避する
-    conflict_content = conflict.read_text()
+    def copies() -> list[str]:
+        return [p.read_text() for p in sorted(note.parent.glob("*.conflict*.md"))]
+
+    # 最後の退避と同じ中身は書き足さない(感想を反映できないノートは毎朝試し直す。GH#892)
+    first = conflict.read_text()
     export_digest(conn, config, digest_id, logger)
-    assert conflict.read_text() == conflict_content
-    assert note.with_suffix(".conflict-2.md").exists()
+    assert copies() == [first]
+
+    # 中身が変われば、既存 conflict を上書きせず連番で退避する。比べるのは最後の退避だけ
+    conn.execute("UPDATE analyses SET summary = '更新された要約'")
+    for _ in range(2):
+        export_digest(conn, config, digest_id, logger)
+    second = note.with_suffix(".conflict-2.md").read_text()
+    assert "更新された要約" in second and conflict.read_text() == first
+    assert not note.with_suffix(".conflict-3.md").exists()
+    conn.execute("UPDATE analyses SET summary = '要約文'")
+    export_digest(conn, config, digest_id, logger)
+    assert note.with_suffix(".conflict-3.md").read_text() == first
+
+    # 途中の番号が消されていても、比べるのは番号のいちばん大きい退避で、書くのはその次
+    note.with_suffix(".conflict-2.md").unlink()
+    export_digest(conn, config, digest_id, logger)
+    assert copies() == [first, first]
+    conn.execute("UPDATE analyses SET summary = '更新された要約'")
+    for _ in range(2):
+        export_digest(conn, config, digest_id, logger)
+    assert note.with_suffix(".conflict-4.md").read_text() == second and len(copies()) == 3
+
+
+@pytest.mark.parametrize(
+    "kind", ["symlink", "fifo", "socket", "folder", "longer", "edited", "unreadable"]
+)
+def test_conflict_goes_to_the_next_name_when_the_last_one_is_not_the_same_file(
+    conn, tmp_path, kind, monkeypatch
+) -> None:
+    if kind == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root は読めないファイルも読める")
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    note.write_text("マーカーを消した手書きノート")
+    export_digest(conn, config, digest_id, logger)
+    content = note.with_suffix(".conflict.md").read_text()
+
+    last = note.with_suffix(".conflict-10.md")  # 番号は数として比べる(9 の次)
+    note.with_suffix(".conflict-9.md").write_text(content)
+    if kind == "symlink":
+        outside = tmp_path / "outside.md"
+        outside.write_text(content)
+        last.symlink_to(outside)
+    elif kind == "fifo":
+        os.mkfifo(last)
+    elif kind == "socket":
+        monkeypatch.chdir(note.parent)  # socket の path には長さの上限がある
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(last.name)
+    elif kind == "folder":
+        last.mkdir()
+    else:
+        text = {"longer": content + "末尾", "edited": content.replace("要約文", "要約分")}
+        last.write_text(text.get(kind, content))
+        if kind == "unreadable":
+            last.chmod(0)
+
+    export_digest(conn, config, digest_id, logger)
+    assert note.with_suffix(".conflict-11.md").read_text() == content
+
+
+@pytest.mark.parametrize("rename", ["decomposed", "numbered_one"])
+def test_conflict_names_written_by_others(conn, tmp_path, monkeypatch, rename) -> None:
+    item = add_digested(conn, "https://a/1", title="ガイド")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    note.write_text("マーカーを消した手書きノート")
+    export_digest(conn, config, digest_id, logger)
+    first = note.with_suffix(".conflict.md")
+    content = first.read_text()
+
+    if rename == "decomposed":  # 濁点を分けた名前に変わっても、同じ退避とみなす
+        name = unicodedata.normalize("NFD", first.name)
+        assert name != unicodedata.normalize("NFC", name)
+        first.rename(first.with_name(name))
+    else:  # `.conflict-1.md` は退避の名前でないので、一覧の並びによらず比べない
+        first.write_text("別の中身")
+        note.with_suffix(".conflict-1.md").write_text(content)
+        listdir = os.listdir
+        monkeypatch.setattr(
+            os, "listdir", lambda fd: sorted(listdir(fd), key=lambda n: "conflict-1" in n)
+        )
+    export_digest(conn, config, digest_id, logger)
+    second = note.with_suffix(".conflict-2.md")
+    assert second.exists() == (rename == "numbered_one")
+
+
+@pytest.mark.parametrize("stem_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("first_form", ["NFC", "NFD"])
+def test_conflict_is_compared_with_the_name_written_like_the_note(
+    monkeypatch, stem_form, first_form
+) -> None:
+    # 濁点を分けた名前と分けない名前を別々に置ける環境でも、一覧の並びで比べる相手が変わらない
+    forms = ["NFC", "NFD"] if first_form == "NFC" else ["NFD", "NFC"]
+    names = [unicodedata.normalize(form, "ガ.conflict.md") for form in forms]
+    compared = []
+    monkeypatch.setattr(os, "listdir", lambda fd: names)
+    monkeypatch.setattr(
+        obsidian_module, "_same_file_content", lambda fd, name, content: compared.append(name) or 1
+    )
+    obsidian_module._write_conflict(-1, unicodedata.normalize(stem_form, "ガ.md"), "本文")
+    assert compared == [unicodedata.normalize(stem_form, "ガ.conflict.md")]
 
 
 def test_note_symlink_is_not_followed_and_goes_to_conflict(conn, tmp_path, caplog) -> None:
