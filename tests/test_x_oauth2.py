@@ -4,7 +4,6 @@ import os
 import socket
 import stat
 import threading
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,7 +12,6 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 import httpx
 import pytest
 
-from app.connectors import x_oauth2
 from app.connectors.x_oauth2 import (
     OAUTH2_SCOPES,
     TOKEN_URL,
@@ -596,10 +594,10 @@ def hit(url: str) -> httpx.Response:
         return client.get(url, timeout=5)
 
 
-def run_callback(server: CallbackServer, results: dict) -> threading.Thread:
+def run_callback(server: CallbackServer, results: dict, timeout_s: int = 10) -> threading.Thread:
     def target() -> None:
         try:
-            results["code"] = server.wait_for_code(timeout_s=10)
+            results["code"] = server.wait_for_code(timeout_s)
         except XOAuth2Error as e:
             results["error"] = str(e)
 
@@ -642,28 +640,37 @@ def test_callback_server_surfaces_denial_with_valid_state() -> None:
     assert "拒否" in results["error"]
 
 
-def test_idle_connection_does_not_block_the_callback(monkeypatch) -> None:
+def test_browser_gets_the_answer_before_the_flow_goes_on() -> None:
+    server = CallbackServer(0, "st")
+    with socket.create_connection(("127.0.0.1", server.port)) as browser:
+        browser.sendall(b"GET /callback?code=abc&state=st HTTP/1.0\r\n\r\n")
+        assert server.wait_for_code(timeout_s=10) == "abc"
+        browser.settimeout(0.05)
+        assert b" 200 " in browser.recv(100)
+
+
+def test_idle_connection_does_not_block_the_callback() -> None:
     # つながったまま何も送らない接続が先にあっても、後から来た callback を受け取る(GH#862)
-    monkeypatch.setattr(x_oauth2, "CALLBACK_READ_TIMEOUT_S", 0.2)
     server = CallbackServer(0, "st")
     results: dict = {}
-    with socket.create_connection(("127.0.0.1", server.port)) as idle:
+    with socket.create_connection(("127.0.0.1", server.port)):
         thread = run_callback(server, results)
         response = hit(f"http://127.0.0.1:{server.port}/callback?code=abc&state=st")
         thread.join(timeout=10)
-        idle.settimeout(5)
-        assert idle.recv(1) == b""  # 待ち続けずに切っている
+        assert not thread.is_alive()
     assert (response.status_code, results) == (200, {"code": "abc"})
 
 
-def test_idle_connection_does_not_extend_the_deadline(monkeypatch) -> None:
-    monkeypatch.setattr(x_oauth2, "CALLBACK_READ_TIMEOUT_S", 0.2)
+@pytest.mark.parametrize("sent", [b"", b"GET /callback?code=abc&state=st HTTP/1.1\r\nA: "])
+def test_unfinished_connection_does_not_extend_the_deadline(sent) -> None:
     server = CallbackServer(0, "st")
-    with socket.create_connection(("127.0.0.1", server.port)):
-        started = time.monotonic()
-        with pytest.raises(XOAuth2Error, match="受信できなかった"):
-            server.wait_for_code(timeout_s=1)
-        assert time.monotonic() - started < 5
+    results: dict = {}
+    with socket.create_connection(("127.0.0.1", server.port)) as unfinished:
+        unfinished.sendall(sent)
+        thread = run_callback(server, results, timeout_s=1)
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+    assert "受信できなかった" in results["error"]
 
 
 # --- 認可フロー一気通貫(ブラウザの代わりに直接 callback を叩く) ---
