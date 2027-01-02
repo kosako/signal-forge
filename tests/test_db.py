@@ -1,3 +1,4 @@
+import contextlib
 import fcntl
 import json
 import os
@@ -1715,25 +1716,37 @@ def test_outside_question_migration_keeps_rows_and_references(tmp_path: Path) ->
 
 
 def test_write_transaction_keeps_all_or_nothing(tmp_path) -> None:
-    conn = connect(tmp_path / "x.db")
-    conn.execute("CREATE TABLE t (n INTEGER)")
-    with write_transaction(conn):
-        conn.execute("INSERT INTO t VALUES (1)")
-    with pytest.raises(KeyboardInterrupt), write_transaction(conn):  # Exception でないものも戻す
-        conn.execute("INSERT INTO t VALUES (2)")
-        raise KeyboardInterrupt
-    with write_transaction(conn):  # 中で戻したら、何も残さずに終わる
-        conn.execute("INSERT INTO t VALUES (3)")
-        conn.execute("ROLLBACK")
-    assert [row["n"] for row in conn.execute("SELECT n FROM t")] == [1]
-    assert not conn.in_transaction
+    with contextlib.closing(connect(tmp_path / "x.db")) as conn:
+        conn.execute("CREATE TABLE t (n INTEGER)")
+        with write_transaction(conn):
+            conn.execute("INSERT INTO t VALUES (1)")
+        with pytest.raises(KeyboardInterrupt), write_transaction(conn):  # Exception 以外も戻す
+            conn.execute("INSERT INTO t VALUES (2)")
+            raise KeyboardInterrupt
+        with write_transaction(conn):  # 中で戻したら、何も残さずに終わる
+            conn.execute("INSERT INTO t VALUES (3)")
+            conn.execute("ROLLBACK")
+        assert [row["n"] for row in conn.execute("SELECT n FROM t")] == [1]
+        assert not conn.in_transaction
+
+
+def test_write_transaction_keeps_the_error_when_sqlite_already_rolled_back(tmp_path) -> None:
+    # 容量不足などでは SQLite が先に戻している。もう一度戻そうとして、元の理由を隠さない
+    with contextlib.closing(connect(tmp_path / "x.db")) as conn:
+        conn.execute("CREATE TABLE t (n BLOB)")
+        pages = conn.execute("PRAGMA page_count").fetchone()[0]
+        conn.execute(f"PRAGMA max_page_count = {pages}")
+        with pytest.raises(sqlite3.OperationalError, match="full"), write_transaction(conn):
+            conn.execute("INSERT INTO t VALUES (zeroblob(100000))")
+        assert not conn.in_transaction
 
 
 def test_write_transaction_waits_for_the_write_lock_before_reading(tmp_path) -> None:
     # 中の読み取りと書き込みの間に、ほかの接続の書き込みを入れない
-    conn, other = connect(tmp_path / "x.db"), connect(tmp_path / "x.db")
-    other.execute("PRAGMA busy_timeout = 0")
-    conn.execute("CREATE TABLE t (n INTEGER)")
-    with write_transaction(conn), pytest.raises(sqlite3.OperationalError, match="locked"):
+    path = tmp_path / "x.db"
+    with contextlib.closing(connect(path)) as conn, contextlib.closing(connect(path)) as other:
+        other.execute("PRAGMA busy_timeout = 0")
+        conn.execute("CREATE TABLE t (n INTEGER)")
+        with write_transaction(conn), pytest.raises(sqlite3.OperationalError, match="locked"):
+            other.execute("INSERT INTO t VALUES (1)")
         other.execute("INSERT INTO t VALUES (1)")
-    other.execute("INSERT INTO t VALUES (1)")
