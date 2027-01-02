@@ -359,7 +359,7 @@ def _safe_error_detail(response: httpx.Response) -> str:
     """
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return "(本文非表示)"
     if isinstance(body, dict):
         code = body.get("error")

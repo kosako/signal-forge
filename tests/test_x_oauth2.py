@@ -252,6 +252,23 @@ def test_unreadable_token_response_is_classified_without_leaking(
     assert "at-1" not in str(caught.value) and "rt-1" not in str(caught.value)
 
 
+@pytest.mark.parametrize("content", [b"<html>at-1</html>", b"[" * 200_000, b'["at-1"]'])
+def test_unreadable_error_response_is_classified(content) -> None:
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(400, content=content))
+    )
+    with pytest.raises(XOAuth2Error, match="400: ") as caught:
+        refresh_token_grant(
+            client,
+            client_id="cid",
+            client_secret=None,
+            refresh_token="rt",
+            fallback_scope=" ".join(OAUTH2_SCOPES),
+        )
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert "at-1" not in str(caught.value)
+
+
 def test_scope_shrink_rejected_without_leaking(tmp_path: Path) -> None:
     # scope 縮小を「認可完了」で保存しない(S1b の取込だけが後で失敗する事故防止)
     body = {**token_response(1), "scope": "users.read offline.access"}
