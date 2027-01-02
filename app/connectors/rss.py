@@ -12,13 +12,11 @@ from __future__ import annotations
 import json
 import logging
 import time
-from calendar import timegm
-from datetime import UTC, datetime
-from io import BytesIO
 
 import feedparser
 
 from app.connectors.base import FatalError, FetchResult, FetchStats, RawItem, RetryableError
+from app.connectors.feed import entry_time, parse_feed
 from app.http import HttpClient
 from app.models import Source
 
@@ -66,18 +64,8 @@ class RssConnector:
             raise RetryableError(f"HTTP {response.status_code}: {feed_url}")
 
         # 相対の記事リンクは取得した URL(リダイレクト後の最終 URL)を基準に絶対 URL へ解決する。
-        # xml:base があればそちらを優先する(feedparser の解決。GH#185)。基準 URI を渡す口は
-        # response_headers の content-location だけ。headers を渡すと content-type の無い応答は
-        # 既定の文字コードが iso-8859-1 になり、XML 宣言の無い UTF-8 の属性(href 等)が化ける。
-        # headers なしの今の推定(BOM・XML 宣言・既定 utf-8)と同じになる application/xml を添える。
-        # 本文はストリームで渡す(feedparser は str / bytes を URL やファイル名としても解釈する)
-        feed = feedparser.parse(
-            BytesIO(response.content),
-            response_headers={
-                "content-location": fetched.final_url,
-                "content-type": "application/xml",
-            },
-        )
+        # xml:base があればそちらを優先する(feedparser の解決。GH#185)
+        feed = parse_feed(response.content, base_url=fetched.final_url)
         if feed.bozo and not feed.entries:
             raise RetryableError(f"フィードのパース失敗: {feed_url}({feed.bozo_exception})")
 
@@ -117,11 +105,6 @@ def _to_raw_item(entry: feedparser.util.FeedParserDict) -> RawItem | None:
     if not raw_content:
         raw_content = entry.get("summary")
 
-    published_at = None
-    parsed = entry.get("published_parsed") or entry.get("updated_parsed")
-    if parsed:
-        published_at = datetime.fromtimestamp(timegm(parsed), tz=UTC)
-
     return RawItem(
         # 無ければ None(collect が正規化 URL hash で補完)。基準 URI で解決できない guid は
         # feedparser が空文字にするので None に寄せる(空文字どうしが UNIQUE で衝突するため)
@@ -129,7 +112,7 @@ def _to_raw_item(entry: feedparser.util.FeedParserDict) -> RawItem | None:
         url=link,
         title=entry.get("title"),
         author=entry.get("author"),
-        published_at=published_at,
+        published_at=entry_time(entry.get("published_parsed") or entry.get("updated_parsed")),
         raw_content=raw_content,
         meta={},
     )

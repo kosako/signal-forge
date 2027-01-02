@@ -182,6 +182,41 @@ def test_body_is_always_read_as_content(tmp_path) -> None:
         connector.fetch(make_source(), {})
 
 
+@pytest.mark.parametrize(
+    ("written", "read"),
+    [
+        ("&#xD83D;&#xDE00;", "😀"),  # 絵文字をサロゲートの組で書いた参照
+        ("&#55357;&#56832;", "😀"),
+        ("&#xd83d;&#56832;!", "😀!"),
+        ("&#xD83D;&#xD83D;&#xDE00;", "\ufffd😀"),  # 組にならない上位は 1 つずつ直す
+        ("&#xD83D;&#xDE00;&#xDE00;", "😀\ufffd"),  # 組にした上位を次の下位には使わない
+        ("&#xD83D;", "\ufffd"),
+        ("&#xDE00;&#xD83D;", "\ufffd\ufffd"),
+        ("&#xD83D; &#xDE00;", "\ufffd \ufffd"),  # 間に文字があれば組にしない
+        ("&#x110000;", "\ufffd"),
+        ("&#" + "9" * 5000 + ";", "\ufffd"),
+        ("&#x0001F600;&#12354;&#65;", "😀あA"),  # 正しい参照は変えない
+    ],
+)
+def test_broken_character_reference_does_not_drop_the_feed(written, read) -> None:
+    # 1 件の題の参照が文字を表さなくても、そのフィードの記事をすべて取り込む(GH#852)
+    body = FEED.replace("記事1", f"題{written}").encode()
+    result = make_connector(lambda request: httpx.Response(200, content=body)).fetch(
+        make_source(), {}
+    )
+    assert [item.title for item in result.items] == [f"題{read}", "記事2(id なし・summary のみ)"]
+
+
+def test_unrepresentable_date_drops_only_the_date() -> None:
+    # UTC に直すと年が 10000 になる日時は表せない。日時だけを落として、記事は残す(GH#852)
+    body = FEED.replace("2026-07-05T09:00:00Z", "9999-12-31T23:59:59-10:00").encode()
+    result = make_connector(lambda request: httpx.Response(200, content=body)).fetch(
+        make_source(), {}
+    )
+    assert [item.published_at for item in result.items] == [None, None]
+    assert result.items[0].title == "記事1"
+
+
 def test_oversized_feed_is_fatal() -> None:
     # 上限を超える応答は解析に渡さず、そのソースの失敗にする(collect がスキップして続ける。
     # GH#203)
