@@ -531,8 +531,9 @@ def _record_backlog_old_bulk(
     読んだにもしていない記事だけ(行の 👎 不要と同じ mark_dismissed と dismiss_from_queue。記録は
     1 つのトランザクション)。再配達・二重押しで同じ記事を 2 回書かない。押した後は盤面を作り直す。
     """
-    item_ids = _old_item_ids(conn, callback)
-    if not (_is_backlog_message(conn, config, callback) and _has_old_bulk(callback) and item_ids):
+    listed = _is_backlog_message(conn, config, callback) and _has_old_bulk(callback)
+    item_ids = _old_item_ids(conn, callback) if listed else []
+    if not item_ids:
         logger.warning(
             "未消化一覧と結び付かないまとめて不要のボタンを破棄", extra={"stage": "poll"}
         )
