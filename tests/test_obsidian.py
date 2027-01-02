@@ -488,11 +488,31 @@ def test_missing_marker_writes_conflict_file_without_overwriting(conn, tmp_path)
     conflict = note.with_suffix(".conflict.md")
     assert conflict.exists()
 
-    # 既存 conflict も上書きせず連番で退避する
-    conflict_content = conflict.read_text()
+    def copies() -> list[str]:
+        return [p.read_text() for p in sorted(note.parent.glob("*.conflict*.md"))]
+
+    # 最後の退避と同じ中身は書き足さない(感想を反映できないノートは毎朝試し直す。GH#892)
+    first = conflict.read_text()
     export_digest(conn, config, digest_id, logger)
-    assert conflict.read_text() == conflict_content
-    assert note.with_suffix(".conflict-2.md").exists()
+    assert copies() == [first]
+
+    # 中身が変われば、既存 conflict を上書きせず連番で退避する。比べるのは最後の退避だけ
+    conn.execute("UPDATE analyses SET summary = '更新された要約'")
+    for _ in range(2):
+        export_digest(conn, config, digest_id, logger)
+    second = note.with_suffix(".conflict-2.md").read_text()
+    assert "更新された要約" in second and conflict.read_text() == first
+    assert not note.with_suffix(".conflict-3.md").exists()
+    conn.execute("UPDATE analyses SET summary = '要約文'")
+    export_digest(conn, config, digest_id, logger)
+    assert note.with_suffix(".conflict-3.md").read_text() == first
+
+    # 最後の名前が symlink なら、辿って比べずに次の名前へ書く(GH#204)
+    outside = tmp_path / "outside.md"
+    outside.write_text(first)
+    note.with_suffix(".conflict-4.md").symlink_to(outside)
+    export_digest(conn, config, digest_id, logger)
+    assert note.with_suffix(".conflict-5.md").read_text() == first
 
 
 def test_note_symlink_is_not_followed_and_goes_to_conflict(conn, tmp_path, caplog) -> None:

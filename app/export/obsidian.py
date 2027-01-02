@@ -703,14 +703,16 @@ def _decode_note(raw: bytes) -> str:
 def _write_conflict(dir_fd: int, name: str, content: str) -> bool:
     """新版を空いている .conflict 名に退避する(既存 conflict を上書きしない)。
 
-    symlink は辿らず、名前があれば使用中とみなす(GH#204)。
+    symlink は辿らず、名前があれば使用中とみなす(GH#204)。最後の退避と中身が同じなら書かない。
+    感想を反映できないノートは毎朝試し直すので、同じ file が増え続けるため(GH#892)。
     """
-    candidate = Path(name).with_suffix(".conflict.md").name
+    last, candidate = None, Path(name).with_suffix(".conflict.md").name
     counter = 2
     while entry_exists(dir_fd, candidate):
-        candidate = Path(name).with_suffix(f".conflict-{counter}.md").name
+        last, candidate = candidate, Path(name).with_suffix(f".conflict-{counter}.md").name
         counter += 1
-    atomic_write(dir_fd, candidate, content)
+    if last is None or not _unchanged(dir_fd, last, content.encode("utf-8")):
+        atomic_write(dir_fd, candidate, content)
     return False
 
 
