@@ -6,6 +6,7 @@ import logging
 import sqlite3
 
 from app.config import Config
+from app.db import write_transaction
 from app.delivery.answer_worker import TranslateWorker
 from app.delivery.poller_common import (
     _answer_best_effort,
@@ -95,8 +96,7 @@ def _accept_translation(
         return False
     log_extra = {"stage": "poll", "item_id": item_id}
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             if _processed_callback_exists(conn, callback_id):
                 outcome = "repeated"
             else:
@@ -104,11 +104,6 @@ def _accept_translation(
                 if outcome in _RECORDED:
                     _mark_processed_callback(conn, callback_id, "item_translation")
             withdrawn = is_withdrawn_item(conn, item_id)
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(f"和訳のボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 受け付けに失敗、もう一度押してください")

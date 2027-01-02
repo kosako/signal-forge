@@ -7,6 +7,7 @@ import sqlite3
 from datetime import datetime
 
 from app.config import Config
+from app.db import write_transaction
 from app.delivery.answer_worker import DigNowWorker
 from app.delivery.poller_common import _answer_best_effort, _edit_markup_best_effort
 from app.delivery.surveys import (
@@ -81,8 +82,7 @@ def _record_investigation(
     log_extra = {"stage": "poll", "extra": {"digest_id": digest_id, "event": number}}
     generation_key = f"header:{row['id']}"
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             outcome = request_investigation(
                 conn,
                 digest_id,
@@ -94,11 +94,6 @@ def _record_investigation(
             marked = investigated_indexes(conn, digest_id, generation_key)
             focus_entries = parse_focus_json(row["focus_json"]) or []
             dismissed = dismissed_topic_ids(conn, focus_entries)
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(f"調査のボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 受け付けに失敗、もう一度押してください")
@@ -175,8 +170,7 @@ def _record_focus_toggle(
     topic_id = entries[number - 1].topic_id
     log_extra = {"stage": "poll", "extra": {"digest_id": digest_id, "topic_id": topic_id}}
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             outcome = (
                 dismiss_topic(conn, topic_id, now) if dismiss else restore_topic(conn, topic_id)
             )
@@ -187,11 +181,6 @@ def _record_focus_toggle(
                 if news_entries
                 else set()
             )
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(
             f"今の重点のボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra
@@ -267,14 +256,8 @@ def _record_focus_x(
         api.answer_callback_query(callback_id, text=_FOCUS_X_ANSWERS["missing"])
         return
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             outcome, row = decide(conn, config, proposal_id, message_id, code, now)
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(
             f"X の検索の枠の案を記帳できなかった: {type(e).__name__}: {e}", extra=log_extra

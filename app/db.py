@@ -349,6 +349,23 @@ def record_budget_cut(
 
 
 @contextlib.contextmanager
+def write_transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """中の読み書きを 1 つのトランザクションにする。例外が出たら全部を戻し、そのまま送出する。
+
+    中で `ROLLBACK` を実行すれば、何も残さずに終えられる。入れ子にはできない(SQLite の制約)。
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        if conn.in_transaction:
+            conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+@contextlib.contextmanager
 def migration_lock(db_path: Path) -> Iterator[None]:
     """migration のプロセス間直列化(GH#200)。SQLite のロックは 1 トランザクションの間しか
     続かず、台帳の読み取り・.bak・ファイルごとの適用をまたげないため、DB の隣の専用ファイルに

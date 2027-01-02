@@ -16,6 +16,7 @@ from app.db import (
     connect,
     discover_migrations,
     is_permanent_db_error,
+    write_transaction,
 )
 
 _HANG_GUARD_SECONDS = 30  # 並行のテストが止まったときだけ効く上限(正否の判定には使わない)
@@ -1711,3 +1712,28 @@ def test_outside_question_migration_keeps_rows_and_references(tmp_path: Path) ->
         with pytest.raises(sqlite3.IntegrityError):
             insert(**broken)
     conn.close()
+
+
+def test_write_transaction_keeps_all_or_nothing(tmp_path) -> None:
+    conn = connect(tmp_path / "x.db")
+    conn.execute("CREATE TABLE t (n INTEGER)")
+    with write_transaction(conn):
+        conn.execute("INSERT INTO t VALUES (1)")
+    with pytest.raises(KeyboardInterrupt), write_transaction(conn):  # Exception でないものも戻す
+        conn.execute("INSERT INTO t VALUES (2)")
+        raise KeyboardInterrupt
+    with write_transaction(conn):  # 中で戻したら、何も残さずに終わる
+        conn.execute("INSERT INTO t VALUES (3)")
+        conn.execute("ROLLBACK")
+    assert [row["n"] for row in conn.execute("SELECT n FROM t")] == [1]
+    assert not conn.in_transaction
+
+
+def test_write_transaction_waits_for_the_write_lock_before_reading(tmp_path) -> None:
+    # 中の読み取りと書き込みの間に、ほかの接続の書き込みを入れない
+    conn, other = connect(tmp_path / "x.db"), connect(tmp_path / "x.db")
+    other.execute("PRAGMA busy_timeout = 0")
+    conn.execute("CREATE TABLE t (n INTEGER)")
+    with write_transaction(conn), pytest.raises(sqlite3.OperationalError, match="locked"):
+        other.execute("INSERT INTO t VALUES (1)")
+    other.execute("INSERT INTO t VALUES (1)")

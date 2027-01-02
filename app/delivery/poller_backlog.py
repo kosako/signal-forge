@@ -9,6 +9,7 @@ import sqlite3
 from datetime import datetime
 
 from app.config import Config
+from app.db import write_transaction
 from app.delivery.answer_worker import DigNowWorker
 from app.delivery.poller_common import (
     _answer_best_effort,
@@ -89,8 +90,7 @@ def _record_read_confirm(
     read = code != "u"
     day = now.astimezone(JST).date().isoformat()
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             duplicate = _processed_callback_exists(conn, callback_id)
             written = (
                 []
@@ -102,11 +102,6 @@ def _record_read_confirm(
             now_read = read_items(conn, item_ids)
             # 不要にしてある item は、読んだを取り消しても一覧に戻らない(GH#403)
             dismissed = code == "u" and is_dismissed(conn, targets[0])
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(
             f"まとめ確認の読んだを記録できなかった: {type(e).__name__}: {e}",
@@ -243,19 +238,13 @@ def _record_backlog_skip(
     log_extra = {"stage": "poll", "item_id": item_id}
     try:
         # 状態の確認と反映を 1 つのトランザクションにする(朝の done 化と競わない)
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             row = conn.execute(
                 "SELECT status FROM dig_queue WHERE item_id = ?", (item_id,)
             ).fetchone()
             status = row["status"] if row is not None else None
             if status in ("queued", "passed"):
                 apply_instructions(conn, [DigInstruction(item_id, "pass")])
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(f"skip のボタンを反映できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 外せませんでした。もう一度押してください")
@@ -320,8 +309,7 @@ def _record_backlog_read(
         return
     log_extra = {"stage": "poll", "item_id": item_id, "extra": {"read": read}}
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             listed_before = on_backlog(conn, item_id)
             duplicate = _processed_callback_exists(conn, callback_id)
             written = False
@@ -332,11 +320,6 @@ def _record_backlog_read(
             current_read = is_read(conn, item_id)
             # 不要にしてある item は、読んだを取り消しても一覧に戻らない(GH#403)
             dismissed = is_dismissed(conn, item_id)
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(
             f"一覧の読んだのボタンを記録できなかった: {type(e).__name__}: {e}", extra=log_extra
@@ -447,8 +430,7 @@ def _record_backlog_dismiss(
         return
     log_extra = {"stage": "poll", "item_id": item_id, "extra": {"dismissed": dismissed}}
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             listed_before = on_backlog(conn, item_id)
             duplicate = _processed_callback_exists(conn, callback_id)
             written = False
@@ -460,11 +442,6 @@ def _record_backlog_dismiss(
             listed_after = on_backlog(conn, item_id)
             read = is_read(conn, item_id)
             current_dismissed = is_dismissed(conn, item_id)
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(
             f"一覧の不要のボタンを記録できなかった: {type(e).__name__}: {e}", extra=log_extra
@@ -546,8 +523,7 @@ def _record_backlog_old_bulk(
         return
     log_extra = {"stage": "poll", "extra": {"items": len(item_ids)}}
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             duplicate = _processed_callback_exists(conn, callback_id)
             written = 0
             if not duplicate:
@@ -559,11 +535,6 @@ def _record_backlog_old_bulk(
                         written += 1
                 _mark_processed_callback(conn, callback_id, "backlog_old_bulk")
             current_dismissed_count = len(dismissed_items(conn, item_ids))
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(
             f"古い記事のまとめて不要を記録できなかった: {type(e).__name__}: {e}", extra=log_extra
@@ -716,8 +687,7 @@ def _accept_dig_now(
         api.answer_callback_query(callback_id, text="深掘りをしない設定です")
         return False
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with write_transaction(conn):
             today = now.astimezone(JST).date().isoformat()
             outcome = request_dig_now(
                 conn, config, item_id, today, callback_id, from_backlog=from_backlog
@@ -725,11 +695,6 @@ def _accept_dig_now(
             # 受け付けと同じトランザクションで数える(数えた後に前の件が増減しない)
             ahead = now_requests_ahead(conn, item_id) if outcome in _NOW_QUEUED_ANSWERS else 0
             withdrawn = is_withdrawn_item(conn, item_id)
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
     except sqlite3.Error as e:
         logger.error(f"今すぐのボタンを記帳できなかった: {type(e).__name__}: {e}", extra=log_extra)
         api.answer_callback_query(callback_id, text="⚠️ 受け付けに失敗、もう一度押してください")
