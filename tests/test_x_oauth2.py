@@ -673,8 +673,11 @@ def test_idle_connection_is_closed(monkeypatch) -> None:
         thread.join(timeout=10)
 
 
-def test_first_valid_callback_decides_even_while_it_is_answered(monkeypatch) -> None:
-    # 拒否への応答を書いている間に成功が届いても、先に届いた拒否のままにする
+@pytest.mark.parametrize("deadline_passes", [False, True])
+def test_first_valid_callback_decides_even_while_it_is_answered(
+    monkeypatch, deadline_passes
+) -> None:
+    # 拒否への応答を書いている間に成功が届いても、全体の期限になっても、先に届いた拒否のままにする
     answering, go_on = threading.Event(), threading.Event()
     send_response = BaseHTTPRequestHandler.send_response
 
@@ -687,12 +690,15 @@ def test_first_valid_callback_decides_even_while_it_is_answered(monkeypatch) -> 
     monkeypatch.setattr(BaseHTTPRequestHandler, "send_response", slow_denial)
     server = CallbackServer(0, "st")
     results: dict = {}
-    thread = run_callback(server, results)
+    thread = run_callback(server, results, timeout_s=3 if deadline_passes else 30)
     url = f"http://127.0.0.1:{server.port}/callback?state=st"
     denial = threading.Thread(target=hit, args=(f"{url}&error=access_denied",))
     denial.start()
     assert answering.wait(timeout=10)
     assert hit(f"{url}&code=abc").status_code == 200
+    # 期限までは、先に届いた方の応答を書き終えるのを待つ
+    thread.join(timeout=10 if deadline_passes else 1)
+    assert thread.is_alive() is not deadline_passes
     go_on.set()
     for waiting in (denial, thread):
         waiting.join(timeout=10)
@@ -700,7 +706,9 @@ def test_first_valid_callback_decides_even_while_it_is_answered(monkeypatch) -> 
 
 
 @pytest.mark.parametrize("sent", [b"", b"GET /callback?code=abc&state=st HTTP/1.1\r\nA: "])
-def test_unfinished_connection_does_not_extend_the_deadline(sent) -> None:
+def test_unfinished_connection_does_not_extend_the_deadline(monkeypatch, sent) -> None:
+    # 接続の期限は、下の待ち時間より長くする(接続が切れて終わるのを、期限どおりと取り違えない)
+    monkeypatch.setattr(x_oauth2, "CALLBACK_READ_TIMEOUT_S", 30)
     server = CallbackServer(0, "st")
     results: dict = {}
     with socket.create_connection(("127.0.0.1", server.port)) as unfinished:
