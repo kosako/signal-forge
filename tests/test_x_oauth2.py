@@ -690,7 +690,7 @@ def test_first_valid_callback_decides_even_while_it_is_answered(
     monkeypatch.setattr(BaseHTTPRequestHandler, "send_response", slow_denial)
     server = CallbackServer(0, "st")
     results: dict = {}
-    thread = run_callback(server, results, timeout_s=3 if deadline_passes else 30)
+    thread = run_callback(server, results, timeout_s=3 if deadline_passes else 15)
     url = f"http://127.0.0.1:{server.port}/callback?state=st"
     denial = threading.Thread(target=hit, args=(f"{url}&error=access_denied",))
     denial.start()
@@ -702,8 +702,8 @@ def test_first_valid_callback_decides_even_while_it_is_answered(
         assert thread.is_alive() is not deadline_passes
     finally:
         go_on.set()
-    for waiting in (denial, thread):
-        waiting.join(timeout=10)
+        for waiting in (denial, thread):
+            waiting.join(timeout=10)
     assert "拒否" in results["error"] and "code" not in results
 
 
