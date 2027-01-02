@@ -531,7 +531,10 @@ def test_regeneration_adds_only_missing_keys(conn, tmp_path) -> None:
         ("title:  # 注\n", "title: 新題  # 注\n"),
         ("title: |\n  前\n\n# 注\n", "title: 新題\n\n# 注\n"),
         ("title: |-\r\n  前\r\n \r\n# 注\r\n", "title: 新題\r\n \r\n# 注\r\n"),
+        ("title: |-\n  前\n \n\u2028\n# 注\n", "title: 新題\n \n\u2028\n# 注\n"),
         ("title: !!str 新題\n", "title: !!str 新題\n"),
+        ("!!binary title: 前\n", "!!binary title: 前\ntitle: 新題\n"),  # 文字列でない、別のキー
+        ("2026: 前\n", "2026: 前\ntitle: 新題\n"),
         ("title: >-\n  前\n  後\n時刻: 12:30\n", "title: 新題\n時刻: 12:30\n"),
         ("title: |\n  新題\n", "title: 新題\n"),  # 最後に改行の付いた、別の値
         ("title: '新題'\n", "title: '新題'\n"),  # 書き方だけが違う
@@ -581,6 +584,7 @@ def test_every_value_is_read_back_as_it_was(before, value) -> None:
         'a: "\\UFFFFFFFF"',
         'a: "\\U00110000"',
         "a: " + "[" * 5000,
+        "!!set\n? memo",
         "# コメントだけ",
         "",
     ],
@@ -594,6 +598,15 @@ def test_value_cut_short_by_its_surroundings_is_left_to_conflict() -> None:
     merge = obsidian_module._merge_frontmatter
     assert merge("{title: 前}\n", {"title": "新"}) == "{title: 新}\n"
     assert merge("{title: 前}\n", {"title": "新,"}) is None
+
+
+@pytest.mark.parametrize(
+    "front", ["a: 1\n--- \n", "a: 1\n---\rb: 2\n", "a: 1\r---\rb: 2\n", "----\n"]
+)
+def test_frontmatter_closed_in_an_unusual_way_is_left_to_conflict(front) -> None:
+    # どこで閉じるか決められないとき、本文の後ろにある `---` まで frontmatter とみなさない
+    note = f"---\n{front}score: 3\n---\n"
+    assert obsidian_module._FRONT_MATTER.match(note) is None
 
 
 @pytest.mark.parametrize("eol", ["\n", "\r\n"])
