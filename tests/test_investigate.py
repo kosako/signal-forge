@@ -1268,6 +1268,27 @@ def test_search_drops_unrelated_words_and_skips_empty_queries(conn, config) -> N
     assert "search_query: Microsoft 障害" in note
 
 
+def test_hyphenated_name_survives_to_the_search(conn, config) -> None:
+    # 語の中のハイフンを落とすと、記事に無い語として消え、どの出来事にも当たる語だけが残る(GH#882)
+    on, claimed, materials = search_inputs(conn, config)
+    materials[0] = replace(materials[0], title="Microsoft GPT-4 で障害")
+    plan = SearchPlan(news_query="", news_query_ja="GPT-4 障害", x_query="GPT-4 障害 GPT-5")
+    headlines: list[str] = []
+    search_news(
+        on,
+        object(),
+        claimed,
+        materials,
+        plan,
+        search=lambda *_args, **_kwargs: [],
+        headlines=lambda _http, query, **_kwargs: headlines.append(query) or [],
+    )
+    assert headlines == ["GPT-4 障害"]
+    sent: list[tuple] = []
+    _, outcome = search_x(conn, on, x_reader([], sent=sent), claimed, materials, plan)
+    assert [query for query, *_ in sent] == ['"GPT-4" 障害'] and outcome.query == '"GPT-4" 障害'
+
+
 def test_x_skips_when_no_event_words_remain(conn, config) -> None:
     on, claimed, materials = search_inputs(conn, config)
     called = []
@@ -1556,6 +1577,8 @@ def test_search_failures_keep_local_materials_only(
         ("a 障 365", "365"),  # 2 文字未満の語は捨てる
         # 記号を外した後も演算子を捨てる
         ("Microsoft (OR) 障害 [NOT] 「and」", "Microsoft 障害"),
+        ("GPT-4 公開", "GPT-4 公開"),  # 語の中のハイフンは残す(GH#882)
+        ("(-復旧) 「-復旧-」 --復旧 (-OR-) 障害", "復旧 復旧 障害"),  # 前後に残して演算子にしない
         ("一 二三 四五 六七 八九 十一", "二三 四五 六七 八九"),  # 4 語まで
         ("あ" * 70, ""),  # 1 語で上限を超える
     ],
