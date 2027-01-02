@@ -55,7 +55,7 @@ from app.delivery.surveys import (
 )
 from app.delivery.telegram import DeliveryError
 from app.jst import JST, today_jst
-from tests.test_delivery import add_digest, add_item
+from tests.test_delivery import add_corrected_analysis, add_digest, add_item
 from tests.test_poller import (
     CHAT_ID,
     NOW_UNSENT,
@@ -309,6 +309,25 @@ def test_followup_prefers_title_ja(conn, tmp_path) -> None:
     followup = next(t for _, t in api.sent if "深掘りした?" in t)
     assert "日本語の見出し" in followup
     assert "English Title" not in followup
+
+
+@pytest.mark.parametrize("by", ["time", "id"])
+def test_evening_messages_use_the_latest_analysis(conn, tmp_path, by) -> None:
+    # 直した分析があるときは、夜の一覧も追い掛けも直した題で示す(GH#857)
+    now = jst_now("21:30")
+    add_sent_watchdog_digest(conn, now)
+    item = add_item(conn, "https://a/1", title_ja="直す前の題")
+    add_corrected_analysis(conn, item, by=by)
+    add_dig_reaction(conn, item, (now - timedelta(days=1)).strftime("%Y-%m-%d"))
+
+    api = FakeApi()
+    run_due_timers(conn, make_config(tmp_path), api, logger, now)
+
+    backlog, followup = [t for _, t in api.sent]
+    assert "まだ読んでいない記事" in backlog and "深掘りした?" in followup
+    for text in (backlog, followup):
+        assert "直した題" in text
+        assert "直す前" not in text and "古い" not in text
 
 
 def test_followup_links_to_canonical_url(conn, tmp_path) -> None:
