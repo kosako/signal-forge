@@ -684,7 +684,7 @@ def test_first_valid_callback_decides_even_while_it_is_answered(
     def slow_denial(self, *args) -> None:
         if "error=" in self.path:
             answering.set()
-            go_on.wait(timeout=10)
+            go_on.wait(timeout=30)  # 下の待ち時間より長くする
         send_response(self, *args)
 
     monkeypatch.setattr(BaseHTTPRequestHandler, "send_response", slow_denial)
@@ -694,12 +694,14 @@ def test_first_valid_callback_decides_even_while_it_is_answered(
     url = f"http://127.0.0.1:{server.port}/callback?state=st"
     denial = threading.Thread(target=hit, args=(f"{url}&error=access_denied",))
     denial.start()
-    assert answering.wait(timeout=10)
-    assert hit(f"{url}&code=abc").status_code == 200
-    # 期限までは、先に届いた方の応答を書き終えるのを待つ
-    thread.join(timeout=10 if deadline_passes else 1)
-    assert thread.is_alive() is not deadline_passes
-    go_on.set()
+    try:
+        assert answering.wait(timeout=10)
+        assert hit(f"{url}&code=abc").status_code == 200
+        # 期限までは、先に届いた方の応答を書き終えるのを待つ
+        thread.join(timeout=10 if deadline_passes else 1)
+        assert thread.is_alive() is not deadline_passes
+    finally:
+        go_on.set()
     for waiting in (denial, thread):
         waiting.join(timeout=10)
     assert "拒否" in results["error"] and "code" not in results
