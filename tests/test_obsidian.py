@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import signal
+import socket
 import sqlite3
 import stat
 import threading
@@ -507,12 +508,53 @@ def test_missing_marker_writes_conflict_file_without_overwriting(conn, tmp_path)
     export_digest(conn, config, digest_id, logger)
     assert note.with_suffix(".conflict-3.md").read_text() == first
 
-    # 最後の名前が symlink なら、辿って比べずに次の名前へ書く(GH#204)
-    outside = tmp_path / "outside.md"
-    outside.write_text(first)
-    note.with_suffix(".conflict-4.md").symlink_to(outside)
+    # 途中の番号が消されていても、比べるのは番号のいちばん大きい退避で、書くのはその次
+    note.with_suffix(".conflict-2.md").unlink()
     export_digest(conn, config, digest_id, logger)
-    assert note.with_suffix(".conflict-5.md").read_text() == first
+    assert copies() == [first, first]
+    conn.execute("UPDATE analyses SET summary = '更新された要約'")
+    for _ in range(2):
+        export_digest(conn, config, digest_id, logger)
+    assert note.with_suffix(".conflict-4.md").read_text() == second and len(copies()) == 3
+
+
+@pytest.mark.parametrize(
+    "kind", ["symlink", "fifo", "socket", "folder", "longer", "edited", "unreadable"]
+)
+def test_conflict_goes_to_the_next_name_when_the_last_one_is_not_the_same_file(
+    conn, tmp_path, kind, monkeypatch
+) -> None:
+    item = add_digested(conn, "https://a/1")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    note.write_text("マーカーを消した手書きノート")
+    export_digest(conn, config, digest_id, logger)
+    content = note.with_suffix(".conflict.md").read_text()
+
+    last = note.with_suffix(".conflict-10.md")  # 番号は数として比べる(9 の次)
+    note.with_suffix(".conflict-9.md").write_text(content)
+    if kind == "symlink":
+        outside = tmp_path / "outside.md"
+        outside.write_text(content)
+        last.symlink_to(outside)
+    elif kind == "fifo":
+        os.mkfifo(last)
+    elif kind == "socket":
+        monkeypatch.chdir(note.parent)  # socket の path には長さの上限がある
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(last.name)
+    elif kind == "folder":
+        last.mkdir()
+    else:
+        text = {"longer": content + "末尾", "edited": content.replace("要約文", "要約分")}
+        last.write_text(text.get(kind, content))
+        if kind == "unreadable":
+            last.chmod(0)
+
+    export_digest(conn, config, digest_id, logger)
+    assert note.with_suffix(".conflict-11.md").read_text() == content
 
 
 def test_note_symlink_is_not_followed_and_goes_to_conflict(conn, tmp_path, caplog) -> None:

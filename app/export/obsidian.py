@@ -706,14 +706,30 @@ def _write_conflict(dir_fd: int, name: str, content: str) -> bool:
     symlink は辿らず、名前があれば使用中とみなす(GH#204)。最後の退避と中身が同じなら書かない。
     感想を反映できないノートは毎朝試し直すので、同じ file が増え続けるため(GH#892)。
     """
-    last, candidate = None, Path(name).with_suffix(".conflict.md").name
-    counter = 2
-    while entry_exists(dir_fd, candidate):
-        last, candidate = candidate, Path(name).with_suffix(f".conflict-{counter}.md").name
-        counter += 1
-    if last is None or not _unchanged(dir_fd, last, content.encode("utf-8")):
-        atomic_write(dir_fd, candidate, content)
-    return False
+    stem = Path(name).stem
+    pattern = re.compile(re.escape(stem) + r"\.conflict(?:-([1-9][0-9]*))?\.md")
+    used = {int(m[1] or 1): m[0] for m in map(pattern.fullmatch, os.listdir(dir_fd)) if m}
+    last = max(used, default=0)  # 途中の番号が消されていても、最後の退避より後ろに書く
+    if last and _same_file_content(dir_fd, used[last], content.encode("utf-8")):
+        return False
+    while True:
+        last += 1
+        candidate = f"{stem}.conflict-{last}.md" if last > 1 else f"{stem}.conflict.md"
+        if not entry_exists(dir_fd, candidate):
+            atomic_write(dir_fd, candidate, content)
+            return False
+
+
+def _same_file_content(dir_fd: int, name: str, content: bytes) -> bool:
+    """name が通常のファイルで、中身が content と同じか(1 バイト長いところまでだけ読む)。
+
+    symlink・通常のファイルでないもの・開けないものは、違うとみなす(辿らない。GH#204)。
+    """
+    try:
+        with os.fdopen(open_regular(dir_fd, name), "rb") as f:
+            return f.read(len(content) + 1) == content
+    except OSError:
+        return False
 
 
 def _parse_frontmatter(text: str) -> dict | None:
