@@ -30,7 +30,7 @@ class _HighSurrogate(str):
 
 
 def _tolerate_charref(cls: type) -> None:
-    """文字を表さない数値文字参照(サロゲート・範囲の外・長すぎる桁)を、例外でなく置換文字にする。"""
+    """例外になる数値文字参照(サロゲート・範囲の外・長すぎる桁)を、置換文字にする。"""
     original = cls.handle_charref
 
     @wraps(original)
