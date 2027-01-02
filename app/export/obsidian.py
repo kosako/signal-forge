@@ -52,9 +52,7 @@ GENERATED_END = "<!-- GENERATED:END -->"
 
 EXCERPT_MAX_CHARS = 300  # RSS/manual の抜粋の長さ(恒久保存は要約が正本で、抜粋は補助)
 
-# ノート名に使わない文字: Obsidian の禁止文字・空白・NUL(含む名前ではファイルを開けない)。文字を
-# 足すと、その文字を含む題の既存のノートと名前が合わなくなる(GH#242)
-FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s\x00]+')
+_FORBIDDEN_IN_SLUG = re.compile(r'[/\\:*?"<>|#^\[\]\s]+')
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 # Items ノートのファイル名の形(`YYYYMMDD-{item_id}-{slug}.md`)
 _ITEM_NOTE_FILE = re.compile(r"\d{8}-\d+-.*\.md")
@@ -399,10 +397,19 @@ def _prepare_dirs(items_dir: VaultDir, *others: VaultDir) -> dict[str, list[str]
 # --- ノート内容の構築 ---
 
 
+def note_slug(text: str) -> str:
+    """ノート名に使う題(深掘りと調査のノートも同じ規則)。使える文字が無ければ空。
+
+    NUL を含む名前ではファイルを開けない。切った後に残った NUL だけを置き換え、今までファイルを
+    作れた名前は変えない(変えると既存のノートと合わなくなる。GH#242)。
+    """
+    slug = _FORBIDDEN_IN_SLUG.sub("-", text).strip("-")[:40]
+    return slug.replace("\x00", "-")
+
+
 def _item_note_name(digest_date: str, item_id: int, title: str | None) -> str:
     """`YYYYMMDD-{item_id}-{slug}`。slug 衝突は item_id が一意性を担保するので無害。"""
-    slug = FORBIDDEN_IN_SLUG.sub("-", title or "untitled").strip("-")[:40]
-    return f"{digest_date.replace('-', '')}-{item_id}-{slug}"
+    return f"{digest_date.replace('-', '')}-{item_id}-{note_slug(title or 'untitled')}"
 
 
 def _item_frontmatter(row: sqlite3.Row, digest_date: str) -> dict:

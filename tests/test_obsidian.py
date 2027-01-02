@@ -662,6 +662,34 @@ def test_nul_is_not_used_in_note_names(conn, tmp_path) -> None:
     assert f"[[20260706-{items[0]}-前-後]]" in (folder / "Daily" / "2026-07-06.md").read_text()
 
 
+@settings(deadline=None)
+@given(title=st.text(alphabet="aあ-/ \x00\x7f", max_size=60))
+def test_note_slug_changes_only_names_that_cannot_be_opened(title: str) -> None:
+    # NUL を置き換える前の規則。既存のノートの名前はこれで付いている
+    before = re.sub(r'[/\\:*?"<>|#^\[\]\s]+', "-", title).strip("-")[:40]
+    slug = obsidian_module.note_slug(title)
+    assert "\x00" not in slug
+    assert slug == before or "\x00" in before
+
+
+def test_nul_after_the_cut_keeps_the_existing_note(conn, tmp_path) -> None:
+    # 40 字で切って NUL が残らない題のノートは、前から作れている。同じノートを更新し続ける(GH#242)
+    item = add_digested(conn, "https://a/1", title="a" * 39 + "-\x00")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    folder = tmp_path / "vault" / "SignalForge"
+    name = f"20260706-{item}-{'a' * 39}-"  # 前の規則で付いていた名前
+    export_digest(conn, config, digest_id, logger)
+    note = folder / "Items" / f"{name}.md"
+    note.write_text(note.read_text() + "手書きのメモ\n")
+
+    conn.execute("UPDATE analyses SET summary = '更新後の要約'")
+    export_digest(conn, config, digest_id, logger)
+    assert [p.name for p in (folder / "Items").iterdir()] == [note.name]
+    assert "更新後の要約" in note.read_text() and "手書きのメモ" in note.read_text()
+    assert f"[[{name}]]" in (folder / "Daily" / "2026-07-06.md").read_text()
+
+
 def test_broken_frontmatter_goes_to_conflict(conn, tmp_path) -> None:
     item = add_digested(conn, "https://a/1")
     digest_id = add_digest(conn, [item])

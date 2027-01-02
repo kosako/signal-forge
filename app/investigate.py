@@ -41,7 +41,7 @@ from app.connectors.google_news import GoogleNewsError, NewsHeadline, search_hea
 from app.connectors.x_search import END_TIME_LAG, XPostsError, XPostsResult
 from app.delivery.telegram import escape_and_truncate, link_html
 from app.export.neutralize import neutralize_markdown, neutralize_untrusted_links, source_urls
-from app.export.obsidian import FORBIDDEN_IN_SLUG, render_frontmatter
+from app.export.obsidian import note_slug, render_frontmatter
 from app.extraction.extractor import fetch_article_text
 from app.http import HttpClient
 from app.models import NewsEntry, link_host, parse_news_json
@@ -1106,7 +1106,7 @@ def note_name(request: InvestigationRequest) -> str:
 
     台帳の id を入れて、同じ日の別の出来事と重ならない。
     """
-    slug = FORBIDDEN_IN_SLUG.sub("-", request.label).strip("-")[:40] or "untitled"
+    slug = note_slug(request.label) or "untitled"
     return f"{request.digest_date.replace('-', '')}-調査{request.id}-{slug}"
 
 
