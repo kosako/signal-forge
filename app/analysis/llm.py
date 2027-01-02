@@ -131,7 +131,7 @@ def parse_structured[M: BaseModel](raw: str, schema: type[M]) -> M:
     """フェンス除去 → JSON パース → Pydantic 検証。失敗は LLMError に正規化。
 
     失敗の例外は応答の先頭・入力値を含み、原因の例外にも本文が残る。エンジンはこれを外へ
-    そのまま返さず、_content_free_parse_error で本文を含まない説明に置き換える(GH#202)
+    そのまま返さず、_parse_reply で本文を含まない説明に置き換える(GH#202)
     """
     text = raw.strip()
     m = _FENCE.match(text)
@@ -139,7 +139,9 @@ def parse_structured[M: BaseModel](raw: str, schema: type[M]) -> M:
         text = m.group(1)
     try:
         data = json.loads(text)
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:
+        # json は JSONDecodeError のほかに、整数の桁数の上限で ValueError、入れ子の深さの上限で
+        # RecursionError を出す。どれも応答が読めない失敗なので、同じ LLMError にする
         raise LLMError(f"JSON パース失敗: {e}(先頭: {text[:120]!r})") from e
     try:
         return schema.model_validate(data)
@@ -269,13 +271,8 @@ class CodexCliEngine:
                 response = response_file.read(_CODEX_MAX_OUTPUT_BYTES + 1)
             if len(response) > _CODEX_MAX_OUTPUT_BYTES:
                 raise LLMError("codex 最終応答の大きさが上限(4 MiB)を超えた")
-            try:
-                return parse_structured(response.decode("utf-8"), schema)
-            except LLMError as e:
-                # 応答の本文(外部の記事の文・本人の質問を含みうる)を例外 = ログ・DB に載せない。
-                # 種類と合わない場所だけにし、本文を持つ原因の例外もつながない(GH#202。
-                # Claude API 側と同じ)。書き出しは予備の側が主の失敗の種類として読む
-                raise LLMError(_content_free_parse_error(e, _CODEX_PARSE_LABELS)) from None
+            # 失敗の書き出しは予備の側が主の失敗の種類として読む
+            return _parse_reply(response, schema, _CODEX_PARSE_LABELS)
 
     def _isolated_env(self, workdir: str, codex_home: str) -> dict[str, str]:
         """PATH + 隔離 HOME + CODEX_HOME のみの環境。
@@ -818,13 +815,7 @@ class AnthropicApiEngine:
             and block.get("type") == "text"
             and isinstance(block.get("text"), str)
         )
-        try:
-            return parse_structured(text, schema)
-        except LLMError as e:
-            # 応答の本文(外部の記事の文を含みうる)を例外 = ログに載せない。合わない場所だけ
-            # (parse_structured は応答の先頭・入力値を載せ、原因の例外にも本文が残るため
-            # つながない。GH#156 のレビュー)
-            raise LLMError(_content_free_parse_error(e, _ANTHROPIC_PARSE_LABELS)) from None
+        return _parse_reply(text, schema, _ANTHROPIC_PARSE_LABELS)
 
     def _max_cost_usd(self, prompt: str, output_schema: dict[str, Any]) -> float:
         """この prompt の呼び出しで課金されうる最大の額(費用が分からないときの見積もり。GH#241)。
@@ -866,6 +857,25 @@ _ANTHROPIC_PARSE_LABELS = (
 )
 
 
+def _parse_reply[M: BaseModel](
+    reply: str | bytes, schema: type[M], labels: tuple[str, str, str]
+) -> M:
+    """応答を読む。読めなければ、種類と合わない場所だけの LLMError にする(GH#202)。
+
+    応答の本文(外部の記事の文・本人の質問を含みうる)を例外 = ログ・DB に載せない。parse_structured
+    の例外とその原因の例外は本文を持ち、except の中で送出すると `from None` でも __context__ に
+    残る。そのため、抜けてから送出する。
+    """
+    try:
+        text = reply.decode("utf-8") if isinstance(reply, bytes) else reply
+        return parse_structured(text, schema)
+    except UnicodeDecodeError:
+        message = f"{labels[0]}(UTF-8 でない)"
+    except LLMError as e:
+        message = _content_free_parse_error(e, labels)
+    raise LLMError(message)
+
+
 def _content_free_parse_error(error: LLMError, labels: tuple[str, str, str]) -> str:
     """parse_structured の失敗を、応答の本文を含まない説明にする(場所と種類だけ)。"""
     not_json, schema_mismatch, other = labels
@@ -881,6 +891,8 @@ def _content_free_parse_error(error: LLMError, labels: tuple[str, str, str]) -> 
         ]
         detail = re.sub(r"[^\w.:/ -]", "", " / ".join(places))[:200]
         return f"{schema_mismatch}({detail})"
+    if isinstance(cause, ValueError | RecursionError):  # 桁数・入れ子の上限(JSON としての失敗)
+        return f"{not_json}({type(cause).__name__})"
     return other
 
 
