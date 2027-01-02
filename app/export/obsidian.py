@@ -2,8 +2,8 @@
 
 - Daily/(digest 全文+wikilink)と Items/(1 item 1 ノート)を出力する
 - frontmatter は YAML シリアライザで生成(外部由来文字列による構造破壊・キー偽造の防止)
-- 再生成は GENERATED マーカー内のみ置換。手書きメモ・ユーザー変更 frontmatter キーは
-  保持し、マーカー欠損時は上書きせず .conflict.md を並置(fail-safe)
+- 再生成は GENERATED マーカー内のみ置換。手書きメモとユーザーの frontmatter の行は元の文字列の
+  まま残し、マーカー欠損時・読めないノートは上書きせず .conflict.md を並置(fail-safe)
 - 書込は一時ファイル→rename のアトミック書き(同期ツールとの競合対策)。rename の直前に
   読み取り後の変更を確かめ、変わっていれば上書きしない(GH#189)
 - 読み書きは vault の実体から 1 段ずつ symlink を辿らずに開いたフォルダの中で行う(途中の
@@ -584,9 +584,9 @@ def _write_note(
 
     - 新規: frontmatter + GENERATED ブロック + 手書き領域
     - 既存: GENERATED 内のみ置換。マーカー前後の手書きは verbatim 保持、
-      frontmatter はユーザー所有キーを保持して更新
-    - 既存の構造が判定不能(マーカー欠損/多重・frontmatter 欠落/破損): 元ファイルに
-      触れず、新版を別名の .conflict に退避する(既存 conflict も上書きしない)
+      frontmatter は機械管理キーの値だけを更新し、ほかの行は verbatim 保持(GH#859)
+    - 既存の構造が判定不能(マーカー欠損/多重・frontmatter 欠落/破損・UTF-8 でない): 元ファイルに
+      触れず、新版を別名の .conflict に退避して WARN を出す(既存 conflict も上書きしない。GH#860)
     - 読み取り後の変更(GH#189): rename の直前に読んだときの内容(有無を含む)と今の内容を
       比べ、変わっていれば上書きしない。読み直して 1 回だけやり直し、それでも変わって
       いれば新版を .conflict に退避して WARN を出す。比べてから rename までの短い窓は
@@ -613,8 +613,13 @@ def _write_note(
             if snapshot is None:
                 content = fresh
             else:
-                content = _merge_existing(_decode_note(snapshot), frontmatter, generated_body)
-                if content is None:
+                existing = _decode_note(snapshot)
+                content = existing and _merge_existing(existing, frontmatter, generated_body)
+                if not content:
+                    logger.warning(
+                        f"ノートの形を読めないため、新版を .conflict に退避: {name}",
+                        extra={"run_id": run_id, "stage": "export"},
+                    )
                     return _write_conflict(dir_fd, name, fresh)
             unchanged = partial(_unchanged, dir_fd, name, snapshot)
             if snapshot is not None and content.encode("utf-8") == snapshot:
@@ -637,9 +642,9 @@ def _write_note(
 def _merge_existing(existing: str, frontmatter: dict, generated_body: str) -> str | None:
     """既存ノートの GENERATED 内だけを置き換えた全文。構造が判定不能なら None(退避)。"""
     m = _FRONT_MATTER.match(existing)
-    current = _parse_frontmatter(m.group(1)) if m else None
-    if current is None:
-        # frontmatter 欠落/破損時に {} で再構成するとユーザー追加キーが消えるため退避
+    front = _merge_frontmatter(m.group(1), frontmatter) if m else None
+    if front is None:
+        # frontmatter 欠落/破損時に作り直すとユーザー追加キーが消えるため退避
         return None
 
     # 境界判定は fail-safe: BEGIN/END がちょうど1個ずつで正順のときだけ置換する。数えるのは
@@ -652,17 +657,10 @@ def _merge_existing(existing: str, frontmatter: dict, generated_body: str) -> st
     if end < begin:
         return None
 
-    merged = dict(current)
-    for key, value in frontmatter.items():
-        if key in _USER_OWNED_KEYS:
-            merged.setdefault(key, value)  # ユーザー編集(reaction 等)を保持
-        else:
-            merged[key] = value  # 機械管理キーは更新
-
     pre = body[:begin]  # BEGIN より前の手書きも verbatim 保持
     post = body[end + len(GENERATED_END) :]
     return (
-        render_frontmatter(merged)
+        f"---\n{front}\n---\n"
         + pre
         + GENERATED_BEGIN
         + "\n"
@@ -695,9 +693,12 @@ def _unchanged(dir_fd: int, name: str, snapshot: bytes | None) -> bool:
         return False
 
 
-def _decode_note(raw: bytes) -> str:
-    # read_text(encoding="utf-8") と同じ解釈(universal newlines: \r\n と \r を \n に)
-    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+def _decode_note(raw: bytes) -> str | None:
+    """ノートの文。UTF-8 でなければ None。改行は read_text と同じく \\n にそろえる。"""
+    try:
+        return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError:
+        return None
 
 
 def _write_conflict(dir_fd: int, name: str, content: str) -> bool:
@@ -714,21 +715,55 @@ def _write_conflict(dir_fd: int, name: str, content: str) -> bool:
     return False
 
 
-def _parse_frontmatter(text: str) -> dict | None:
-    try:
-        parsed = yaml.safe_load(text)
-    except yaml.YAMLError:
+def _merge_frontmatter(text: str, frontmatter: dict) -> str | None:
+    """既存の frontmatter の、機械管理キーの値だけを書き直した文。判定不能なら None(退避)。
+
+    ほかの行は元の文字列のまま残す(GH#859)。値として読んで書き戻すと、時刻・先頭 0 の数・
+    on / no が別の値に変わり、コメントは消える。機械管理キーの行も、値が同じなら触らない。
+    """
+    existing = _top_level_nodes(text)
+    if existing is None:
         return None
-    return parsed if isinstance(parsed, dict) else None
+    keys = [k.value for k, _ in existing]
+    lines = {key: _dump_yaml({key: value}) for key, value in frontmatter.items()}
+    merged = text
+    for k, old in reversed(existing):  # 後ろから置き換え、前の位置をずらさない
+        if k.value not in lines or k.value in _USER_OWNED_KEYS:
+            continue  # 本人の行と、ユーザー編集(reaction 等)を保持
+        ((_, wanted),) = _top_level_nodes(lines[k.value])
+        if not isinstance(old, yaml.ScalarNode):
+            return None  # 一覧などになっていれば、どこまでが値か決めない
+        if (old.tag, old.value) != (wanted.tag, wanted.value):
+            end = len(text[: old.end_mark.index].rstrip())  # 値の後ろ(コメントなど)は残す
+            merged = merged[: k.start_mark.index] + lines[k.value] + merged[end:]
+    added = [key for key in lines if key not in keys]
+    merged = "\n".join([merged, *(lines[key] for key in added)])
+    # 値が別の行を指していた・足した行の字下げが合わない、などを、読み直して確かめる
+    result = _top_level_nodes(merged)
+    return merged if result and [k.value for k, _ in result] == keys + added else None
+
+
+def _top_level_nodes(text: str) -> list[tuple[yaml.ScalarNode, yaml.Node]] | None:
+    """YAML の 1 段目のキーと値の組(値は型に直さない)。キーと値の並びとして読めなければ None。"""
+    try:
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError):
+        return None
+    if not isinstance(root, yaml.MappingNode):
+        return None
+    return root.value if all(isinstance(k, yaml.ScalarNode) for k, _ in root.value) else None
+
+
+def _dump_yaml(frontmatter: dict) -> str:
+    return yaml.safe_dump(
+        frontmatter, allow_unicode=True, sort_keys=False, default_flow_style=False
+    ).rstrip()
 
 
 def render_frontmatter(frontmatter: dict) -> str:
     # 文字列連結で組み立てず YAML シリアライザで生成(改行・引用符入りタイトルによる
     # frontmatter 破壊や任意キー偽造を構造的に防ぐ。設計 04 §7)
-    front = yaml.safe_dump(
-        frontmatter, allow_unicode=True, sort_keys=False, default_flow_style=False
-    )
-    return f"---\n{front.rstrip()}\n---\n"
+    return f"---\n{_dump_yaml(frontmatter)}\n---\n"
 
 
 def _render(frontmatter: dict, generated_body: str) -> str:
