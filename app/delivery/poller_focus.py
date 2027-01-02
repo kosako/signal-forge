@@ -8,7 +8,11 @@ from datetime import datetime
 
 from app.config import Config
 from app.delivery.answer_worker import DigNowWorker
-from app.delivery.poller_common import _answer_best_effort, _edit_markup_best_effort
+from app.delivery.poller_common import (
+    _answer_best_effort,
+    _edit_markup_best_effort,
+    _owner_message_id,
+)
 from app.delivery.surveys import (
     focus_x_keyboard,
 )
@@ -55,23 +59,18 @@ def _record_investigation(
     受け付けたとき(と、作り終えて送れていないとき)だけ `intel dig-now` を起動する。同じ callback の
     再配達は受け付け直さない。押した後は、調べた・受け付けた出来事のボタンに ✓ を付ける。
     """
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    chat = message.get("chat") if isinstance(message, dict) else None
-    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    message_id = _owner_message_id(config, callback)
     row = (
         conn.execute(
             "SELECT id, news_json, focus_json FROM digest_messages WHERE message_id = ? "
             "AND digest_id = ? AND item_id IS NULL AND news_json IS NOT NULL",
             (message_id, digest_id),
         ).fetchone()
-        if type(message_id) is int
+        if message_id is not None
         else None
     )
     entries = (parse_news_json(row["news_json"]) or []) if row is not None else []
-    if chat_id != config.telegram.owner_chat_id or not 1 <= number <= min(
-        len(entries), NEWS_MAX_EVENTS
-    ):
+    if not 1 <= number <= min(len(entries), NEWS_MAX_EVENTS):
         logger.warning("ヘッダの出来事と結び付かない調査のボタンを破棄", extra={"stage": "poll"})
         api.answer_callback_query(callback_id, text="⚠️ この出来事には対応できません")
         return
@@ -152,23 +151,18 @@ def _record_focus_toggle(
     """
     from app.focus import dismiss_topic, restore_topic
 
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    chat = message.get("chat") if isinstance(message, dict) else None
-    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    message_id = _owner_message_id(config, callback)
     row = (
         conn.execute(
             "SELECT id, news_json, focus_json FROM digest_messages WHERE message_id = ? "
             "AND digest_id = ? AND item_id IS NULL AND focus_json IS NOT NULL",
             (message_id, digest_id),
         ).fetchone()
-        if type(message_id) is int
+        if message_id is not None
         else None
     )
     entries = (parse_focus_json(row["focus_json"]) or []) if row is not None else []
-    if chat_id != config.telegram.owner_chat_id or not 1 <= number <= min(
-        len(entries), FOCUS_MAX_TOPICS
-    ):
+    if not 1 <= number <= min(len(entries), FOCUS_MAX_TOPICS):
         logger.warning("ヘッダの今の重点と結び付かないボタンを破棄", extra={"stage": "poll"})
         api.answer_callback_query(callback_id, text="⚠️ この話題には対応できません")
         return
@@ -257,12 +251,9 @@ def _record_focus_x(
     """
     from app.focus_x import decide
 
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    chat = message.get("chat") if isinstance(message, dict) else None
-    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    message_id = _owner_message_id(config, callback)
     log_extra = {"stage": "poll", "extra": {"proposal_id": proposal_id}}
-    if chat_id != config.telegram.owner_chat_id or type(message_id) is not int:
+    if message_id is None:
         logger.warning("X の検索の枠の案と結び付かないボタンを破棄", extra=log_extra)
         api.answer_callback_query(callback_id, text=_FOCUS_X_ANSWERS["missing"])
         return

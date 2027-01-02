@@ -15,6 +15,7 @@ from app.delivery.poller_common import (
     _answer_best_effort,
     _edit_markup_best_effort,
     _mark_processed_callback,
+    _owner_message_id,
     _processed_callback_exists,
     _shown_callback_data,
 )
@@ -139,17 +140,14 @@ def _pressed_dig_card(
     has_translation(🇯🇵 和訳を付けるか。GH#708)。取り下げた記事のカードでも返す。文を作る・送る
     ボタンを断るのは、受け付ける側が行う(設計 07 §7)。
     """
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    chat = message.get("chat") if isinstance(message, dict) else None
-    chat_id = chat.get("id") if isinstance(chat, dict) else None
-    if chat_id != config.telegram.owner_chat_id:
+    message_id = _owner_message_id(config, callback)
+    if message_id is None:
         return None
     return conn.execute(
         "SELECT r.item_id, i.canonical_url, r.translation_ja IS NOT NULL AS has_translation"
         " FROM dig_results r JOIN items i ON i.id = r.item_id"
         " WHERE r.id = ? AND r.message_id = ?",
-        (dig_result_id, message_id if type(message_id) is int else None),
+        (dig_result_id, message_id),
     ).fetchone()
 
 

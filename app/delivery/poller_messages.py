@@ -11,6 +11,7 @@ from datetime import datetime
 from app.config import Config
 from app.db import insert_item_with_dedup
 from app.delivery.answer_worker import AnswerWorker
+from app.delivery.poller_common import _message_key
 from app.delivery.surveys import (
     pending_dig_items,
 )
@@ -308,8 +309,8 @@ def _record_dig_backlog_reply(conn: sqlite3.Connection, chat_id: int, message: d
     _insert_note と同じ形)。message_id が int でない(Telegram は必ず付ける)ときは記帳せず、
     初めての受信として扱う(キーなしで反映する)。
     """
-    message_id = message.get("message_id")
-    if type(message_id) is not int:  # bool は int の派生型のため除く
+    message_id = _message_key(message)
+    if message_id is None:
         return True
     return (
         conn.execute(
@@ -323,10 +324,8 @@ def _record_dig_backlog_reply(conn: sqlite3.Connection, chat_id: int, message: d
 
 def _replied_dig_backlog(conn: sqlite3.Connection, replied: object) -> bool:
     """リプライ先が未消化 🔖 一覧のメッセージか(台帳照合。GH#104)。"""
-    if not isinstance(replied, dict):
-        return False
-    message_id = replied.get("message_id")
-    if type(message_id) is not int:  # bool 除外(_replied_ledger_row と同じ理由)
+    message_id = _message_key(replied)
+    if message_id is None:
         return False
     return (
         conn.execute(
@@ -354,10 +353,8 @@ def _replied_item_id(conn: sqlite3.Connection, replied: object, chat_id: int) ->
 
 def _replied_target(conn: sqlite3.Connection, replied: object, chat_id: int) -> sqlite3.Row | None:
     """リプライ先が和訳・📖 詳しく・夜の追い掛けなら、その記事とカードを返す(GH#841・GH#844)。"""
-    if not isinstance(replied, dict):
-        return None
-    message_id = replied.get("message_id")
-    if type(message_id) is not int:  # bool は int の派生型のため isinstance では素通りする
+    message_id = _message_key(replied)
+    if message_id is None:
         return None
     return find_reply_target(conn, chat_id, message_id)
 
@@ -371,10 +368,8 @@ def _replied_dig_thread(
     カードと返事は owner chat にしか送っていないため message_id 単独で引ける。返事と和訳への
     リプライは、元のカードに帰属させる(同じカードのやり取りとして続ける)。
     """
-    if not isinstance(replied, dict):
-        return None
-    message_id = replied.get("message_id")
-    if type(message_id) is not int:  # bool は int の派生型のため isinstance では素通りする
+    message_id = _message_key(replied)
+    if message_id is None:
         return None
     row = conn.execute(
         "SELECT id, item_id FROM dig_results WHERE message_id = ?", (message_id,)
@@ -417,8 +412,8 @@ def _handle_dig_card_reply(
     ならないように。上限 0 では返事を作れないので受けない)。
     """
     dig_result_id, item_id = thread
-    message_id = message.get("message_id")
-    if type(message_id) is int and question_received(conn, message_id):
+    message_id = _message_key(message)
+    if message_id is not None and question_received(conn, message_id):
         # 台帳に積んだ後、offset を保存する前に止まると同じ update が再配達される。
         # 受け付け済みなら何もしない(感想も返事も二重にしない)
         logger.info("受け付け済みの質問の再配達を破棄", extra={"stage": "poll", "item_id": item_id})
@@ -592,18 +587,10 @@ def _latest_sent_digest_id(conn: sqlite3.Connection) -> int | None:
     return row["id"] if row else None
 
 
-def _message_key(message: dict) -> int | None:
-    """受信したメッセージの id。int でなければ None(bool は int の派生型のため除く)。"""
-    message_id = message.get("message_id")
-    return message_id if type(message_id) is int else None
-
-
 def _replied_weekly_question(conn: sqlite3.Connection, replied: object) -> int | None:
     """リプライ先が週の仮説の問いのメッセージなら、その問いの id を返す(GH#440)。"""
-    if not isinstance(replied, dict):
-        return None
-    message_id = replied.get("message_id")
-    if type(message_id) is not int:  # bool は int の派生型のため isinstance では素通りする
+    message_id = _message_key(replied)
+    if message_id is None:
         return None
     row = conn.execute(
         "SELECT id FROM weekly_questions WHERE message_id = ?", (message_id,)
@@ -620,10 +607,8 @@ def _replied_digest_id(conn: sqlite3.Connection, replied: object) -> int | None:
 def _replied_ledger_row(
     conn: sqlite3.Connection, replied: object, where: str
 ) -> sqlite3.Row | None:
-    if not isinstance(replied, dict):
-        return None
-    message_id = replied.get("message_id")
-    if type(message_id) is not int:  # bool は int の派生型のため isinstance では素通りする
+    message_id = _message_key(replied)
+    if message_id is None:
         return None
     # --force の置換で印を付けた前の世代の行(superseded_at)も引く。Telegram に残る
     # 置換の前のメッセージへのリプライも、そのメッセージの記事・digest に帰属させる(GH#190)

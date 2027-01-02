@@ -17,6 +17,8 @@ from app.delivery.poller_common import (
     _edit_markup_best_effort,
     _latest_reaction_code,
     _mark_processed_callback,
+    _message_key,
+    _owner_message_id,
     _processed_callback_exists,
 )
 from app.delivery.surveys import (
@@ -69,15 +71,12 @@ def _record_read_confirm(
     記録は 1 つのトランザクションで行い、再配達・二重押しで同じ値を 2 回書かない。盤面は台帳の
     item の順で、今の記録から作り直す(読んだにしてある行に ✓)。
     """
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    chat = message.get("chat") if isinstance(message, dict) else None
-    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    message_id = _owner_message_id(config, callback)
     ledger = (
         conn.execute(
             "SELECT item_ids FROM read_confirm_messages WHERE message_id = ?", (message_id,)
         ).fetchone()
-        if type(message_id) is int and chat_id == config.telegram.owner_chat_id
+        if message_id is not None
         else None
     )
     item_ids = [int(item_id) for item_id in json.loads(ledger["item_ids"])] if ledger else []
@@ -201,17 +200,13 @@ def _is_backlog_message(conn: sqlite3.Connection, config: Config, callback: dict
 
     callback_data だけを信じない(深掘りカードのボタンと同じ)。前の夜の一覧も受け付ける。
     """
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    chat = message.get("chat") if isinstance(message, dict) else None
-    chat_id = chat.get("id") if isinstance(chat, dict) else None
-    listed = type(message_id) is int and (
+    message_id = _owner_message_id(config, callback)
+    return message_id is not None and (
         conn.execute(
             "SELECT 1 FROM dig_backlog_messages WHERE message_id = ?", (message_id,)
         ).fetchone()
         is not None
     )
-    return listed and chat_id == config.telegram.owner_chat_id
 
 
 def _record_backlog_skip(
@@ -496,9 +491,8 @@ def _record_backlog_dismiss(
 
 def _old_item_ids(conn: sqlite3.Connection, callback: dict) -> list[int]:
     """押された一覧の 1 通に載せた古い記事の枠の item(台帳 dig_backlog_messages.old_item_ids)。"""
-    message = callback.get("message")
-    message_id = message.get("message_id") if isinstance(message, dict) else None
-    if type(message_id) is not int:
+    message_id = _message_key(callback.get("message"))
+    if message_id is None:
         return []
     row = conn.execute(
         "SELECT old_item_ids FROM dig_backlog_messages WHERE message_id = ?", (message_id,)
