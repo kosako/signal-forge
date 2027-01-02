@@ -6,12 +6,14 @@ import stat
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 import httpx
 import pytest
 
+from app.connectors import x_oauth2
 from app.connectors.x_oauth2 import (
     OAUTH2_SCOPES,
     TOKEN_URL,
@@ -659,6 +661,42 @@ def test_idle_connection_does_not_block_the_callback() -> None:
         thread.join(timeout=10)
         assert not thread.is_alive()
     assert (response.status_code, results) == (200, {"code": "abc"})
+
+
+def test_idle_connection_is_closed(monkeypatch) -> None:
+    monkeypatch.setattr(x_oauth2, "CALLBACK_READ_TIMEOUT_S", 0.2)
+    server = CallbackServer(0, "st")
+    with socket.create_connection(("127.0.0.1", server.port)) as idle:
+        thread = run_callback(server, {}, timeout_s=1)
+        idle.settimeout(5)
+        assert idle.recv(1) == b""
+        thread.join(timeout=10)
+
+
+def test_first_valid_callback_decides_even_while_it_is_answered(monkeypatch) -> None:
+    # 拒否への応答を書いている間に成功が届いても、先に届いた拒否のままにする
+    answering, go_on = threading.Event(), threading.Event()
+    send_response = BaseHTTPRequestHandler.send_response
+
+    def slow_denial(self, *args) -> None:
+        if "error=" in self.path:
+            answering.set()
+            go_on.wait(timeout=10)
+        send_response(self, *args)
+
+    monkeypatch.setattr(BaseHTTPRequestHandler, "send_response", slow_denial)
+    server = CallbackServer(0, "st")
+    results: dict = {}
+    thread = run_callback(server, results)
+    url = f"http://127.0.0.1:{server.port}/callback?state=st"
+    denial = threading.Thread(target=hit, args=(f"{url}&error=access_denied",))
+    denial.start()
+    assert answering.wait(timeout=10)
+    assert hit(f"{url}&code=abc").status_code == 200
+    go_on.set()
+    for waiting in (denial, thread):
+        waiting.join(timeout=10)
+    assert "拒否" in results["error"] and "code" not in results
 
 
 @pytest.mark.parametrize("sent", [b"", b"GET /callback?code=abc&state=st HTTP/1.1\r\nA: "])

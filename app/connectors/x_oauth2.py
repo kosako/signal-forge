@@ -350,6 +350,9 @@ def _from_iso(value: str) -> datetime:
 # --- 認可フロー(intel x-auth) ---
 
 
+CALLBACK_READ_TIMEOUT_S = 5.0  # 何も送らない接続を、終わった後まで残さない
+
+
 class CallbackServer:
     """loopback redirect(http://127.0.0.1:<port>/callback)を1回だけ受けるサーバ。
 
@@ -363,8 +366,11 @@ class CallbackServer:
 
     def __init__(self, port: int, expected_state: str) -> None:
         outcomes: queue.SimpleQueue[tuple[str, str]] = queue.SimpleQueue()
+        decided = threading.Lock()  # 先に照合できた 1 件だけを結果にする(同時に届いても)
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = CALLBACK_READ_TIMEOUT_S
+
             def do_GET(self) -> None:  # noqa: N802(stdlib の契約名)
                 parsed = urlsplit(self.path)
                 if parsed.path != "/callback":
@@ -375,6 +381,7 @@ class CallbackServer:
                 if not secrets.compare_digest(state, expected_state):
                     self.send_error(400)  # 偽 callback は無視(照合失敗を外に教えない)
                     return
+                first = decided.acquire(blocking=False)
                 if "error" in params:
                     outcome = ("error", f"認可が拒否された: {params['error'][:50]}")
                 elif "code" in params:
@@ -391,30 +398,34 @@ class CallbackServer:
                     )
                 finally:
                     # 待つ側は受け取るとすぐ先へ進むので、ブラウザへの応答を書いてから渡す
-                    outcomes.put(outcome)
+                    if first:
+                        outcomes.put(outcome)
 
             def log_message(self, *args: object) -> None:
                 pass  # 標準 stderr を汚さない(進捗は CLI 側が出す)
 
         self._outcomes = outcomes
         self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self._server.timeout = 0.1  # 接続を待つ 1 回の長さ(deadline は wait_for_code)
 
     @property
     def port(self) -> int:
         return self._server.server_address[1]
 
     def wait_for_code(self, timeout_s: int) -> str:
-        threading.Thread(target=self._server.serve_forever, args=(0.1,), daemon=True).start()
         try:
-            kind, value = self._outcomes.get(timeout=timeout_s)
-        except queue.Empty:
-            raise XOAuth2Error(f"認可 callback を {timeout_s}s 以内に受信できなかった") from None
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                self._server.handle_request()  # 接続を受けたら、処理は別のスレッドに任せて戻る
+                if self._outcomes.empty():
+                    continue
+                kind, value = self._outcomes.get()
+                if kind == "error":
+                    raise XOAuth2Error(value)
+                return value
+            raise XOAuth2Error(f"認可 callback を {timeout_s}s 以内に受信できなかった")
         finally:
-            self._server.shutdown()
             self._server.server_close()
-        if kind == "error":
-            raise XOAuth2Error(value)
-        return value
 
 
 def run_authorization_flow(
