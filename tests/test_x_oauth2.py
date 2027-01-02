@@ -1,8 +1,10 @@
 import base64
 import hashlib
 import os
+import socket
 import stat
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,6 +13,7 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 import httpx
 import pytest
 
+from app.connectors import x_oauth2
 from app.connectors.x_oauth2 import (
     OAUTH2_SCOPES,
     TOKEN_URL,
@@ -637,6 +640,30 @@ def test_callback_server_surfaces_denial_with_valid_state() -> None:
     hit(f"http://127.0.0.1:{server.port}/callback?error=access_denied&state=st")
     thread.join(timeout=10)
     assert "拒否" in results["error"]
+
+
+def test_idle_connection_does_not_block_the_callback(monkeypatch) -> None:
+    # つながったまま何も送らない接続が先にあっても、後から来た callback を受け取る(GH#862)
+    monkeypatch.setattr(x_oauth2, "CALLBACK_READ_TIMEOUT_S", 0.2)
+    server = CallbackServer(0, "st")
+    results: dict = {}
+    with socket.create_connection(("127.0.0.1", server.port)) as idle:
+        thread = run_callback(server, results)
+        response = hit(f"http://127.0.0.1:{server.port}/callback?code=abc&state=st")
+        thread.join(timeout=10)
+        idle.settimeout(5)
+        assert idle.recv(1) == b""  # 待ち続けずに切っている
+    assert (response.status_code, results) == (200, {"code": "abc"})
+
+
+def test_idle_connection_does_not_extend_the_deadline(monkeypatch) -> None:
+    monkeypatch.setattr(x_oauth2, "CALLBACK_READ_TIMEOUT_S", 0.2)
+    server = CallbackServer(0, "st")
+    with socket.create_connection(("127.0.0.1", server.port)):
+        started = time.monotonic()
+        with pytest.raises(XOAuth2Error, match="受信できなかった"):
+            server.wait_for_code(timeout_s=1)
+        assert time.monotonic() - started < 5
 
 
 # --- 認可フロー一気通貫(ブラウザの代わりに直接 callback を叩く) ---

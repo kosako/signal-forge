@@ -348,6 +348,9 @@ def _from_iso(value: str) -> datetime:
 # --- 認可フロー(intel x-auth) ---
 
 
+CALLBACK_READ_TIMEOUT_S = 2.0  # callback の接続 1 本の受信を待つ上限(同じ機械の中の通信)
+
+
 class CallbackServer:
     """loopback redirect(http://127.0.0.1:<port>/callback)を1回だけ受けるサーバ。
 
@@ -355,12 +358,16 @@ class CallbackServer:
       deadline 内でリクエストを受け続ける
     - state は成功(code)・拒否(error)の両経路で照合する。不一致は 400 を返して
       無視し待ち続ける(偽 callback でフローを中断・確定させられないようにする)
+    - 接続は 1 本ずつ処理するので、つながったまま何も送らない接続(ブラウザの先回りの
+      接続など)は短い期限で切り、次の接続へ進む(GH#862)
     """
 
     def __init__(self, port: int, expected_state: str) -> None:
         outcome: dict[str, str] = {}
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = CALLBACK_READ_TIMEOUT_S
+
             def do_GET(self) -> None:  # noqa: N802(stdlib の契約名)
                 parsed = urlsplit(self.path)
                 if parsed.path != "/callback":
