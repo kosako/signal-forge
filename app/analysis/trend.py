@@ -52,7 +52,7 @@ MIN_ITEMS = 5  # これ未満は全体の出来事として意味が出ないの
 # 関心の低い大きいニュースを relevance の順で削らない(GH#413)
 MAX_INPUT_ITEMS = 200
 MAX_EVENTS = NEWS_MAX_EVENTS
-MAX_LABEL = 40
+MAX_LABEL = 40  # 見出しの字数。prompt で指示し、超えた分は表示の前に切る
 # prompt(v004) の 120 字は目標で、code では強制しない。160 字は Telegram の
 # ヘッダ 1 通を 4096 字に収める安全網。超過時は十分な長さの文末を優先する。
 MAX_SUMMARY = 160
@@ -64,7 +64,9 @@ _SOCIAL_HOSTS = frozenset({"x.com", "twitter.com", "mobile.twitter.com"})
 
 
 class TrendTheme(BaseModel):
-    label: str = Field(max_length=MAX_LABEL)
+    # 字数は LLM に見せる schema にだけ書く。検証で弾くと、1 件が 1 字超えただけで全部の
+    # 出来事を失う(GH#864)
+    label: str = Field(json_schema_extra={"maxLength": MAX_LABEL})
     summary: str
     item_ids: list[int]
 
@@ -195,7 +197,8 @@ def _build_prompt(rows: list[sqlite3.Row], nonce: str) -> str:
 def _section(result: TrendSummary, rows_by_id: dict[int, sqlite3.Row]) -> NewsSection | None:
     """接地のある出来事(一覧にある id を 1 つ以上含む)だけを節にする。
 
-    要約は MAX_SUMMARY で切り詰めて、ヘッダ 1 通が Telegram の上限を超えないようにする。
+    見出しは MAX_LABEL、要約は MAX_SUMMARY で切り詰めて、ヘッダ 1 通が Telegram の上限を
+    超えないようにする。
     """
     events: list[NewsEvent] = []
     for theme in result.themes:
@@ -208,6 +211,8 @@ def _section(result: TrendSummary, rows_by_id: dict[int, sqlite3.Row]) -> NewsSe
         links = _pick_links(sources, rows_by_id)
         if not label or not summary or not links:  # 幻の id だけの出来事を排除
             continue
+        if len(label) > MAX_LABEL:
+            label = label[: MAX_LABEL - 1].rstrip() + "…"
         if len(summary) > MAX_SUMMARY:
             sentence_end = 0
             for index, char in enumerate(summary[:MAX_SUMMARY]):

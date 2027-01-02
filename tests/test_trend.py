@@ -1,3 +1,4 @@
+import json
 import logging
 import sqlite3
 from datetime import UTC, datetime
@@ -5,10 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from app.analysis.llm import LLMError, OptionalLLMBudget
+from app.analysis.llm import LLMError, OptionalLLMBudget, parse_structured
 from app.analysis.trend import (
     MAX_EVENTS,
     MAX_INPUT_ITEMS,
+    MAX_LABEL,
     MAX_LINKS,
     MAX_SUMMARY,
     TrendSummary,
@@ -189,6 +191,26 @@ def test_summary_truncated_to_bound(conn) -> None:
     summary = synthesize_trend(conn, FakeEngine(result), logger).events[0].summary
     assert summary == "あ" * (MAX_SUMMARY - 1) + "…"
     assert len(summary) == MAX_SUMMARY  # ヘッダ 1 通が肥大しない
+
+
+def test_long_label_is_cut_and_keeps_every_event(conn) -> None:
+    # 見出しの 1 件が字数を超えても、呼び直しにも節の省略にもせず、切って全部を出す(GH#864)
+    ids = seed_six(conn)
+    labels = ["短い見出し", "あ" * MAX_LABEL, "い" * (MAX_LABEL + 1), "う" * 300]
+    reply = {"themes": [{"label": x, "summary": "要約。", "item_ids": [ids[0]]} for x in labels]}
+    result = parse_structured(json.dumps(reply), TrendSummary)
+    section = synthesize_trend(conn, FakeEngine(result), logger)
+    assert [event.label for event in section.events] == [
+        "短い見出し",
+        "あ" * MAX_LABEL,
+        "い" * (MAX_LABEL - 1) + "…",
+        "う" * (MAX_LABEL - 1) + "…",
+    ]
+
+
+def test_schema_in_the_prompt_still_tells_the_label_length() -> None:
+    label = TrendSummary.model_json_schema()["$defs"]["TrendTheme"]["properties"]["label"]
+    assert label == {"maxLength": MAX_LABEL, "title": "Label", "type": "string"}
 
 
 @pytest.mark.parametrize("ending", ["。", "｡", ".", "．", "！", "!", "？", "?"])
