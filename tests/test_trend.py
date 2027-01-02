@@ -208,6 +208,17 @@ def test_long_label_is_cut_and_keeps_every_event(conn) -> None:
     ]
 
 
+def test_label_that_cannot_be_saved_is_still_refused() -> None:
+    # 片方だけのサロゲートは UTF-8 にできず、digest を保存できない。正しい組は受け入れる
+    def label(written: str) -> str:
+        reply = f'{{"themes": [{{"label": "{written}", "summary": "s", "item_ids": [1]}}]}}'
+        return parse_structured(reply, TrendSummary).themes[0].label
+
+    assert label("OK\\ud83d\\ude00") == "OK😀"
+    with pytest.raises(LLMError):
+        label("OK\\ud83d")
+
+
 def test_schema_in_the_prompt_still_tells_the_label_length() -> None:
     label = TrendSummary.model_json_schema()["$defs"]["TrendTheme"]["properties"]["label"]
     assert label == {"maxLength": MAX_LABEL, "title": "Label", "type": "string"}
