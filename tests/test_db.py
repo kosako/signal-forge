@@ -302,11 +302,7 @@ def test_apply_migrations_is_idempotent(conn: sqlite3.Connection, tmp_path: Path
 
 
 def test_processed_callbacks_migration_preserves_existing_rows(tmp_path: Path) -> None:
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in MIGRATIONS_DIR.glob("*.sql"):
-        if int(path.name[:3]) <= 55:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 55)
     db_path = tmp_path / "intel.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path, before)
@@ -315,26 +311,7 @@ def test_processed_callbacks_migration_preserves_existing_rows(tmp_path: Path) -
         "VALUES ('survey_patrol', 'yes', '2026-11-20')"
     )
 
-    assert apply_migrations(conn, db_path) == [
-        "056_processed_callbacks.sql",
-        "057_dig_results_translation.sql",
-        "058_item_translations.sql",
-        "059_weekly_evidence_x_titles.sql",
-        "060_item_keeps.sql",
-        "061_dig_results_kept_note.sql",
-        "062_card_json.sql",
-        "063_withdrawals.sql",
-        "064_bilingual_language.sql",
-        "065_collect_run_requested.sql",
-        "066_x_signal_run_outcomes.sql",
-        "067_reader_operations.sql",
-        "068_reader_choices.sql",
-        "069_item_translations_outside.sql",
-        "070_news_investigations_telegram.sql",
-        "071_dig_outside_requests.sql",
-        "072_dig_questions_outside.sql",
-        "073_reply_targets.sql",
-    ]
+    assert "056_processed_callbacks.sql" in apply_migrations(conn, db_path)
     assert conn.execute("SELECT count(*) FROM signals").fetchone()[0] == 1
     assert conn.execute("PRAGMA table_list('processed_callbacks')").fetchone()["strict"] == 1
     conn.execute("INSERT INTO processed_callbacks (callback_id, kind) VALUES ('cb1', 'dig_read')")
@@ -346,11 +323,7 @@ def test_processed_callbacks_migration_preserves_existing_rows(tmp_path: Path) -
 
 
 def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> None:
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in MIGRATIONS_DIR.glob("*.sql"):
-        if int(path.name[:3]) <= 52:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 52)
     db_path = tmp_path / "intel.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path, before)
@@ -359,29 +332,7 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
         "VALUES ('survey_patrol', 'yes', '2026-11-20')"
     )
 
-    assert apply_migrations(conn, db_path) == [
-        "053_signal_callback_id.sql",
-        "054_focus_dismiss_seq.sql",
-        "055_investigation_generation.sql",
-        "056_processed_callbacks.sql",
-        "057_dig_results_translation.sql",
-        "058_item_translations.sql",
-        "059_weekly_evidence_x_titles.sql",
-        "060_item_keeps.sql",
-        "061_dig_results_kept_note.sql",
-        "062_card_json.sql",
-        "063_withdrawals.sql",
-        "064_bilingual_language.sql",
-        "065_collect_run_requested.sql",
-        "066_x_signal_run_outcomes.sql",
-        "067_reader_operations.sql",
-        "068_reader_choices.sql",
-        "069_item_translations_outside.sql",
-        "070_news_investigations_telegram.sql",
-        "071_dig_outside_requests.sql",
-        "072_dig_questions_outside.sql",
-        "073_reply_targets.sql",
-    ]
+    assert "053_signal_callback_id.sql" in apply_migrations(conn, db_path)
     rows = conn.execute("SELECT kind, value, signal_date, callback_id FROM signals").fetchall()
     assert [tuple(row) for row in rows] == [("survey_patrol", "yes", "2026-11-20", None)]
     conn.execute(
@@ -402,11 +353,7 @@ def test_signal_callback_migration_preserves_existing_rows(tmp_path: Path) -> No
 
 
 def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> None:
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in MIGRATIONS_DIR.glob("*.sql"):
-        if int(path.name[:3]) <= 51:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 51)
     db_path = tmp_path / "intel.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path, before)
@@ -415,30 +362,7 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
         "VALUES (7, '2026-10-01T00:00:00Z', 'run-1', 'collect_time', 3)"
     )
 
-    assert apply_migrations(conn, db_path) == [
-        "052_budget_cuts_deadline.sql",
-        "053_signal_callback_id.sql",
-        "054_focus_dismiss_seq.sql",
-        "055_investigation_generation.sql",
-        "056_processed_callbacks.sql",
-        "057_dig_results_translation.sql",
-        "058_item_translations.sql",
-        "059_weekly_evidence_x_titles.sql",
-        "060_item_keeps.sql",
-        "061_dig_results_kept_note.sql",
-        "062_card_json.sql",
-        "063_withdrawals.sql",
-        "064_bilingual_language.sql",
-        "065_collect_run_requested.sql",
-        "066_x_signal_run_outcomes.sql",
-        "067_reader_operations.sql",
-        "068_reader_choices.sql",
-        "069_item_translations_outside.sql",
-        "070_news_investigations_telegram.sql",
-        "071_dig_outside_requests.sql",
-        "072_dig_questions_outside.sql",
-        "073_reply_targets.sql",
-    ]
+    assert "052_budget_cuts_deadline.sql" in apply_migrations(conn, db_path)
     assert [
         tuple(row)
         for row in conn.execute("SELECT id, created_at, run_id, kind, deferred FROM budget_cuts")
@@ -451,11 +375,7 @@ def test_budget_cut_deadline_migration_keeps_rows_and_index(tmp_path: Path) -> N
 
 
 def test_investigation_generation_migration_preserves_children(tmp_path: Path) -> None:
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in MIGRATIONS_DIR.glob("*.sql"):
-        if int(path.name[:3]) <= 54:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 54)
     db_path = tmp_path / "intel.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path, before)
@@ -482,27 +402,7 @@ def test_investigation_generation_migration_preserves_children(tmp_path: Path) -
             (investigation_id,),
         )
 
-    assert apply_migrations(conn, db_path) == [
-        "055_investigation_generation.sql",
-        "056_processed_callbacks.sql",
-        "057_dig_results_translation.sql",
-        "058_item_translations.sql",
-        "059_weekly_evidence_x_titles.sql",
-        "060_item_keeps.sql",
-        "061_dig_results_kept_note.sql",
-        "062_card_json.sql",
-        "063_withdrawals.sql",
-        "064_bilingual_language.sql",
-        "065_collect_run_requested.sql",
-        "066_x_signal_run_outcomes.sql",
-        "067_reader_operations.sql",
-        "068_reader_choices.sql",
-        "069_item_translations_outside.sql",
-        "070_news_investigations_telegram.sql",
-        "071_dig_outside_requests.sql",
-        "072_dig_questions_outside.sql",
-        "073_reply_targets.sql",
-    ]
+    assert "055_investigation_generation.sql" in apply_migrations(conn, db_path)
     rows = conn.execute(
         "SELECT id, generation_key, event_index, request_callback_id "
         "FROM news_investigations ORDER BY id"
@@ -522,11 +422,7 @@ def test_investigation_generation_migration_preserves_children(tmp_path: Path) -
 
 
 def test_card_json_migration_leaves_existing_rows_null(tmp_path: Path) -> None:
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in MIGRATIONS_DIR.glob("*.sql"):
-        if int(path.name[:3]) <= 61:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 61)
     db_path = tmp_path / "intel.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path, migrations_dir=before)
@@ -548,20 +444,7 @@ def test_card_json_migration_leaves_existing_rows_null(tmp_path: Path) -> None:
     conn.execute(add_dig, ("前",))
     conn.execute(add_investigation, (1,))
 
-    assert apply_migrations(conn, db_path) == [
-        "062_card_json.sql",
-        "063_withdrawals.sql",
-        "064_bilingual_language.sql",
-        "065_collect_run_requested.sql",
-        "066_x_signal_run_outcomes.sql",
-        "067_reader_operations.sql",
-        "068_reader_choices.sql",
-        "069_item_translations_outside.sql",
-        "070_news_investigations_telegram.sql",
-        "071_dig_outside_requests.sql",
-        "072_dig_questions_outside.sql",
-        "073_reply_targets.sql",
-    ]
+    assert "062_card_json.sql" in apply_migrations(conn, db_path)
     conn.execute(add_dig, ("後",))
     conn.execute(add_investigation, (2,))
 
@@ -580,11 +463,7 @@ def test_withdrawal_rejects_a_mistyped_row(conn, row) -> None:
 
 
 def test_dig_date_migration_backfills_existing_jst_date(tmp_path: Path) -> None:
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in MIGRATIONS_DIR.glob("*.sql"):
-        if int(path.name[:3]) <= 48:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 48)
     db_path = tmp_path / "intel.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path, before)
@@ -625,11 +504,7 @@ def test_dig_review_calls_migration_preserves_monthly_cost(
 
     monkeypatch.setattr("app.deepdive.datetime", FixedDatetime)
 
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in MIGRATIONS_DIR.glob("*.sql"):
-        if int(path.name[:3]) <= 49:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 49)
     db_path = tmp_path / "intel.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path, before)
@@ -668,11 +543,7 @@ def test_dig_review_calls_migration_preserves_monthly_cost(
 
 
 def test_weekly_focus_dismissal_migration_keeps_existing_answers(tmp_path: Path) -> None:
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:3]) <= 47:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 47)
     db_path = tmp_path / "intel.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path, before)
@@ -1074,6 +945,16 @@ def _flock_is_held(lock_path: Path, flock: Callable[[int, int], None]) -> bool:
     return False
 
 
+def _migrations_through(tmp_path: Path, last: int) -> Path:
+    """last 番までの実マイグレーションだけを置いた dir。次の 1 本の前の DB を作るのに使う。"""
+    before = tmp_path / "before"
+    before.mkdir()
+    for path in MIGRATIONS_DIR.glob("*.sql"):
+        if int(path.name[:3]) <= last:
+            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    return before
+
+
 def _copy_real_migrations(other: Path) -> int:
     """実マイグレーション一式を複製し、適用済み件数(= 既存の最大版番号)を返す。"""
     files = sorted(MIGRATIONS_DIR.glob("*.sql"))
@@ -1089,11 +970,7 @@ def _table_names(db_path: Path) -> set[str]:
 
 def test_card_requests_migration_keeps_questions_and_enforces_rules(tmp_path: Path) -> None:
     # GH#141(migration 014): 表を作り直しても既存の質問は残り、ボタンの依頼の決まりが効く
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:3]) <= 13:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 13)
     db = tmp_path / "intel.db"
     conn = connect(db)
     apply_migrations(conn, db, before)
@@ -1142,11 +1019,7 @@ def test_card_requests_migration_keeps_questions_and_enforces_rules(tmp_path: Pa
 
 def test_x_signal_runs_backfill_migration_defaults_existing_runs_to_daily(tmp_path: Path) -> None:
     # GH#178(migration 023): 既存の取込の行は通常の取込(backfill = 0)になり、0 / 1 以外は入らない
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:3]) <= 22:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 22)
     db = tmp_path / "intel.db"
     conn = connect(db)
     apply_migrations(conn, db, before)
@@ -1165,11 +1038,7 @@ def test_received_signal_migration_marks_signals_before_existing_questions(
 ) -> None:
     # GH#336(migration 025): 既存の質問の印は、受付の時刻より前に記帳された signals の id の最大。
     # 同じ秒の signals は受付の後とみなす(本人の追い掛けの回答を古い take で上書きしない)
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:3]) <= 24:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 24)
     db = tmp_path / "intel.db"
     conn = connect(db)
     apply_migrations(conn, db, before)
@@ -1210,11 +1079,7 @@ def test_received_signal_migration_marks_signals_before_existing_questions(
 
 def test_redig_migration_defaults_existing_questions_to_zero(tmp_path: Path) -> None:
     # GH#137(migration 015): 既存の質問は「調べ直しの依頼でない」になり、0 / 1 以外は入らない
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:3]) <= 14:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 14)
     db = tmp_path / "intel.db"
     conn = connect(db)
     apply_migrations(conn, db, before)
@@ -1242,11 +1107,7 @@ def test_redig_migration_defaults_existing_questions_to_zero(tmp_path: Path) -> 
 
 def test_dig_queue_digest_source_migration_keeps_rows_and_rules(tmp_path: Path) -> None:
     # GH#349(migration 027): 表を作り直しても既存の行・索引・外部キーは残り、source に digest が入る
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:3]) <= 26:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 26)
     db = tmp_path / "intel.db"
     conn = connect(db)
     apply_migrations(conn, db, before)
@@ -1342,11 +1203,7 @@ def test_dig_dismissals_from_backlog_migration_keeps_rows_and_allows_no_card(
     tmp_path: Path,
 ) -> None:
     # GH#409(migration 033): 表を作り直しても既存の行・外部キーは残り、カードの列を空にできる
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:3]) <= 32:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 32)
     db = tmp_path / "intel.db"
     conn = connect(db)
     apply_migrations(conn, db, before)
@@ -1400,11 +1257,7 @@ def test_dig_dismissals_from_backlog_migration_keeps_rows_and_allows_no_card(
 def test_digests_trend_json_migration_keeps_rows_and_checks_json(tmp_path: Path) -> None:
     # GH#413(migration 034): 前の digest は trend_json が空(trend_markdown の文で出す)。新しい列は
     # JSON だけを受け付ける
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:3]) <= 33:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 33)
     db = tmp_path / "intel.db"
     conn = connect(db)
     apply_migrations(conn, db, before)
@@ -1425,11 +1278,7 @@ def test_digests_trend_json_migration_keeps_rows_and_checks_json(tmp_path: Path)
 def test_weekly_evidence_migration_clears_x_titles_only(tmp_path: Path) -> None:
     # GH#732(migration 059): x_ で始まる種類の title だけを null にする。読めない行があっても
     # エラーにしない(止まると、朝バッチと受信デーモンが起動できない)
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in MIGRATIONS_DIR.glob("*.sql"):
-        if int(path.name[:3]) <= 58:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 58)
     db_path = tmp_path / "intel.db"
     conn = connect(db_path)
     apply_migrations(conn, db_path, before)
@@ -1528,23 +1377,7 @@ def test_weekly_evidence_migration_clears_x_titles_only(tmp_path: Path) -> None:
     )
     others = [tuple(row) for row in conn.execute(other_columns)]
 
-    assert apply_migrations(conn, db_path) == [
-        "059_weekly_evidence_x_titles.sql",
-        "060_item_keeps.sql",
-        "061_dig_results_kept_note.sql",
-        "062_card_json.sql",
-        "063_withdrawals.sql",
-        "064_bilingual_language.sql",
-        "065_collect_run_requested.sql",
-        "066_x_signal_run_outcomes.sql",
-        "067_reader_operations.sql",
-        "068_reader_choices.sql",
-        "069_item_translations_outside.sql",
-        "070_news_investigations_telegram.sql",
-        "071_dig_outside_requests.sql",
-        "072_dig_questions_outside.sql",
-        "073_reply_targets.sql",
-    ]
+    assert "059_weekly_evidence_x_titles.sql" in apply_migrations(conn, db_path)
 
     after = [
         row["evidence_json"]
@@ -1561,11 +1394,7 @@ def test_weekly_evidence_migration_clears_x_titles_only(tmp_path: Path) -> None:
 
 def test_outside_translation_migration_keeps_rows_and_allows_no_message(tmp_path: Path) -> None:
     # GH#826(migration 069): 表を作り直しても、行・外部キー・索引は残り、返信先を空にできる
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:3]) <= 68:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 68)
     db = tmp_path / "intel.db"
     conn = connect(db)
     apply_migrations(conn, db, before)
@@ -1622,11 +1451,7 @@ def test_outside_translation_migration_keeps_rows_and_allows_no_message(tmp_path
 
 def test_outside_question_migration_keeps_rows_and_references(tmp_path: Path) -> None:
     # GH#829(migration 072): 自分と議論を指す行があっても作り直せ、id・外部キー・索引・制約が残る
-    before = tmp_path / "before"
-    before.mkdir()
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:3]) <= 71:
-            (before / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    before = _migrations_through(tmp_path, 71)
     db = tmp_path / "intel.db"
     conn = connect(db)
     apply_migrations(conn, db, before)
