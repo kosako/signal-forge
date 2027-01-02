@@ -1081,13 +1081,14 @@ def test_a_profile_line_is_shown_before_it_becomes_a_proposal(conn) -> None:
     evidence = [
         {"kind": "stat"},
         {"kind": "x_like", "title": None},  # 見出しの無い投稿
+        {"kind": "previous"},  # 前の週までの答え
         {"kind": "note", "title": "題1"},
         {"kind": "read", "title": "題2"},
     ]
     conn.execute(
         "UPDATE weekly_questions SET question = '問い', "
         "evidence_json = CASE id WHEN 1 THEN ? ELSE ? END",
-        (json.dumps(evidence), json.dumps(evidence[:2])),
+        (json.dumps(evidence), json.dumps(evidence[:3])),
     )
     report = render_withdraw(conn, [], weeks=[DAY])
     # 問いと一緒に消える根拠の題も出す。集計や投稿だけを根拠にした問いには、題が無い
@@ -1100,6 +1101,7 @@ def test_a_profile_line_is_shown_before_it_becomes_a_proposal(conn) -> None:
         '["題1"]',
         '[{"title": "題1"}]',
         '[{"kind": "stat", "title": "題1"}]',
+        '[{"kind": "previous", "title": "題1"}]',
         '[{"kind": {"title": "題1"}}]',
         '[{"kind": "題1", "title": null}]',
         '[{"kind": "note", "title": ["題1"]}]',

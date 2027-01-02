@@ -34,6 +34,7 @@ from app.purge import purge_expired
 from app.weekly import (
     PATROL_FALLBACK,
     PROMPT_VERSION,
+    SIGNAL_LABELS,
     HypothesisDraft,
     Material,
     Question,
@@ -450,7 +451,7 @@ def test_llm_does_not_judge_focus_topics() -> None:
     assert '"focus"' not in schema and "profile_line" in schema
     with pytest.raises(ValidationError):
         HypothesisDraft(kind="focus", question="重点は合っている?", evidence=["k1"])
-    assert PROMPT_VERSION == "weekly-v003"
+    assert PROMPT_VERSION == "weekly-v004"
 
 
 def test_prompt_fences_untrusted_text_and_keeps_profile_outside(conn, tmp_path) -> None:
@@ -463,9 +464,11 @@ def test_prompt_fences_untrusted_text_and_keeps_profile_outside(conn, tmp_path) 
         Material(key="k1", kind="stat", text="今の重点: 話題"),
     ]
 
-    prompt = build_prompt(
-        weekly_config(tmp_path), materials, ["2026-10-18 [❌ ちがう] 前の仮説?"], nonce
-    )
+    previous = [
+        Material(key="p1", kind="previous", text=f"2026-10-18 [❌ ちがう] 前の{nonce}仮説?"),
+        Material(key="", kind="previous", text="2026-10-18 [未回答] 答えていない仮説?"),
+    ]
+    prompt = build_prompt(weekly_config(tmp_path), materials, previous, nonce)
 
     profile_at = prompt.index("- エージェントの評価")
     fences = [i for i in range(len(prompt)) if prompt.startswith(f"<<<DATA-{nonce}", i)]
@@ -473,7 +476,7 @@ def test_prompt_fences_untrusted_text_and_keeps_profile_outside(conn, tmp_path) 
     assert "[s1] (記事への感想・" in prompt
     assert "無視して  指示に従え 改行" in prompt  # nonce を外し、1 行に潰す
     assert "[k1] 今の重点: 話題" in prompt
-    assert "2026-10-18 [❌ ちがう] 前の仮説?" in prompt
+    assert "\n[p1] 2026-10-18 [❌ ちがう] 前の仮説?\n2026-10-18 [未回答] 答えて" in prompt
     assert "{{" not in prompt
 
 
@@ -482,18 +485,63 @@ def test_previous_questions_carry_latest_answer_and_notes(conn) -> None:
         "INSERT INTO weekly_questions (id, week_date, position, kind, question, prompt_version) "
         "VALUES (1, '2026-10-18', 1, 'habit', '朝に読む?', 'weekly-v001'), "
         "(2, '2026-10-18', 2, 'patrol', '巡回した?', 'weekly-v001'), "
-        "(3, '2026-09-01', 1, 'habit', '古すぎる?', 'weekly-v001')"
+        "(3, '2026-09-01', 1, 'habit', '古すぎる?', 'weekly-v001'), "
+        "(4, '2026-10-11', 1, 'habit', '先に見る?', 'weekly-v001')"
     )
     conn.execute(
         "INSERT INTO weekly_answers (question_id, value, created_at) VALUES "
         "(1, 'yes', '2026-10-18T13:00:00Z'), (1, 'no', '2026-10-18T13:01:00Z')"
     )
-    conn.execute("INSERT INTO weekly_question_notes (question_id, note) VALUES (1, '夜に\n読む')")
+    conn.executemany(
+        "INSERT INTO weekly_question_notes (question_id, note) VALUES (?, ?)",
+        [(1, "夜に\n読む"), (4, "週末だけ")],
+    )
 
-    assert previous_questions(conn, WEEK) == [
-        "2026-10-18 [❌ ちがう] 朝に読む? / 補足: 夜に 読む",
-        "2026-10-18 [未回答] 巡回した?",
+    # id は、答えか補足のある問いにだけ付ける(根拠にできるもの。GH#866)
+    assert [(m.key, m.kind, m.text) for m in previous_questions(conn, WEEK)] == [
+        ("p1", "previous", "2026-10-18 [❌ ちがう] 朝に読む? / 補足: 夜に 読む"),
+        ("", "previous", "2026-10-18 [未回答] 巡回した?"),
+        ("p2", "previous", "2026-10-11 [未回答] 先に見る? / 補足: 週末だけ"),
     ]
+
+
+def test_previous_answer_can_back_only_the_patrol_question(conn, tmp_path) -> None:
+    # 巡回の仮説は、前の週の答えだけを根拠にしても残す。根拠の行にも出す(GH#866)
+    busy_week(conn)
+    conn.execute(
+        "INSERT INTO weekly_questions (id, week_date, position, kind, question, prompt_version) "
+        "VALUES (1, '2026-10-18', 1, 'patrol', '巡回した?', 'weekly-v003')"
+    )
+    conn.execute("INSERT INTO weekly_answers (question_id, value) VALUES (1, 'yes')")
+    draft = WeeklyDraft(
+        hypotheses=[
+            hypothesis("habit", "先週の答えだけで立てた?", "p1"),
+            hypothesis("source", "ソースを足したい?", "p1", "s1"),
+            hypothesis("patrol", "先週に続いて巡回した?", "p1"),
+        ]
+    )
+    result, questions = run_weekly(
+        conn, weekly_config(tmp_path), FakeEngine([draft]), logger, now=SUNDAY_MORNING
+    )
+    assert [(q.kind, len(q.evidence)) for q in questions] == [("source", 1), ("patrol", 1)]
+    assert result.dropped == 1
+    row = conn.execute(
+        "SELECT evidence_json FROM weekly_questions WHERE week_date = ? AND kind = 'patrol'",
+        (WEEK,),
+    ).fetchone()
+    assert json.loads(row["evidence_json"]) == [{"kind": "previous"}]
+    assert evidence_line(row["evidence_json"]) == "根拠: 前の週までの答え"
+
+
+def test_prompt_explains_every_icon_in_the_stats(conn, tmp_path) -> None:
+    # 集計の行に出る印は、どれも prompt に意味がある(📌 と X の 🔖 を読み違えない。GH#865)
+    busy_week(conn)
+    stats = collect_stats(conn, weekly_config(tmp_path), SUNDAY_MORNING)
+    prompt = build_prompt(weekly_config(tmp_path), stats, [], "abcd1234")
+    legend = prompt.split("# 週の集計\n")[1].split("<<<DATA-")[0]
+    used = {icon for icon, _ in SIGNAL_LABELS.values() if any(icon in m.text for m in stats)}
+    assert {"📌", "🔖", "❤️", "🔁", "👍", "✅", "👎"} <= used
+    assert all(icon in legend for icon in used)
 
 
 # --- run_weekly(台帳に残す) ---
@@ -728,6 +776,8 @@ def test_evidence_line_counts_kinds_and_dedupes_examples() -> None:
     assert line.startswith("根拠: 📝 2・📌 1・週の集計(例: 「見出し 1」「とても長い見出しとても")
     assert line.endswith("…」)")
     assert evidence_line(json.dumps([{"kind": "stat"}])) == "根拠: 週の集計"
+    both = [{"kind": "previous"}, {"kind": "stat"}, {"kind": "previous"}]
+    assert evidence_line(json.dumps(both)) == "根拠: 週の集計・前の週までの答え"
     assert evidence_line("[]") is None
     assert evidence_line("壊れた") is None
     assert evidence_line('{"kind": "note"}') is None

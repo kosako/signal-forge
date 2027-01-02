@@ -564,8 +564,8 @@ def test_erased_questions_are_neither_sent_nor_given_to_the_llm(conn) -> None:
     assert send_weekly_questions(conn, TELEGRAM, api, logger, mixed.DAY)
     [sent] = api.sent
     assert f"{CONTROL}の問い" in sent and sent.startswith(WEEKLY_INTRO)  # 案内は、最初に送る問いに
-    [line] = previous_questions(conn, mixed.LATER)
-    assert f"{CONTROL}の問い" in line
+    [previous] = previous_questions(conn, mixed.LATER)
+    assert f"{CONTROL}の問い" in previous.text
     # すべて消した週も、その日の分を送り終えたことになる(次の周期に試し直さない)
     conn.execute("UPDATE weekly_questions SET question = ?, message_id = NULL", (ERASED,))
     assert send_weekly_questions(conn, TELEGRAM, api, logger, mixed.DAY)
