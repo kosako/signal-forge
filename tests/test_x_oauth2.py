@@ -1,16 +1,20 @@
 import base64
 import hashlib
 import os
+import socket
 import stat
 import threading
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 import httpx
 import pytest
 
+from app.connectors import x_oauth2
 from app.connectors.x_oauth2 import (
     OAUTH2_SCOPES,
     TOKEN_URL,
@@ -593,25 +597,30 @@ def hit(url: str) -> httpx.Response:
         return client.get(url, timeout=5)
 
 
-def run_callback(server: CallbackServer, results: dict) -> threading.Thread:
+@contextmanager
+def running_callback(server: CallbackServer, results: dict, timeout_s: int = 10):
+    """待ち受けを別のスレッドで動かす。test が途中で失敗しても、終わりを待ってから抜ける。"""
+
     def target() -> None:
         try:
-            results["code"] = server.wait_for_code(timeout_s=10)
+            results["code"] = server.wait_for_code(timeout_s)
         except XOAuth2Error as e:
             results["error"] = str(e)
 
     thread = threading.Thread(target=target)
     thread.start()
-    return thread
+    try:
+        yield thread
+    finally:
+        thread.join(timeout=timeout_s + 10)
 
 
 def test_callback_server_returns_code_and_ignores_other_paths() -> None:
     server = CallbackServer(0, "st")  # テストは空きポート(実フローは config の固定ポート)
     results: dict = {}
-    thread = run_callback(server, results)
-    hit(f"http://127.0.0.1:{server.port}/favicon.ico")  # ブラウザのノイズは無視
-    response = hit(f"http://127.0.0.1:{server.port}/callback?code=abc&state=st")
-    thread.join(timeout=10)
+    with running_callback(server, results):
+        hit(f"http://127.0.0.1:{server.port}/favicon.ico")  # ブラウザのノイズは無視
+        response = hit(f"http://127.0.0.1:{server.port}/callback?code=abc&state=st")
     assert results["code"] == "abc"
     assert response.status_code == 200
 
@@ -620,11 +629,10 @@ def test_callback_server_ignores_forged_state_and_accepts_valid_one() -> None:
     # 偽 callback(state 不一致)は 400 で無視し、フローを中断・確定させない(SF81-007)
     server = CallbackServer(0, "expected")
     results: dict = {}
-    thread = run_callback(server, results)
-    forged = hit(f"http://127.0.0.1:{server.port}/callback?code=evil&state=forged")
-    denial = hit(f"http://127.0.0.1:{server.port}/callback?error=denied&state=forged")
-    response = hit(f"http://127.0.0.1:{server.port}/callback?code=abc&state=expected")
-    thread.join(timeout=10)
+    with running_callback(server, results):
+        forged = hit(f"http://127.0.0.1:{server.port}/callback?code=evil&state=forged")
+        denial = hit(f"http://127.0.0.1:{server.port}/callback?error=denied&state=forged")
+        response = hit(f"http://127.0.0.1:{server.port}/callback?code=abc&state=expected")
     assert forged.status_code == 400 and denial.status_code == 400
     assert response.status_code == 200
     assert results["code"] == "abc"  # 偽 code は採用されない
@@ -633,10 +641,86 @@ def test_callback_server_ignores_forged_state_and_accepts_valid_one() -> None:
 def test_callback_server_surfaces_denial_with_valid_state() -> None:
     server = CallbackServer(0, "st")
     results: dict = {}
-    thread = run_callback(server, results)
-    hit(f"http://127.0.0.1:{server.port}/callback?error=access_denied&state=st")
-    thread.join(timeout=10)
+    with running_callback(server, results):
+        hit(f"http://127.0.0.1:{server.port}/callback?error=access_denied&state=st")
     assert "拒否" in results["error"]
+
+
+def test_browser_gets_the_answer_before_the_flow_goes_on() -> None:
+    server = CallbackServer(0, "st")
+    with socket.create_connection(("127.0.0.1", server.port)) as browser:
+        browser.sendall(b"GET /callback?code=abc&state=st HTTP/1.0\r\n\r\n")
+        assert server.wait_for_code(timeout_s=10) == "abc"
+        browser.settimeout(0.05)
+        assert b" 200 " in browser.recv(100)
+
+
+def test_idle_connection_does_not_block_the_callback() -> None:
+    # つながったまま何も送らない接続が先にあっても、後から来た callback を受け取る(GH#862)
+    server = CallbackServer(0, "st")
+    results: dict = {}
+    idle = socket.create_connection(("127.0.0.1", server.port))
+    with idle, running_callback(server, results) as thread:
+        response = hit(f"http://127.0.0.1:{server.port}/callback?code=abc&state=st")
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+    assert (response.status_code, results) == (200, {"code": "abc"})
+
+
+def test_idle_connection_is_closed(monkeypatch) -> None:
+    monkeypatch.setattr(x_oauth2, "CALLBACK_READ_TIMEOUT_S", 0.2)
+    server = CallbackServer(0, "st")
+    idle = socket.create_connection(("127.0.0.1", server.port))
+    with idle, running_callback(server, {}, timeout_s=1):
+        idle.settimeout(5)
+        assert idle.recv(1) == b""
+
+
+@pytest.mark.parametrize("deadline_passes", [False, True])
+def test_first_valid_callback_decides_even_while_it_is_answered(
+    monkeypatch, deadline_passes
+) -> None:
+    # 拒否への応答を書いている間に成功が届いても、全体の期限になっても、先に届いた拒否のままにする
+    answering, go_on = threading.Event(), threading.Event()
+    send_response = BaseHTTPRequestHandler.send_response
+
+    def slow_denial(self, *args) -> None:
+        if "error=" in self.path:
+            answering.set()
+            go_on.wait(timeout=30)  # 下の待ち時間より長くする
+        send_response(self, *args)
+
+    monkeypatch.setattr(BaseHTTPRequestHandler, "send_response", slow_denial)
+    server = CallbackServer(0, "st")
+    results: dict = {}
+    url = f"http://127.0.0.1:{server.port}/callback?state=st"
+    denial = threading.Thread(target=hit, args=(f"{url}&error=access_denied",))
+    with running_callback(server, results, timeout_s=3 if deadline_passes else 15) as thread:
+        denial.start()
+        try:
+            assert answering.wait(timeout=10)
+            assert hit(f"{url}&code=abc").status_code == 200
+            # 期限までは、先に届いた方の応答を書き終えるのを待つ
+            thread.join(timeout=10 if deadline_passes else 1)
+            assert thread.is_alive() is not deadline_passes
+        finally:
+            go_on.set()
+            denial.join(timeout=10)
+    assert "拒否" in results["error"] and "code" not in results
+
+
+@pytest.mark.parametrize("sent", [b"", b"GET /callback?code=abc&state=st HTTP/1.1\r\nA: "])
+def test_unfinished_connection_does_not_extend_the_deadline(monkeypatch, sent) -> None:
+    # 接続の期限は、下の待ち時間より長くする(接続が切れて終わるのを、期限どおりと取り違えない)
+    monkeypatch.setattr(x_oauth2, "CALLBACK_READ_TIMEOUT_S", 30)
+    server = CallbackServer(0, "st")
+    results: dict = {}
+    unfinished = socket.create_connection(("127.0.0.1", server.port))
+    with unfinished, running_callback(server, results, timeout_s=1) as thread:
+        unfinished.sendall(sent)
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+    assert "受信できなかった" in results["error"]
 
 
 # --- 認可フロー一気通貫(ブラウザの代わりに直接 callback を叩く) ---
