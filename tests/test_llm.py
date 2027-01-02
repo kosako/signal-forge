@@ -102,6 +102,12 @@ def test_parse_structured_keeps_whole_emoji() -> None:
     assert parse_structured(reply, Verdict).reason == "😀 と 😀"
 
 
+def test_parse_structured_ignores_half_emoji_dropped_by_json() -> None:
+    # 同じキーが 2 回あると、json は先の値を捨てる。保存にも送信にも使わないので、失敗にしない
+    reply = '{"score": 80, "reason": "\\ud83d", "reason": "ok"}'
+    assert parse_structured(reply, Verdict).reason == "ok"
+
+
 @pytest.mark.parametrize("case", sorted(_UNUSABLE_JSON))
 def test_unusable_json_is_retried_as_parse_failure(tmp_path: Path, case: str) -> None:
     # 呼び出し側(やり直し・予備への切り替え・チャンクごとの劣化)は LLMError だけを受ける
