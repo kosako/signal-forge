@@ -24,6 +24,7 @@ import logging
 import os
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from functools import partial
@@ -707,8 +708,9 @@ def _write_conflict(dir_fd: int, name: str, content: str) -> bool:
     感想を反映できないノートは毎朝試し直すので、同じ file が増え続けるため(GH#892)。
     """
     stem = Path(name).stem
-    pattern = re.compile(re.escape(stem) + r"\.conflict(?:-([1-9][0-9]*))?\.md")
-    used = {int(m[1] or 1): m[0] for m in map(pattern.fullmatch, os.listdir(dir_fd)) if m}
+    # 濁点を分けた名前に変えるファイルシステムや同期ツールがあるので、正規化してから照合する
+    pattern = re.compile(re.escape(_nfc(stem)) + r"\.conflict(?:-([2-9]|[1-9][0-9]+))?\.md")
+    used = {int(m[1] or 1): n for n in os.listdir(dir_fd) if (m := pattern.fullmatch(_nfc(n)))}
     last = max(used, default=0)  # 途中の番号が消されていても、最後の退避より後ろに書く
     if last and _same_file_content(dir_fd, used[last], content.encode("utf-8")):
         return False
@@ -718,6 +720,10 @@ def _write_conflict(dir_fd: int, name: str, content: str) -> bool:
         if not entry_exists(dir_fd, candidate):
             atomic_write(dir_fd, candidate, content)
             return False
+
+
+def _nfc(name: str) -> str:
+    return unicodedata.normalize("NFC", name)
 
 
 def _same_file_content(dir_fd: int, name: str, content: bytes) -> bool:

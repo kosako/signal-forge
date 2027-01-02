@@ -7,6 +7,7 @@ import socket
 import sqlite3
 import stat
 import threading
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -524,6 +525,8 @@ def test_missing_marker_writes_conflict_file_without_overwriting(conn, tmp_path)
 def test_conflict_goes_to_the_next_name_when_the_last_one_is_not_the_same_file(
     conn, tmp_path, kind, monkeypatch
 ) -> None:
+    if kind == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root は読めないファイルも読める")
     item = add_digested(conn, "https://a/1")
     digest_id = add_digest(conn, [item])
     config = make_config(tmp_path)
@@ -555,6 +558,34 @@ def test_conflict_goes_to_the_next_name_when_the_last_one_is_not_the_same_file(
 
     export_digest(conn, config, digest_id, logger)
     assert note.with_suffix(".conflict-11.md").read_text() == content
+
+
+@pytest.mark.parametrize("rename", ["decomposed", "numbered_one"])
+def test_conflict_names_written_by_others(conn, tmp_path, monkeypatch, rename) -> None:
+    item = add_digested(conn, "https://a/1", title="ガイド")
+    digest_id = add_digest(conn, [item])
+    config = make_config(tmp_path)
+    export_digest(conn, config, digest_id, logger)
+    note = next((tmp_path / "vault" / "SignalForge" / "Items").glob("*.md"))
+    note.write_text("マーカーを消した手書きノート")
+    export_digest(conn, config, digest_id, logger)
+    first = note.with_suffix(".conflict.md")
+    content = first.read_text()
+
+    if rename == "decomposed":  # 濁点を分けた名前に変わっても、同じ退避とみなす
+        name = unicodedata.normalize("NFD", first.name)
+        assert name != first.name
+        first.rename(first.with_name(name))
+    else:  # `.conflict-1.md` は退避の名前でないので、一覧の並びによらず比べない
+        first.write_text("別の中身")
+        note.with_suffix(".conflict-1.md").write_text(content)
+        listdir = os.listdir
+        monkeypatch.setattr(
+            os, "listdir", lambda fd: sorted(listdir(fd), key=lambda n: "conflict-1" in n)
+        )
+    export_digest(conn, config, digest_id, logger)
+    second = note.with_suffix(".conflict-2.md")
+    assert second.exists() == (rename == "numbered_one")
 
 
 def test_note_symlink_is_not_followed_and_goes_to_conflict(conn, tmp_path, caplog) -> None:
